@@ -281,7 +281,7 @@ ratboy run ROM [--boot FILE] [--model dmg|cgb] [--sram FILE] [--rtc FILE] [--mov
   `vblank_started()`, `lcd_on()`, `dma_write`, `set_oam_dma(bool)` (call at Gambatte's
   `startOamDma`/`endOamDma` moments), `set_compat(bool)` (FF50, only `true` matters),
   `set_double_speed(bool)`, `set_halted(bool)`, `set_stopped`/`set_hdma_in_progress` (no-ops),
-  `oam_bug(addr, kind)` (DMG option, off by default as in r717), `write(addr, v)`,
+  `oam_bug(addr, kind)` (the DMG OAM corruption bug: always on for DMG, nothing on CGB; no option), `write(addr, v)`,
   `load_palettes(bg, obj)`, `load_extra_oam(bytes)`, pub `vram`, `oam`, `vram_bank`, `bg_pal`,
   `obj_pal` (raw palette RAM), `write_timing` (always `at: 0`, no glitch) and `write_glitch`
   (no-op): **Gambatte applies each register's offset inside `write`, so every PPU write must land

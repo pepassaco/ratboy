@@ -319,6 +319,9 @@ fn put_hdma(out: &mut Vec<u8>, h: &Hdma) {
     put_bool(out, h.was_halted);
     out.push(h.halt_state);
     out.push(h.halt_snapshot);
+    put_bool(out, h.short);
+    put_bool(out, h.no_irq);
+    out.push(h.halt_opcode);
 }
 
 fn get_hdma(r: &mut Reader, h: &mut Hdma) -> Option<()> {
@@ -340,6 +343,9 @@ fn get_hdma(r: &mut Reader, h: &mut Hdma) -> Option<()> {
     h.was_halted = r.bool()?;
     h.halt_state = r.u8()?;
     h.halt_snapshot = r.u8()?;
+    h.short = r.bool()?;
+    h.no_irq = r.bool()?;
+    h.halt_opcode = r.u8()?;
     Some(())
 }
 

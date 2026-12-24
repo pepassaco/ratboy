@@ -118,7 +118,8 @@ pub const NAMES: [&str; 8] = ["wram", "hram", "vram", "oam", "io", "sram", "pal"
 /// (`prefetched_`), so its PC is one past it.
 fn regs(gb: &Gb) -> String {
     let c = &gb.cpu;
-    let pc = if gb.hdma.resume { c.pc.wrapping_add(1) } else { c.pc };
+    // (A HALT-time prefetch, `halt_bug`, did not advance PC.)
+    let pc = if gb.hdma.resume && !c.halt_bug { c.pc.wrapping_add(1) } else { c.pc };
     format!(
         "pc {:04x} sp {:04x} af {:02x}{:02x} bc {:02x}{:02x} de {:02x}{:02x} hl {:02x}{:02x}",
         pc, c.sp, c.a, c.f, c.b, c.c, c.d, c.e, c.h, c.l

@@ -1,20 +1,83 @@
 # PPU semantics (`crates/ppu`)
 
-The PPU reproduces **Gambatte-Speedrun r717** (`F:\ratboy-ref\gsr-r717\libgambatte\src`:
-`video.cpp`, `video.h`, `video/ppu.cpp`, `video/sprite_mapper.cpp`, `video/ly_counter.cpp`,
-`video/lyc_irq.cpp`, `video/mstat_irq.h`, `video/next_m0_time.cpp`, and the PPU register paths of
-`memory.cpp`), per AGENTS.md "Reference order". Gambatte is GPL: ratboy's code is our own, written
-from reading it; no code or data table is copied. Where real hardware is proven to differ, r717
-stays the default and the hardware behaviour is a `PowerOn` option.
+ratboy has one behaviour: the real hardware's, for CPU CGB C and DMG-B (AGENTS.md "Reference
+order"). The PPU has two parts:
 
-**Pinned status:** a rule counts as pinned when ratboy itself passes the named test ROM. At the
-time of writing `crates/gb` has not yet been switched to this PPU, so nothing below is pinned by
-ratboy yet; each rule names the tests (under `F:\ratboy-roms\game-boy-test-roms`) that should pin
-it. Gambatte's own hwtests (`gambatte/`) pass on r717, so every one of them is a pinning test for
-the default behaviour: the `_dmg08_` results for DMG and the `_cgb04c_` results for CGB.
-`crates/ppu/check/main.rt` is a trace driver for the crate on its own (mode-3 lengths
-172/173/177/179 for SCX 0/1/5/7; one object adds 11/10/7/6 dots at X = 0/9/12/167; ten objects at
-one X add 65; checked, matching r717's formulas).
+- the **timing core** (`lcd.rt`, `render.rt`, `predict.rt`, `sprites.rt`, `irqs.rt`, `lycnt.rt`):
+  modes, STAT, LY/LYC, interrupts, VRAM/OAM/palette blocking, the mode-3 length the CPU sees,
+  HBlank DMA. It is derived from Gambatte-Speedrun r717 (`F:\ratboy-ref\gsr-r717\libgambatte\src`:
+  `video.cpp`, `video/ppu.cpp`, `video/sprite_mapper.cpp`, `video/ly_counter.cpp`,
+  `video/lyc_irq.cpp`, `video/mstat_irq.h`, `video/next_m0_time.cpp`, the PPU paths of
+  `memory.cpp`; GPL, attributed in each file) because r717 passes Gambatte's hardware tests, which
+  were measured on CGB-04C and DMG-08;
+- the **pixel pipeline** (`fifo.rt`, `fifo/*.rt`): dot-exact background/window and object
+  fetchers and the two pixel FIFOs, which make every pixel. Ported from SameBoy `Core/display.c`
+  (MIT; THIRD_PARTY_NOTICES.md), with register write timing adjusted where hardware tests say so.
+  It replaced the r717 tile renderer, which drew whole tiles with mode-3 predictions and so put
+  mid-mode-3 register changes on the wrong pixel (that renderer still runs inside the timing core
+  for its timing, with `Ppu::r717_pixels = false`).
+
+**Pinned status:** a rule counts as pinned when ratboy itself passes the named test ROM (under
+`F:\ratboy-roms\game-boy-test-roms`). For the timing core, Gambatte's hwtests (`_dmg08_` for DMG,
+`_cgb04c_` for CGB) are the pinning tests. `crates/ppu/check/main.rt` drives the crate on its own
+(mode-3 lengths, a rendered frame, and the state encoding's round trip).
+
+## Pixel pipeline (`fifo.rt`)
+
+- **Alignment.** The pipeline takes its line position from the timing core's LY counter: its
+  dot `d` is line cycle `d - 8` (`LINE_OFFSET`, `LINE_OFFSET_CGB`; DMG and CGB alike). Mode 3
+  starts at dot 89 (SameBoy), so its mode 3 spans dots 84..256 + SCX & 7 with no objects, within
+  a dot of the timing core's STAT mode 3 (line cycles 77..249). Pinned by mealybug-tearoom (`m3_window_timing*`,
+  `m3_wx_*`, `m3_scx_*` pass only with 8). On the line the LCD was turned on there is no OAM scan
+  and mode 3 starts 83 (CGB) / 84 (DMG) dots after the write (SameBoy; UNPINNED).
+- **Lag and write timing.** The pipeline runs 4 clock units behind the console, so a write can
+  reach it up to 2 T-cycles before its access point `A`. Writes are queued with their due time
+  (`fifo/queue.rt`); the result does not depend on how often `Ppu::dot` is called. Timing per
+  register (T-cycles from `A`; SameBoy's `cycle_write` conflict table, then hardware tests):
+
+  | Register | DMG-B | CGB C normal speed | CGB C double speed |
+  |---|---|---|---|
+  | LCDC | `A-2`: bits 2-4, 6 new, BG_EN on; `A-1`: all (OBJ_EN off at `A-2` at x = 0 or during an object fetch) | `A`; bit 4 going 1 -> 0 makes the tile-select glitch for 1 T-cycle | `A-2`: all but BG_EN/ENABLE, glitch if bit 4 changes; `A`: all |
+  | SCY | `A-2` | `A` | `A-2` |
+  | SCX | `A-1` | `A` | `A-2` |
+  | BGP, OBP0, OBP1 | `A-2` | `A-1` | `A` |
+  | WY | `A` | `A` | `A` |
+  | WX | `A`, "just written" for 1 T-cycle | `A+1` | `A` |
+
+  Where this departs from SameBoy: DMG LCDC map/data/size bits one T-cycle earlier and OBJ_EN one
+  later (mealybug `m3_lcdc_*`); DMG SCY `A-2` (mealybug `m3_scy_change`); CGB double-speed SCY
+  `A-2` (Gambatte `scy/*_ds_*`, 67/67 with it); DMG palettes without SameBoy's old | new step and
+  DMG SCX at `A-1` (Gambatte `dmgpalette_during_m3/*` 17/17 and `scx_during_m3/*`, dmg08).
+- **Revision choice (DMG).** mealybug's DMG pictures are of a DMG-blob; Gambatte's are of a
+  DMG-08 (DMG-CPU B). They disagree by one T-cycle on palette writes and on SCX's high bits. ratboy
+  models DMG-B, so mealybug `m3_bgp_change`, `m3_bgp_change_sprites` and `m3_scx_high_5_bits` fail
+  on DMG on purpose (they pass with the blob timing, which the git history of `fifo/queue.rt` has).
+- **Fetcher, FIFOs, objects, window:** SameBoy's rules (`fifo/fetch.rt`, `fifo/pixel.rt`,
+  `fifo/mode3.rt`): 2-dot VRAM reads, push when the background FIFO is empty, 8 junk pixels and
+  SCX & 7 dropped at the start, object fetch waits for the fetcher then takes 6 dots, objects at X
+  = 0 hold the pixel output, CGB tile-select glitch (CPU CGB C variant), CGB WX glitch, DMG window
+  pixel insertion, DMG WX = WX - 1 start with the LCD shifting left. Object priority: by X on DMG
+  and in DMG compatibility mode (OPRI bit 0), by OAM index in CGB mode. Compatibility mode colours
+  come from the palettes copied at FF50 (`dmg_colors`). Pinned by mealybug (40/51), dmg-acid2 (DMG
+  and CGB), cgb-acid2, AGE `m3-bg-*` (7/9), Gambatte `sprites/*`, `bgtilemap/*`, `cgbpal_m3/*`.
+- **DMG WX = 166:** the window line counts at x = 159 and at the end of mode 3 whatever LCDC.5
+  says; the window then starts the next line at its second tile if LCDC.5 is on (at once, if
+  LCDC.5 comes on later in that line). A new frame clears the WY match but not a window started
+  by WX = 166 on line 143. Gambatte `window/on_screen/wxA6_*`: 7 of 11 pass.
+- **Headless:** `set_render(false)` does not run the pipeline at all (it feeds nothing back);
+  queued writes are applied at once. When rendering comes back on, the pipeline re-synchronises
+  at the next line (the window line counter may be wrong for the rest of that frame).
+- **Not modelled:** STOP's PPU blocking, HDMA/OAM-DMA bus conflicts of the fetchers (the fetcher
+  reads 0xFF from OAM during OAM DMA, as the timing core), the mode-3 abort when mode 3 overruns
+  the line (the rest of the line is white; UNPINNED). The pipeline's mode-3 length does not yet
+  drive STAT, the mode-0 interrupt or blocking; the timing core does.
+
+## State encoding (`state.rt`)
+
+`save_state` writes every field (little-endian, fixed order, absolute times as they are);
+`load_state` reads exactly that back (false and no change on malformed input); `key` is the same
+walk without the pending pixels, the render switches and the pixel pipeline, with absolute times
+as offsets from `cc` (markers for "disabled" and "zero"). Checked by `crates/ppu/check`.
 
 ## Model
 
@@ -47,7 +110,7 @@ one X add 65; checked, matching r717's formulas).
   `sync_ahead(2)` reproduces `Memory::ackIrq`'s `lcd_.update(cc + 2)`.
 - `disabled_time` is `u64::MAX` (ratboy's clock never wraps; r717 resets its counter instead).
 
-## Timing rules (all r717; tests that pin them)
+## Timing core rules (from r717; tests that pin them)
 
 - **LCD on** (`PPU::setLcdc`, `LCD::lcdcChange`): line 0 starts at the write, PPU state
   `M3Start` after `83 + cgb + 2` cycles; the sprite mapper is inactive for `80 << ds` + 1 cycles
@@ -122,20 +185,28 @@ one X add 65; checked, matching r717's formulas).
 
 ## Headless mode
 
-`set_render(false)` skips colour lookup and pixel output only; the sprite-word shifts, window
-start checks and every timing path still run, so the machine state's timing is identical.
+`set_render(false)` stops the pixel pipeline (above); the timing core never draws, so every
+timing path runs the same either way. `Ppu::catch_up(dots)` advances in one stride when no event
+falls inside (the quick engine's bulk path) and `next_event_cc()` says when the next one is.
 
-## Hardware options (not r717)
+## Hardware behaviour r717 does not have
 
-- DMG OAM corruption bug (`oam_bug_enabled`, off): formulas from SameBoy `memory.c` (MIT, ported;
-  THIRD_PARTY_NOTICES.md must list `crates/ppu/src/oam_bug.rt`), row timing UNPINNED. blargg
-  `oam_bug/*`.
-- CGB revisions C/D/E (`Chip`) are recorded but change nothing in r717's PPU.
+- DMG OAM corruption bug (`oam_bug.rt`), always on for DMG and absent on CGB, also with monochrome
+  software (Pan Docs "OAM Corruption Bug"). Formulas from SameBoy `memory.c` (MIT, ported); row
+  timing UNPINNED beyond blargg `oam_bug/*`.
+- The pixel pipeline (above): mealybug-tearoom, AGE `m3-bg-*`, dmg-acid2 on CGB.
+- `Chip` keeps CGB D/E for the record; ratboy models CPU CGB C (and DMG-B) only.
 
 ## Not modelled / unfinished
 
 - LCD off: `vblank_started` fires 4 lines after the LCDC write and then once per frame, as r717's
   blit event (memory.cpp, LCDC write: `cc + (456*4 << ds)`); the console paints the blank frame
   on the second one, as r717 does (oracle campaign repro 3: white at +144096 ticks).
-- `Gb::key` should treat the PPU's absolute times (`cc`, `now`, `ly_time`, `ev`, `lyc_time`,
-  `oam_lu`, `last_m0_time`, `next_m0_time`) relative to `cc`.
+- Gambatte PNG checks still failing with the pipeline: `bgtiledata/*_spx*` (9, CGB: the
+  tile-data change near an object fetch lands one tile off), `window/on_screen/wxA6_*` (4, DMG
+  WX = 166 with LCDC.5 toggled), `scx_during_m3/scx_during_m3_spx2` (1, DMG, first row).
+- mealybug CGB: `m3_lcdc_tile_sel_change2`, `m3_lcdc_tile_sel_win_change2` (tile-select glitch,
+  rows where the write meets the fetch), `m3_lcdc_tile_sel_change`, `m3_lcdc_tile_sel_win_change`
+  (one tile each), `m3_lcdc_obj_size_change_scx` (4 pixels), `m3_wx_4_change_sprites` (one pixel
+  per row); DMG-B: `m3_lcdc_bg_en_change` (4 pixels at x = 0), `m3_lcdc_win_en_change_multiple_wx`
+  (5 rows). cgb-acid-hell (one object and the scroller text row).

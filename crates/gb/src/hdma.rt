@@ -61,6 +61,13 @@ pub struct Hdma {
     pub halt_state: u8,
     /// `halt_state` as HALT's check cycle found it.
     pub halt_snapshot: u8,
+    /// The service of a request that waited through a HALT: no extra M-cycle after the bytes.
+    pub short: bool,
+    /// The next CPU completion sees no interrupt (r717's minimum interrupt time after a short
+    /// service).
+    pub no_irq: bool,
+    /// The opcode HALT read as its prefetch when it halted with a request waiting.
+    pub halt_opcode: u8,
 }
 
 impl Hdma {
@@ -79,6 +86,9 @@ impl Hdma {
             was_halted: false,
             halt_state: 0,
             halt_snapshot: 0,
+            short: false,
+            no_irq: false,
+            halt_opcode: 0,
         }
     }
 
@@ -149,6 +159,9 @@ pub fn track_halt(gb: &mut Gb) {
         let enabled = gb.ppu.hdma_enabled();
         if (enabled && gb.hdma.halt_state == 0 && hdma_period(gb)) || gb.hdma.halt_state == 2 {
             gb.hdma.request = Request::Hblank;
+            // r717 `intevent_dma` for a request that waited through the HALT
+            // (`hdma_requested`): the boundary after the bytes comes 4 T-cycles sooner.
+            gb.hdma.short = gb.hdma.halt_state == 2;
         }
         gb.hdma.halt_state = 0;
     }
@@ -228,7 +241,11 @@ pub fn copy_cycle(gb: &mut Gb, out: &mut Output) -> bool {
 pub fn finish(gb: &mut Gb) {
     gb.hdma.copying = false;
     gb.hdma.tail = false;
+    gb.hdma.short = false;
     gb.hdma.request = Request::None;
+    // r717 `Memory::dma` ends with `ackDmaReq`: a request the PPU raised during the transfer is
+    // dropped.
+    let _ = gb.ppu.take_hdma_request();
     gb.ppu.set_hdma_in_progress(false);
     let blocks = (gb.hdma.after_len / 16) as u8;
     gb.hdma.ff55 = (blocks.wrapping_sub(1)) | (gb.hdma.ff55 & 0x80);

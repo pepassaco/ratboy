@@ -90,11 +90,21 @@ pub fn m_cycle_body(gb: &mut Gb, out: &mut Output) -> bool {
         return true;
     }
     dmg_early_wake(gb);
-    if gb.cpu.at_fetch() && gb.hdma.request != hdma::Request::None {
+    if gb.hdma.request != hdma::Request::None && (gb.cpu.at_fetch() || halt_prefetch(gb)) {
         return false;
     }
     cpu_access(gb, out);
     true
+}
+
+/// HALT's second cycle when it will not halt (an interrupt is pending): r717 reads the next
+/// opcode there as a prefetch (cpu.cpp case $76), and that is an instruction boundary at which a
+/// waiting HDMA request is served before the opcode runs.
+fn halt_prefetch(gb: &Gb) -> bool {
+    gb.cpu.phase == cpu::Phase::Exec
+        && gb.cpu.opcode == 0x76
+        && gb.cpu.step == 1
+        && (gb.ie & (gb.iflag | gb.ppu_irq_hold) & 0x1F) != 0
 }
 
 /// An M-cycle of an HDMA/GDMA service, T-cycles included (after `m_cycle_body` returned false).
@@ -103,11 +113,18 @@ pub fn m_cycle_hdma(gb: &mut Gb, out: &mut Output) {
         hdma_cycle(gb, out);
         return;
     }
-    // An opcode fetch that starts a service: the fetch's read, then the first byte window.
-    gb.counters.instructions = gb.counters.instructions.wrapping_add(1);
+    // An opcode fetch (or HALT's prefetch, see `halt_prefetch`) that starts a service: the read,
+    // then the first byte window.
+    if gb.cpu.at_fetch() {
+        gb.counters.instructions = gb.counters.instructions.wrapping_add(1);
+    }
     dma::begin(gb);
     let mut data: u8 = 0xFF;
-    if let Access::Read(addr) = gb.cpu.pins() {
+    if gb.hdma.short {
+        // The opcode was prefetched at the HALT (r717 keeps `opcode_`; `Interrupter::prefetch`
+        // reads nothing).
+        data = gb.hdma.halt_opcode;
+    } else if let Access::Read(addr) = gb.cpu.pins() {
         data = bus::cpu_read(gb, addr);
     }
     hdma::start(gb, data);
@@ -131,7 +148,11 @@ fn hdma_cycle(gb: &mut Gb, out: &mut Output) {
     if gb.hdma.resume {
         gb.hdma.resume = false;
         gb.hdma.copying = false;
-        dma::begin(gb);
+        // After a short service no time has passed since the last byte window, whose OAM DMA
+        // step was taken during the transfer.
+        if !gb.hdma.no_irq {
+            dma::begin(gb);
+        }
         let opcode = gb.hdma.fetched;
         complete_cpu(gb, opcode, out);
         run_t(gb, M_T, out);
@@ -145,11 +166,20 @@ fn hdma_cycle(gb: &mut Gb, out: &mut Output) {
     }
 }
 
-/// The last byte window is over: the extra M-cycle follows (r717 `dma`'s `cc += 4`).
-/// UNPINNED: r717 makes the boundary 4 T-cycles sooner after a request that waited through a
-/// HALT (`hdma_requested`, `cc -= 4`); modelling that made Gambatte dma/* worse, so not done.
+/// The last byte window is over: the extra M-cycle follows (r717 `dma`'s `cc += 4`), except
+/// for a request that waited through a HALT (`Hdma::short`: r717 `hdma_requested`, `cc -= 4`).
 fn bytes_done(gb: &mut Gb) {
-    gb.hdma.tail = true;
+    if gb.hdma.short {
+        // r717 also sets the minimum interrupt time to the unshortened end
+        // (`setMinIntTime(cc)`): no interrupt is taken at this boundary, so the opcode prefetched
+        // at the HALT runs first.
+        hdma::finish(gb);
+        gb.hdma.copying = true;
+        gb.hdma.resume = true;
+        gb.hdma.no_irq = true;
+    } else {
+        gb.hdma.tail = true;
+    }
 }
 
 /// The CPU's part of an M-cycle without an HDMA/GDMA start: OAM DMA step, the access, the CPU
@@ -203,15 +233,27 @@ fn dmg_early_wake(gb: &mut Gb) {
 /// The CPU completes its M-cycle with `IE & IF` as it stands (`IRQ_SAMPLE`).
 fn complete_cpu(gb: &mut Gb, data: u8, out: &mut Output) {
     let mut lines = gb.iflag;
+    if gb.hdma.no_irq {
+        gb.hdma.no_irq = false;
+        lines = 0;
+    }
     // HALT's check (its second cycle) is r717's `pendingIrqs(cc)` (cpu.cpp case $76), which sees
     // the PPU's requests as soon as they are flagged, even those whose dispatch waits for their
     // due time (`irq_cc`, held in `ppu_irq_hold`).
-    if gb.cpu.phase == cpu::Phase::Exec && gb.cpu.opcode == 0x76 && gb.cpu.step == 1 {
+    let halt_check = gb.cpu.phase == cpu::Phase::Exec && gb.cpu.opcode == 0x76 && gb.cpu.step == 1;
+    if halt_check {
         lines = lines | gb.ppu_irq_hold;
         hdma::halt_check(gb);
     }
     let irq = Irq { pending: gb.ie & lines & 0x1F };
     gb.cpu.clock(data, irq);
+    // r717 (cpu.cpp case $76): a HALT entered with an HBlank DMA request waiting keeps the opcode
+    // it read as prefetched (`prefetched_ = mem_.halt(cc)`), without advancing PC: after the
+    // wake-up that opcode runs, and the next fetch reads it again.
+    if halt_check && gb.cpu.halted() && gb.hdma.halt_snapshot == 2 {
+        gb.cpu.halt_bug = true;
+        gb.hdma.halt_opcode = data;
+    }
     if let Some(mask) = gb.cpu.ack() {
         ack_irq(gb, mask, out);
     }

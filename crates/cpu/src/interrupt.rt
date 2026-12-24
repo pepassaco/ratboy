@@ -18,6 +18,12 @@ use crate::{Cpu, Irq, Phase};
 
 /// Called at the end of the discarded fetch.
 pub fn begin(cpu: &mut Cpu) {
+    // A fetch that was due not to advance PC (the HALT bug, or a HALT entered with an HDMA
+    // request waiting: r717 `Interrupter::interrupt` undoes the prefetch) returns to the HALT.
+    if cpu.halt_bug {
+        cpu.halt_bug = false;
+        cpu.pc = cpu.pc.wrapping_sub(1);
+    }
     cpu.ime = false;
     cpu.ime_scheduled = false;
     cpu.phase = Phase::Interrupt;
