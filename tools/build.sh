@@ -10,6 +10,9 @@
 #   tools/build.sh cpucheck        compile tools/cpucheck -> ~/rb/work/build/cpucheck
 #   tools/build.sh timercheck      compile tools/timercheck -> ~/rb/work/build/timercheck
 #   tools/build.sh cartcheck       compile tools/cartcheck -> ~/rb/work/build/cartcheck
+#   tools/build.sh dmacheck        compile tools/dmacheck -> ~/rb/work/build/dmacheck
+#   tools/build.sh consolecheck    compile tools/consolecheck -> ~/rb/work/build/consolecheck
+#   tools/build.sh apucheck        compile tools/apucheck -> ~/rb/work/build/apucheck
 #   tools/build.sh test [ARGS]     dev + cpucheck, then run the Python suite (tests/) in the sandbox
 #   tools/build.sh run CMD ARG..   run any command in the sandbox (tree at /ratnes, output under /work)
 #
@@ -36,7 +39,8 @@ out=/work/build${RATBOY_OUT:+/$RATBOY_OUT}
 mkdir -p "$rb/work/build${RATBOY_OUT:+/$RATBOY_OUT}"
 # Copy the working tree (without .git) with Unix line endings.
 rm -rf "$tree.new"; mkdir -p "$tree.new"
-(cd "$src" && tar --exclude=.git --exclude=lean/.lake --exclude=.lake -cf - .) | (cd "$tree.new" && tar -xf -)
+# Other agents may be writing files meanwhile: a file that changes during the copy is not an error (tar exit 1).
+(cd "$src" && { tar --exclude=.git --exclude=lean/.lake --exclude=.lake --warning=no-file-changed -cf - . || [ $? -eq 1 ]; }) | (cd "$tree.new" && tar -xf -)
 find "$tree.new" -type f \( -name '*.rt' -o -name '*.antt' -o -name '*.sh' -o -name '*.py' -o -name '*.txt' \) -print0 \
     | xargs -0 -r sed -i 's/\r$//'
 rm -rf "$tree"; mv "$tree.new" "$tree"
@@ -74,9 +78,12 @@ profile) sb bash /ratnes/tools/profile/remake.sh $out $(crates) "ratboy=src/main
 cpucheck) build $out/cpucheck cpucheck $(deps_of cpu) "cpucheck=tools/cpucheck/src/main.rt,core,std,cpu" ;;
 timercheck) build $out/timercheck timercheck $(deps_of gb) "timercheck=tools/timercheck/src/main.rt,core,std,cart,cpu,gb" ;;
 cartcheck) build $out/cartcheck cartcheck $(deps_of cart) "cartcheck=tools/cartcheck/src/main.rt,core,std,cart" ;;
+dmacheck) build $out/dmacheck dmacheck $(deps_of gb) "dmacheck=tools/dmacheck/src/main.rt,core,std,cart,cpu,gb" ;;
+consolecheck) build $out/consolecheck consolecheck $(deps_of gb) "consolecheck=tools/consolecheck/src/main.rt,core,std,cart,cpu,ppu,apu,gb" ;;
+apucheck) build $out/apucheck apucheck $(deps_of apu) "apucheck=tools/apucheck/src/main.rt,core,std,apu" ;;
 test)   shift; "$0" dev; "$0" cpucheck
         sb env RATBOY=$out/ratboy CPUCHECK=$out/cpucheck RATBOY_ROMS=/roms \
             python3 -B tools/test_parallel.py "$@" ;;
 run)    shift; sb "$@" ;;
-*)      sed -n '2,17p' "$0"; exit 2 ;;
+*)      sed -n '2,18p' "$0"; exit 2 ;;
 esac

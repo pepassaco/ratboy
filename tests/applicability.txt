@@ -70,3 +70,6 @@ gbmicrotest/ppu_wx_early.gb:dmg	n/a: never writes a verdict
 gbmicrotest/temp.gb:dmg	n/a: never writes a verdict
 gbmicrotest/toggle_lcdc.gb:dmg	n/a: never writes a verdict
 gbmicrotest/wave_write_to_0xC003.gb:dmg	n/a: never writes a verdict
+# AGE oam-write: its "NOPS 2" row is flagged by the test author as unstable on DMG-CPU C ("depends on when the
+# LCD was last switched off ... TODO: we should look into this"); not measured on DMG-B.
+age-test-roms/oam/oam-write-dmgC.gb:dmg	n/a: verified on DMG-CPU C only, and its NOPS 2 row is unstable even there (test source comment)
