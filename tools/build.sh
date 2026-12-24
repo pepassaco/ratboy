@@ -34,7 +34,7 @@ out=/work/build${RATBOY_OUT:+/$RATBOY_OUT}
 mkdir -p "$rb/work/build${RATBOY_OUT:+/$RATBOY_OUT}"
 # Copy the working tree (without .git) with Unix line endings.
 rm -rf "$tree.new"; mkdir -p "$tree.new"
-(cd "$src" && tar --exclude=.git -cf - .) | (cd "$tree.new" && tar -xf -)
+(cd "$src" && tar --exclude=.git --exclude=lean/.lake --exclude=.lake -cf - .) | (cd "$tree.new" && tar -xf -)
 find "$tree.new" -type f \( -name '*.rt' -o -name '*.antt' -o -name '*.sh' -o -name '*.py' -o -name '*.txt' \) -print0 \
     | xargs -0 -r sed -i 's/\r$//'
 rm -rf "$tree"; mv "$tree.new" "$tree"
