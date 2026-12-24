@@ -17,7 +17,9 @@ use crate::regs;
 use crate::{Cpu, Irq, Phase};
 
 /// Called at the end of the discarded fetch.
-pub fn begin(cpu: &mut Cpu) {
+pub fn begin(cpu: &mut Cpu)
+    ensures { specs.abs.core cpu.new ≡ specs.step.int_begin (specs.abs.core cpu.old) }
+{
     // A fetch that was due not to advance PC (the HALT bug, or a HALT entered with an HDMA
     // request waiting: r717 `Interrupter::interrupt` undoes the prefetch) returns to the HALT.
     if cpu.halt_bug {
@@ -32,7 +34,9 @@ pub fn begin(cpu: &mut Cpu) {
     cpu.idu_addr = Some(cpu.sp);
 }
 
-pub fn step(cpu: &mut Cpu, irq: Irq) {
+pub fn step(cpu: &mut Cpu, irq: Irq)
+    ensures { specs.abs.core cpu.new ≡ specs.step.int_step (specs.abs.core cpu.old) irq.pending }
+{
     match cpu.step {
         1 => regs::idle(cpu),
         2 => {
@@ -52,20 +56,33 @@ pub fn step(cpu: &mut Cpu, irq: Irq) {
 }
 
 /// Picks the vector at the end of the low-byte push.
-fn acknowledge(cpu: &mut Cpu, irq: Irq) {
+fn acknowledge(cpu: &mut Cpu, irq: Irq)
+    ensures { specs.abs.core cpu.new ≡ specs.step.acknowledge (specs.abs.core cpu.old) irq.pending }
+{
     // A low byte pushed to $FFFF rewrites IE too late to matter, and one pushed to $FF0F
     // rewrites IF too late (r717 interrupter.cpp reads the pending interrupts after the high
     // push, before the low push's write; Gambatte irq_precedence/if_and_ie_0_vector_4), so then
     // the sample taken before it stands.
     let lines = if cpu.sp == 0xFFFF || cpu.sp == 0xFF0F { cpu.irq_latch } else { irq.pending & 0x1F };
-    cpu.pc = 0x0000;
-    let mut bit: u8 = 0;
-    while bit < 5 {
-        if (lines & (1u8 << bit)) != 0 {
-            cpu.irq_ack = Some(1u8 << bit);
-            cpu.pc = 0x0040 + 8 * (bit as u16);
-            return;
-        }
-        bit += 1;
+    if (lines & 0x01) != 0 {
+        vector(cpu, 0x01, 0x0040);
+    } else if (lines & 0x02) != 0 {
+        vector(cpu, 0x02, 0x0048);
+    } else if (lines & 0x04) != 0 {
+        vector(cpu, 0x04, 0x0050);
+    } else if (lines & 0x08) != 0 {
+        vector(cpu, 0x08, 0x0058);
+    } else if (lines & 0x10) != 0 {
+        vector(cpu, 0x10, 0x0060);
+    } else {
+        cpu.pc = 0x0000;
     }
+}
+
+/// Acknowledges the line `mask` and jumps to its handler.
+fn vector(cpu: &mut Cpu, mask: u8, pc: u16)
+    ensures { specs.abs.core cpu.new ≡ specs.step.taken_line (specs.abs.core cpu.old) mask pc }
+{
+    cpu.irq_ack = Some(mask);
+    cpu.pc = pc;
 }

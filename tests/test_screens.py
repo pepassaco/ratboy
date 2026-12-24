@@ -43,9 +43,10 @@ class Mealybug(Suite):
     def cases(self):
         out = []
         for rel in walk("mealybug-tearoom-tests/ppu"):
-            # DMG: the "blob" DMG-CPU. CGB: revision C, else D.
-            for model, pattern in (("dmg", r"_dmg_blob\.png"), ("cgb", r"_cgb_c\.png")):
-                pngs = pngs_of(rel, pattern) or (model == "cgb" and pngs_of(rel, r"_cgb_d\.png"))
+            # DMG: revision B where it has its own picture, else the "blob" (the only DMG one).
+            # CGB: revision C (a case with only a D picture is n/a in applicability.txt).
+            for model, first, other in (("dmg", "dmg_b", "dmg_blob"), ("cgb", "cgb_c", "cgb_d")):
+                pngs = pngs_of(rel, "_%s\\.png" % first) or pngs_of(rel, "_%s\\.png" % other)
                 if pngs:
                     out.append(make(rel, model, screenshot(120, *pngs, breakpoint=True)))
         return out
@@ -67,7 +68,12 @@ class Age(Suite):
                 if not any(t.startswith(keys) for t in tags):
                     continue
                 mine = [p for p in pictures if p.rsplit("-", 1)[1].startswith(keys)]
-                run = screenshot(600, *mine, breakpoint=True) if mine else mooneye(600)
+                # CGB: only the pictures of revision C, when there is one (ncmE is not ncmBC).
+                if model == "cgb":
+                    mine = [p for p in mine if "C" in p.rsplit("-", 1)[1]] or mine
+                # DMG: OAM zeroed, as for the microtests below.
+                on = model != "dmg"
+                run = screenshot(600, *mine, breakpoint=True, poweron=on) if mine else mooneye(600, poweron=on)
                 out.append(make(rel, model, run))
         return out
 
@@ -92,8 +98,13 @@ class Misc(Suite):
          "turtle-tests/window_y_trigger_wx_offscreen/window_y_trigger_wx_offscreen.png", 60),
     )
 
+    # Documented exception: the mbc3-tester CGB reference has the green #7BFF4A, which the CGB boot
+    # ROM's compatibility palettes do not contain; its how-to names #7BFF31. Compared as #7BFF31.
+    RECOLOR = {"mbc3-tester/mbc3-tester-cgb.png": {(0x7B, 0xFF, 0x4A): (0x7B, 0xFF, 0x31)}}
+
     def cases(self):
-        return [make(rel, model, screenshot(frames, png)) for rel, model, png, frames in self.TABLE]
+        return [make(rel, model, screenshot(frames, png, recolor=self.RECOLOR.get(png)))
+                for rel, model, png, frames in self.TABLE]
 
     def test_misc(self):
         self.check()
@@ -102,7 +113,9 @@ class Misc(Suite):
 def microtest(case):
     """$FF82 is 01 when GBMicrotest passed, FF when it failed."""
     frames = 30 if "is_if_set_during_ime0" in case.rom else 2
-    res = run_frames(case, frames, "--peek", "ff82")
+    # Power-on OAM is nondeterministic hardware; the default data's visible junk sprites disturb
+    # these ROMs (which set only a few entries), so they start zeroed.
+    res = run_frames(case, frames, "--peek", "ff82", poweron=False)
     return fields(res.stdout)["peek ff82"] == "01"
 
 

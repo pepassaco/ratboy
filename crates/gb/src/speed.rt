@@ -6,17 +6,19 @@
 //! halts or does nothing, by the Pan Docs chart, inside the CPU crate). The console then:
 //! - with KEY1 bit 0 set in CGB mode: switches speed, clears bit 0, resets the system counter;
 //!   the CPU waits `SWITCH_PAUSE_M` M-cycles or until an interrupt is pending (from the second
-//!   M-cycle after the STOP on: r717 halts the CPU in both cases);
-//! - otherwise, by default (`PowerOn::stop_freezes`, r717 "make stop really stop"): the CPU halts
-//!   for good, DIV is not reset and everything else keeps running. Hardware (Pan Docs): the
-//!   system counter is reset and stands still, and the CPU waits for a selected joypad line.
+//!   M-cycle after the STOP on: r717 halts the CPU in both cases); with an interrupt already
+//!   pending at the switch the counter reset waits until after the wake-up (`RESET_AFTER_WAKE_M`);
+//! - otherwise STOP mode (Pan Docs): the system counter is reset and stands still, and the CPU
+//!   waits for a selected joypad line (r717 instead freezes the CPU for good, "make stop really
+//!   stop").
 //!
 //! Sources: Pan Docs "CGB Registers" (KEY1: "the CPU stops for 2050 M-cycles (= 8200 T-cycles)
 //! after the stop instruction"; DIV does not tick during the pause) and "Reducing Power
 //! Consumption" (STOP); Gambatte-Speedrun r717 `Memory::stop` (memory.cpp:421-470: DIV reset,
 //! unhalt `0x20000 + 4` cycles later, the CPU halted so that an interrupt ends the pause early,
-//! the timer keeps counting). The two disagree; ratboy follows r717 (the reference).
-//! UNPINNED: the pause length and whether DIV counts during it.
+//! the timer keeps counting). The two disagree on the length; Gambatte `speedchange/*` and
+//! `dma/hdma_late_m3speedchange_*` (CGB-C) pin r717's. Whether DIV counts during a whole pause is
+//! not observable ($20000 T-cycles is a whole number of counter wraps).
 #![dialect(Rust)]
 
 use crate::Gb;
@@ -29,7 +31,17 @@ pub const SWITCH_PAUSE_M: u32 = 0x20000 / 4;
 /// After the CPU's `clock`: acts on a STOP that just executed, and runs a speed switch's pause.
 pub fn after_clock(gb: &mut Gb) {
     if !gb.cpu.stopped() {
-        gb.switch_pause = 0;
+        if gb.switch_pause > 0 && gb.counter_reset_due {
+            // An interrupt pending at the switch: the counter reset comes M-cycles after the
+            // CPU resumed (see `switch_speed`).
+            gb.switch_pause = gb.switch_pause - 1;
+            if gb.switch_pause == 0 {
+                gb.counter_reset_due = false;
+                reset_counter(gb, true);
+            }
+        } else {
+            gb.switch_pause = 0;
+        }
         return;
     }
     if gb.switch_pause > 0 {
@@ -40,7 +52,7 @@ pub fn after_clock(gb: &mut Gb) {
         let first = gb.switch_pause == SWITCH_PAUSE_M;
         gb.switch_pause = gb.switch_pause - 1;
         if (pending != 0 && !first) || gb.switch_pause == 0 {
-            gb.switch_pause = 0;
+            gb.switch_pause = if gb.counter_reset_due { RESET_AFTER_WAKE_M } else { 0 };
             gb.cpu.leave_stop();
         }
         return;
@@ -49,31 +61,55 @@ pub fn after_clock(gb: &mut Gb) {
         return;
     }
     // A STOP that just executed.
-    let switching = gb.cgb_mode && gb.speed_armed;
-    {
-        let apu_mask = crate::timer::apu_bit(gb.double_speed);
-        let edges = if switching {
-            gb.timer.speed_switch_reset(apu_mask, 0)
-        } else {
-            gb.timer.reset_counter(apu_mask, 0)
-        };
-        if edges.irq {
-            gb.iflag = gb.iflag | 0x04;
-        }
-        gb.apu.div_reset();
-        gb.serial.div_reset();
-    }
-    if switching {
-        crate::hdma::speed_switch(gb);
-        gb.speed_armed = false;
-        gb.double_speed = !gb.double_speed;
-        gb.apu.set_double_speed(gb.double_speed);
-        gb.ppu.set_double_speed(gb.double_speed);
-        gb.switch_pause = SWITCH_PAUSE_M;
+    if gb.cgb_mode && gb.speed_armed {
+        switch_speed(gb);
     } else {
+        reset_counter(gb, false);
         gb.stop_mode = true;
         gb.ppu.set_stopped(true);
     }
+}
+
+/// M-cycles after the wake-up at which the system counter is reset when an interrupt was already
+/// pending at the speed switch: AGE speed-switch/caution/spsw-interrupts-cgbBC (verified on CPU
+/// CGB C) reads DIV and TIMA in the handler as if the counter were reset one M-cycle after the
+/// dispatch began, four M-cycles later than r717's reset at the STOP (r717 fails that test).
+/// Whether the wake-up or the reset moves is not separable by the test; ratboy keeps r717's
+/// wake-up (Gambatte `speedchange/*` pin it with no interrupt pending). The counter keeps running
+/// until then.
+pub const RESET_AFTER_WAKE_M: u32 = 2;
+
+/// KEY1 armed in CGB mode: the speed flips and the pause begins (r717 `Memory::stop`). The DIV
+/// reset happens now, or after the wake-up when an interrupt is already pending
+/// (`RESET_AFTER_WAKE_M`).
+fn switch_speed(gb: &mut Gb) {
+    if gb.ie & gb.iflag & 0x1F != 0 {
+        gb.counter_reset_due = true;
+    } else {
+        reset_counter(gb, true);
+    }
+    crate::hdma::speed_switch(gb);
+    gb.speed_armed = false;
+    gb.double_speed = !gb.double_speed;
+    gb.apu.set_double_speed(gb.double_speed);
+    gb.ppu.set_double_speed(gb.double_speed);
+    gb.switch_pause = SWITCH_PAUSE_M;
+}
+
+/// The system counter reset of STOP (r717 writes DIV) or of a speed switch (also r717's
+/// `Tima::speedChange`), with its edges.
+fn reset_counter(gb: &mut Gb, switching: bool) {
+    let apu_mask = crate::timer::apu_bit(gb.double_speed);
+    let edges = if switching {
+        gb.timer.speed_switch_reset(apu_mask, 0)
+    } else {
+        gb.timer.reset_counter(apu_mask, 0)
+    };
+    if edges.irq {
+        gb.iflag = gb.iflag | 0x04;
+    }
+    gb.apu.div_reset();
+    gb.serial.div_reset();
 }
 
 /// STOP mode ends when a selected joypad line is low (Pan Docs). Not with `stop_freezes`.

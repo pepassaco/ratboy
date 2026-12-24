@@ -576,6 +576,12 @@ pub fn get_ly_reg(p: &mut Ppu, cc: u64) -> u8 {
     if cc >= p.ly_time {
         update(p, cc);
     }
+    ly_value(p, cc)
+}
+
+/// The LY register at `cc` from the LY counter as it stands (`get_ly_reg` once the counter is
+/// up to date: `cc < ly_time`). Also used by crates/quick to read LY without catching up.
+pub fn ly_value(p: &Ppu, cc: u64) -> u8 {
     let mut ly = p.ly;
     let ahead = p.ly_time.wrapping_sub(cc);
     if (ly as u64) == crate::LINES_PER_FRAME - 1 {
@@ -583,7 +589,8 @@ pub fn get_ly_reg(p: &mut Ppu, cc: u64) -> u8 {
             ly = 0;
         }
     } else if ahead <= 10 && ahead <= 6 + 4 * dsu(p) {
-        ly = if ahead == 6 + 4 * dsu(p) { ly & (ly + 1) } else { ly + 1 };
+        let glitch = ahead == 6 + 4 * dsu(p) || (!p.ds && ahead == 5);
+        ly = if glitch { ly & (ly + 1) } else { ly + 1 };
     }
     ly
 }
@@ -702,7 +709,7 @@ fn oam_change(p: &mut Ppu, cc: u64) {
 
 // ---- CPU access ----
 
-fn vram_index(p: &Ppu, addr: u16) -> usize {
+pub fn vram_index(p: &Ppu, addr: u16) -> usize {
     let bank: usize = if p.vram_bank != 0 && p.vram.len() > 0x2000 { 0x2000 } else { 0 };
     bank + ((addr & 0x1FFF) as usize)
 }

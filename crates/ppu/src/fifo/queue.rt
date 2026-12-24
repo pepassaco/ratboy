@@ -199,6 +199,9 @@ fn apply_lcdc_kind(p: &mut Ppu, kind: u8, v: u8) {
             if v & 0x02 == 0 && (p.fifo.position_in_line == 0 || p.fifo.during_object_fetch) {
                 o = o & !0x02;
             }
+            if p.fifo.position_in_line == 0 {
+                o = o & !0x01;
+            }
             set_lcdc(p, o | (v & 0x01));
         }
         K_LCDC_DMG2 => {

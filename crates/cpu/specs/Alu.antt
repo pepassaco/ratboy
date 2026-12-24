@@ -4,7 +4,7 @@
 -- https://gbdev.io/pandocs/CPU_Registers_and_Flags.html
 -- F is Z N H C in bits 7..4.
 
-from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌+◌, ◌-◌
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, not, true, ◌||◌
 
@@ -58,3 +58,80 @@ dec_f f v = flags (eqb (dec_value v) 0) true (eqb (bit_and v 15) 0) (flag_c f)
 -- A byte sign-extended to 16 bits.
 abbrev pub signed : ℕ → ℕ
 signed e = cond (ltb e 128) e (bit_or 65280 e)
+
+-- A register pair.
+abbrev pub pair : ℕ → ℕ → ℕ
+pair hi lo = bit_or (hi * 256) lo
+
+abbrev pub flag_z : ℕ → Bool
+flag_z f = not (eqb (bit_and f 128) 0)
+
+abbrev pub flag_n : ℕ → Bool
+flag_n f = not (eqb (bit_and f 64) 0)
+
+abbrev pub flag_h : ℕ → Bool
+flag_h f = not (eqb (bit_and f 32) 0)
+
+-- ADD HL,rr: Z is kept.
+abbrev pub add_hl_value : ℕ → ℕ → ℕ
+add_hl_value hl v = (hl + v) % 65536
+
+abbrev pub add_hl_f : ℕ → ℕ → ℕ → ℕ
+add_hl_f f hl v =
+    flags (flag_z f) false (ltb 4095 (bit_and hl 4095 + bit_and v 4095)) (ltb 65535 (hl + v))
+
+-- SP plus a signed byte: H and C come from the low bytes.
+abbrev pub sp_offset_value : ℕ → ℕ → ℕ
+sp_offset_value sp e = (sp + signed e) % 65536
+
+abbrev pub sp_offset_f : ℕ → ℕ → ℕ
+sp_offset_f sp e =
+    flags false false
+        (ltb 15 (bit_and (sp % 256) 15 + bit_and e 15))
+        (ltb 255 (sp % 256 + e))
+
+-- DAA.
+abbrev pub daa_c : ℕ → ℕ → Bool
+daa_c f a = cond (flag_n f) (flag_c f) (flag_c f || ltb 153 a)
+
+abbrev pub daa_sub_high : ℕ → ℕ → ℕ
+daa_sub_high f a = cond (flag_c f) ((a + 160) % 256) a
+
+abbrev pub daa_add_high : ℕ → ℕ → ℕ
+daa_add_high f a = cond (flag_c f || ltb 153 a) ((a + 96) % 256) a
+
+abbrev pub daa_a : ℕ → ℕ → ℕ
+daa_a f a =
+    cond (flag_n f)
+        (cond (flag_h f) ((daa_sub_high f a + 250) % 256) (daa_sub_high f a))
+        (cond (flag_h f || ltb 9 (bit_and a 15)) ((daa_add_high f a + 6) % 256) (daa_add_high f a))
+
+abbrev pub daa_f : ℕ → ℕ → ℕ
+daa_f f a = flags (eqb (daa_a f a) 0) (flag_n f) false (daa_c f a)
+
+-- The CB shift field: RLC, RRC, RL, RR, SLA, SRA, SWAP, SRL. `c` is the carry in, 0 or 1.
+abbrev pub shift_value : ℕ → ℕ → ℕ → ℕ
+shift_value op v c =
+    cond (eqb op 0) (bit_or ((v * 2) % 256) (v / 128))
+    (cond (eqb op 1) (bit_or (v / 2) ((v * 128) % 256))
+    (cond (eqb op 2) (bit_or ((v * 2) % 256) c)
+    (cond (eqb op 3) (bit_or (v / 2) ((c * 128) % 256))
+    (cond (eqb op 4) ((v * 2) % 256)
+    (cond (eqb op 5) (bit_or (v / 2) (bit_and v 128))
+    (cond (eqb op 6) (bit_or ((v * 16) % 256) (v / 16))
+    (v / 2)))))))
+
+-- The bit shifted out: the top bit for the left shifts, the bottom for the right ones, none for SWAP.
+abbrev pub shift_carry : ℕ → ℕ → Bool
+shift_carry op v =
+    cond (eqb op 6) false
+    (cond (eqb op 0 || eqb op 2 || eqb op 4)
+        (not (eqb (bit_and v 128) 0))
+        (not (eqb (bit_and v 1) 0)))
+
+abbrev pub shift_f : ℕ → ℕ → ℕ → ℕ
+shift_f op v c = flags (eqb (shift_value op v c) 0) false false (shift_carry op v)
+
+-- BIT n: C is kept.
+abbrev pub bit_f : ℕ → ℕ → ℕ → ℕ
+bit_f f n v = flags (eqb (bit_and v (2 ^ (bit_and n 7))) 0) false true (flag_c f)

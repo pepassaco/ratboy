@@ -5,7 +5,9 @@ use crate::alu;
 use crate::regs;
 use crate::{Cpu, Irq, Phase};
 
-pub fn row0(cpu: &mut Cpu, data: u8, irq: Irq) {
+pub fn row0(cpu: &mut Cpu, data: u8, irq: Irq)
+    ensures { specs.abs.core cpu.new ≡ specs.step.row0_low (specs.abs.core cpu.old) «data» irq.pending }
+{
     match cpu.opcode {
         0x00 => regs::finish(cpu),
         0x08 => store_sp(cpu, data),
@@ -15,7 +17,9 @@ pub fn row0(cpu: &mut Cpu, data: u8, irq: Irq) {
 }
 
 /// LD (nn),SP: low byte first.
-fn store_sp(cpu: &mut Cpu, data: u8) {
+fn store_sp(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.store_sp (specs.abs.core cpu.old) «data» }
+{
     match cpu.step {
         0 => regs::read_imm(cpu),
         1 => {
@@ -38,7 +42,9 @@ fn store_sp(cpu: &mut Cpu, data: u8) {
 }
 
 /// JR e and JR cc,e.
-fn jr(cpu: &mut Cpu, data: u8) {
+fn jr(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.jr (specs.abs.core cpu.old) «data» }
+{
     match cpu.step {
         0 => regs::read_imm(cpu),
         1 => {
@@ -58,7 +64,9 @@ fn jr(cpu: &mut Cpu, data: u8) {
 /// interrupt is pending. With a selected button held it does not stop: it halts,
 /// or does nothing if an interrupt is pending.
 /// https://gbdev.io/pandocs/Reducing_Power_Consumption.html#using-the-stop-instruction
-fn stop(cpu: &mut Cpu, irq: Irq) {
+fn stop(cpu: &mut Cpu, irq: Irq)
+    ensures { specs.abs.core cpu.new ≡ specs.step.stop (specs.abs.core cpu.old) irq.pending }
+{
     if cpu.step == 0 {
         regs::idle(cpu);
         return;
@@ -76,7 +84,9 @@ fn stop(cpu: &mut Cpu, irq: Irq) {
     }
 }
 
-fn wait(cpu: &mut Cpu, phase: Phase) {
+fn wait(cpu: &mut Cpu, phase: Phase)
+    ensures { specs.abs.core cpu.new ≡ specs.step.wait (specs.abs.core cpu.old) (specs.abs.phase phase) }
+{
     regs::idle(cpu);
     cpu.phase = phase;
 }

@@ -323,6 +323,7 @@ fn put_hdma(out: &mut Vec<u8>, h: &Hdma) {
     put_bool(out, h.no_irq);
     out.push(h.halt_opcode);
     put_bool(out, h.prefetched);
+    put_bool(out, h.off_active);
 }
 
 fn get_hdma(r: &mut Reader, h: &mut Hdma) -> Option<()> {
@@ -348,6 +349,7 @@ fn get_hdma(r: &mut Reader, h: &mut Hdma) -> Option<()> {
     h.no_irq = r.bool()?;
     h.halt_opcode = r.u8()?;
     h.prefetched = r.bool()?;
+    h.off_active = r.bool()?;
     Some(())
 }
 
@@ -386,6 +388,7 @@ fn put_regs(out: &mut Vec<u8>, gb: &Gb) {
     let flags = [
         gb.double_speed, gb.speed_armed, gb.stop_mode, gb.boot_mapped, gb.cgb_mode, gb.powered,
         gb.blank_lcd,
+        gb.counter_reset_due,
     ];
     for i in 0..flags.len() {
         put_bool(out, flags[i]);
@@ -415,6 +418,7 @@ fn get_regs(r: &mut Reader, gb: &mut Gb) -> Option<()> {
     gb.cgb_mode = r.bool()?;
     gb.powered = r.bool()?;
     gb.blank_lcd = r.bool()?;
+    gb.counter_reset_due = r.bool()?;
     gb.switch_pause = r.u32()?;
     gb.stall = r.u32()?;
     gb.lcd_off_dots = r.u32()?;

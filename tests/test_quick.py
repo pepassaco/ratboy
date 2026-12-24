@@ -175,7 +175,25 @@ def suite_cases():
         return [c for c in unique if only in c[0]]
     if ALL:
         return unique
-    return [c for c in unique if zlib.crc32(c[0].encode()) % SAMPLE == 0]
+    # Always: the AGE speed-switch ROMs (a STOP's pause once left the PPU's halt flag differing
+    # from `cycle`'s in the state key, with the same output).
+    return [c for c in unique if zlib.crc32(c[0].encode()) % SAMPLE == 0 or ALWAYS in c[1]] + always_extra(unique)
+
+
+ALWAYS = "/age-test-roms/speed-switch/"
+
+
+def always_extra(cases):
+    """The ROMs under ALWAYS that no suite runs (CGB), as cases."""
+    have = set(c[1] for c in cases)
+    out = []
+    top = suite.path_of("age-test-roms/speed-switch")
+    for folder, _, files in sorted(os.walk(top)):
+        for f in sorted(files):
+            path = os.path.join(folder, f)
+            if f.endswith(".gb") and path not in have:
+                out.append(("age/" + os.path.relpath(path, top), path, "cgb", []))
+    return out
 
 
 class QuickSuites(unittest.TestCase):

@@ -303,6 +303,18 @@ ratboy run ROM [--boot FILE] [--model dmg|cgb] [--sram FILE] [--rtc FILE] [--mov
   `speedChange(cc + 8*!ds)`), rewinding itself when leaving double speed.
   `set_render(bool)`: `false` = headless (no colours or pixels; every timing/state change kept).
 
+- ppu (to gb-core / gb2), **speed switch time**: `Ppu::set_double_speed` now takes the PPU clock
+  as it is as r717's STOP cycle (`stop_cc = cc`, not `cc - 4`): `speed::after_clock` runs from
+  `complete_cpu`, before that M-cycle's T-cycles, so the clock is still the access cycle of STOP's
+  second byte (r717 `mem_.stop(cycleCounter - 4)`). Fixes Gambatte speedchange/* (29),
+  oamdma_late_speedchange_stat_1, the dma `*speedchange*` cases and AGE spsw-mode0-cgbBCE. It
+  exposes one console-side extra M-cycle: with STOP's second byte run as an opcode at normal speed
+  (`skip`) and the HBlank DMA served inside the pause, the first opcode after the pause must come at
+  `stop_cc + 0x20004` whatever the transfer did (r717 `intevent_unhalt`); ratboy came one
+  double-speed M-cycle later (dma/hdma_late_m3speedchange_ly_scx1_3). Removing that M-cycle (gb2's
+  `hdma_cycle` change, or `bytes_done` subtracting 18 M-cycles instead of 17) gives all 589 cases of
+  speedchange/*, lcd_offset/* and dma/hdma* passing.
+
 ## Test runner needs
 
 `tests/` drives `ratboy run` exactly as in "`ratboy` command line" above, using: `--model dmg|cgb`,

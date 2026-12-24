@@ -9,6 +9,7 @@
 //! same (https://gekkio.fi/files/gb-docs/gbctr.pdf, "fetch/execute overlap").
 #![dialect(Rust)]
 #![targets("x86_64-linux")]
+#![total]
 
 mod alu;
 mod exec_alu;
@@ -187,7 +188,9 @@ impl Cpu {
 
     /// Finishes the current M-cycle. `data` is the byte read (ignored for
     /// writes and internal cycles).
-    pub fn clock(&mut self, data: u8, irq: Irq) {
+    pub fn clock(&mut self, data: u8, irq: Irq)
+        ensures { specs.abs.core self.new ≡ specs.step.clock (specs.abs.core self.old) «data» irq.pending }
+    {
         match self.phase {
             Phase::Fetch => fetch_done(self, data, irq),
             Phase::Exec => exec(self, data, irq),
@@ -253,7 +256,9 @@ impl Cpu {
 
 /// Ends an opcode fetch: takes an interrupt instead of the fetched byte, or
 /// starts the instruction.
-pub(crate) fn fetch_done(cpu: &mut Cpu, data: u8, irq: Irq) {
+pub(crate) fn fetch_done(cpu: &mut Cpu, data: u8, irq: Irq)
+    ensures { specs.abs.core cpu.new ≡ specs.step.fetch_done (specs.abs.core cpu.old) «data» irq.pending }
+{
     if cpu.ime && (irq.pending & 0x1F) != 0 {
         interrupt::begin(cpu);
         return;
@@ -275,7 +280,9 @@ pub(crate) fn fetch_done(cpu: &mut Cpu, data: u8, irq: Irq) {
 
 /// Runs one step of the current instruction. Step 0 runs at the end of the
 /// fetch cycle; step n at the end of the n-th cycle after it.
-fn exec(cpu: &mut Cpu, data: u8, irq: Irq) {
+fn exec(cpu: &mut Cpu, data: u8, irq: Irq)
+    ensures { specs.abs.core cpu.new ≡ specs.step.exec (specs.abs.core cpu.old) «data» irq.pending }
+{
     match cpu.opcode >> 6 {
         0 => exec_low::exec(cpu, data, irq),
         1 => exec_alu::exec_load(cpu, data, irq),
@@ -284,7 +291,9 @@ fn exec(cpu: &mut Cpu, data: u8, irq: Irq) {
     }
 }
 
-fn halted_done(cpu: &mut Cpu, irq: Irq) {
+fn halted_done(cpu: &mut Cpu, irq: Irq)
+    ensures { specs.abs.core cpu.new ≡ specs.step.halted_done (specs.abs.core cpu.old) irq.pending }
+{
     if (irq.pending & 0x1F) != 0 {
         regs::finish(cpu);
     }

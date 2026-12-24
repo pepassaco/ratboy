@@ -73,7 +73,9 @@ fn sub(cpu: &mut Cpu, v: u8, carry: u8) -> u8
 }
 
 /// The 3-bit ALU field: ADD, ADC, SUB, SBC, AND, XOR, OR, CP.
-pub fn arith(cpu: &mut Cpu, op: u8, v: u8) {
+pub fn arith(cpu: &mut Cpu, op: u8, v: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.arith (specs.abs.core cpu.old) op v }
+{
     match op & 7 {
         0 => add(cpu, v, 0),
         1 => {
@@ -132,7 +134,17 @@ pub fn dec(cpu: &mut Cpu, v: u8) -> u8
 }
 
 /// ADD HL,rr: Z is kept.
-pub fn add_hl(cpu: &mut Cpu, v: u16) {
+#[total]
+pub fn add_hl(cpu: &mut Cpu, v: u16)
+    ensures {
+        let hl = specs.alu.pair cpu.old.h cpu.old.l in
+        cpu.new ≡ record cpu.old {
+            f = specs.alu.add_hl_f cpu.old.f hl v;
+            h = specs.alu.add_hl_value hl v / 256;
+            l = specs.alu.add_hl_value hl v % 256;
+        }
+    }
+{
     let hl = ((cpu.h as u16) << 8) | (cpu.l as u16);
     let z = (cpu.f & FLAG_Z) != 0;
     let half = (hl & 0x0FFF) + (v & 0x0FFF) > 0x0FFF;
@@ -145,7 +157,13 @@ pub fn add_hl(cpu: &mut Cpu, v: u16) {
 
 /// SP plus a signed byte, as ADD SP,e and LD HL,SP+e compute it: H and C come
 /// from the unsigned addition of the low bytes.
-pub fn sp_offset(cpu: &mut Cpu, e: u8) -> u16 {
+#[total]
+pub fn sp_offset(cpu: &mut Cpu, e: u8) -> u16
+    ensures {
+        (result ≡ specs.alu.sp_offset_value cpu.old.sp e)
+        × (cpu.new ≡ record cpu.old { f = specs.alu.sp_offset_f cpu.old.sp e })
+    }
+{
     let lo = cpu.sp as u8;
     let half = (lo & 0x0F) + (e & 0x0F) > 0x0F;
     let full = (lo as u16) + (e as u16) > 0xFF;
@@ -165,7 +183,15 @@ pub fn signed(e: u8) -> u16
     }
 }
 
-pub fn daa(cpu: &mut Cpu) {
+#[total]
+pub fn daa(cpu: &mut Cpu)
+    ensures {
+        cpu.new ≡ record cpu.old {
+            a = specs.alu.daa_a cpu.old.f cpu.old.a;
+            f = specs.alu.daa_f cpu.old.f cpu.old.a;
+        }
+    }
+{
     let n = (cpu.f & FLAG_N) != 0;
     let h = (cpu.f & FLAG_H) != 0;
     let mut c = (cpu.f & FLAG_C) != 0;
@@ -192,7 +218,15 @@ pub fn daa(cpu: &mut Cpu) {
 
 /// The CB shift field: RLC, RRC, RL, RR, SLA, SRA, SWAP, SRL. Sets Z from the
 /// result; RLCA and friends clear it afterwards.
-pub fn shift(cpu: &mut Cpu, op: u8, v: u8) -> u8 {
+#[total]
+pub fn shift(cpu: &mut Cpu, op: u8, v: u8) -> u8
+    ensures {
+        let n = bit_and op 7 in
+        let c = specs.alu.carry_in cpu.old.f in
+        (result ≡ specs.alu.shift_value n v c)
+        × (cpu.new ≡ record cpu.old { f = specs.alu.shift_f n v c })
+    }
+{
     let c = carry_in(cpu);
     let top = (v & 0x80) != 0;
     let bottom = (v & 0x01) != 0;
@@ -211,7 +245,10 @@ pub fn shift(cpu: &mut Cpu, op: u8, v: u8) -> u8 {
 }
 
 /// BIT n: C is kept.
-pub fn bit(cpu: &mut Cpu, n: u8, v: u8) {
+#[total]
+pub fn bit(cpu: &mut Cpu, n: u8, v: u8)
+    ensures { cpu.new ≡ record cpu.old { f = specs.alu.bit_f cpu.old.f n v } }
+{
     let c = (cpu.f & FLAG_C) != 0;
     cpu.f = flags((v & (1u8 << (n & 7))) == 0, false, true, c);
 }

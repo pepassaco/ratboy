@@ -281,45 +281,49 @@ pub fn run(q: &Quick, gb: &mut Gb, m: u64, limit: u64, room: u64, pending: u8, s
     let mut cycles: u64 = 0;
     let mut count: u64 = 0;
     let mut guard: u32 = 0;
+    let dmg = !gb.config.is_cgb();
     while guard < 100_000 {
         guard = guard + 1;
         if (c.ime && pending != 0) || ticks >= limit || cycles + 6 > room {
             break;
         }
-        if !gb.config.is_cgb() && may_hit_oam(&c) {
+        if dmg && may_hit_oam(&c) {
             break;
         }
         let op = match rd(q, gb, c.pc) {
             Some(v) => v,
             None => break,
         };
-        let mut d = c;
-        if d.ime_scheduled {
-            d.ime = true;
-            d.ime_scheduled = false;
-        }
-        d.pc = d.pc.wrapping_add(1);
-        d.opcode = op;
         let mut p = plan(0);
-        let ok = match op >> 6 {
-            0 => low(q, gb, &mut d, &mut p, op),
-            1 => load(q, gb, &mut d, &mut p, op),
-            2 => alu_r(q, gb, &mut d, &mut p, op),
-            _ => high(q, gb, &mut d, &mut p, op),
-        };
-        if !ok || p.n == 0 || ticks + (p.n - 1) * m >= limit {
-            break;
+        if ticks + 5 * m >= limit {
+            // Near `limit` the instruction's length decides whether it runs: it runs on a copy.
+            let mut d = c;
+            if !exec(q, gb, &mut d, &mut p, op) || ticks + (p.n - 1) * m >= limit {
+                break;
+            }
+            c = d;
+        } else {
+            // Until an instruction is known to be plain, the handlers change nothing but these
+            // latches (`pc` by operand reads, `z`, `w`, `cb_opcode`, and `exec`'s `opcode` and
+            // IME), so only they are kept to put back. No struct is copied.
+            let (pc0, op0, z0, w0, cb0) = (c.pc, c.opcode, c.z, c.w, c.cb_opcode);
+            let (ime0, sched0) = (c.ime, c.ime_scheduled);
+            if !exec(q, gb, &mut c, &mut p, op) {
+                c.pc = pc0;
+                c.opcode = op0;
+                c.z = z0;
+                c.w = w0;
+                c.cb_opcode = cb0;
+                c.ime = ime0;
+                c.ime_scheduled = sched0;
+                break;
+            }
         }
         let mut i: usize = 0;
         while i < (p.count as usize) {
             wr(q, gb, p.wa[i], p.wv[i]);
             i = i + 1;
         }
-        d.next = Access::Read(d.pc);
-        d.idu_addr = Some(d.pc);
-        d.phase = Phase::Fetch;
-        d.step = 0;
-        c = d;
         ticks = ticks + p.n * m;
         cycles = cycles + p.n;
         count = count + 1;
@@ -328,12 +332,35 @@ pub fn run(q: &Quick, gb: &mut Gb, m: u64, limit: u64, room: u64, pending: u8, s
         }
     }
     if count > 0 {
+        c.next = Access::Read(c.pc);
+        c.idu_addr = Some(c.pc);
+        c.phase = Phase::Fetch;
+        c.step = 0;
         gb.cpu = c;
         gb.counters.cycles = gb.counters.cycles.wrapping_add(cycles);
         gb.counters.instructions = gb.counters.instructions.wrapping_add(count);
         gb.counters.ticks = ticks;
     }
     cycles
+}
+
+/// One instruction from its opcode (already fetched): IME's delay, PC past the opcode, then the
+/// handler. False if it is not plain (or has no length).
+#[inline(always)]
+fn exec(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+    if c.ime_scheduled {
+        c.ime = true;
+        c.ime_scheduled = false;
+    }
+    c.pc = c.pc.wrapping_add(1);
+    c.opcode = op;
+    let ok = match op >> 6 {
+        0 => low(q, gb, c, p, op),
+        1 => load(q, gb, c, p, op),
+        2 => alu_r(q, gb, c, p, op),
+        _ => high(q, gb, c, p, op),
+    };
+    ok && p.n > 0
 }
 
 /// Whether this instruction might put an address in $FE00-$FEFF on the increment/decrement unit
@@ -833,13 +860,13 @@ fn prefixed(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan) -> bool {
     }
     let hl = pair(c.h, c.l);
     let v = match rd(q, gb, hl) { Some(v) => v, None => return false };
+    if (cb >> 6) != 1 && !writable(hl) {
+        return false;
+    }
     let r = apply(c, cb, v);
     if (cb >> 6) == 1 {
         p.n = 3;
         return true;
-    }
-    if !writable(hl) {
-        return false;
     }
     add_write(p, hl, r);
     p.n = 4;

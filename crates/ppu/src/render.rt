@@ -126,7 +126,13 @@ pub fn expand(byte: u8, xflip: bool) -> u32 {
     w
 }
 
+/// The 2-bits-per-pixel word of a tile row (by table, `fast::tile_word`; equal to `expand`).
 fn tile_word(lo: u8, hi: u8, attrib: u8) -> u32 {
+    crate::fast::tile_word(lo, hi, attrib)
+}
+
+/// `tile_word` as `expand` defines it.
+pub fn tile_word_slow(lo: u8, hi: u8, attrib: u8) -> u32 {
     let f = attrib & 0x20 != 0;
     expand(lo, f) + expand(hi, f) * 2
 }
@@ -177,14 +183,14 @@ pub fn tile_byte(p: &Ppu, high: bool) -> u8 {
 }
 
 /// Background map row base: 0x1800/0x1C00 + 32 * ((SCY + LY) / 8 % 32).
-fn bg_map_row(p: &Ppu) -> usize {
+pub fn bg_map_row(p: &Ppu) -> usize {
     let sel: usize = if p.lcdc & 0x08 != 0 { 0x400 } else { 0 };
     let y = ((p.scy as usize) + (p.ly as usize)) & 0xF8;
     0x1800 + sel + y * 4
 }
 
 /// Window map row base: 0x1800/0x1C00 + 32 * (window line / 8).
-fn win_map_row(p: &Ppu) -> usize {
+pub fn win_map_row(p: &Ppu) -> usize {
     let sel: usize = if p.lcdc & 0x40 != 0 { 0x400 } else { 0 };
     0x1800 + sel + ((p.win_ypos as usize) & 0xF8) * 4
 }
@@ -250,7 +256,20 @@ fn m3_start_f1(p: &mut Ppu) {
         _ => PState::Tile5,
     };
     let c: i64 = if p.cgb { 0 } else { 1 };
-    next_call(p, c, next);
+    let first = p.sp_x[0] as u32;
+    next_call(p, c + (x0_sprite_wait(p, first) as i64), next);
+}
+
+/// An object at X = 0 costs 11 dots whatever SCX & 7 is (Pan Docs "OBJ penalty algorithm"; AGE
+/// `stat-mode-sprites`, verified on CPU CGB C and DMG-CPU-08). r717's tile loop overlaps its fetch
+/// with the SCX & 7 wait (11 - SCX & 7, at least 6), so the tile loop starts this many cycles
+/// later when the line's first object (lists are sorted by X; 0xFF for none) is at X = 0.
+pub fn x0_sprite_wait(p: &Ppu, first_spx: u32) -> u32 {
+    if first_spx != 0 || !(obj_en(p) || p.cgb) {
+        return 0;
+    }
+    let s = (p.scx & 7) as u32;
+    if s < 5 { s } else { 5 }
 }
 
 /// The line's sprites from the sprite mapper, sorted by X, with a 0xFF terminator.
@@ -453,7 +472,12 @@ fn tile_f0(p: &mut Ppu) {
     if check_win(p) {
         return;
     }
-    if whole_tile(p) {
+    // Without r717's pixels, a run of whole tiles at once (`fast.rt`, the same state).
+    if !p.r717_pixels {
+        if crate::fast::whole_tiles(p) {
+            return;
+        }
+    } else if whole_tile(p) {
         return;
     }
     p.tileword = p.ntileword;
@@ -526,7 +550,7 @@ fn whole_tile(p: &mut Ppu) -> bool {
 /// `n` pixels without drawing (headless): what `plot_pixel` would leave behind when no window
 /// start falls in them. Sprite `i` shifts once per pixel at which it and every later list entry
 /// still overlap (the per-pixel loop stops at the first entry that does not).
-fn skip_pixels(p: &mut Ppu, n: u32) {
+pub fn skip_pixels(p: &mut Ppu, n: u32) {
     let x0 = p.xpos as i32;
     let mut i = (p.next_sprite as i32) - 1;
     let mut min_x: i32 = 1000;
@@ -735,7 +759,22 @@ fn win_f0(p: &mut Ppu) {
         let a = bg_map_row(p);
         fetch_map(p, a);
     }
+    if wx0_extra(p, p.xpos as i32, p.win_draw_state) != 0 {
+        next_call(p, 2, PState::Win1);
+        return;
+    }
     win_inc(p, PState::Win1);
+}
+
+/// A window started by WX = 0 (its first pixel at x = 0, so the start comes at x = 1) with
+/// SCX & 7 != 0 makes mode 3 one dot longer, on DMG and CGB (AGE `stat-mode-window`, verified on
+/// CPU CGB C; the pixel pipeline has it in `fifo/mode3.rt`). r717 has no such cycle.
+pub fn wx0_extra(p: &Ppu, xpos: i32, wds: u8) -> u32 {
+    if p.wx == 0 && xpos == 1 && p.scx & 7 != 0 && wds & WIN_DRAW_STARTED != 0 && win_en(p) {
+        1
+    } else {
+        0
+    }
 }
 
 fn win_f2(p: &mut Ppu) {

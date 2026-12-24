@@ -8,7 +8,9 @@ use crate::regs;
 use crate::{Cpu, Irq, Phase};
 
 /// $40-$7F: LD r,r', LD r,(HL), LD (HL),r and HALT.
-pub fn exec_load(cpu: &mut Cpu, data: u8, irq: Irq) {
+pub fn exec_load(cpu: &mut Cpu, data: u8, irq: Irq)
+    ensures { specs.abs.core cpu.new ≡ specs.step.exec_load (specs.abs.core cpu.old) «data» (specs.step.halt (specs.abs.core cpu.old) «data» irq.pending) }
+{
     let dst = (cpu.opcode >> 3) & 7;
     let src = cpu.opcode & 7;
     if cpu.opcode == 0x76 {
@@ -50,7 +52,9 @@ pub fn exec_load(cpu: &mut Cpu, data: u8, irq: Irq) {
 /// With `Cpu::gambatte_halt` false (the default, as the SingleStepTests vectors want), the second
 /// cycle is internal and a pending interrupt makes the next cycle a fresh fetch (one M-cycle more
 /// than r717 in those two cases).
-fn halt(cpu: &mut Cpu, data: u8, irq: Irq) {
+fn halt(cpu: &mut Cpu, data: u8, irq: Irq)
+    ensures { specs.abs.core cpu.new ≡ specs.step.halt (specs.abs.core cpu.old) «data» irq.pending }
+{
     if !cpu.gambatte_halt {
         halt_hw(cpu, irq);
         return;
@@ -70,7 +74,9 @@ fn halt(cpu: &mut Cpu, data: u8, irq: Irq) {
     }
 }
 
-fn halt_hw(cpu: &mut Cpu, irq: Irq) {
+fn halt_hw(cpu: &mut Cpu, irq: Irq)
+    ensures { specs.abs.core cpu.new ≡ specs.step.halt_hw (specs.abs.core cpu.old) irq.pending }
+{
     if cpu.step == 0 {
         regs::idle(cpu);
     } else if (irq.pending & 0x1F) == 0 {
@@ -87,7 +93,9 @@ fn halt_hw(cpu: &mut Cpu, irq: Irq) {
 }
 
 /// $80-$BF: ALU A,r and ALU A,(HL).
-pub fn exec_arith(cpu: &mut Cpu, data: u8) {
+pub fn exec_arith(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.exec_arith (specs.abs.core cpu.old) «data» }
+{
     let op = (cpu.opcode >> 3) & 7;
     let src = cpu.opcode & 7;
     if src != 6 {

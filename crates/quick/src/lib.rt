@@ -68,6 +68,11 @@ pub struct Quick {
     pub rom_hi: usize,
     pub wram_hi: usize,
     pub boot: bool,
+    /// `behind::next_event_for(.., 0x1F)` (before it, IF reads `iflag` as it stands), valid
+    /// while `if_valid`: computed when first needed, forgotten whenever anything is caught up
+    /// or an M-cycle runs behind.
+    pub if_until: u64,
+    pub if_valid: bool,
     /// What the runs did, for `ratboy bench`. Never read by the machine.
     pub stats: Stats,
 }
@@ -91,11 +96,15 @@ pub struct Stats {
     pub skips: u64,
     /// Catch-ups at events.
     pub events: u64,
+    /// `quick_run` calls, and `block::run` calls that ran something / nothing.
+    pub runs: u64,
+    pub blocks: u64,
+    pub blocks_empty: u64,
 }
 
 impl Stats {
     pub fn zero() -> Stats {
-        Stats { quick: 0, slow_access: 0, slow_dma: 0, slow_irq: 0, slow_state: 0, slow_phase: 0, skipped: 0, skips: 0, events: 0 }
+        Stats { quick: 0, slow_access: 0, slow_dma: 0, slow_irq: 0, slow_state: 0, slow_phase: 0, skipped: 0, skips: 0, events: 0, runs: 0, blocks: 0, blocks_empty: 0 }
     }
 }
 
@@ -110,6 +119,8 @@ impl Quick {
             rom_hi: 0,
             wram_hi: 0,
             boot: true,
+            if_until: 0,
+            if_valid: false,
             stats: Stats::zero(),
         }
     }
@@ -164,6 +175,7 @@ fn slow_run(gb: &mut Gb, input: Input, out: &mut Output, stop: Stop) {
 
 /// After a whole `Gb::cycle`: nothing is behind.
 fn resynced(q: &mut Quick, gb: &Gb) {
+    q.if_valid = false;
     q.synced = gb.counters.ticks;
     q.cart_at = q.synced;
     q.apu_owed = 0;
@@ -183,6 +195,7 @@ pub fn remap(q: &mut Quick, gb: &Gb) {
 /// Everything but the APU to `counters.ticks`, and the next event recomputed.
 fn catch_up(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
     q.stats.events = q.stats.events + 1;
+    q.if_valid = false;
     behind::sync(q, gb, out);
     q.next_event = behind::next_event(gb, q);
 }
@@ -192,8 +205,9 @@ fn settle(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
     behind::sync(q, gb, out);
     behind::cart_sync(q, gb);
     behind::apu_flush(q, gb);
-    let halted = gb.cpu.halted();
-    gb.ppu.set_halted(halted);
+    // As clock.rt `m_cycle_tail`: HALT, or the CPU held by a speed switch's pause.
+    let held = clock::held(gb);
+    gb.ppu.set_halted(held);
 }
 
 pub fn should_stop(gb: &Gb, out: &Output, stop: &Stop, frame0: u64, serial0: usize) -> bool {
@@ -274,6 +288,7 @@ fn step(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: &Stop)
 /// T-cycles left behind; an HDMA/GDMA M-cycle (which runs its own T-cycles) with everything
 /// caught up.
 fn behind_cycle(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
+    q.if_valid = false;
     behind::sync(q, gb, out);
     behind::cart_sync(q, gb);
     if touches_apu(gb) {
@@ -354,7 +369,8 @@ fn plain_but_dma(gb: &Gb, input: Input) -> bool {
 /// `hdma::track_halt`, `dma::begin` would change nothing).
 fn runnable(gb: &Gb) -> bool {
     let p = gb.cpu.phase;
-    (p == Phase::Fetch || p == Phase::Exec) && gb.halt_cycles == 0 && !gb.hdma.was_halted && !gb.dma.halted_before
+    let running = p == Phase::Fetch || p == Phase::Exec || (p == Phase::Interrupt && gb.cpu.step < 4);
+    running && gb.halt_cycles == 0 && !gb.hdma.was_halted && !gb.dma.halted_before
 }
 
 /// M-cycle length in ticks.
@@ -418,6 +434,7 @@ fn skip_stall(gb: &mut Gb, until: u64, stop: &Stop) -> bool {
 /// Quick M-cycles while they last: until the next event or stop, an access that is not plain
 /// memory, or the CPU leaving Fetch/Exec (HALT, STOP).
 fn quick_run(q: &mut Quick, gb: &mut Gb, stop: &Stop) {
+    q.stats.runs = q.stats.runs + 1;
     let mut limit = q.next_event;
     if stop.ticks < limit {
         limit = stop.ticks;
@@ -438,14 +455,16 @@ fn quick_run(q: &mut Quick, gb: &mut Gb, stop: &Stop) {
             // stop; one at a time when instruction boundaries are watched.
             let room = stop.cycles - gb.counters.cycles;
             if block::run(q, gb, m, limit, room, pending, look) > 0 {
+                q.stats.blocks = q.stats.blocks + 1;
                 continue;
             }
+            q.stats.blocks_empty = q.stats.blocks_empty + 1;
         }
         if !quick_cycle(q, gb, m) {
             return;
         }
         let p = gb.cpu.phase;
-        if p != Phase::Fetch && p != Phase::Exec {
+        if p != Phase::Fetch && p != Phase::Exec && p != Phase::Interrupt {
             return;
         }
     }
@@ -454,9 +473,18 @@ fn quick_run(q: &mut Quick, gb: &mut Gb, stop: &Stop) {
 /// One M-cycle of a running CPU whose access is plain memory (ROM and boot ROM, cartridge RAM,
 /// WRAM, HRAM, IE as read). False, with nothing changed, for anything else.
 fn quick_cycle(q: &mut Quick, gb: &mut Gb, m: u64) -> bool {
-    let fetch = gb.cpu.phase == Phase::Fetch;
+    let phase = gb.cpu.phase;
+    let fetch = phase == Phase::Fetch;
     let pending = gb.ie & gb.iflag & 0x1F;
-    if (fetch && gb.cpu.ime && pending != 0) || (!fetch && gb.cpu.opcode == 0x10) {
+    // An interrupt dispatch runs here up to its acknowledgement (the clock of its fifth M-cycle,
+    // `cpu::interrupt::acknowledge`, then clock.rt `ack_irq`, which needs everything caught up).
+    // Before it, the dispatch only reads `IE & IF` (exact: the CPU never passes an event of a
+    // source IE enables) and pushes PC.
+    if phase == Phase::Interrupt {
+        if gb.cpu.step >= 4 {
+            return false;
+        }
+    } else if !fetch && gb.cpu.opcode == 0x10 {
         return false;
     }
     // The DMG OAM corruption bug: an IDU address in $FE00-$FEFF acts on the PPU.
@@ -484,6 +512,13 @@ fn quick_cycle(q: &mut Quick, gb: &mut Gb, m: u64) -> bool {
             } else if a >= 0xA000 && a < 0xC000 {
                 behind::cart_sync(q, gb);
                 data = gb.cart.read(a);
+            } else if a == 0xFF0F && if_exact(q, gb) {
+                data = 0xE0 | gb.iflag;
+            } else if a == 0xFF44 {
+                match ly_now(q, gb) {
+                    Some(v) => data = v,
+                    None => return false,
+                }
             } else {
                 return false;
             }
@@ -498,6 +533,9 @@ fn quick_cycle(q: &mut Quick, gb: &mut Gb, m: u64) -> bool {
                 gb.wram[i] = v;
             } else if a >= 0xFF80 && a < 0xFFFF {
                 gb.hram[(a - 0xFF80) as usize] = v;
+            } else if a >= 0x8000 && a < 0xA000 && vram_free(q, gb) {
+                let i = ppu::lcd::vram_index(&gb.ppu, a);
+                gb.ppu.vram[i] = v;
             } else if a < 0x8000 || (a >= 0xA000 && a < 0xC000) {
                 behind::cart_sync(q, gb);
                 gb.cart.write(a, v);
@@ -517,6 +555,56 @@ fn quick_cycle(q: &mut Quick, gb: &mut Gb, m: u64) -> bool {
     gb.cpu.clock(data, Irq { pending });
     gb.counters.ticks = gb.counters.ticks + m;
     true
+}
+
+/// Whether `iflag` is exact in every bit at this M-cycle's access: no IF bit can have been set
+/// since `synced` (bus.rt reads IF as `0xE0 | iflag`, with no OAM DMA running).
+fn if_exact(q: &mut Quick, gb: &Gb) -> bool {
+    if !q.if_valid {
+        q.if_until = behind::next_event_for(gb, q, 0x1F);
+        q.if_valid = true;
+    }
+    gb.counters.ticks < q.if_until
+}
+
+/// LY as a read at this M-cycle's access sees it (bus.rt `read_plain` -> `Ppu::read` ->
+/// `lcd::get_ly_reg` at the PPU clock of the access), when that needs no catching up: the LY
+/// counter only moves at `ly_time`, and before it nothing the read depends on changes (LCDC and
+/// the speed only by writes, which are caught up). None otherwise.
+fn ly_now(q: &Quick, gb: &Gb) -> Option<u8> {
+    let p = &gb.ppu;
+    if p.lcdc & 0x80 == 0 {
+        return Some(0);
+    }
+    let cc = ppu_cc_now(q, gb);
+    if cc >= p.ly_time {
+        return None;
+    }
+    Some(ppu::lcd::ly_value(p, cc))
+}
+
+/// The PPU clock of this M-cycle's access (where `sync` would bring it).
+fn ppu_cc_now(q: &Quick, gb: &Gb) -> u64 {
+    let dots = behind::hits(gb.tick_phase as u64, gb.counters.ticks - q.synced, 2);
+    let step: u64 = if gb.ppu.ds { 2 } else { 1 };
+    gb.ppu.cc() + step * dots
+}
+
+/// Whether a VRAM write at this M-cycle's access can land at once, with the PPU behind: it is
+/// writable (lcd.rt `vram_writable`: the LCD off, or LY at 144 or above), and nothing behind
+/// reads VRAM before the access: the timing core fetches nothing in VBlank (the LY counter
+/// cannot move before `ly_time`, and line 0 starts no earlier), and the pixel pipeline is off.
+/// Then `Ppu::write` would only store the byte (`update` runs no fetch, `refresh_ev_next`
+/// finds the same events).
+fn vram_free(q: &Quick, gb: &Gb) -> bool {
+    let p = &gb.ppu;
+    if p.render {
+        return false;
+    }
+    if p.lcdc & 0x80 == 0 {
+        return true;
+    }
+    (p.ly as u64) >= ppu::VRES && ppu_cc_now(q, gb) < p.ly_time
 }
 
 /// The WRAM offset of `a` in $C000-$FDFF, by the map (bus.rt `wram_index`).

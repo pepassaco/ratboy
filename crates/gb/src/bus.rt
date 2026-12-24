@@ -76,6 +76,9 @@ fn ppu_owned(addr: u16) -> bool {
 
 /// A read with no DMA conflict. PPU reads may have side effects (r717's LCD catches up).
 pub fn read_plain(gb: &mut Gb, addr: u16) -> u8 {
+    if compat_hidden(gb, addr) {
+        return 0xFF;
+    }
     if ppu_owned(addr) {
         return gb.ppu.read(addr);
     }
@@ -85,8 +88,18 @@ pub fn read_plain(gb: &mut Gb, addr: u16) -> u8 {
     read_other(gb, addr)
 }
 
+/// OCPD ($FF6B) and OPRI ($FF6C) read $FF on a CGB in DMG compatibility mode (mooneye
+/// misc/bits/unused_hwio-C, measured on CGB; r717 answers them). The PPU's registers; the console
+/// hides them here.
+fn compat_hidden(gb: &Gb, addr: u16) -> bool {
+    (addr == 0xFF6B || addr == 0xFF6C) && gb.config.is_cgb() && !gb.cgb_mode && !gb.boot_mapped
+}
+
 /// What the address holds now, with no DMA conflict and no side effect at all.
 pub fn peek_plain(gb: &Gb, addr: u16) -> u8 {
+    if compat_hidden(gb, addr) {
+        return 0xFF;
+    }
     if ppu_owned(addr) {
         return gb.ppu.peek(addr);
     }
@@ -112,9 +125,12 @@ pub fn read_other(gb: &Gb, addr: u16) -> u8 {
 }
 
 /// $FEA0-$FEFF. DMG: $00, or $FF while the PPU blocks OAM. CGB revision E: the high nibble of
-/// the address's low byte, twice. Earlier CGB: a small RAM (r717 keeps these bytes in its
-/// OAM/IO array, initialised from its dump). Pan Docs "Memory Map", "FEA0-FEFF range".
-/// UNPINNED: the CGB-0..D RAM's mirroring. (The $FF while blocked is applied by `read_plain`.)
+/// the address's low byte, twice. CGB-C (and earlier): a small RAM in which address bits 3 and 4
+/// are ignored, so $FEA0-$FEBF is one 8-byte block, as are $FEC0-$FEDF and $FEE0-$FEFF (24 bytes;
+/// r717 keeps these bytes in its OAM/IO array, initialised from its dump, without the aliasing).
+/// Pinned by cgb-acid-hell (writes $55 to $FEA0, then $44 to $FEB8, and expects the alias);
+/// SameBoy memory.c (`addr &= ~0x18` for CGB 0-C) agrees. Pan Docs "Memory Map", "FEA0-FEFF
+/// range". (The $FF while blocked is applied by `read_plain`.)
 fn read_unusable(gb: &Gb, addr: u16) -> u8 {
     match gb.config.model {
         Model::Dmg => 0x00,
@@ -123,15 +139,20 @@ fn read_unusable(gb: &Gb, addr: u16) -> u8 {
                 let n = (addr as u8) & 0xF0;
                 n | (n >> 4)
             } else {
-                gb.fea0[(addr - 0xFEA0) as usize]
+                gb.fea0[unusable_index(addr)]
             }
         }
     }
 }
 
+/// The byte of `fea0` that a CGB-C access to `addr` in $FEA0-$FEFF reaches (bits 3-4 ignored).
+fn unusable_index(addr: u16) -> usize {
+    ((addr & 0xFFE7) - 0xFEA0) as usize
+}
+
 fn write_unusable(gb: &mut Gb, addr: u16, v: u8) {
     if gb.config.model == Model::Cgb && gb.config.revision() < 5 && !gb.ppu.oam_write_blocked() {
-        gb.fea0[(addr - 0xFEA0) as usize] = v;
+        gb.fea0[unusable_index(addr)] = v;
     }
 }
 
@@ -146,24 +167,32 @@ fn read_high(gb: &Gb, addr: u16) -> u8 {
         return gb.apu.read(addr);
     }
     let cgb_hw = gb.config.is_cgb();
+    // In DMG compatibility mode the CGB-only registers KEY0, KEY1, HDMA5, RP, SVBK and $FF74 read
+    // $FF (mooneye misc/boot_hwio-C, misc/bits/unused_hwio-C, measured on CGB; r717 keeps some of
+    // them readable).
+    let cgb = gb.cgb_mode;
     match addr {
         0xFF00 => gb.joypad.read(),
         0xFF01 => gb.serial.sb,
-        0xFF02 => gb.serial.read_sc(cgb_hw),
+        // SC bit 1 (clock speed) exists in CGB mode only: in DMG compatibility mode it reads 1
+        // (mooneye misc/bits/unused_hwio-C, misc/boot_hwio-C, measured on CGB; r717 uses the
+        // hardware model). Whether a compatibility-mode write can still select the fast clock is
+        // UNPINNED (kept as r717).
+        0xFF02 => gb.serial.read_sc(gb.cgb_mode),
         0xFF04 => gb.timer.div(),
         0xFF05 => gb.timer.tima,
         0xFF06 => gb.timer.tma,
         0xFF07 => gb.timer.read_tac(),
         0xFF0F => 0xE0 | gb.iflag,
         0xFF46 => gb.dma.reg,
-        0xFF4C => gb.key0,
-        0xFF4D => speed::read_key1(gb),
-        0xFF55 => if cgb_hw { gb.hdma.read5() } else { 0xFF },
-        0xFF56 => if cgb_hw { (gb.rp & 0xC1) | 0x3E } else { 0xFF },
-        0xFF70 => if cgb_hw { 0xF8 | gb.svbk } else { 0xFF },
+        0xFF4C => if cgb { gb.key0 } else { 0xFF },
+        0xFF4D => if cgb { speed::read_key1(gb) } else { 0xFF },
+        0xFF55 => if cgb { gb.hdma.read5() } else { 0xFF },
+        0xFF56 => if cgb { (gb.rp & 0xC1) | 0x3E } else { 0xFF },
+        0xFF70 => if cgb { 0xF8 | gb.svbk } else { 0xFF },
         0xFF72 => if cgb_hw { gb.ff72 } else { 0xFF },
         0xFF73 => if cgb_hw { gb.ff73 } else { 0xFF },
-        0xFF74 => if cgb_hw { gb.ff74 } else { 0xFF },
+        0xFF74 => if cgb { gb.ff74 } else { 0xFF },
         0xFF75 => if cgb_hw { 0x8F | gb.ff75 } else { 0xFF },
         0xFF76 => if cgb_hw { gb.apu.pcm12() } else { 0xFF },
         0xFF77 => if cgb_hw { gb.apu.pcm34() } else { 0xFF },
@@ -194,6 +223,9 @@ pub fn write_plain(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
         gb.apu.write(addr, v);
     } else if is_ppu_register(addr) {
         gb.ppu.write(addr, v);
+        if addr == 0xFF40 {
+            crate::hdma::lcd_turned_on(gb);
+        }
     } else {
         write_io(gb, addr, v, out);
     }
@@ -219,7 +251,7 @@ fn write_io(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
                 gb.iflag = gb.iflag | 0x04;
             }
         }
-        0xFF0F => gb.iflag = v & 0x1F,
+        0xFF0F => write_if(gb, v, out),
         0xFF46 => dma::write(gb, v),
         0xFF4C => {
             if gb.boot_mapped {
@@ -232,14 +264,15 @@ fn write_io(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
             }
         }
         0xFF50 => write_ff50(gb, v),
-        0xFF51 | 0xFF52 | 0xFF53 | 0xFF54 => hdma::write(gb, addr, v),
-        0xFF55 => {
-            if cgb_hw {
+        // HDMA, RP and $FF74 ignore writes in DMG compatibility mode (mooneye
+        // misc/bits/unused_hwio-C; r717 takes them).
+        0xFF51 | 0xFF52 | 0xFF53 | 0xFF54 | 0xFF55 => {
+            if gb.cgb_mode {
                 hdma::write(gb, addr, v);
             }
         }
         0xFF56 => {
-            if cgb_hw {
+            if gb.cgb_mode {
                 gb.rp = v & 0xC1;
             }
         }
@@ -259,7 +292,7 @@ fn write_io(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
             }
         }
         0xFF74 => {
-            if cgb_hw {
+            if gb.cgb_mode {
                 gb.ff74 = v;
             }
         }
@@ -270,6 +303,28 @@ fn write_io(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
         }
         _ => {}
     }
+}
+
+/// IF write (r717 `nontrivial_ff_write` $0F: `updateIrqs(cc + 1 + isDoubleSpeed())`, then the
+/// store): requests due within the next 1 (2 at double speed) T-cycles are flagged first and then
+/// overwritten. Gambatte m2int_m0irq/*_ifw_* pin the LCD part; the serial and timer parts use
+/// `ack_irq`'s mapping of r717's offsets (UNPINNED).
+fn write_if(gb: &mut Gb, v: u8, out: &mut Output) {
+    let ahead: u32 = if gb.double_speed { 2 } else { 1 };
+    if gb.serial.active && gb.serial.left <= ahead {
+        gb.serial.left = 1;
+        if gb.serial.tick() {
+            gb.iflag = gb.iflag | 0x08;
+        }
+    }
+    let t = &mut gb.timer;
+    if t.reload == crate::timer::Reload::Overflowed && !t.irq_sent && (t.reload_t as u32) <= ahead + 1 {
+        t.irq_sent = true;
+    }
+    gb.ppu.sync_ahead(ahead as u8, &mut out.video);
+    crate::clock::take_ppu_irqs(gb);
+    gb.ppu_irq_hold = 0;
+    gb.iflag = v & 0x1F;
 }
 
 /// DIV write: the counter clears, which may clock TIMA, the APU frame sequencer and the serial

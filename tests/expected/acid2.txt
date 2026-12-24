@@ -1,0 +1,4 @@
+cgb-acid-hell/cgb-acid-hell.gbc:cgb
+cgb-acid2/cgb-acid2.gbc:cgb
+dmg-acid2/dmg-acid2.gb:cgb
+dmg-acid2/dmg-acid2.gb:dmg

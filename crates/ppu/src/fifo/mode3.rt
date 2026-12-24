@@ -156,11 +156,12 @@ fn x_match(p: &Ppu) -> u8 {
     if x > 0xF0 { 0 } else { x }
 }
 
+/// The window's blank-pixel insertion: SameBoy limits it to DMG (or WX = 0) on CGB; CPU CGB C
+/// inserts it too (mealybug `m3_wx_4_change_sprites`, CGB).
 fn after_window(p: &mut Ppu, video: &mut Video) {
     let insert = {
         let f = &p.fifo;
         f.wx == f.position_in_line.wrapping_add(7)
-            && (!p.cgb || f.wx == 0)
             && f.wx_triggered
             && !f.window_is_being_fetched
             && f.fetcher_state == fetch::GET_TILE_T1

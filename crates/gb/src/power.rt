@@ -97,6 +97,7 @@ pub fn fresh(cart: Cart, boot: Arc<Vec<u8>>, init: Arc<InitData>, config: PowerO
         double_speed: false,
         speed_armed: false,
         switch_pause: 0,
+        counter_reset_due: false,
         stop_mode: false,
         stall: 0,
         boot_mapped: has_boot,

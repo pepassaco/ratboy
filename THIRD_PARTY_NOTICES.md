@@ -84,3 +84,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Rattle (Apache-2.0) — build tooling only
+
+`tools/profile/` (the profile-guided-optimisation helper: `counting.patch`, `compiler/`, and the scripts
+derived from ratnes's equivalent) is adapted from the Rattle compiler (https://github.com/anthropics/rattle),
+Copyright 2026 Anthropic PBC, licensed under the Apache License 2.0 (`tools/profile/LICENSE-RATTLE`). It is a
+separate build-time program: it is never compiled into or linked with the ratboy emulator, it only produces a
+list of frequently executed functions (`tools/profile/ratboy.txt`) that guides the optimiser. It is
+distributed alongside ratboy as a separate work under its own licence; it is not covered by ratboy's GPL.

@@ -52,6 +52,8 @@ theorem plain_timing : ∀ op < 256, plain op = true → OpTiming op := by
         | (intro c ds irqs taken _
            cases taken <;>
              -- `kernel_rfl` is only checked at the end, so the jumps must be tried first.
+             -- `kernel_rfl` is only checked at the end, so the jumps must be tried first.
+             -- `kernel_rfl` is only checked at the end, so the jumps must be tried first.
              first
                | exact ⟨by kernel_rfl, fun h => absurd h (by decide)⟩
                | exact ⟨by kernel_rfl, fun _ => by kernel_rfl⟩)

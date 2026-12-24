@@ -65,12 +65,25 @@ nothing faster exists. See [Lean model](docs/lean.md) for the details and how to
 
 ## Where it stands
 
-| What | Today |
+| Test set (runs that apply to the emulated consoles) | ratboy | Gambatte-Speedrun r717 |
+| --- | ---: | ---: |
+| Processor tests (SingleStepTests) | 500,000 / 500,000 (100%) | not run |
+| Gambatte hardware tests | 5,211 / 5,225 (99.7%) | 5,225 / 5,225 (100%) |
+| Mooneye | 182 / 182 (100%) | 159 / 182 (87.4%) |
+| SameSuite | 28 / 28 (100%) | 12 / 28 (42.9%) |
+| blargg | 79 / 79 (100%) | 74 / 79 (93.7%) |
+| GBMicrotest | 480 / 480 (100%) | 462 / 480 (96.2%) |
+| AGE | 45 / 49 (91.8%) | 34 / 49 (69.4%) |
+| mealybug-tearoom | 22 / 29 (75.9%) | 10 / 29 (34.5%) |
+| acid2 family | 4 / 4 (100%) | 2 / 4 (50.0%) |
+| Other picture tests | 7 / 9 (77.8%) | 5 / 9 (55.6%) |
+| **All test ROM runs** | **6,058 / 6,085 (99.6%)** | **5,983 / 6,085 (98.3%)** |
+
+Some runs in these test sets are written for other hardware revisions or give no verdict, and are not
+counted; [Project status](docs/status.md) says which and why.
+
+| Also | Today |
 | --- | --- |
-| Processor tests (SingleStepTests) | 500,000 of 500,000 pass (100%) |
-| Gambatte hardware tests | 5,167 of 5,225 pass (98.9%) |
-| Mooneye hardware tests | 180 of 182 pass (98.9%) |
-| Mealybug (mid-line graphics changes) | 40 of 51 pass (78.4%) |
 | Proofs about the emulator | First theorems proved (processor timing, cartridges, save memory); see below |
 | Lean model | Processor, timer, interrupt flags and all cartridge chips; first functions formally linked to the code |
 | Speed | About 9x faster than a real Game Boy; still about 2.7x slower than Gambatte's core headless (work in progress) |

@@ -1,0 +1,99 @@
+-- Register access and the scheduling of the next M-cycle (mirrors `crates/cpu/src/regs.rt`).
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌+◌, ◌/◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, not
+from std.Option use none, some
+from Rattle.cpu.specs.Alu use pair
+from Rattle.cpu.specs.State use AIdle, ARead, AWrite, Core, PFetch
+
+abbrev pub hi8 : ℕ → ℕ
+hi8 v = v / 256
+
+abbrev pub lo8 : ℕ → ℕ
+lo8 v = v % 256
+
+abbrev pub inc16 : ℕ → ℕ
+inc16 v = (v + 1) % 65536
+
+abbrev pub dec16 : ℕ → ℕ
+dec16 v = (v + 65535) % 65536
+
+abbrev pub read : Core → ℕ → Core
+read cpu addr =
+    record cpu { next = ARead addr; idu_addr = none; step = (cpu.step + 1) % 256 }
+
+abbrev pub write : Core → ℕ → ℕ → Core
+write cpu addr byte =
+    record cpu { next = AWrite addr byte; idu_addr = none; step = (cpu.step + 1) % 256 }
+
+abbrev pub idle : Core → Core
+idle cpu = record cpu { next = AIdle; idu_addr = none; step = (cpu.step + 1) % 256 }
+
+-- The next cycle fetches the opcode at PC.
+abbrev pub finish : Core → Core
+finish cpu =
+    record cpu { next = ARead cpu.pc; idu_addr = some cpu.pc; phase = PFetch; step = 0 }
+
+abbrev pub read_imm : Core → Core
+read_imm cpu =
+    record (read (record cpu { pc = inc16 cpu.pc }) cpu.pc) { idu_addr = some cpu.pc }
+
+abbrev pub pop : Core → Core
+pop cpu =
+    record (read (record cpu { sp = inc16 cpu.sp }) cpu.sp) { idu_addr = some cpu.sp }
+
+abbrev pub push : Core → ℕ → Core
+push cpu byte =
+    record (write (record cpu { sp = dec16 cpu.sp }) (dec16 cpu.sp) byte) { idu_addr = some cpu.sp }
+
+abbrev pub wz : Core → ℕ
+wz cpu = pair cpu.w cpu.z
+
+abbrev pub hl : Core → ℕ
+hl cpu = pair cpu.h cpu.l
+
+-- Register pair `n`: BC, DE, HL, SP.
+abbrev pub get_rr : Core → ℕ → ℕ
+get_rr cpu n =
+    cond (eqb (bit_and n 3) 0) (pair cpu.b cpu.c)
+    (cond (eqb (bit_and n 3) 1) (pair cpu.d cpu.e)
+    (cond (eqb (bit_and n 3) 2) (pair cpu.h cpu.l)
+    cpu.sp))
+
+abbrev pub set_rr : Core → ℕ → ℕ → Core
+set_rr cpu n v =
+    cond (eqb (bit_and n 3) 0) (record cpu { b = hi8 v; c = lo8 v })
+    (cond (eqb (bit_and n 3) 1) (record cpu { d = hi8 v; e = lo8 v })
+    (cond (eqb (bit_and n 3) 2) (record cpu { h = hi8 v; l = lo8 v })
+    (record cpu { sp = v })))
+
+-- The 3-bit register field: B, C, D, E, H, L, (HL), A. 6 never reaches here.
+abbrev pub get_r : Core → ℕ → ℕ
+get_r cpu n =
+    cond (eqb (bit_and n 7) 0) cpu.b
+    (cond (eqb (bit_and n 7) 1) cpu.c
+    (cond (eqb (bit_and n 7) 2) cpu.d
+    (cond (eqb (bit_and n 7) 3) cpu.e
+    (cond (eqb (bit_and n 7) 4) cpu.h
+    (cond (eqb (bit_and n 7) 5) cpu.l
+    cpu.a)))))
+
+abbrev pub set_r : Core → ℕ → ℕ → Core
+set_r cpu n v =
+    cond (eqb (bit_and n 7) 0) (record cpu { b = v })
+    (cond (eqb (bit_and n 7) 1) (record cpu { c = v })
+    (cond (eqb (bit_and n 7) 2) (record cpu { d = v })
+    (cond (eqb (bit_and n 7) 3) (record cpu { e = v })
+    (cond (eqb (bit_and n 7) 4) (record cpu { h = v })
+    (cond (eqb (bit_and n 7) 5) (record cpu { l = v })
+    (record cpu { a = v }))))))
+
+-- The 2-bit condition field: NZ, Z, NC, C.
+abbrev pub condition : Core → ℕ → Bool
+condition cpu n =
+    cond (eqb (bit_and n 3) 0) (eqb (bit_and cpu.f 128) 0)
+    (cond (eqb (bit_and n 3) 1) (not (eqb (bit_and cpu.f 128) 0))
+    (cond (eqb (bit_and n 3) 2) (eqb (bit_and cpu.f 16) 0)
+    (not (eqb (bit_and cpu.f 16) 0))))

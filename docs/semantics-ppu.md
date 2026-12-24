@@ -139,7 +139,12 @@ as offsets from `cc` (markers for "disabled" and "zero"). Checked by `crates/ppu
 - **Mode 3** (render.rt): `M3Start` fetches the first tile while waiting SCX & 7 cycles, then the
   tile loop: 6 states per tile, a sprite at the current x costs the `LoadSprites` states (6
   cycles, plus waiting for the tile), the window costs `StartWindowDraw` (6 cycles); mode 3 ends
-  at x = 168 (`xposEnd`). DMG with LCDC.1 = 0 skips sprites; CGB fetches them. GHW `sprites/*`,
+  at x = 168 (`xposEnd`). DMG with LCDC.1 = 0 skips sprites; CGB fetches them. Two hardware
+  rules r717 lacks (both in `render.rt` and `predict.rt`): an object at X = 0 costs 11 cycles
+  whatever SCX & 7 is (r717 overlaps it with the SCX wait: 11 - SCX & 7, at least 6), so the tile
+  loop starts `min(SCX & 7, 5)` cycles later (`x0_sprite_wait`; Pan Docs "OBJ penalty algorithm",
+  AGE `stat-mode-sprites*`); a window started by WX = 0 with SCX & 7 != 0 takes one cycle more
+  (`wx0_extra`; AGE `stat-mode-window*`, verified on CPU CGB C). GHW `sprites/*`,
   `window/*`, `scx_during_m3/*`, `bgtiledata/*`, `bgtilemap/*`, `scy/*`; MTS
   `intr_2_mode0_timing_sprites`, `hblank_ly_scx_timing-GS`; dmg-acid2, cgb-acid2.
 - **Window:** `weMaster` (WY matched at line cycles 450/454, line 0 at 1 + cgb), or WY2 == LY in
@@ -176,10 +181,11 @@ as offsets from `cc` (markers for "disabled" and "zero"). Checked by `crates/ppu
 - **Speed switch** (`PPU::speedChange`): video cycle kept, `now` decremented by 1 when leaving
   double speed, everything rescheduled; applied at `stop_cc + 8` from normal speed and at
   `stop_cc` from double speed, where `stop_cc` is the access cycle of STOP's second byte. The
-  console reports the switch 4 cycles after that, so leaving double speed is applied in the past:
-  the PPU rewinds its budget (signed, rounding down) so the cycles since then count at normal
-  speed, as in r717. GHW `speedchange/*`, `lcd_offset/*`, every `*_lcdoffset*` test (101/103 of
-  the 103 pass after this fix).
+  console calls `set_double_speed` from that M-cycle's `complete_cpu`, before its T-cycles run, so
+  the PPU clock is `stop_cc` itself. If the switch time is ever behind the PPU's clock, the PPU
+  rewinds its budget (signed, rounding down) so the cycles since then count at the new speed, as
+  in r717. GHW `speedchange/*` (all), `lcd_offset/*`, every `*_lcdoffset*` test,
+  `oamdma_late_speedchange_stat_1`, `dma/*speedchange*`; AGE `spsw-mode0-cgbBCE`.
 - **Post-boot without a boot ROM** (`post_boot`): positioned like r717's `PPU::loadState` for a
   state outside mode 3 at the given video cycle. UNPINNED (r717 needs a boot ROM).
 

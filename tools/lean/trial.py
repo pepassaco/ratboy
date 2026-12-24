@@ -9,8 +9,8 @@ steps and keeps their caches under /work/trial-ratboy, so only what an edit touc
 
 It gives NO verdict: `--trial` reports what is unproved and writes no theorem, and nothing is linked.
 With --full the theorem step runs without `--trial`: every goal is proved again from the caches and
-the crate's theorem is written. It is not type checked: a library's proof is complete only after the
-`typing` step, which the script does not run (see docs/lean.md).
+the crate's theorem is written and then type checked by the `typing` step (as Bazel does for a library;
+nothing is linked). `typing` needs `--contracts` of every crate below.
 --only takes the names as the compiler prints them (alu-add, not alu::add).
 
 The theorem step takes about 3 GB with two threads: set RATBOY_MEMORY if the sandbox kills it.
@@ -312,7 +312,12 @@ class Trial:
         words += [w for p in crate.read_by_contracts() for w in ("--spec", f"{crate.spec_name(p)}={p}")]
         words += [w for m in crate.unproved for w in ("--unproved-module", m)]
         words += [w for p in crate.proofs for w in ("--antt", f"{p.relative_to(crate.folder / 'proofs')}={p}")]
-        return self.run("theorem", [*words, crate.root], quiet=False)
+        code = self.run("theorem", [*words, crate.root], quiet=False)
+        if code == 0 and FULL:
+            code = self.run("typing", ["--crate-name", crate.name, *crate.limits, *self.logic_words,
+                                       "--checked-logic", self.checked, *self.contract_words(crate, crates),
+                                       "--output", folder / "typing", output], quiet=False)
+        return code
 
 
 def find_label(name):
@@ -356,7 +361,7 @@ def main(args):
     verdict = "passes its trial" if code == 0 else f"fails its trial (exit {code})"
     given = f", given {' '.join(options)}" if options else ""
     print(f"trial: {crates[label].name} {verdict}{given}. below {ready - start:.1f}s, theorem {end - ready:.1f}s."
-          + (" The theorem is written, not type checked." if FULL and code == 0 else " A trial is not a verdict." if code == 0 else ""))
+          + (" The theorem is written and type checked; nothing is linked." if FULL and code == 0 else " A trial is not a verdict." if code == 0 else ""))
     return 0 if code == 0 else 1
 
 

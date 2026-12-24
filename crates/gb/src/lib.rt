@@ -178,6 +178,10 @@ pub struct Gb {
     pub speed_armed: bool,
     /// M-cycles left of a speed switch's pause (the CPU sits in HALT; an interrupt ends it).
     pub switch_pause: u32,
+    /// The speed switch's counter reset is still to come (an interrupt was pending at the switch;
+    /// `speed::RESET_AFTER_WAKE_M`): `switch_pause` then counts the M-cycles to it after the
+    /// wake-up.
+    pub counter_reset_due: bool,
     /// STOP mode (not a speed switch): the CPU and the system counter stand still.
     pub stop_mode: bool,
     /// M-cycles the CPU is still held after power-on or a hard reset.

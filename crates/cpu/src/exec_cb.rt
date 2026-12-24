@@ -5,7 +5,9 @@ use crate::alu;
 use crate::regs;
 use crate::Cpu;
 
-pub fn exec(cpu: &mut Cpu, data: u8) {
+pub fn exec(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.exec_cb (specs.abs.core cpu.old) «data» }
+{
     match cpu.step {
         0 => regs::read_imm(cpu),
         1 => {
@@ -36,7 +38,12 @@ pub fn exec(cpu: &mut Cpu, data: u8) {
 }
 
 /// The operation in `cb_opcode` on `v`. BIT returns `v` unchanged.
-fn apply(cpu: &mut Cpu, v: u8) -> u8 {
+fn apply(cpu: &mut Cpu, v: u8) -> u8
+    ensures {
+        (result ≡ specs.step.apply_res (specs.abs.core cpu.old) v)
+        × (specs.abs.core cpu.new ≡ specs.step.apply_st (specs.abs.core cpu.old) v)
+    }
+{
     let n = (cpu.cb_opcode >> 3) & 7;
     match cpu.cb_opcode >> 6 {
         0 => alu::shift(cpu, n, v),

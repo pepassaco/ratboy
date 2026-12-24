@@ -62,22 +62,24 @@ fn glitch_quaternary(b: u16, c: u16, d: u16, e: u16, f: u16, g: u16, h: u16) -> 
     (e & (h | g | (!d & f) | c | b)) | (c & g & h)
 }
 
-/// The OAM row the scan reads now (8 bytes per 2 entries; 0 in the first dots of the line, 0xFF
-/// outside mode 2), from Gambatte's line timing. UNPINNED: r717 has no OAM bug, so this
-/// hardware option has no reference timing beyond SameBoy's (entry i read at line cycle 2i).
+/// The OAM row the scan reads in the M-cycle of this access: 8 bytes per row (two entries), 20
+/// rows for the 20 M-cycles of mode 2, row 0 first (it corrupts nothing: objects 0 and 1 are not
+/// affected, Pan Docs); 0xFF outside mode 2. In Gambatte's line timing the CPU's mode 2 starts 4
+/// cycles before the line counter wraps (lcd.rt `oam_readable`). Pinned by blargg `oam_bug/*`.
 fn accessed_row(p: &Ppu) -> u8 {
-    if p.lcdc & 0x80 == 0 || (p.ly as u64) >= crate::VRES {
+    if p.lcdc & 0x80 == 0 {
         return 0xFF;
     }
-    let lc = crate::lycnt::line_cycles(p, p.cc);
-    if lc >= 80 {
+    let mut line = p.ly as u64;
+    let mut pos = crate::lycnt::line_cycles(p, p.cc) + 4;
+    if pos >= 456 {
+        pos = pos - 456;
+        line = if line + 1 >= crate::LINES_PER_FRAME { 0 } else { line + 1 };
+    }
+    if line >= crate::VRES || pos >= 80 {
         return 0xFF;
     }
-    if lc < 2 {
-        return 0;
-    }
-    let i = (lc / 2 - 1) as u8;
-    (i & !1) * 4 + 8
+    ((pos / 4) * 8) as u8
 }
 
 /// Entry point for `Ppu::oam_bug`.

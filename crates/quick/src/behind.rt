@@ -170,6 +170,12 @@ pub fn after_dot(gb: &mut Gb, out: &mut Output) {
 /// source IE enables, a frame boundary, or a timer overflow sequence under way. Everything must be
 /// counted from `synced`, where the parts that are behind stand.
 pub fn next_event(gb: &Gb, q: &Quick) -> u64 {
+    next_event_for(gb, q, gb.ie)
+}
+
+/// `next_event` as if IE were `ie`: with 0x1F, the first tick at or after which any IF bit may
+/// be set, so before it `iflag` is exact in every bit (it was at `synced`).
+pub fn next_event_for(gb: &Gb, q: &Quick, ie: u8) -> u64 {
     let now = q.synced;
     let p = gb.tick_phase as u64;
     let pp = &gb.ppu;
@@ -181,7 +187,7 @@ pub fn next_event(gb: &Gb, q: &Quick) -> u64 {
         ev = pp.cc + frame.saturating_sub(pp.off_cycles);
     } else {
         ev = pp.ev[ppu::EV_M1IRQ];
-        if gb.ie & 0x02 != 0 {
+        if ie & 0x02 != 0 {
             let mut i: usize = 0;
             while i < NUM_EVENTS {
                 if pp.ev[i] < ev {
@@ -206,7 +212,7 @@ pub fn next_event(gb: &Gb, q: &Quick) -> u64 {
         best = dot_tick(now, p, 1);
     }
     let tpt: u64 = if gb.double_speed { 1 } else { 2 };
-    if gb.ie & 0x04 != 0 && gb.timer.tac & 4 != 0 {
+    if ie & 0x04 != 0 && gb.timer.tac & 4 != 0 {
         let t = match crate::timer::until_overflow(&gb.timer) {
             Some(n) => now + n * tpt,
             None => now + 1,
@@ -218,7 +224,7 @@ pub fn next_event(gb: &Gb, q: &Quick) -> u64 {
     if gb.timer.reload != gb::timer::Reload::Idle && now + 1 < best {
         best = now + 1;
     }
-    if gb.ie & 0x08 != 0 && gb.serial.active {
+    if ie & 0x08 != 0 && gb.serial.active {
         let t = now + (gb.serial.left as u64) * tpt;
         if t < best {
             best = t;

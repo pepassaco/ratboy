@@ -6,7 +6,9 @@ use crate::exec_jump;
 use crate::regs;
 use crate::{Cpu, Irq};
 
-pub fn exec(cpu: &mut Cpu, data: u8, irq: Irq) {
+pub fn exec(cpu: &mut Cpu, data: u8, irq: Irq)
+    ensures { specs.abs.core cpu.new ≡ specs.step.exec_low (specs.abs.core cpu.old) «data» irq.pending }
+{
     let op = cpu.opcode;
     match op & 7 {
         0 => exec_jump::row0(cpu, data, irq),
@@ -27,7 +29,9 @@ pub fn exec(cpu: &mut Cpu, data: u8, irq: Irq) {
 }
 
 /// LD rr,nn.
-fn load_rr(cpu: &mut Cpu, data: u8) {
+fn load_rr(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.load_rr (specs.abs.core cpu.old) «data» }
+{
     match cpu.step {
         0 => regs::read_imm(cpu),
         1 => {
@@ -44,7 +48,9 @@ fn load_rr(cpu: &mut Cpu, data: u8) {
     }
 }
 
-fn add_hl(cpu: &mut Cpu) {
+fn add_hl(cpu: &mut Cpu)
+    ensures { specs.abs.core cpu.new ≡ specs.step.add_hl_op (specs.abs.core cpu.old) }
+{
     if cpu.step == 0 {
         let v = regs::get_rr(cpu, cpu.opcode >> 4);
         alu::add_hl(cpu, v);
@@ -55,7 +61,9 @@ fn add_hl(cpu: &mut Cpu) {
 }
 
 /// LD (rr),A and LD A,(rr) for BC, DE, HL+ and HL-.
-fn load_indirect(cpu: &mut Cpu, data: u8) {
+fn load_indirect(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.load_indirect (specs.abs.core cpu.old) «data» }
+{
     let load = (cpu.opcode & 0x08) != 0;
     if cpu.step == 0 {
         let n = (cpu.opcode >> 4) & 3;
@@ -84,7 +92,9 @@ fn load_indirect(cpu: &mut Cpu, data: u8) {
 }
 
 /// INC rr and DEC rr. No flags.
-fn inc_rr(cpu: &mut Cpu) {
+fn inc_rr(cpu: &mut Cpu)
+    ensures { specs.abs.core cpu.new ≡ specs.step.inc_rr (specs.abs.core cpu.old) }
+{
     if cpu.step == 0 {
         let n = (cpu.opcode >> 4) & 3;
         let v = regs::get_rr(cpu, n);
@@ -100,7 +110,12 @@ fn inc_rr(cpu: &mut Cpu) {
     }
 }
 
-fn step_value(cpu: &mut Cpu, v: u8, down: bool) -> u8 {
+fn step_value(cpu: &mut Cpu, v: u8, down: bool) -> u8
+    ensures {
+        (result ≡ specs.step.step_res v down)
+        × (specs.abs.core cpu.new ≡ specs.step.step_st (specs.abs.core cpu.old) v down)
+    }
+{
     if down {
         alu::dec(cpu, v)
     } else {
@@ -109,7 +124,9 @@ fn step_value(cpu: &mut Cpu, v: u8, down: bool) -> u8 {
 }
 
 /// INC r, DEC r and their (HL) forms.
-fn inc_dec(cpu: &mut Cpu, data: u8, down: bool) {
+fn inc_dec(cpu: &mut Cpu, data: u8, down: bool)
+    ensures { specs.abs.core cpu.new ≡ specs.step.inc_dec (specs.abs.core cpu.old) «data» down }
+{
     let n = (cpu.opcode >> 3) & 7;
     if n != 6 {
         let v = regs::get_r(cpu, n);
@@ -130,7 +147,9 @@ fn inc_dec(cpu: &mut Cpu, data: u8, down: bool) {
 }
 
 /// LD r,n and LD (HL),n.
-fn load_imm(cpu: &mut Cpu, data: u8) {
+fn load_imm(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.load_imm (specs.abs.core cpu.old) «data» }
+{
     let n = (cpu.opcode >> 3) & 7;
     match cpu.step {
         0 => regs::read_imm(cpu),
@@ -148,7 +167,9 @@ fn load_imm(cpu: &mut Cpu, data: u8) {
 }
 
 /// RLCA, RRCA, RLA, RRA, DAA, CPL, SCF, CCF.
-fn accumulator(cpu: &mut Cpu) {
+fn accumulator(cpu: &mut Cpu)
+    ensures { specs.abs.core cpu.new ≡ specs.step.accumulator (specs.abs.core cpu.old) }
+{
     let n = (cpu.opcode >> 3) & 7;
     match n {
         4 => alu::daa(cpu),

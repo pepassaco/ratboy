@@ -16,8 +16,11 @@
 //!   it) and 4 at double speed, i.e. 16 bytes per 8 (single) or 16 (double) M-cycles.
 //! - Length: an HBlank request moves 16 bytes, a general one all (FF55 & $7F) + 1 blocks. If the
 //!   destination counter would pass $FFFF the length is cut there and FF55 bit 7 is set. With the
-//!   LCD off nothing remains after the request. Source $8000-$9FFF and $FE00-$FFFF read $FF;
-//!   destination $8000 | (counter & $1FFF), through the normal VRAM write (blocked in mode 3).
+//!   LCD off, an HBlank DMA started then moves one block at once and stays active with the rest
+//!   (SameSuite dma/hdma_lcd_off: FF55 reads the count minus one, bit 7 clear); r717 drops the
+//!   rest. A request raised by the LCD turning off during HBlank DMA leaves nothing (r717).
+//!   Source $8000-$9FFF and $FE00-$FFFF read $FF; destination $8000 | (counter & $1FFF),
+//!   through the normal VRAM write (blocked in mode 3).
 //! - FF55 then reads (blocks left - 1) with bit 7 as before (clear while an HBlank DMA runs), $FF
 //!   when done; writing bit 7 = 0 while HBlank DMA is enabled stops it (bit 7 set).
 //! - OAM DMA steps continue during the transfer and copy the HDMA byte to OAM[source & $FF].
@@ -71,6 +74,9 @@ pub struct Hdma {
     /// The next opcode fetch takes `halt_opcode` instead of reading the bus (r717 `prefetched_`
     /// after a speed switch with a request waiting: STOP's second byte, read at the STOP).
     pub prefetched: bool,
+    /// HBlank DMA was started with the LCD off and is still active (the PPU only keeps it while
+    /// the LCD is on; it gets it back when the LCD turns on, `lcd_turned_on`).
+    pub off_active: bool,
 }
 
 impl Hdma {
@@ -93,6 +99,7 @@ impl Hdma {
             no_irq: false,
             halt_opcode: 0,
             prefetched: false,
+            off_active: false,
         }
     }
 
@@ -120,10 +127,13 @@ pub fn write(gb: &mut Gb, addr: u16, v: u8) {
 /// raising a request at once inside an HBlank period).
 fn write5(gb: &mut Gb, v: u8) {
     gb.hdma.ff55 = v & 0x7F;
-    if gb.ppu.hdma_enabled() {
+    if gb.ppu.hdma_enabled() || gb.hdma.off_active {
         if (v & 0x80) == 0 {
             gb.hdma.ff55 = gb.hdma.ff55 | 0x80;
-            gb.ppu.disable_hdma();
+            gb.hdma.off_active = false;
+            if gb.ppu.hdma_enabled() {
+                gb.ppu.disable_hdma();
+            }
         }
         return;
     }
@@ -132,7 +142,9 @@ fn write5(gb: &mut Gb, v: u8) {
             gb.ppu.enable_hdma();
             poll(gb);
         } else {
+            // One block at once; the transfer stays active (SameSuite dma/hdma_lcd_off).
             gb.hdma.request = Request::Hblank;
+            gb.hdma.off_active = true;
         }
     } else {
         gb.hdma.request = Request::General;
@@ -218,7 +230,7 @@ pub fn start(gb: &mut Gb, opcode: u8) {
         gb.hdma.ff55 = gb.hdma.ff55 | 0x80;
     }
     let mut after = total - len;
-    if !gb.ppu.lcd_on() {
+    if !gb.ppu.lcd_on() && !gb.hdma.off_active {
         after = 0;
     }
     gb.hdma.bytes_left = len;
@@ -283,7 +295,20 @@ pub fn finish(gb: &mut Gb) {
     if crate::clock::held(gb) {
         gb.hdma.ff55 = old | 0x80;
     }
-    if (gb.hdma.ff55 & 0x80) != 0 && gb.ppu.hdma_enabled() {
-        gb.ppu.disable_hdma();
+    if (gb.hdma.ff55 & 0x80) != 0 {
+        gb.hdma.off_active = false;
+        if gb.ppu.hdma_enabled() {
+            gb.ppu.disable_hdma();
+        }
+    }
+}
+
+/// After an LCDC write: an HBlank DMA started with the LCD off goes on at the HBlanks once the
+/// LCD is on (UNPINNED: SameSuite dma/hdma_lcd_off pins only the LCD-off part).
+pub fn lcd_turned_on(gb: &mut Gb) {
+    if gb.hdma.off_active && gb.ppu.lcd_on() {
+        gb.hdma.off_active = false;
+        gb.ppu.enable_hdma();
+        poll(gb);
     }
 }

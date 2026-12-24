@@ -1,0 +1,72 @@
+# Which test cases apply to ratboy's consoles, a DMG-B (:dmg) and a CPU CGB-C (:cgb). Judged from
+# each test's name and its suite's documentation, never from what ratboy passes.
+# Lines: glob on the case id <tab> applies | n/a: reason. The last matching line wins; a case no
+# line matches applies.
+# mooneye: the name suffix (mooneye README "Test naming")
+mooneye-test-suite/*-dmg0.gb:*	n/a: DMG-CPU 0 only
+mooneye-test-suite/*-mgb.gb:*	n/a: Game Boy Pocket only
+mooneye-test-suite/*-sgb.gb:*	n/a: Super Game Boy only
+mooneye-test-suite/*-sgb2.gb:*	n/a: Super Game Boy 2 only
+mooneye-test-suite/*-S.gb:*	n/a: Super Game Boy only
+mooneye-test-suite/*-A.gb:*	n/a: Game Boy Advance only
+mooneye-test-suite/*-cgb0.gb:*	n/a: CPU CGB 0 only
+# SameSuite apu/README: CPU CGB C fails most channel 1/2/4 tests (PCM12/34 read glitch), and no
+# list says which it passes; their expected values are CGB-D/E. The -cgb0BC test is for CGB-C.
+same-suite/apu/channel_[124]/*	n/a: no documented CGB-C result (SameSuite apu/README, channel 1/2/4)
+same-suite/*-cgb0BC.gb:*	applies
+same-suite/*-cgb0.gb:*	n/a: CPU CGB 0 only
+same-suite/*-cgb0B.gb:*	n/a: CPU CGB 0-B only
+same-suite/*-cgbB.gb:*	n/a: CPU CGB B only
+same-suite/*-cgbDE.gb:*	n/a: CPU CGB D/E only
+same-suite/*-A.gb:*	n/a: Game Boy Advance only
+same-suite/sgb/*	n/a: Super Game Boy test
+# AGE: the revisions in the name (age-test-roms README "Test naming")
+age-test-roms/*-cgbE.gb:cgb	n/a: verified on CPU CGB E only
+age-test-roms/*-ncmE.gb:cgb	n/a: verified on CPU CGB E (non-CGB mode) only
+# mealybug: the DMG target is DMG-B (a _dmg_b picture is preferred where it exists). CGB: every case run
+# has a _cgb_c picture.
+# The DMG-blob pictures are used where no _dmg_b picture exists: the two chips are assumed to agree except
+# where Gambatte's DMG-B hwtests (dmg08) prove a difference, which is exactly these three cases.
+mealybug-tearoom-tests/ppu/m3_bgp_change.gb:dmg	n/a: DMG-blob picture; DMG-B differs by one T-cycle (Gambatte dmgpalette_during_m3)
+mealybug-tearoom-tests/ppu/m3_bgp_change_sprites.gb:dmg	n/a: DMG-blob picture; DMG-B differs by one T-cycle (Gambatte dmgpalette_during_m3)
+mealybug-tearoom-tests/ppu/m3_scx_high_5_bits.gb:dmg	n/a: DMG-blob picture; DMG-B differs by one T-cycle (Gambatte scx_during_m3)
+mealybug-tearoom-tests/ppu/m3_lcdc_bg_en_change.gb:dmg	applies
+mealybug-tearoom-tests/ppu/m3_lcdc_win_en_change_multiple_wx.gb:dmg	applies
+# blargg
+blargg/oam_bug/rom_singles/7-timing_effect.gb:dmg	n/a: broken standalone ROM: its log overflows the 8 KiB cartridge RAM into WRAM and crashes (the same test passes inside oam_bug.gb)
+# GBMicrotest ROMs whose expectation no console can meet: DIV=$55 about 60 M-cycles after a DIV
+# reset; IF=$E0 more than a frame after LCD on without ever clearing IF (its _c twin clears it).
+gbmicrotest/halt_op_dupe_delay.gb:dmg	n/a: impossible expectation (DIV=$55 just after a DIV reset)
+gbmicrotest/stat_write_glitch_l154_d.gb:dmg	n/a: impossible expectation (IF=$E0 without clearing IF)
+# GBMicrotest ROMs that never write a verdict to $FF82 (testbenches and probes read by eye)
+gbmicrotest/000-oam_lock.gb:dmg	n/a: never writes a verdict
+gbmicrotest/000-write_to_x8000.gb:dmg	n/a: never writes a verdict
+gbmicrotest/001-vram_unlocked.gb:dmg	n/a: never writes a verdict
+gbmicrotest/002-vram_locked.gb:dmg	n/a: never writes a verdict
+gbmicrotest/004-tima_boot_phase.gb:dmg	n/a: never writes a verdict
+gbmicrotest/004-tima_cycle_timer.gb:dmg	n/a: never writes a verdict
+gbmicrotest/007-lcd_on_stat.gb:dmg	n/a: never writes a verdict
+gbmicrotest/400-dma.gb:dmg	n/a: never writes a verdict
+gbmicrotest/500-scx-timing.gb:dmg	n/a: never writes a verdict
+gbmicrotest/800-ppu-latch-scx.gb:dmg	n/a: never writes a verdict
+gbmicrotest/801-ppu-latch-scy.gb:dmg	n/a: never writes a verdict
+gbmicrotest/802-ppu-latch-tileselect.gb:dmg	n/a: never writes a verdict
+gbmicrotest/803-ppu-latch-bgdisplay.gb:dmg	n/a: never writes a verdict
+gbmicrotest/audio_testbench.gb:dmg	n/a: never writes a verdict
+gbmicrotest/cpu_bus_1.gb:dmg	n/a: never writes a verdict
+gbmicrotest/dma_basic.gb:dmg	n/a: never writes a verdict
+gbmicrotest/flood_vram.gb:dmg	n/a: never writes a verdict
+gbmicrotest/lcdon_write_timing.gb:dmg	n/a: never writes a verdict
+gbmicrotest/ly_while_lcd_off.gb:dmg	n/a: never writes a verdict
+gbmicrotest/minimal.gb:dmg	n/a: never writes a verdict
+gbmicrotest/mode2_stat_int_to_oam_unlock.gb:dmg	n/a: never writes a verdict
+gbmicrotest/oam_sprite_trashing.gb:dmg	n/a: never writes a verdict
+gbmicrotest/poweron.gb:dmg	n/a: never writes a verdict
+gbmicrotest/ppu_scx_vs_bgp.gb:dmg	n/a: never writes a verdict
+gbmicrotest/ppu_sprite_testbench.gb:dmg	n/a: never writes a verdict
+gbmicrotest/ppu_spritex_vs_scx.gb:dmg	n/a: never writes a verdict
+gbmicrotest/ppu_win_vs_wx.gb:dmg	n/a: never writes a verdict
+gbmicrotest/ppu_wx_early.gb:dmg	n/a: never writes a verdict
+gbmicrotest/temp.gb:dmg	n/a: never writes a verdict
+gbmicrotest/toggle_lcdc.gb:dmg	n/a: never writes a verdict
+gbmicrotest/wave_write_to_0xC003.gb:dmg	n/a: never writes a verdict

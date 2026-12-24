@@ -28,6 +28,7 @@
 #![dialect(Rust)]
 #![targets("x86_64-linux")]
 
+pub mod fast;
 pub mod fifo;
 pub mod irqs;
 pub mod lcd;
@@ -622,9 +623,10 @@ impl Ppu {
             return;
         }
         // r717 `Memory::stop(cc)` gets the cycle of STOP's second byte read, and calls
-        // `lcd_.speedChange(cc + 8 * !ds)`. The console calls this after that M-cycle, 4 cycles
-        // later (docs/interfaces.md).
-        let stop_cc = self.cc.wrapping_sub(4);
+        // `lcd_.speedChange(cc + 8 * !ds)`. The console calls this from that M-cycle's
+        // `complete_cpu`, before its T-cycles run (docs/interfaces.md, tick order step 4), so
+        // the PPU clock is still that access cycle. Gambatte `speedchange/*`.
+        let stop_cc = self.cc;
         let at = if self.ds { stop_cc } else { stop_cc + 8 };
         lcd::speed_change(self, at);
         self.refresh_ev_next();

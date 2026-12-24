@@ -28,6 +28,8 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 DEFAULT_ROOT_MODULES = [
     "Alu",
+    "Regs",
+    "Step",
 ]
 
 SKIPPED_MODULE_SUFFIXES = ("Facts",)

@@ -1,11 +1,12 @@
 """Running a list of ROM cases and comparing the result with the expected list.
 
 ratboy has one behaviour (a CPU CGB-C, a DMG-B), so there is one profile: each test ROM's own
-CGB-C / DMG-B expectation is the hardware result. The boot ROMs run when they are available
+CGB-C / DMG-B expectation is the hardware result. tests/applicability.txt says which cases have
+such an expectation; the others (written for another console or revision, or with
+no verdict) are not run. The boot ROMs run when they are available
 (RATBOY_GAMES), as on a real console; otherwise the machine starts in the post-boot state.
 tests/expected/<suite>.txt is the ratchet: every unlisted case is expected to fail; a run fails
-on a listed case that fails or has vanished, and on an unlisted one that passes. Cases written
-for other revisions are not listed by the runners.
+on a listed case that fails or has vanished, and on an unlisted one that passes.
 
     RATBOY_GAMES=dir     cgb_boot.bin, dmg_boot.bin, poweron-r717-{cgb,dmg}.bin (default /games)
     RATBOY_RESULTS=dir   each run writes what passed to dir/<suite>.txt (default /work/results
@@ -16,6 +17,7 @@ for other revisions are not listed by the runners.
     RATBOY_JOBS=n        emulator processes at a time within one suite
 """
 import collections
+import fnmatch
 import functools
 import os
 import tempfile
@@ -62,41 +64,41 @@ def emulate(case, *args):
     return ratboy("run", path_of(case.rom), "--model", case.model, *args)
 
 
-def boot_args(model):
+def boot_args(model, poweron=True):
     """The options that start the console through its boot ROM; [] is the post-boot state
-    (no boot ROM for this model)."""
+    (no boot ROM for this model). Without `poweron`, RAM and OAM start zeroed."""
     boot = os.path.join(GAMES, model + "_boot.bin")
     if not os.path.exists(boot):
         return []
     args = ["--boot", boot]
-    poweron = os.path.join(GAMES, "poweron-r717-%s.bin" % model)
-    if os.path.exists(poweron):
-        args += ["--poweron", poweron]
+    data = os.path.join(GAMES, "poweron-r717-%s.bin" % model)
+    if poweron and os.path.exists(data):
+        args += ["--poweron", data]
     return args
 
 
 @functools.lru_cache(maxsize=None)
-def handover(rom, model):
+def handover(rom, model, poweron=True):
     """The frame count at which the boot ROM jumps to the cartridge ($0100)."""
     case = Case("", rom, model, None)
-    res = emulate(case, *boot_args(model), "--until-pc", "0100", "--frames", BOOT_LIMIT, "--regs")
+    res = emulate(case, *boot_args(model, poweron), "--until-pc", "0100", "--frames", BOOT_LIMIT, "--regs")
     out = fields(res.stdout)
     if res.returncode != 0 or "PC=0100" not in out.get("regs", ""):
         raise RuntimeError("the boot ROM did not hand over: " + (res.stderr[-500:] or res.stdout[-500:]))
     return int(out["frames"])
 
 
-def frame_args(case, frames):
+def frame_args(case, frames, poweron=True):
     """Options for running `frames` frames of the cartridge: the boot ROM's own
     frames are added, so counts start at the hand-over."""
-    boot = boot_args(case.model)
+    boot = boot_args(case.model, poweron)
     if not boot:
         return ["--frames", frames]
-    return boot + ["--frames", handover(case.rom, case.model) + frames]
+    return boot + ["--frames", handover(case.rom, case.model, poweron) + frames]
 
 
-def run_frames(case, frames, *args):
-    return emulate(case, *frame_args(case, frames), *args)
+def run_frames(case, frames, *args, poweron=True):
+    return emulate(case, *frame_args(case, frames, poweron), *args)
 
 
 def shot(case, *args):
@@ -109,31 +111,34 @@ def shot(case, *args):
         return res, read_png(png)[2]
 
 
-def same_picture(pixels, png):
+def same_picture(pixels, png, recolor=None):
     """Exact, ignoring the low 3 bits of each channel (reference shots differ
-    only there in how they widen 5-bit colour)."""
+    only there in how they widen 5-bit colour). `recolor` replaces colours of a
+    reference picture that is known to be wrong."""
     want = read_png(png)[2]
+    if recolor:
+        want = [recolor.get(tuple(p[:3]), p) for p in want]
     return len(want) == len(pixels) and all(
         (a[0] ^ b[0]) & 0xF8 == 0 and (a[1] ^ b[1]) & 0xF8 == 0 and (a[2] ^ b[2]) & 0xF8 == 0
         for a, b in zip(pixels, want))
 
 
-def mooneye(frames):
+def mooneye(frames, poweron=True):
     """The LD B,B breakpoint with B,C,D,E,H,L = 3,5,8,13,21,34."""
     def run(case):
-        res = run_frames(case, frames, "--mooneye")
+        res = run_frames(case, frames, "--mooneye", poweron=poweron)
         if res.returncode not in (0, 3):
             raise RuntimeError("exit %d: %s" % (res.returncode, res.stderr[-500:]))
         return fields(res.stdout).get("mooneye") == "pass"
     return run
 
 
-def screenshot(frames, *pngs, breakpoint=False):
+def screenshot(frames, *pngs, breakpoint=False, poweron=True, recolor=None):
     """Passes when the last frame equals any of the reference pictures."""
     def run(case):
         stop = ["--mooneye"] if breakpoint else []
-        pixels = shot(case, *frame_args(case, frames), *stop)[1]
-        return any(same_picture(pixels, path_of(p)) for p in pngs)
+        pixels = shot(case, *frame_args(case, frames, poweron), *stop)[1]
+        return any(same_picture(pixels, path_of(p), recolor) for p in pngs)
     return run
 
 
@@ -142,6 +147,22 @@ def _attempt(case):
         return bool(case.run(case)), ""
     except Exception:
         return False, traceback.format_exc(limit=2)
+
+
+@functools.lru_cache(maxsize=None)
+def applicability_rules():
+    """tests/applicability.txt: (glob on case ids, "applies" or "n/a: reason") in file order."""
+    with open(os.path.join(ROOT, "tests", "applicability.txt"), encoding="utf-8") as f:
+        return tuple(tuple(line.split("\t", 1)) for line in f.read().split("\n") if line and line[0] != "#")
+
+
+def applicability(case_id):
+    """What the last matching rule says; "applies" when none matches."""
+    verdict = "applies"
+    for pattern, says in applicability_rules():
+        if fnmatch.fnmatchcase(case_id, pattern):
+            verdict = says
+    return verdict
 
 
 def write_ids(folder, name, ids):
@@ -168,6 +189,10 @@ class Suite(unittest.TestCase):
                 self.skipTest("RATBOY_FILTER matches nothing here")
             self.fail("no case found for " + self.name)
         self.assertEqual(len({c.id for c in cases}), len(cases), "duplicate case id")
+        known = len(cases)
+        cases = [c for c in cases if applicability(c.id) == "applies"]
+        if not cases:
+            self.skipTest("no applicable case")
         path = os.path.join(ROOT, "tests", "expected", self.name + ".txt")
         listed = set()
         if os.path.exists(path):
@@ -180,7 +205,8 @@ class Suite(unittest.TestCase):
         ran = {c.id for c in cases}
         lost = sorted(i for i in listed - passed if i in ran or not only)
         new = sorted(passed - listed)
-        print("\n%s [%s]: %d/%d pass" % (self.name, PROFILE, len(passed), len(cases)))
+        print("\n%s [%s]: %d/%d pass (%d of %d applicable)"
+              % (self.name, PROFILE, len(passed), len(cases), len(cases), known))
         if RESULTS and not only:
             write_ids(RESULTS, self.name, passed)
         update = os.environ.get("RATBOY_UPDATE", "")

@@ -204,6 +204,10 @@ fn tile(p: &mut Ppu, pos_in: Pos, tx: i32, c: u32) -> u32 {
     if wx_rel < tx_rel && win_en(p) && wy_hit && pos.wds & WIN_DRAW_STARTED == 0 && (p.cgb || p.wx != 166) {
         nwx = p.wx as i32;
         cycles = cycles.wrapping_add(6);
+        // WX = 0 with SCX & 7 != 0: one more (render::wx0_extra).
+        if p.wx == 0 && p.scx & 7 != 0 {
+            cycles = cycles.wrapping_add(1);
+        }
     }
     if obj_en(p) || p.cgb {
         cycles = tile_sprites(p, pos, nwx, tx, cycles);
@@ -245,6 +249,9 @@ fn win(p: &mut Ppu, pos_in: Pos, tx: i32, c: u32) -> u32 {
         return next_line(p, pos.wds, tx);
     }
     let mut cinc: i32 = 6 - pos.fno;
+    if pos.fno == 0 {
+        cinc = cinc + (render::wx0_extra(p, pos.xpos, pos.wds) as i32);
+    }
     if !win_en(p) && p.cgb {
         let xinc = min_i32(cinc, min_i32(pos.endx, tx + 1) - pos.xpos);
         let live_spx = p.sp_x[if pos.next_sprite < 11 { pos.next_sprite } else { 10 }] as i32;
@@ -271,7 +278,16 @@ fn m3_start_f1(p: &mut Ppu, xpos: u32, ly: u8, wm: bool, wds: u8, tx: i32, c: u3
     let b = 80u32.wrapping_sub(xpos);
     let wait = if a < b { a } else { b };
     let lag: u32 = if p.cgb { 0 } else { 1 };
-    let cycles = c.wrapping_add(wait).wrapping_add(lag);
+    // An object at X = 0 delays the tile loop (render::x0_sprite_wait).
+    let lyu = ly as usize;
+    sprites::ensure_sorted(p, lyu);
+    let first: u32 = if sprites::num_sprites(p, lyu) > 0 {
+        p.oam_buf[(p.sprite_map[lyu * 10] as usize) + 1] as u32
+    } else {
+        0xFF
+    };
+    let x0 = render::x0_sprite_wait(p, first);
+    let cycles = c.wrapping_add(wait).wrapping_add(lag).wrapping_add(x0);
     let fno = if scx % 8 < 5 { (scx % 8) as i32 } else { 5 };
     let pos = Pos {
         xpos: 0,

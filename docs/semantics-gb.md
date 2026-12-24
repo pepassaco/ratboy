@@ -15,22 +15,23 @@ hardware tests pin it; Pan Docs and gbctr explain. Timing inside an M-cycle: doc
 | $D000-$DFFF | WRAM bank SVBK (0 → 1; always 1 outside CGB mode) | same |
 | $E000-$FDFF | echo of $C000-$DDFF | same |
 | $FE00-$FE9F | PPU (OAM, blocking) | PPU |
-| $FEA0-$FEFF | $FF if OAM is blocked; DMG $00; CGB rev E the nibble pattern; CGB 0-D a 96-byte RAM (r717 keeps it in its OAM/IO array) | CGB 0-D only |
+| $FEA0-$FEFF | $FF if OAM is blocked; DMG $00; CGB-C a RAM that ignores address bits 3-4 (24 bytes; cgb-acid-hell; r717 has 96 without the aliasing) | CGB only |
 | $FF00 | P1 (`joypad.rt`) | select bits |
-| $FF01/$FF02 | SB/SC (`serial.rt`) | |
+| $FF01/$FF02 | SB/SC (`serial.rt`); SC bit 1 reads 1 outside CGB mode (mooneye `unused_hwio-C`) | |
 | $FF04-$FF07 | DIV/TIMA/TMA/TAC (`timer.rt`) | |
-| $FF0F | $E0 \| IF | IF |
+| $FF0F | $E0 \| IF | IF, after flagging the requests due within 1 (2 at double speed) T-cycles (r717; Gambatte `m2int_m0irq/*_ifw_*`) |
 | $FF10-$FF3F | APU | APU |
 | $FF40-$FF4B (not $FF46), $FF4F, $FF68-$FF6C | PPU | PPU (at `write_timing`) |
 | $FF46 | last written | OAM DMA (`dma.rt`) |
-| $FF4C | the last value written while the boot ROM was mapped (power-on: the IO dump, $FF) — r717 | stored only while the boot ROM is mapped |
-| $FF4D | CGB: $7E \| speed<<7 \| armed ($7E in DMG compatibility mode); DMG $FF | armed bit (CGB mode) |
+| $FF4C | CGB mode: the last value written while the boot ROM was mapped (power-on: the IO dump, $FF) — r717; $FF in DMG compatibility mode (mooneye `boot_hwio-C`) | stored only while the boot ROM is mapped |
+| $FF4D | CGB mode: $7E \| speed<<7 \| armed; $FF otherwise (mooneye `boot_hwio-C`) | armed bit (CGB mode) |
 | $FF50 | $FF | unmap the boot ROM (r717: any value; `ff50_any_value`), latch DMG compatibility from KEY0 bit 2 |
-| $FF51-$FF55 | FF55 only (CGB hardware, r717 also in compatibility mode) | HDMA (`hdma.rt`); FF51-54 always stored, FF55 on CGB |
-| $FF56 | CGB: (RP & $C1) \| $3E | RP (CGB) |
-| $FF70 | CGB: $F8 \| SVBK as stored | SVBK (CGB mode only) |
+| $FF51-$FF55 | FF55 in CGB mode, else $FF (mooneye `unused_hwio-C`; r717 also in compatibility mode) | HDMA (`hdma.rt`), CGB mode only |
+| $FF56 | CGB mode: (RP & $C1) \| $3E, else $FF | RP (CGB mode) |
+| $FF6B/$FF6C | PPU; $FF in DMG compatibility mode (mooneye `unused_hwio-C`; hidden by the console) | PPU |
+| $FF70 | CGB mode: $F8 \| SVBK as stored, else $FF | SVBK (CGB mode only) |
 | $FF72/$FF73 | CGB: as written | |
-| $FF74 | CGB: as written (r717: also in compatibility mode) | |
+| $FF74 | CGB mode: as written, else $FF (mooneye `unused_hwio-C`; r717 also in compatibility mode) | CGB mode |
 | $FF75 | CGB: $8F \| bits 4-6 | bits 4-6 |
 | $FF76/$FF77 | r717: the power-on IO dump ($00); with `PowerOn::pcm_registers` (the `plain` preset) PCM12/PCM34 | — |
 | $FF80-$FFFE | HRAM | HRAM |
@@ -56,7 +57,9 @@ disabled (r717 does). Speed switch: r717 shifts the timer phase by 4 T-cycles fo
 
 See the module comments: both follow r717 step for step (positions, restart two steps after a
 write, source chosen at the write, halted CPU freezes OAM DMA, conflict areas per source and model,
-HDMA served at instruction boundaries).
+HDMA served at instruction boundaries). One departure from r717: an HBlank DMA started with the
+LCD off moves one block at once and stays active with the rest (SameSuite `dma/hdma_lcd_off`);
+r717 drops the rest. It goes on at the HBlanks once the LCD is on (UNPINNED).
 
 ## Serial (`serial.rt`), joypad (`joypad.rt`)
 
@@ -66,7 +69,11 @@ realign. Joypad: P1 as Pan Docs; IF bit 4 on a falling line.
 ## STOP and speed switch (`speed.rt`)
 
 KEY1 armed in CGB mode: speed toggles, DIV is written (r717 `Memory::stop`), the CPU waits
-`SWITCH_PAUSE_M` M-cycles or until an interrupt is pending. Otherwise STOP mode: the counter stops,
+`SWITCH_PAUSE_M` M-cycles or until an interrupt is pending. With an interrupt already pending at
+the switch, the counter reset comes `RESET_AFTER_WAKE_M` M-cycles after the wake-up instead (AGE
+`spsw-interrupts-cgbBC`, which r717 fails). An HBlank DMA served inside the pause takes its byte
+windows and extra M-cycle out of the pause, so the first fetch stays at r717's STOP + $20004
+(Gambatte `dma/hdma_late_m3speedchange_*`). Otherwise STOP mode: the counter stops,
 a selected joypad line going low wakes the CPU.
 
 ## Power (`power.rt`)

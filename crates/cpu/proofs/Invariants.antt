@@ -1,0 +1,24 @@
+-- Sizes of the recursive functions of crates/cpu. SPDX-License-Identifier: GPL-2.0-only.
+--
+-- HALT's second cycle may overlap the next opcode fetch: `halt` (step ≠ 0) calls `fetch_done`,
+-- which calls `exec` at step 0, `exec_load`, and `halt` at step 0, which calls nothing back.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from RattleOwnership.References use MutValue
+from native.Bool use eqb
+from std.Bool use cond
+from Rattle.cpu.types use Cpu, Irq
+
+abbrev pub fetch_done-size : MutValue Cpu → ℕ → Irq → ℕ
+fetch_done-size _ _ _ = 3
+
+abbrev pub exec-size : MutValue Cpu → ℕ → Irq → ℕ
+exec-size cpu _ _ = cond (eqb cpu.old.step 0) 2 6
+
+abbrev pub exec_alu-exec_load-size : MutValue Cpu → ℕ → Irq → ℕ
+exec_alu-exec_load-size cpu _ _ = cond (eqb cpu.old.step 0) 1 5
+
+abbrev pub exec_alu-halt-size : MutValue Cpu → ℕ → Irq → ℕ
+exec_alu-halt-size cpu _ _ = cond (eqb cpu.old.step 0) 0 4

@@ -6,7 +6,9 @@ use crate::exec_cb;
 use crate::regs;
 use crate::{Cpu, Phase};
 
-pub fn exec(cpu: &mut Cpu, data: u8) {
+pub fn exec(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.exec_ctl (specs.abs.core cpu.old) «data» }
+{
     match cpu.opcode & 7 {
         0 => row0(cpu, data),
         1 => row1(cpu, data),
@@ -19,7 +21,9 @@ pub fn exec(cpu: &mut Cpu, data: u8) {
     }
 }
 
-fn row0(cpu: &mut Cpu, data: u8) {
+fn row0(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.row0 (specs.abs.core cpu.old) «data» }
+{
     match cpu.opcode {
         0xE0 => high_imm(cpu, data, false),
         0xF0 => high_imm(cpu, data, true),
@@ -30,7 +34,9 @@ fn row0(cpu: &mut Cpu, data: u8) {
 }
 
 /// RET cc: the condition takes a cycle of its own.
-fn ret_cond(cpu: &mut Cpu, data: u8) {
+fn ret_cond(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.ret_cond (specs.abs.core cpu.old) «data» }
+{
     match cpu.step {
         0 => regs::idle(cpu),
         1 => {
@@ -54,7 +60,9 @@ fn ret_cond(cpu: &mut Cpu, data: u8) {
 }
 
 /// LDH (n),A and LDH A,(n).
-fn high_imm(cpu: &mut Cpu, data: u8, load: bool) {
+fn high_imm(cpu: &mut Cpu, data: u8, load: bool)
+    ensures { specs.abs.core cpu.new ≡ specs.step.high_imm (specs.abs.core cpu.old) «data» load }
+{
     match cpu.step {
         0 => regs::read_imm(cpu),
         1 => {
@@ -76,7 +84,9 @@ fn high_imm(cpu: &mut Cpu, data: u8, load: bool) {
 }
 
 /// ADD SP,e: two internal cycles after the operand.
-fn add_sp(cpu: &mut Cpu, data: u8) {
+fn add_sp(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.add_sp (specs.abs.core cpu.old) «data» }
+{
     match cpu.step {
         0 => regs::read_imm(cpu),
         1 => {
@@ -94,7 +104,9 @@ fn add_sp(cpu: &mut Cpu, data: u8) {
 }
 
 /// LD HL,SP+e: one internal cycle after the operand.
-fn load_hl_sp(cpu: &mut Cpu, data: u8) {
+fn load_hl_sp(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.load_hl_sp (specs.abs.core cpu.old) «data» }
+{
     match cpu.step {
         0 => regs::read_imm(cpu),
         1 => {
@@ -107,7 +119,9 @@ fn load_hl_sp(cpu: &mut Cpu, data: u8) {
 }
 
 /// POP rr, RET, RETI, JP HL and LD SP,HL.
-fn row1(cpu: &mut Cpu, data: u8) {
+fn row1(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.row1 (specs.abs.core cpu.old) «data» }
+{
     match cpu.opcode {
         0xC9 => ret(cpu, data, false),
         0xD9 => ret(cpu, data, true),
@@ -129,7 +143,9 @@ fn row1(cpu: &mut Cpu, data: u8) {
 }
 
 /// RET and RETI. RETI raises IME with no delay (mooneye reti_intr_timing).
-fn ret(cpu: &mut Cpu, data: u8, enable: bool) {
+fn ret(cpu: &mut Cpu, data: u8, enable: bool)
+    ensures { specs.abs.core cpu.new ≡ specs.step.ret (specs.abs.core cpu.old) «data» enable }
+{
     match cpu.step {
         0 => regs::pop(cpu),
         1 => {
@@ -152,7 +168,9 @@ fn ret(cpu: &mut Cpu, data: u8, enable: bool) {
 }
 
 /// POP rr. The pair 3 is AF, and F's low nibble stays zero.
-fn pop_rr(cpu: &mut Cpu, data: u8) {
+fn pop_rr(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.pop_rr (specs.abs.core cpu.old) «data» }
+{
     match cpu.step {
         0 => regs::pop(cpu),
         1 => {
@@ -175,7 +193,9 @@ fn pop_rr(cpu: &mut Cpu, data: u8) {
 }
 
 /// JP cc,nn and the loads at $E2, $EA, $F2 and $FA.
-fn row2(cpu: &mut Cpu, data: u8) {
+fn row2(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.row2 (specs.abs.core cpu.old) «data» }
+{
     match cpu.opcode {
         0xE2 => high_c(cpu, data, false),
         0xF2 => high_c(cpu, data, true),
@@ -189,7 +209,9 @@ fn row2(cpu: &mut Cpu, data: u8) {
 }
 
 /// LD (C),A and LD A,(C).
-fn high_c(cpu: &mut Cpu, data: u8, load: bool) {
+fn high_c(cpu: &mut Cpu, data: u8, load: bool)
+    ensures { specs.abs.core cpu.new ≡ specs.step.high_c (specs.abs.core cpu.old) «data» load }
+{
     if cpu.step == 0 {
         let addr = 0xFF00 | (cpu.c as u16);
         if load {
@@ -207,7 +229,9 @@ fn high_c(cpu: &mut Cpu, data: u8, load: bool) {
 }
 
 /// LD (nn),A and LD A,(nn).
-fn absolute(cpu: &mut Cpu, data: u8, load: bool) {
+fn absolute(cpu: &mut Cpu, data: u8, load: bool)
+    ensures { specs.abs.core cpu.new ≡ specs.step.absolute (specs.abs.core cpu.old) «data» load }
+{
     match cpu.step {
         0 => regs::read_imm(cpu),
         1 => {
@@ -234,7 +258,9 @@ fn absolute(cpu: &mut Cpu, data: u8, load: bool) {
 }
 
 /// JP nn and JP cc,nn: a taken jump has one internal cycle.
-fn jump(cpu: &mut Cpu, data: u8, taken: bool) {
+fn jump(cpu: &mut Cpu, data: u8, taken: bool)
+    ensures { specs.abs.core cpu.new ≡ specs.step.jump (specs.abs.core cpu.old) «data» taken }
+{
     match cpu.step {
         0 => regs::read_imm(cpu),
         1 => {
@@ -255,7 +281,9 @@ fn jump(cpu: &mut Cpu, data: u8, taken: bool) {
 }
 
 /// JP nn, the CB prefix, DI, EI and four illegal opcodes.
-fn row3(cpu: &mut Cpu, data: u8) {
+fn row3(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.row3 (specs.abs.core cpu.old) «data» }
+{
     match cpu.opcode {
         0xC3 => jump(cpu, data, true),
         0xCB => exec_cb::exec(cpu, data),
@@ -276,13 +304,17 @@ fn row3(cpu: &mut Cpu, data: u8) {
 
 /// $D3 $DB $DD $E3 $E4 $EB $EC $ED $F4 $FC $FD hang the CPU
 /// (https://gbdev.io/pandocs/CPU_Instruction_Set.html).
-fn lock(cpu: &mut Cpu) {
+fn lock(cpu: &mut Cpu)
+    ensures { specs.abs.core cpu.new ≡ specs.step.lock (specs.abs.core cpu.old) }
+{
     regs::idle(cpu);
     cpu.phase = Phase::Locked;
 }
 
 /// CALL cc,nn. $E4 $EC $F4 $FC are illegal.
-fn call_cond(cpu: &mut Cpu, data: u8) {
+fn call_cond(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.call_cond (specs.abs.core cpu.old) «data» }
+{
     if cpu.opcode >= 0xE0 {
         lock(cpu);
     } else {
@@ -292,7 +324,9 @@ fn call_cond(cpu: &mut Cpu, data: u8) {
 }
 
 /// CALL: operand, one internal cycle, then PC high and PC low pushed.
-fn call(cpu: &mut Cpu, data: u8, taken: bool) {
+fn call(cpu: &mut Cpu, data: u8, taken: bool)
+    ensures { specs.abs.core cpu.new ≡ specs.step.call (specs.abs.core cpu.old) «data» taken }
+{
     match cpu.step {
         0 => regs::read_imm(cpu),
         1 => {
@@ -322,7 +356,9 @@ fn call(cpu: &mut Cpu, data: u8, taken: bool) {
 }
 
 /// PUSH rr and CALL nn. $DD $ED $FD are illegal.
-fn row5(cpu: &mut Cpu, data: u8) {
+fn row5(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.row5 (specs.abs.core cpu.old) «data» }
+{
     if (cpu.opcode & 0x08) == 0 {
         push_rr(cpu);
     } else if cpu.opcode == 0xCD {
@@ -332,7 +368,9 @@ fn row5(cpu: &mut Cpu, data: u8) {
     }
 }
 
-fn push_rr(cpu: &mut Cpu) {
+fn push_rr(cpu: &mut Cpu)
+    ensures { specs.abs.core cpu.new ≡ specs.step.push_rr (specs.abs.core cpu.old) }
+{
     let n = (cpu.opcode >> 4) & 3;
     let v = if n == 3 { regs::pair(cpu.a, cpu.f) } else { regs::get_rr(cpu, n) };
     match cpu.step {
@@ -347,7 +385,9 @@ fn push_rr(cpu: &mut Cpu) {
 }
 
 /// ALU A,n.
-fn alu_imm(cpu: &mut Cpu, data: u8) {
+fn alu_imm(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.step.alu_imm (specs.abs.core cpu.old) «data» }
+{
     if cpu.step == 0 {
         regs::read_imm(cpu);
     } else {
@@ -357,7 +397,9 @@ fn alu_imm(cpu: &mut Cpu, data: u8) {
     }
 }
 
-fn rst(cpu: &mut Cpu) {
+fn rst(cpu: &mut Cpu)
+    ensures { specs.abs.core cpu.new ≡ specs.step.rst (specs.abs.core cpu.old) }
+{
     match cpu.step {
         0 => {
             regs::idle(cpu);

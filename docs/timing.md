@@ -45,7 +45,8 @@ game, save, hard reset, continue; 10535 frames, docs/oracle.md).
 | `timer::tac_bit` | bits 9, 3, 5, 7 | r717 `timaClock = {10,4,6,8}` | mooneye `tim00..tim11` |
 | `timer::apu_bit` | bit 12 (13 at double speed) | Pan Docs DIV-APU | blargg sound |
 | serial period | 512 T (16 fast), end aligned to counter & ~$FF (~7) | r717 `nontrivial_ff_write` $02 | mooneye `boot_sclk_align` (fails), Gambatte `serial/*` |
-| `speed::SWITCH_PAUSE_M` | 32768 M-cycles (fetch 0x20004 T after STOP's 2nd byte) | r717 `Memory::stop` (`0x20000 + 4`); Pan Docs says 2050 M-cycles | UNPINNED (Gambatte `speedchange/*`) |
+| `speed::SWITCH_PAUSE_M` | 32768 M-cycles (fetch 0x20004 T after STOP's 2nd byte; an HDMA inside the pause does not move it) | r717 `Memory::stop` (`0x20000 + 4`); Pan Docs says 2050 M-cycles | Gambatte `speedchange/*`, `dma/hdma_late_m3speedchange_*` |
+| `speed::RESET_AFTER_WAKE_M` | 2 M-cycles: with an interrupt pending at the switch, the counter reset comes 2 M-cycles after the wake-up, not at the STOP | AGE `spsw-interrupts-cgbBC` (CPU CGB C); r717 resets at the STOP | AGE `spsw-interrupts-cgbBC` |
 | `PowerOn::counter` | 8 | r717 `setInitState` | oracle tick 0 |
 | `PowerOn::reset_stall_t` | 6619136 | r717 `psrdata.h` | oracle `--reset-at` |
 | OAM DMA start | 2 steps after the write | r717 `oamDmaStartPos = pos + 2` | mooneye `oam_dma_start` |

@@ -11,15 +11,13 @@ FRAMES = 1200
 
 
 def models(rel):
-    """By the name suffix (mooneye README "Test naming"). Targets: DMG-ABC and CGB."""
+    """By the name suffix (mooneye README "Test naming"). Which of these apply to a DMG-B and a
+    CGB-C is tests/applicability.txt's business."""
     stem = os.path.basename(rel).rsplit(".", 1)[0]
     suffix = stem.rsplit("-", 1)[1] if "-" in stem else ""
-    # ratboy is a CGB-C and a DMG-B: tests for other consoles (AGB included) do not apply.
-    if suffix in ("dmg0", "mgb", "sgb", "sgb2", "S", "A", "cgb0"):
-        return ()
-    if suffix in ("dmgABC", "dmgABCmgb", "GS", "G"):
+    if suffix in ("dmg0", "dmgABC", "dmgABCmgb", "mgb", "sgb", "sgb2", "S", "GS", "G"):
         return ("dmg",)
-    if suffix in ("C", "cgb", "cgbABCDE"):
+    if suffix in ("C", "A", "cgb", "cgb0", "cgbABCDE"):
         return ("cgb",)
     return ("dmg", "cgb")
 
@@ -51,9 +49,10 @@ class SameSuite(Suite):
     def cases(self):
         out = []
         for rel in walk("same-suite"):
-            if "/sgb/" in rel or re.search(r"-cgb0\.gb$", rel):
-                continue
             out.append(make(rel, "cgb", mooneye(FRAMES)))
+            # apu/README: DMG-B passes these two too (the others need the CGB's PCM registers).
+            if rel in ("same-suite/apu/div_write_trigger.gb", "same-suite/apu/div_write_trigger_10.gb"):
+                out.append(make(rel, "dmg", mooneye(FRAMES)))
         return out
 
     def test_samesuite(self):

@@ -23,3 +23,8 @@ import RatboyModel.Cpu.Daa
 #print axioms Ratboy.Cpu.carry_in_eq
 #print axioms Ratboy.Cpu.daa_add
 #print axioms Ratboy.Cpu.daa_sub
+#print axioms Ratboy.Cpu.add_hl_eq
+#print axioms Ratboy.Cpu.sp_offset_eq
+#print axioms Ratboy.Cpu.daa_eq
+#print axioms Ratboy.Cpu.bit_eq
+#print axioms Ratboy.Cpu.shift_eq

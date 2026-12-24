@@ -1,0 +1,33 @@
+-- The implementation's `Cpu` as the specification's `Core`. SPDX-License-Identifier: GPL-2.0-only.
+--
+-- Not exported to Lean: it names the types that the compiler generates for the crate. It only
+-- renames the constructors.
+
+from Rattle.cpu.types use Cpu
+from Rattle.cpu.types use
+    Exec, Fetch, Halted, Idle, Interrupt, Locked, Phase, Read, Stopped, Write
+from Rattle.cpu.specs.State use
+    AIdle, ARead, AWrite, Access, Core, PExec, PFetch, PHalted, PInterrupt, PLocked, PStopped
+
+abbrev pub phase : Phase → Rattle.cpu.specs.State.Phase
+phase Fetch = PFetch
+phase Exec = PExec
+phase Interrupt = PInterrupt
+phase Halted = PHalted
+phase Stopped = PStopped
+phase Locked = PLocked
+
+abbrev pub access : Rattle.cpu.types.Access → Rattle.cpu.specs.State.Access
+access (Read addr) = ARead addr
+access (Write addr byte) = AWrite addr byte
+access Idle = AIdle
+
+abbrev pub core : Cpu → Core
+core c = record {
+  a = c.a; f = c.f; b = c.b; c = c.c; d = c.d; e = c.e; h = c.h; l = c.l; sp = c.sp; pc = c.pc;
+  ime = c.ime; ime_scheduled = c.ime_scheduled; halt_bug = c.halt_bug;
+  phase = phase c.phase; next = access c.next;
+  opcode = c.opcode; cb_opcode = c.cb_opcode; step = c.step; z = c.z; w = c.w;
+  irq_latch = c.irq_latch; irq_ack = c.irq_ack; joypad_held = c.joypad_held;
+  idu_addr = c.idu_addr; gambatte_halt = c.gambatte_halt;
+}

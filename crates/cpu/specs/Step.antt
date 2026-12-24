@@ -1,0 +1,587 @@
+-- The SM83's transition function, one M-cycle at a time. SPDX-License-Identifier: GPL-2.0-only.
+--
+-- One definition per function of crates/cpu (lib.rt, exec_*.rt, interrupt.rt); the sources of each
+-- behaviour are cited there. `data` is the byte on the bus and `pending` is `IE & IF`.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use some
+from Rattle.cpu.specs.Alu use
+    add_a, add_f, add_hl_f, add_hl_value, bit_f, carry_in, daa_a, daa_f, dec_f, dec_value, flags,
+    inc_f, inc_value, pair, shift_f, shift_value, signed, sp_offset_f, sp_offset_value, sub_a, sub_f
+from Rattle.cpu.specs.Regs use
+    condition, dec16, finish, get_r, get_rr, hi8, hl, idle, inc16, lo8, pop, push, read, read_imm,
+    set_r, set_rr, write, wz
+from Rattle.cpu.specs.State use
+    Core, PExec, PFetch, PHalted, PInterrupt, PLocked, PStopped, Phase
+
+-- ---- The ALU on the state ----
+
+abbrev pub arith_add : Core → ℕ → ℕ → Core
+arith_add cpu v carry =
+    record cpu { a = add_a cpu.a v carry; f = add_f cpu.a v carry }
+
+abbrev pub arith_sub : Core → ℕ → ℕ → Core
+arith_sub cpu v carry =
+    record cpu { a = sub_a cpu.a v carry; f = sub_f cpu.a v carry }
+
+abbrev pub arith_logic : Core → ℕ → Bool → Core
+arith_logic cpu res half =
+    record cpu { a = res; f = flags (eqb res 0) false half false }
+
+abbrev pub arith : Core → ℕ → ℕ → Core
+arith cpu op v =
+    cond (eqb (bit_and op 7) 0) (arith_add cpu v 0)
+    (cond (eqb (bit_and op 7) 1) (arith_add cpu v (carry_in cpu.f))
+    (cond (eqb (bit_and op 7) 2) (arith_sub cpu v 0)
+    (cond (eqb (bit_and op 7) 3) (arith_sub cpu v (carry_in cpu.f))
+    (cond (eqb (bit_and op 7) 4) (arith_logic cpu (bit_and cpu.a v) true)
+    (cond (eqb (bit_and op 7) 5) (arith_logic cpu (bit_xor cpu.a v) false)
+    (cond (eqb (bit_and op 7) 6) (arith_logic cpu (bit_or cpu.a v) false)
+    (record cpu { f = sub_f cpu.a v 0 })))))))
+
+abbrev pub inc_st : Core → ℕ → Core
+inc_st cpu v = record cpu { f = inc_f cpu.f v }
+
+abbrev pub dec_st : Core → ℕ → Core
+dec_st cpu v = record cpu { f = dec_f cpu.f v }
+
+abbrev pub add_hl : Core → ℕ → Core
+add_hl cpu v =
+    record cpu {
+        f = add_hl_f cpu.f (pair cpu.h cpu.l) v;
+        h = add_hl_value (pair cpu.h cpu.l) v / 256;
+        l = add_hl_value (pair cpu.h cpu.l) v % 256;
+    }
+
+abbrev pub sp_offset_st : Core → ℕ → Core
+sp_offset_st cpu e = record cpu { f = sp_offset_f cpu.sp e }
+
+abbrev pub daa : Core → Core
+daa cpu = record cpu { a = daa_a cpu.f cpu.a; f = daa_f cpu.f cpu.a }
+
+abbrev pub shift_st : Core → ℕ → ℕ → Core
+shift_st cpu op v = record cpu { f = shift_f (bit_and op 7) v (carry_in cpu.f) }
+
+abbrev pub shift_res : Core → ℕ → ℕ → ℕ
+shift_res cpu op v = shift_value (bit_and op 7) v (carry_in cpu.f)
+
+abbrev pub bit_st : Core → ℕ → ℕ → Core
+bit_st cpu n v = record cpu { f = bit_f cpu.f n v }
+
+-- ---- CB (exec_cb.rt) ----
+
+abbrev pub cb_bit : Core → ℕ
+cb_bit cpu = bit_and (cpu.cb_opcode / 8) 7
+
+abbrev pub apply_st : Core → ℕ → Core
+apply_st cpu v =
+    cond (eqb (cpu.cb_opcode / 64) 0) (shift_st cpu (cb_bit cpu) v)
+    (cond (eqb (cpu.cb_opcode / 64) 1) (bit_st cpu (cb_bit cpu) v)
+    cpu)
+
+abbrev pub apply_res : Core → ℕ → ℕ
+apply_res cpu v =
+    cond (eqb (cpu.cb_opcode / 64) 0) (shift_res cpu (cb_bit cpu) v)
+    (cond (eqb (cpu.cb_opcode / 64) 1) v
+    (cond (eqb (cpu.cb_opcode / 64) 2) (bit_and v (255 - 2 ^ cb_bit cpu))
+    (bit_or v (2 ^ cb_bit cpu))))
+
+abbrev pub cb_reg : Core → ℕ → Core
+cb_reg cpu n =
+    finish (set_r (apply_st cpu (get_r cpu n)) n (apply_res cpu (get_r cpu n)))
+
+abbrev pub cb_second : Core → ℕ → Core
+cb_second cpu byte =
+    cond (eqb (bit_and byte 7) 6)
+        (read (record cpu { cb_opcode = byte }) (hl cpu))
+        (cb_reg (record cpu { cb_opcode = byte }) (bit_and byte 7))
+
+abbrev pub cb_memory : Core → ℕ → Core
+cb_memory cpu byte =
+    cond (eqb (cpu.cb_opcode / 64) 1)
+        (finish (apply_st cpu byte))
+        (write (apply_st cpu byte) (hl cpu) (apply_res cpu byte))
+
+abbrev pub exec_cb : Core → ℕ → Core
+exec_cb cpu byte =
+    cond (eqb cpu.step 0) (read_imm cpu)
+    (cond (eqb cpu.step 1) (cb_second cpu byte)
+    (cond (eqb cpu.step 2) (cb_memory cpu byte)
+    (finish cpu)))
+
+-- ---- $00-$3F (exec_jump.rt, exec_low.rt) ----
+
+abbrev pub store_sp : Core → ℕ → Core
+store_sp cpu byte =
+    cond (eqb cpu.step 0) (read_imm cpu)
+    (cond (eqb cpu.step 1) (read_imm (record cpu { z = byte }))
+    (cond (eqb cpu.step 2) (write (record cpu { w = byte }) (pair byte cpu.z) (lo8 cpu.sp))
+    (cond (eqb cpu.step 3) (write cpu (inc16 (wz cpu)) (hi8 cpu.sp))
+    (finish cpu))))
+
+abbrev pub jr_taken : Core → ℕ → Core
+jr_taken cpu byte =
+    idle (record cpu { pc = (cpu.pc + signed byte) % 65536 })
+
+abbrev pub jr : Core → ℕ → Core
+jr cpu byte =
+    cond (eqb cpu.step 0) (read_imm cpu)
+    (cond (eqb cpu.step 1)
+        (cond (eqb cpu.opcode 24 || condition cpu (cpu.opcode / 8)) (jr_taken cpu byte) (finish cpu))
+    (finish cpu))
+
+abbrev pub wait : Core → Phase → Core
+wait cpu ph = record (idle cpu) { phase = ph }
+
+abbrev pub stop_go : Core → Bool → Core
+stop_go cpu pending =
+    cond (not cpu.joypad_held) (wait cpu PStopped)
+    (cond (not pending) (wait cpu PHalted)
+    (finish cpu))
+
+abbrev pub stop : Core → ℕ → Core
+stop cpu pending =
+    cond (eqb cpu.step 0) (idle cpu)
+    (cond (not (eqb (bit_and pending 31) 0))
+        (stop_go cpu true)
+        (stop_go (record cpu { pc = inc16 cpu.pc }) false))
+
+abbrev pub row0_low : Core → ℕ → ℕ → Core
+row0_low cpu byte pending =
+    cond (eqb cpu.opcode 0) (finish cpu)
+    (cond (eqb cpu.opcode 8) (store_sp cpu byte)
+    (cond (eqb cpu.opcode 16) (stop cpu pending)
+    (jr cpu byte)))
+
+abbrev pub load_rr : Core → ℕ → Core
+load_rr cpu byte =
+    cond (eqb cpu.step 0) (read_imm cpu)
+    (cond (eqb cpu.step 1) (read_imm (record cpu { z = byte }))
+    (finish (set_rr (record cpu { w = byte }) (cpu.opcode / 16) (pair byte cpu.z))))
+
+abbrev pub add_hl_op : Core → Core
+add_hl_op cpu =
+    cond (eqb cpu.step 0) (idle (add_hl cpu (get_rr cpu (cpu.opcode / 16)))) (finish cpu)
+
+abbrev pub pair_index : Core → ℕ
+pair_index cpu = bit_and (cpu.opcode / 16) 3
+
+abbrev pub indirect_addr : Core → ℕ
+indirect_addr cpu =
+    cond (leb 2 (pair_index cpu)) (hl cpu) (get_rr cpu (pair_index cpu))
+
+-- HL+ and HL- move HL.
+abbrev pub indirect_moved : Core → Core
+indirect_moved cpu =
+    cond (eqb (pair_index cpu) 2) (set_rr cpu 2 (inc16 (indirect_addr cpu)))
+    (cond (eqb (pair_index cpu) 3) (set_rr cpu 2 (dec16 (indirect_addr cpu)))
+    cpu)
+
+abbrev pub indirect_access : Core → Core
+indirect_access cpu =
+    cond (not (eqb (bit_and cpu.opcode 8) 0))
+        (read (indirect_moved cpu) (indirect_addr cpu))
+        (write (indirect_moved cpu) (indirect_addr cpu) cpu.a)
+
+abbrev pub load_indirect : Core → ℕ → Core
+load_indirect cpu byte =
+    cond (eqb cpu.step 0)
+        (cond (leb 2 (pair_index cpu))
+            (record (indirect_access cpu) { idu_addr = some (indirect_addr cpu) })
+            (indirect_access cpu))
+        (finish (cond (not (eqb (bit_and cpu.opcode 8) 0)) (record cpu { a = byte }) cpu))
+
+abbrev pub inc_rr_value : Core → ℕ
+inc_rr_value cpu =
+    cond (eqb (bit_and cpu.opcode 8) 0)
+        (inc16 (get_rr cpu (pair_index cpu)))
+        (dec16 (get_rr cpu (pair_index cpu)))
+
+abbrev pub inc_rr : Core → Core
+inc_rr cpu =
+    cond (eqb cpu.step 0)
+        (record (idle (set_rr cpu (pair_index cpu) (inc_rr_value cpu)))
+            { idu_addr = some (get_rr cpu (pair_index cpu)) })
+        (finish cpu)
+
+abbrev pub step_st : Core → ℕ → Bool → Core
+step_st cpu v down = cond down (dec_st cpu v) (inc_st cpu v)
+
+abbrev pub step_res : ℕ → Bool → ℕ
+step_res v down = cond down (dec_value v) (inc_value v)
+
+abbrev pub reg_index : Core → ℕ
+reg_index cpu = bit_and (cpu.opcode / 8) 7
+
+abbrev pub inc_dec : Core → ℕ → Bool → Core
+inc_dec cpu byte down =
+    cond (not (eqb (reg_index cpu) 6))
+        (finish (set_r (step_st cpu (get_r cpu (reg_index cpu)) down) (reg_index cpu)
+            (step_res (get_r cpu (reg_index cpu)) down)))
+    (cond (eqb cpu.step 0) (read cpu (hl cpu))
+    (cond (eqb cpu.step 1) (write (step_st cpu byte down) (hl cpu) (step_res byte down))
+    (finish cpu)))
+
+abbrev pub load_imm : Core → ℕ → Core
+load_imm cpu byte =
+    cond (eqb cpu.step 0) (read_imm cpu)
+    (cond (eqb cpu.step 1)
+        (cond (eqb (reg_index cpu) 6)
+            (write cpu (hl cpu) byte)
+            (finish (set_r cpu (reg_index cpu) byte)))
+    (finish cpu))
+
+abbrev pub rotate_a : Core → ℕ → Core
+rotate_a cpu n =
+    record (shift_st cpu n cpu.a) {
+        a = shift_res cpu n cpu.a;
+        f = bit_and (shift_st cpu n cpu.a).f 127;
+    }
+
+abbrev pub accumulator_st : Core → Core
+accumulator_st cpu =
+    cond (eqb (reg_index cpu) 4) (daa cpu)
+    (cond (eqb (reg_index cpu) 5) (record cpu { a = 255 - cpu.a; f = bit_or cpu.f 96 })
+    (cond (eqb (reg_index cpu) 6) (record cpu { f = bit_or (bit_and cpu.f 128) 16 })
+    (cond (eqb (reg_index cpu) 7) (record cpu { f = bit_xor (bit_and cpu.f 144) 16 })
+    (rotate_a cpu (reg_index cpu)))))
+
+abbrev pub accumulator : Core → Core
+accumulator cpu = finish (accumulator_st cpu)
+
+abbrev pub exec_low : Core → ℕ → ℕ → Core
+exec_low cpu byte pending =
+    cond (eqb (bit_and cpu.opcode 7) 0) (row0_low cpu byte pending)
+    (cond (eqb (bit_and cpu.opcode 7) 1)
+        (cond (eqb (bit_and cpu.opcode 8) 0) (load_rr cpu byte) (add_hl_op cpu))
+    (cond (eqb (bit_and cpu.opcode 7) 2) (load_indirect cpu byte)
+    (cond (eqb (bit_and cpu.opcode 7) 3) (inc_rr cpu)
+    (cond (eqb (bit_and cpu.opcode 7) 4) (inc_dec cpu byte false)
+    (cond (eqb (bit_and cpu.opcode 7) 5) (inc_dec cpu byte true)
+    (cond (eqb (bit_and cpu.opcode 7) 6) (load_imm cpu byte)
+    (accumulator cpu)))))))
+
+-- ---- $C0-$FF (exec_ctl.rt) ----
+
+abbrev pub jumped : Core → ℕ → Core
+jumped cpu high = record cpu { w = high; pc = pair high cpu.z }
+
+abbrev pub ret_cond : Core → ℕ → Core
+ret_cond cpu byte =
+    cond (eqb cpu.step 0) (idle cpu)
+    (cond (eqb cpu.step 1) (cond (condition cpu (cpu.opcode / 8)) (pop cpu) (finish cpu))
+    (cond (eqb cpu.step 2) (pop (record cpu { z = byte }))
+    (cond (eqb cpu.step 3) (idle (jumped cpu byte))
+    (finish cpu))))
+
+abbrev pub high_imm : Core → ℕ → Bool → Core
+high_imm cpu byte load =
+    cond (eqb cpu.step 0) (read_imm cpu)
+    (cond (eqb cpu.step 1)
+        (cond load (read cpu (bit_or 65280 byte)) (write cpu (bit_or 65280 byte) cpu.a))
+    (finish (cond load (record cpu { a = byte }) cpu)))
+
+abbrev pub add_sp : Core → ℕ → Core
+add_sp cpu byte =
+    cond (eqb cpu.step 0) (read_imm cpu)
+    (cond (eqb cpu.step 1) (idle (record cpu { z = byte }))
+    (cond (eqb cpu.step 2)
+        (idle (record (sp_offset_st cpu cpu.z) { sp = sp_offset_value cpu.sp cpu.z }))
+    (finish cpu)))
+
+abbrev pub load_hl_sp : Core → ℕ → Core
+load_hl_sp cpu byte =
+    cond (eqb cpu.step 0) (read_imm cpu)
+    (cond (eqb cpu.step 1)
+        (idle (set_rr (sp_offset_st cpu byte) 2 (sp_offset_value cpu.sp byte)))
+    (finish cpu))
+
+abbrev pub row0 : Core → ℕ → Core
+row0 cpu byte =
+    cond (eqb cpu.opcode 224) (high_imm cpu byte false)
+    (cond (eqb cpu.opcode 240) (high_imm cpu byte true)
+    (cond (eqb cpu.opcode 232) (add_sp cpu byte)
+    (cond (eqb cpu.opcode 248) (load_hl_sp cpu byte)
+    (ret_cond cpu byte))))
+
+abbrev pub ret : Core → ℕ → Bool → Core
+ret cpu byte enable =
+    cond (eqb cpu.step 0) (pop cpu)
+    (cond (eqb cpu.step 1) (pop (record cpu { z = byte }))
+    (cond (eqb cpu.step 2) (idle (jumped cpu byte))
+    (finish (cond enable (record cpu { ime = true; ime_scheduled = false }) cpu))))
+
+abbrev pub popped : Core → ℕ → Core
+popped cpu byte =
+    cond (eqb (bit_and (cpu.opcode / 16) 3) 3)
+        (record cpu { w = byte; a = byte; f = bit_and cpu.z 240 })
+        (set_rr (record cpu { w = byte }) (bit_and (cpu.opcode / 16) 3) (pair byte cpu.z))
+
+abbrev pub pop_rr : Core → ℕ → Core
+pop_rr cpu byte =
+    cond (eqb cpu.step 0) (pop cpu)
+    (cond (eqb cpu.step 1) (pop (record cpu { z = byte }))
+    (finish (popped cpu byte)))
+
+abbrev pub load_sp_hl : Core → Core
+load_sp_hl cpu =
+    cond (eqb cpu.step 0)
+        (record (idle (record cpu { sp = hl cpu })) { idu_addr = some (hl cpu) })
+        (finish cpu)
+
+abbrev pub row1 : Core → ℕ → Core
+row1 cpu byte =
+    cond (eqb cpu.opcode 201) (ret cpu byte false)
+    (cond (eqb cpu.opcode 217) (ret cpu byte true)
+    (cond (eqb cpu.opcode 233) (finish (record cpu { pc = hl cpu }))
+    (cond (eqb cpu.opcode 249) (load_sp_hl cpu)
+    (pop_rr cpu byte))))
+
+abbrev pub high_c : Core → ℕ → Bool → Core
+high_c cpu byte load =
+    cond (eqb cpu.step 0)
+        (cond load (read cpu (bit_or 65280 cpu.c)) (write cpu (bit_or 65280 cpu.c) cpu.a))
+        (finish (cond load (record cpu { a = byte }) cpu))
+
+abbrev pub absolute_access : Core → ℕ → Bool → Core
+absolute_access cpu byte load =
+    cond load
+        (read (record cpu { w = byte }) (pair byte cpu.z))
+        (write (record cpu { w = byte }) (pair byte cpu.z) cpu.a)
+
+abbrev pub absolute : Core → ℕ → Bool → Core
+absolute cpu byte load =
+    cond (eqb cpu.step 0) (read_imm cpu)
+    (cond (eqb cpu.step 1) (read_imm (record cpu { z = byte }))
+    (cond (eqb cpu.step 2) (absolute_access cpu byte load)
+    (finish (cond load (record cpu { a = byte }) cpu))))
+
+abbrev pub jump : Core → ℕ → Bool → Core
+jump cpu byte taken =
+    cond (eqb cpu.step 0) (read_imm cpu)
+    (cond (eqb cpu.step 1) (read_imm (record cpu { z = byte }))
+    (cond (eqb cpu.step 2)
+        (cond taken (idle (jumped cpu byte)) (finish (record cpu { w = byte })))
+    (finish cpu)))
+
+abbrev pub row2 : Core → ℕ → Core
+row2 cpu byte =
+    cond (eqb cpu.opcode 226) (high_c cpu byte false)
+    (cond (eqb cpu.opcode 242) (high_c cpu byte true)
+    (cond (eqb cpu.opcode 234) (absolute cpu byte false)
+    (cond (eqb cpu.opcode 250) (absolute cpu byte true)
+    (jump cpu byte (condition cpu (cpu.opcode / 8))))))
+
+abbrev pub lock : Core → Core
+lock cpu = record (idle cpu) { phase = PLocked }
+
+abbrev pub row3 : Core → ℕ → Core
+row3 cpu byte =
+    cond (eqb cpu.opcode 195) (jump cpu byte true)
+    (cond (eqb cpu.opcode 203) (exec_cb cpu byte)
+    (cond (eqb cpu.opcode 243) (finish (record cpu { ime = false; ime_scheduled = false }))
+    (cond (eqb cpu.opcode 251)
+        (finish (cond cpu.ime cpu (record cpu { ime_scheduled = true })))
+    (lock cpu))))
+
+abbrev pub call : Core → ℕ → Bool → Core
+call cpu byte taken =
+    cond (eqb cpu.step 0) (read_imm cpu)
+    (cond (eqb cpu.step 1) (read_imm (record cpu { z = byte }))
+    (cond (eqb cpu.step 2)
+        (cond taken
+            (record (idle (record cpu { w = byte })) { idu_addr = some cpu.sp })
+            (finish (record cpu { w = byte })))
+    (cond (eqb cpu.step 3) (push cpu (hi8 cpu.pc))
+    (cond (eqb cpu.step 4) (record (push cpu (lo8 cpu.pc)) { pc = wz cpu })
+    (finish cpu)))))
+
+abbrev pub call_cond : Core → ℕ → Core
+call_cond cpu byte =
+    cond (leb 224 cpu.opcode) (lock cpu) (call cpu byte (condition cpu (cpu.opcode / 8)))
+
+abbrev pub push_value : Core → ℕ
+push_value cpu =
+    cond (eqb (bit_and (cpu.opcode / 16) 3) 3)
+        (pair cpu.a cpu.f)
+        (get_rr cpu (bit_and (cpu.opcode / 16) 3))
+
+abbrev pub push_rr : Core → Core
+push_rr cpu =
+    cond (eqb cpu.step 0) (record (idle cpu) { idu_addr = some cpu.sp })
+    (cond (eqb cpu.step 1) (push cpu (hi8 (push_value cpu)))
+    (cond (eqb cpu.step 2) (push cpu (lo8 (push_value cpu)))
+    (finish cpu)))
+
+abbrev pub row5 : Core → ℕ → Core
+row5 cpu byte =
+    cond (eqb (bit_and cpu.opcode 8) 0) (push_rr cpu)
+    (cond (eqb cpu.opcode 205) (call cpu byte true)
+    (lock cpu))
+
+abbrev pub alu_imm : Core → ℕ → Core
+alu_imm cpu byte =
+    cond (eqb cpu.step 0) (read_imm cpu) (finish (arith cpu (cpu.opcode / 8) byte))
+
+abbrev pub rst : Core → Core
+rst cpu =
+    cond (eqb cpu.step 0) (record (idle cpu) { idu_addr = some cpu.sp })
+    (cond (eqb cpu.step 1) (push cpu (hi8 cpu.pc))
+    (cond (eqb cpu.step 2) (record (push cpu (lo8 cpu.pc)) { pc = bit_and cpu.opcode 56 })
+    (finish cpu)))
+
+abbrev pub exec_ctl : Core → ℕ → Core
+exec_ctl cpu byte =
+    cond (eqb (bit_and cpu.opcode 7) 0) (row0 cpu byte)
+    (cond (eqb (bit_and cpu.opcode 7) 1) (row1 cpu byte)
+    (cond (eqb (bit_and cpu.opcode 7) 2) (row2 cpu byte)
+    (cond (eqb (bit_and cpu.opcode 7) 3) (row3 cpu byte)
+    (cond (eqb (bit_and cpu.opcode 7) 4) (call_cond cpu byte)
+    (cond (eqb (bit_and cpu.opcode 7) 5) (row5 cpu byte)
+    (cond (eqb (bit_and cpu.opcode 7) 6) (alu_imm cpu byte)
+    (rst cpu)))))))
+
+-- ---- $80-$BF (exec_alu.rt, exec_arith) ----
+
+abbrev pub src_index : Core → ℕ
+src_index cpu = bit_and cpu.opcode 7
+
+abbrev pub exec_arith : Core → ℕ → Core
+exec_arith cpu byte =
+    cond (not (eqb (src_index cpu) 6))
+        (finish (arith cpu (reg_index cpu) (get_r cpu (src_index cpu))))
+    (cond (eqb cpu.step 0) (read cpu (hl cpu))
+    (finish (arith cpu (reg_index cpu) byte)))
+
+-- ---- Interrupt dispatch (interrupt.rt) ----
+
+abbrev pub unbug : Core → Core
+unbug cpu = cond cpu.halt_bug (record cpu { halt_bug = false; pc = dec16 cpu.pc }) cpu
+
+abbrev pub int_begin : Core → Core
+int_begin cpu =
+    record (idle (record (unbug cpu) { ime = false; ime_scheduled = false; phase = PInterrupt; step = 0 }))
+        { idu_addr = some cpu.sp }
+
+-- A low byte pushed to $FFFF (IE) or $FF0F (IF) is too late to matter.
+abbrev pub ack_lines : Core → ℕ → ℕ
+ack_lines cpu pending =
+    cond (eqb cpu.sp 65535 || eqb cpu.sp 65295) cpu.irq_latch (bit_and pending 31)
+
+abbrev pub taken_line : Core → ℕ → ℕ → Core
+taken_line cpu mask vector = record cpu { irq_ack = some mask; pc = vector }
+
+-- The lowest set line wins; with none, PC becomes $0000.
+abbrev pub vectored : Core → ℕ → Core
+vectored cpu lines =
+    cond (not (eqb (bit_and lines 1) 0)) (taken_line cpu 1 64)
+    (cond (not (eqb (bit_and lines 2) 0)) (taken_line cpu 2 72)
+    (cond (not (eqb (bit_and lines 4) 0)) (taken_line cpu 4 80)
+    (cond (not (eqb (bit_and lines 8) 0)) (taken_line cpu 8 88)
+    (cond (not (eqb (bit_and lines 16) 0)) (taken_line cpu 16 96)
+    (record cpu { pc = 0 })))))
+
+abbrev pub acknowledge : Core → ℕ → Core
+acknowledge cpu pending = vectored cpu (ack_lines cpu pending)
+
+abbrev pub int_step : Core → ℕ → Core
+int_step cpu pending =
+    cond (eqb cpu.step 1) (idle cpu)
+    (cond (eqb cpu.step 2) (push cpu (hi8 cpu.pc))
+    (cond (eqb cpu.step 3) (push (record cpu { irq_latch = bit_and pending 31 }) (lo8 cpu.pc))
+    (finish (acknowledge cpu pending))))
+
+-- ---- Opcode fetch, HALT and $40-$7F (lib.rt, exec_alu.rt) ----
+
+abbrev pub interrupts : Core → ℕ → Bool
+interrupts cpu pending = cpu.ime && not (eqb (bit_and pending 31) 0)
+
+-- What a fetch that is not interrupted does before executing: the delayed EI, PC, the latches.
+abbrev pub after_ei : Core → Core
+after_ei cpu = cond cpu.ime_scheduled (record cpu { ime = true; ime_scheduled = false }) cpu
+
+abbrev pub after_bug : Core → Core
+after_bug cpu =
+    cond cpu.halt_bug (record cpu { halt_bug = false }) (record cpu { pc = inc16 cpu.pc })
+
+abbrev pub start_instr : Core → ℕ → Core
+start_instr cpu byte =
+    record (after_bug (after_ei cpu)) { opcode = byte; step = 0; phase = PExec }
+
+abbrev pub to_halted : Core → Core
+to_halted cpu = record (idle cpu) { phase = PHalted }
+
+-- The first cycle of HALT (step 0).
+abbrev pub halt_start : Core → Core
+halt_start cpu = cond cpu.gambatte_halt (read cpu cpu.pc) (idle cpu)
+
+abbrev pub load_mem : Core → ℕ → Core
+load_mem cpu byte =
+    cond (eqb cpu.step 0) (read cpu (hl cpu)) (finish (set_r cpu (reg_index cpu) byte))
+
+abbrev pub store_mem : Core → Core
+store_mem cpu =
+    cond (eqb cpu.step 0) (write cpu (hl cpu) (get_r cpu (src_index cpu))) (finish cpu)
+
+-- $40-$7F, given what HALT does.
+abbrev pub exec_load : Core → ℕ → Core → Core
+exec_load cpu byte halted =
+    cond (eqb cpu.opcode 118) halted
+    (cond (eqb (src_index cpu) 6) (load_mem cpu byte)
+    (cond (eqb (reg_index cpu) 6) (store_mem cpu)
+    (finish (set_r cpu (reg_index cpu) (get_r cpu (src_index cpu))))))
+
+abbrev pub exec_with : Core → ℕ → ℕ → Core → Core
+exec_with cpu byte pending halted =
+    cond (eqb (cpu.opcode / 64) 0) (exec_low cpu byte pending)
+    (cond (eqb (cpu.opcode / 64) 1) (exec_load cpu byte halted)
+    (cond (eqb (cpu.opcode / 64) 2) (exec_arith cpu byte)
+    (exec_ctl cpu byte)))
+
+-- The opcode fetch that r717 overlaps with HALT's second cycle: the instruction it starts is at
+-- step 0.
+abbrev pub fetch_inner : Core → ℕ → ℕ → Core
+fetch_inner cpu byte pending =
+    cond (interrupts cpu pending) (int_begin cpu)
+    (exec_with (start_instr cpu byte) byte pending (halt_start (start_instr cpu byte)))
+
+abbrev pub halt_hw : Core → ℕ → Core
+halt_hw cpu pending =
+    cond (eqb cpu.step 0) (idle cpu)
+    (cond (eqb (bit_and pending 31) 0) (to_halted cpu)
+    (finish (cond cpu.ime (record cpu { pc = dec16 cpu.pc }) (record cpu { halt_bug = true }))))
+
+abbrev pub halt_r717 : Core → ℕ → ℕ → Core
+halt_r717 cpu byte pending =
+    cond (eqb cpu.step 0) (read cpu cpu.pc)
+    (cond (eqb (bit_and pending 31) 0) (to_halted cpu)
+    (cond cpu.ime (int_begin (record cpu { pc = dec16 cpu.pc }))
+    (fetch_inner (record cpu { halt_bug = true }) byte pending)))
+
+abbrev pub halt : Core → ℕ → ℕ → Core
+halt cpu byte pending =
+    cond cpu.gambatte_halt (halt_r717 cpu byte pending) (halt_hw cpu pending)
+
+abbrev pub exec : Core → ℕ → ℕ → Core
+exec cpu byte pending = exec_with cpu byte pending (halt cpu byte pending)
+
+abbrev pub fetch_done : Core → ℕ → ℕ → Core
+fetch_done cpu byte pending =
+    cond (interrupts cpu pending) (int_begin cpu) (exec (start_instr cpu byte) byte pending)
+
+abbrev pub halted_done : Core → ℕ → Core
+halted_done cpu pending = cond (eqb (bit_and pending 31) 0) cpu (finish cpu)
+
+-- One M-cycle: `Cpu::clock`.
+abbrev pub clock : Core → ℕ → ℕ → Core
+clock cpu byte pending =
+    elim cpu.phase [
+        PFetch ↦ fetch_done cpu byte pending
+      | PExec ↦ exec cpu byte pending
+      | PInterrupt ↦ int_step cpu pending
+      | PHalted ↦ halted_done cpu pending
+      | PStopped ↦ cpu
+      | PLocked ↦ cpu
+    ]

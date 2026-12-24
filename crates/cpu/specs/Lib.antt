@@ -4,6 +4,13 @@
 -- (lean/RatboyModel/Spec/), and crates/cpu/src/alu.rt states in its `ensures` clauses that it
 -- computes them.
 
+pub mod Abs
 pub mod Alu
+pub mod Regs
+pub mod State
+pub mod Step
 
+pub use Rattle.cpu.specs.Abs as abs
 pub use Rattle.cpu.specs.Alu as alu
+pub use Rattle.cpu.specs.Regs as regs
+pub use Rattle.cpu.specs.Step as step

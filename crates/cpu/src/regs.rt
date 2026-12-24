@@ -6,26 +6,38 @@
 
 use crate::{Access, Cpu, Phase};
 
-pub fn read(cpu: &mut Cpu, addr: u16) {
+#[total]
+pub fn read(cpu: &mut Cpu, addr: u16)
+    ensures { specs.abs.core cpu.new ≡ specs.regs.read (specs.abs.core cpu.old) addr }
+{
     cpu.next = Access::Read(addr);
     cpu.idu_addr = None;
     cpu.step = cpu.step.wrapping_add(1);
 }
 
-pub fn write(cpu: &mut Cpu, addr: u16, data: u8) {
+#[total]
+pub fn write(cpu: &mut Cpu, addr: u16, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.regs.write (specs.abs.core cpu.old) addr «data» }
+{
     cpu.next = Access::Write(addr, data);
     cpu.idu_addr = None;
     cpu.step = cpu.step.wrapping_add(1);
 }
 
-pub fn idle(cpu: &mut Cpu) {
+#[total]
+pub fn idle(cpu: &mut Cpu)
+    ensures { specs.abs.core cpu.new ≡ specs.regs.idle (specs.abs.core cpu.old) }
+{
     cpu.next = Access::Idle;
     cpu.idu_addr = None;
     cpu.step = cpu.step.wrapping_add(1);
 }
 
 /// The next cycle fetches the opcode at PC.
-pub fn finish(cpu: &mut Cpu) {
+#[total]
+pub fn finish(cpu: &mut Cpu)
+    ensures { specs.abs.core cpu.new ≡ specs.regs.finish (specs.abs.core cpu.old) }
+{
     cpu.next = Access::Read(cpu.pc);
     cpu.idu_addr = Some(cpu.pc);
     cpu.phase = Phase::Fetch;
@@ -33,7 +45,10 @@ pub fn finish(cpu: &mut Cpu) {
 }
 
 /// Reads the byte at PC and advances PC.
-pub fn read_imm(cpu: &mut Cpu) {
+#[total]
+pub fn read_imm(cpu: &mut Cpu)
+    ensures { specs.abs.core cpu.new ≡ specs.regs.read_imm (specs.abs.core cpu.old) }
+{
     let addr = cpu.pc;
     cpu.pc = cpu.pc.wrapping_add(1);
     read(cpu, addr);
@@ -41,7 +56,10 @@ pub fn read_imm(cpu: &mut Cpu) {
 }
 
 /// Reads the byte at SP and advances SP.
-pub fn pop(cpu: &mut Cpu) {
+#[total]
+pub fn pop(cpu: &mut Cpu)
+    ensures { specs.abs.core cpu.new ≡ specs.regs.pop (specs.abs.core cpu.old) }
+{
     let addr = cpu.sp;
     cpu.sp = cpu.sp.wrapping_add(1);
     read(cpu, addr);
@@ -49,7 +67,10 @@ pub fn pop(cpu: &mut Cpu) {
 }
 
 /// Decrements SP and writes there.
-pub fn push(cpu: &mut Cpu, data: u8) {
+#[total]
+pub fn push(cpu: &mut Cpu, data: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.regs.push (specs.abs.core cpu.old) «data» }
+{
     let old = cpu.sp;
     cpu.sp = old.wrapping_sub(1);
     let addr = cpu.sp;
@@ -57,21 +78,33 @@ pub fn push(cpu: &mut Cpu, data: u8) {
     cpu.idu_addr = Some(old);
 }
 
-pub fn pair(hi: u8, lo: u8) -> u16 {
+#[total]
+pub fn pair(hi: u8, lo: u8) -> u16
+    ensures { result ≡ specs.alu.pair hi lo }
+{
     ((hi as u16) << 8) | (lo as u16)
 }
 
 /// The operand latches as a word.
-pub fn wz(cpu: &Cpu) -> u16 {
+#[total]
+pub fn wz(cpu: &Cpu) -> u16
+    ensures { result ≡ specs.regs.wz (specs.abs.core cpu.now) }
+{
     pair(cpu.w, cpu.z)
 }
 
-pub fn hl(cpu: &Cpu) -> u16 {
+#[total]
+pub fn hl(cpu: &Cpu) -> u16
+    ensures { result ≡ specs.regs.hl (specs.abs.core cpu.now) }
+{
     pair(cpu.h, cpu.l)
 }
 
 /// Register pair `n`: BC, DE, HL, SP.
-pub fn get_rr(cpu: &Cpu, n: u8) -> u16 {
+#[total]
+pub fn get_rr(cpu: &Cpu, n: u8) -> u16
+    ensures { result ≡ specs.regs.get_rr (specs.abs.core cpu.now) n }
+{
     match n & 3 {
         0 => pair(cpu.b, cpu.c),
         1 => pair(cpu.d, cpu.e),
@@ -80,7 +113,10 @@ pub fn get_rr(cpu: &Cpu, n: u8) -> u16 {
     }
 }
 
-pub fn set_rr(cpu: &mut Cpu, n: u8, v: u16) {
+#[total]
+pub fn set_rr(cpu: &mut Cpu, n: u8, v: u16)
+    ensures { specs.abs.core cpu.new ≡ specs.regs.set_rr (specs.abs.core cpu.old) n v }
+{
     let hi = (v >> 8) as u8;
     let lo = v as u8;
     match n & 3 {
@@ -102,7 +138,10 @@ pub fn set_rr(cpu: &mut Cpu, n: u8, v: u16) {
 
 /// The 3-bit register field: B, C, D, E, H, L, (HL), A. 6 is memory and never
 /// reaches here.
-pub fn get_r(cpu: &Cpu, n: u8) -> u8 {
+#[total]
+pub fn get_r(cpu: &Cpu, n: u8) -> u8
+    ensures { result ≡ specs.regs.get_r (specs.abs.core cpu.now) n }
+{
     match n & 7 {
         0 => cpu.b,
         1 => cpu.c,
@@ -114,7 +153,10 @@ pub fn get_r(cpu: &Cpu, n: u8) -> u8 {
     }
 }
 
-pub fn set_r(cpu: &mut Cpu, n: u8, v: u8) {
+#[total]
+pub fn set_r(cpu: &mut Cpu, n: u8, v: u8)
+    ensures { specs.abs.core cpu.new ≡ specs.regs.set_r (specs.abs.core cpu.old) n v }
+{
     match n & 7 {
         0 => cpu.b = v,
         1 => cpu.c = v,
@@ -127,7 +169,10 @@ pub fn set_r(cpu: &mut Cpu, n: u8, v: u8) {
 }
 
 /// The 2-bit condition field: NZ, Z, NC, C.
-pub fn condition(cpu: &Cpu, n: u8) -> bool {
+#[total]
+pub fn condition(cpu: &Cpu, n: u8) -> bool
+    ensures { result ≡ specs.regs.condition (specs.abs.core cpu.now) n }
+{
     match n & 3 {
         0 => (cpu.f & 0x80) == 0,
         1 => (cpu.f & 0x80) != 0,

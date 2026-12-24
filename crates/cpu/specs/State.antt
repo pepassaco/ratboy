@@ -1,0 +1,41 @@
+-- The SM83 core's state as plain values (mirrors `crates/cpu/src/lib.rt`, field for field; `u8` and
+-- `u16` are ℕ). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool
+from std.Option use Option
+
+pub data Phase : Type 0 where
+  PFetch PExec PInterrupt PHalted PStopped PLocked : Phase
+
+pub data Access : Type 0 where
+  ARead : ℕ → Access
+  AWrite : ℕ → ℕ → Access
+  AIdle : Access
+
+pub record Core : Type 0 where
+  pub a : ℕ
+  pub f : ℕ
+  pub b : ℕ
+  pub c : ℕ
+  pub d : ℕ
+  pub e : ℕ
+  pub h : ℕ
+  pub l : ℕ
+  pub sp : ℕ
+  pub pc : ℕ
+  pub ime : Bool
+  pub ime_scheduled : Bool
+  pub halt_bug : Bool
+  pub phase : Phase
+  pub next : Access
+  pub opcode : ℕ
+  pub cb_opcode : ℕ
+  pub step : ℕ
+  pub z : ℕ
+  pub w : ℕ
+  pub irq_latch : ℕ
+  pub irq_ack : Option ℕ
+  pub joypad_held : Bool
+  pub idu_addr : Option ℕ
+  pub gambatte_halt : Bool

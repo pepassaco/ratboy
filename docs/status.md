@@ -8,43 +8,65 @@ ratboy is at an early stage. This page says what works, how well, and what does 
   **bit-identical** to Gambatte-Speedrun r717. (MBC5 is a kind of cartridge; a hard reset is
   switching the console off and on.) That is one recorded run, not a guarantee for every game.
 - Most hardware test programs pass. Some areas, mainly fine details of the graphics chip, do not.
-- **Nothing is formally proved yet.** The emulator is built with proof checking turned off.
+- **Only the first parts are formally proved so far.** The emulator is built with proof checking turned off.
 
 ## Test results
 
 A *test ROM* is a small program that checks one behaviour of the hardware and reports pass or fail.
-These counts were measured on 24 December 2026. A test can run once per console model, and each
-such run counts as one. The Gambatte hardware tests are run with the console boot ROMs supplied.
+A test can run once per console model, and each such run counts as one. **Applicable** runs are those
+whose expected result was written for the two consoles ratboy emulates (see below). The last column is
+Gambatte-Speedrun r717 on the same applicable runs. Counts were measured on 24 December 2026, with
+the console boot ROMs supplied.
 
-| Test set | Passing | What it checks |
-| --- | ---: | --- |
-| SingleStepTests (sm83) | 500,000 / 500,000 (100%) | The processor, one instruction at a time |
-| Gambatte hardware tests | 5,167 / 5,225 (98.9%) | Timing of graphics, memory copies, timers, sound |
-| Mooneye | 180 / 182 (98.9%) | Processor, timers, interrupts, cartridges |
-| SameSuite | 38 / 75 (50.7%) | Sound and memory-copy details |
-| blargg | 74 / 80 (92.5%) | Processor and sound |
-| GBMicrotest | 462 / 482 (95.9%) | Very small timing facts |
-| AGE | 34 / 49 (69.4%) | Video memory timing |
-| mealybug-tearoom | 40 / 51 (78.4%) | Changing graphics settings while a line is being drawn |
-| acid2 family | 3 / 4 (75.0%) | Picture rendering rules |
-| Other picture tests | 6 / 9 (66.7%) | Assorted graphics and cartridge behaviour |
+| Test set | Runs | Applicable | ratboy passes | Gambatte-Speedrun r717 passes | What it checks |
+| --- | ---: | ---: | ---: | ---: | --- |
+| SingleStepTests (sm83) | 500,000 | 500,000 | 500,000 (100%) | not run | The processor, one instruction at a time |
+| Gambatte hardware tests | 5,225 | 5,225 | 5,211 (99.7%) | 5,225 (100%) | Timing of graphics, memory copies, timers, sound |
+| Mooneye | 194 | 182 | 182 (100%) | 159 (87.4%) | Processor, timers, interrupts, cartridges |
+| SameSuite | 80 | 28 | 28 (100%) | 12 (42.9%) | Sound and memory-copy details |
+| blargg | 80 | 79 | 79 (100%) | 74 (93.7%) | Processor and sound |
+| GBMicrotest | 513 | 480 | 480 (100%) | 462 (96.2%) | Very small timing facts |
+| AGE | 58 | 49 | 45 (91.8%) | 34 (69.4%) | Video memory timing |
+| mealybug-tearoom | 51 | 29 | 22 (75.9%) | 10 (34.5%) | Changing graphics settings while a line is being drawn |
+| acid2 family | 4 | 4 | 4 (100%) | 2 (50.0%) | Picture rendering rules |
+| Other picture tests | 9 | 9 | 7 (77.8%) | 5 (55.6%) | Assorted graphics and cartridge behaviour |
 
 Where the tests come from and how each is judged: [Test ROMs](test-roms.md).
 
-## Why some "failures" are expected
+## What is not counted, and why
 
-The Game Boy was made in several hardware revisions that behave slightly differently, and the test
-sets were written against different ones. No single emulator setting can satisfy all of them.
+ratboy emulates a Game Boy Color with CPU revision C and an original Game Boy revision B. Whether a run
+applies is decided from the test's name and its suite's own documentation, never from the result;
+[`tests/applicability.txt`](../tests/applicability.txt) holds the rules, each with its reason.
 
-ratboy's target is to behave like Gambatte-Speedrun r717. Where a test expects something else from a
-particular chip, ratboy may fail it on purpose. This does not explain every failure: some are simply
-bugs or missing work.
+| Excluded | Runs | Reason |
+| --- | ---: | --- |
+| SameSuite, sound channels 1, 2 and 4 | 43 | No documented result for CPU CGB C: the suite says most of them fail on it, and their expected values come from later revisions. **Some may well be right for CGB C; nobody has published which.** |
+| SameSuite, other | 9 | Written for other revisions, for Game Boy Advance or for Super Game Boy |
+| GBMicrotest, no verdict | 31 | The ROM never writes a pass or fail result |
+| GBMicrotest, impossible | 2 | The expected value cannot occur on any console, the way the test is written |
+| mealybug-tearoom, DMG | 22 | The only reference picture is from a different DMG chip ("blob"), which differs from revision B in mid-line write timing |
+| mooneye | 12 | Written for other consoles or revisions |
+| AGE | 9 | Verified on CPU CGB E only |
+| blargg `oam_bug` test 7, standalone | 1 | Its text log outgrows cartridge RAM and it crashes; the same test passes inside the combined `oam_bug` ROM |
+
+Also not run, and in no count above: tests that need button presses or a human eye (rtc3test, Telling
+LYs, scribbltests), the wilbertpol fork of mooneye, mooneye's `madness` and `utils`, and mealybug's
+`dma` and `mbc` ROMs.
+
+Two choices affect the results. GBMicrotest and AGE on DMG start with sprite memory zeroed, because
+power-on memory differs between real consoles and the default data disturbs those tests. One reference
+picture (`mbc3-tester`, Game Boy Color) has a colour the boot ROM cannot produce and is compared with
+the colour its own documentation names. Both are described in [Test ROMs](test-roms.md).
+The reference emulator was run with its own power-on memory, so its GBMicrotest and AGE figures may
+be lower than its timing deserves.
+
+Applicable runs that fail are bugs or missing work.
 
 ## What is not done
 
-- **Proofs.** None for the emulator yet.
-- **Lean model.** Started. It covers the processor and one cartridge type; the rest of the console is
-  still to do, and it is not yet formally connected to the emulator's code. See [Lean model](lean.md).
+- **Proofs.** First theorems are proved in Lean (processor timing, interrupt entry, `EI` delay, `DAA`, cartridge save memory and power loss); seven processor functions are formally linked to the code. The rest of the console is still to do.
+- **Lean model.** Processor, timer, interrupt flags and all cartridge chips are modelled and checked against the emulator; graphics, sound and DMA are next. See [Lean model](lean.md).
 - **Fast mode.** Search needs to try enormous numbers of inputs. ratboy currently runs only a few
   times faster than a real Game Boy, and the planned fast mode has not been written.
 - **Speedrun search.** Not started.

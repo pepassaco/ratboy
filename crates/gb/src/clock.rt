@@ -160,8 +160,10 @@ fn hdma_cycle(gb: &mut Gb, out: &mut Output) {
             dma::begin(gb);
         }
         if gb.cpu.stopped() {
-            // A transfer made inside a speed switch's pause: the CPU stays paused.
-            run_t(gb, M_T, out);
+            // A transfer made inside a speed switch's pause: the CPU stays paused, and this step
+            // takes no time (r717's unhalt time is fixed at the STOP; the byte windows and the
+            // extra M-cycle are all the pause loses, `bytes_done`). Gambatte
+            // dma/hdma_late_m3speedchange_ly_scx1_3.
         } else {
             let opcode = gb.hdma.fetched;
             complete_cpu(gb, opcode, out);
@@ -405,7 +407,7 @@ pub fn take_ppu_irqs(gb: &mut Gb) {
 pub fn blit(gb: &mut Gb, out: &mut Output) {
     let lcden = gb.ppu.lcd_on();
     if out.want_video && (lcden || gb.blank_lcd) {
-        let held = gb.stall > 0 || gb.switch_pause > 0;
+        let held = gb.stall > 0 || (gb.cpu.stopped() && gb.switch_pause > 0);
         if held || gb.blank_lcd {
             let colour: u16 = if held { if gb.config.is_cgb() { 0x0000 } else { 3 } } else if gb.config.is_cgb() { 0x7FFF } else { 0 };
             for i in 0..out.video.frame.len() {
