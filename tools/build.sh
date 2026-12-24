@@ -4,6 +4,7 @@
 #
 #   tools/build.sh check CRATE     compile one crate (cart cpu ppu apu movie gb) on its own
 #   tools/build.sh dev             compile the ratboy program (all crates) -> ~/rb/work/build/ratboy
+#   tools/build.sh fast            the same, optimised (-O3, whole program) -> ~/rb/work/build/ratboy-fast
 #   tools/build.sh cpucheck        compile tools/cpucheck -> ~/rb/work/build/cpucheck
 #   tools/build.sh test [ARGS]     dev + cpucheck, then run the Python suite (tests/) in the sandbox
 #   tools/build.sh run CMD ARG..   run any command in the sandbox (tree at /ratnes, output under /work)
@@ -33,7 +34,7 @@ sb() { RATNES_BUILDER=$rb RATNES_PROJECT=$tree RATNES_WORK=$rb/work RATNES_MEMOR
        "$rb/tools/sandbox.sh" "$@"; }
 crates() { grep -v '^#' "$tree/tools/crates.txt" | grep -v '^$'; }
 build() { # OUTPUT NAME CRATE-SPECS...
-    sb bash /ratnes/tools/rb-build.sh "$@"; }
+    sb env RB_FLAGS="${RB_FLAGS:-}" bash /ratnes/tools/rb-build.sh "$@"; }
 deps_of() { # the specs of crate $1 and every machine crate it depends on, dependencies first
     python3 - "$tree/tools/crates.txt" "$1" <<'PY'
 import sys
@@ -54,6 +55,7 @@ PY
 case ${1:-} in
 check)  c=${2:?crate}; build /work/build/check-$c check $(deps_of $c) "check=tools/check/src/main.rt,core,std,$c" ;;
 dev)    build /work/build/ratboy ratboy $(crates) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie" ;;
+fast)   RB_FLAGS="-O3 --whole-program" build /work/build/ratboy-fast ratboy $(crates) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie" ;;
 cpucheck) build /work/build/cpucheck cpucheck $(deps_of cpu) "cpucheck=tools/cpucheck/src/main.rt,core,std,cpu" ;;
 test)   shift; "$0" dev; "$0" cpucheck
         sb env RATBOY=/work/build/ratboy CPUCHECK=/work/build/cpucheck RATBOY_ROMS=/roms \

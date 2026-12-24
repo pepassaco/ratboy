@@ -106,12 +106,35 @@ Chips talk through values, like pins:
   `cart.tick()` for the RTC, `cart.sram()` to export battery RAM (+RTC) in Gambatte's .sav/.rtc layout.
   Each MBC is a variant of one enum, never a trait object.
 
+## TAS input and speed (requirements, not "later")
+
+Gambatte-Speedrun has no TAS input and no fast headless mode; ratboy exists to search and optimise
+TAS runs, so both are core requirements:
+
+- **TAS input.** Input is exact: buttons and power can change at any M-cycle (`Input` per step), movies
+  place changes at exact ticks, and a frame-based API (`run_frame(input)`) is a derived convenience.
+  Hard resets are inputs like any other, at an exact instruction boundary.
+- **Fork.** A state is copied millions of times. The ROM never changes and is shared, not copied
+  (cartridge ROM is held outside the per-state data). The mutable state stays small and flat:
+  `save_state()`/`load_state()` are plain byte copies, target well under 64 KiB for a CGB game
+  (WRAM 32 KiB + VRAM 16 KiB + cart RAM dominate), and restore in microseconds.
+- **Identity.** `Gb::key` = everything that feeds back into `cycle`; equal keys behave identically.
+  Output buffers and host-only counters are excluded.
+- **Speed without output.** With no picture/sound requested, producing them costs nothing.
+- **Speed targets.** The headless `cycle` path must run well above real time; a `quick` path
+  (event-driven catch-up, as Gambatte's scheduler does: PPU/APU/timer advanced lazily to the next
+  event or bus access that can observe them) must reach at least Gambatte's headless speed and is
+  only allowed because it is proved (later) and tested (now: bit-identical to `cycle` on every test ROM
+  and on full game movies) to equal `cycle`.
+- **Measured, always.** `ratboy bench ROM --frames N` reports frames/s for `cycle` and `quick`, and
+  `tools/build.sh fast` builds the optimised (-O3, whole-program) executable the numbers refer to.
+- **Parallel search** runs one machine per process/thread over shared read-only ROM; nothing in
+  `crates/` prevents it (no globals, no statics).
+
 ## What search needs (later)
 
-Fork (states are copied millions of times; the ROM is shared, not copied), identity (`Gb::key`:
-equal keys behave identically), speed without output, and one semantics (search steps the same
-`cycle` the hardware tests pin; faster paths only if proved equal). Game knowledge (PokÃ©mon
-addresses, route rules) never enters `crates/`.
+Search steps the same semantics the hardware tests pin. Game knowledge (Pokémon addresses, route rules)
+never enters `crates/`.
 
 ## How the proofs attach (later)
 
