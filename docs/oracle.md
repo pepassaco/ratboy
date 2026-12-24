@@ -45,6 +45,9 @@ For a DMG cartridge, use `--model dmg` in ratboy and `--model dmg --bios $DMG` i
 
 ## Known expected differences
 
+- **An object at X=0 with SCX&7 ≠ 0** lengthens mode 3 (pinned on CPU CGB C by AGE `stat-mode-sprites-*`);
+  r717 does not model this. On a commercial MBC5 game this moves one STAT interrupt by one M-cycle around
+  frame 976, after which the stack contents briefly differ. Expected; not a bug.
 These differ by design. A mismatch in one of them is not a ratboy bug.
 
 - **$FF76 and $FF77 (PCM12 / PCM34).** On hardware these are live registers that show the channel

@@ -22,7 +22,9 @@
 set -euo pipefail
 if [[ ! -e /proc/version ]] || ! grep -qi microsoft /proc/version 2>/dev/null; then
     if command -v wsl >/dev/null 2>&1; then
-        exec wsl -e bash -lc "cd /mnt/d/PKM/ratboy && RATBOY_OUT=$(printf '%q' "${RATBOY_OUT:-}") ${PROFILE+PROFILE=$(printf '%q' "${PROFILE:-}")} bash tools/build.sh $(printf '%q ' "$@")"
+        here=$(cd -- "$(dirname -- "$0")/.." && pwd -W 2>/dev/null || pwd)   # this checkout, e.g. D:/PKM/ratboy
+        drive=$(printf %s "${here:0:1}" | tr A-Z a-z); wpath="/mnt/$drive${here:2}"
+        exec wsl -e bash -lc "cd $(printf %q "$wpath") && RATBOY_OUT=$(printf '%q' "${RATBOY_OUT:-}") ${PROFILE+PROFILE=$(printf '%q' "${PROFILE:-}")} bash tools/build.sh $(printf '%q ' "$@")"
     fi
 fi
 src=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
