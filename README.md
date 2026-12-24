@@ -47,11 +47,12 @@ it is meant to become very fast at it.
 | What | Today |
 | --- | --- |
 | Processor tests (SingleStepTests) | 500,000 of 500,000 pass (100%) |
-| Gambatte hardware tests | 4,955 of 5,225 pass (94.8%) |
-| Mooneye hardware tests | 171 of 182 pass (94.0%) |
+| Gambatte hardware tests | 5,091 of 5,225 pass (97.4%) |
+| Mooneye hardware tests | 180 of 182 pass (98.9%) |
+| Mealybug (mid-line graphics changes) | 43 of 51 pass (84.3%) |
 | Proofs about the emulator | None yet |
 | Lean model | Started: processor and one cartridge type |
-| Speed | A few times faster than a real Game Boy; the fast mode is not written |
+| Speed | Faster than Gambatte-Speedrun headless (about 1.3x on one core) |
 
 Full numbers and what they mean: [Project status](docs/status.md).
 
