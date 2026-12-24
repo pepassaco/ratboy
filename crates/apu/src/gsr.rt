@@ -222,7 +222,7 @@ impl Gsr {
     /// Channel 1 in the low nibble, channel 2 in the high one. r717 has no
     /// PCM registers; these are its generators' digital outputs.
     pub fn pcm12(&self) -> u8 {
-        (self.ch2.output() << 4) | self.ch1.output()
+        (self.ch2.pcm() << 4) | self.ch1.pcm()
     }
 
     pub fn pcm34(&self) -> u8 {

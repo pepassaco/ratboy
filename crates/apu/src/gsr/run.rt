@@ -58,6 +58,7 @@ fn skip_duty(s: &mut Square, k: u64) {
         // the last and reads the waveform.
         s.pos = ((s.pos as u64 + count - 1) & 7) as u8;
         s.advance();
+        s.reloaded = true;
     }
 }
 

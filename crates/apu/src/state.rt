@@ -93,6 +93,7 @@ fn put_square(out: &mut Vec<u8>, s: &Square) {
     put_len(out, &s.length);
     out.push(s.nr4);
     b_(out, s.master);
+    b_(out, s.reloaded);
 }
 
 fn get_square(r: &mut R, s: &mut Square) -> Option<()> {
@@ -105,6 +106,7 @@ fn get_square(r: &mut R, s: &mut Square) -> Option<()> {
     get_len(r, &mut s.length)?;
     s.nr4 = r.u8()?;
     s.master = r.b()?;
+    s.reloaded = r.b()?;
     Some(())
 }
 

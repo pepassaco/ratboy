@@ -18,7 +18,14 @@ hwtests.
 - NR43 writes clock the noise generator at once (r717's "Mickey fix", PR 27). After such a write the
   register shifts even while the channel is off.
 - Revisions are not modelled: only DMG and CGB differ.
-- PCM12/PCM34 do not exist in r717; `pcm12`/`pcm34` give the generators' digital outputs.
+- PCM12/PCM34 do not exist in r717; `pcm12`/`pcm34` give the generators' digital outputs, except
+  for the pulse glitch below.
+- Where SameSuite's CGB-C test differs from r717 (pulse channels):
+  - A frequency the CPU writes (NR13/NR14, NR23/NR24) up to two APU steps after the duty counter
+    reloaded still goes into that reload.
+  - PCM12 reads a pulse channel as 0 for two APU steps (one 1 MHz period) after its output rises.
+    SameSuite's apu/README says CGB-C and older glitch channels 4 too; that is not modelled
+    (no applicable test).
 - `Levels::mix` sums as r717 does: each routed channel with its DAC on adds (2d - 15)(volume + 1).
 
 ### Post-boot state
@@ -36,11 +43,16 @@ Hardware: Gambatte hwtests `sound/` and `speedchange/`, blargg `dmg_sound` / `cg
 SameSuite `apu/`.
 
 Last measured: Gambatte `sound/` 300/300, speed-switch sound cases 64/64, blargg sound 26/26,
-SameSuite `apu/` 33/69. SameSuite's APU tests probe behaviour through PCM12/34, much of it specific
-to later CGB revisions; the failing ones are not examined one by one here.
+every applicable SameSuite `apu/` case.
+
+SameSuite's apu/README: CPU CGB C passes the channel 3 tests and the non-channel-specific ones and
+fails most channel 1, 2 and 4 tests, without saying which. Of those, only
+`channel_1_freq_change_timing-cgb0BC` is written for this revision, so it is the only one that
+applies (tests/applicability.txt). On the DMG, `div_write_trigger` and `div_write_trigger_10` apply.
 
 ## Unpinned or not modelled
 
+- The two pulse rules above on channel 2, and the frequency rule on the DMG.
 - Where two of a channel's events fall on the same step as a CPU access, r717 handles only one before
   the access; here both happen. These event times cannot coincide in normal running.
 - DAC fade, high-pass filter, VIN: analog.
