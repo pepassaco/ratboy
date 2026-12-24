@@ -40,8 +40,8 @@ method you expect is missing, grep the library before working around it.
 
 You remember Game Boy behaviour imperfectly. Treat memory as a guess.
 
-**Reference order.** The Pokémon speedrun leaderboards allow only Gambatte-Speedrun r717 and GSE (GBP
-mode), with a GBC boot ROM; every other emulator is banned. So:
+**Reference order.** ratboy's reference emulators are Gambatte-Speedrun r717 and GSE (GBP mode), with a
+GBC boot ROM. So:
 1. **Gambatte-Speedrun r717 is the behaviour ratboy must reproduce by default** (source at
    `F:\ratboy-ref\gsr-r717`; GSE at `F:\ratboy-ref\GSE`). Where it and anything else disagree, the
    default follows r717. ratboy is GPL-2.0-only, so porting r717 code is allowed: every file that
@@ -86,6 +86,13 @@ Tests are Python `unittest` files `tests/test_*.py` that drive the built executa
 ROM or save file to the repository: it would be illegal to distribute. Games and boot ROMs live in WSL
 `~/rb/games` (`/games` in the sandbox), test ROMs in `F:\ratboy-roms`; a pre-commit hook
 (`tools/check-no-roms.py`) refuses binaries, ROM/save extensions and anything containing the Nintendo logo.
+
+## Public wording
+
+This repository is public. In code, comments, docs and commit-ready text, never name commercial games
+(write "a commercial MBC5 game", "the target game"), speedrun.com or speedrun leaderboards. Game-specific
+analysis lives outside the repository. Gambatte-Speedrun is named only as the reference emulator and in
+licence attributions.
 
 ## Boundaries
 

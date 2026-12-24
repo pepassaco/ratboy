@@ -3,17 +3,16 @@
 ratboy is a hardware-accurate Game Boy / Game Boy Color emulator written in Rattle, modelled on
 [ratnes](https://github.com/mikolalysenko/ratnes). It is two things at once: an emulator you can run,
 and a definition of what the console does that tools and proofs can reason about. Its first use is
-speedrun research on Pokémon Yellow (English) on a Game Boy Color with the CGB boot ROM, the setup
-the Any% leaderboard requires. Accuracy target: bit-for-bit agreement with Gambatte-Speedrun r717 (and GSE in GBP mode), the only
-emulators the leaderboards allow, by default; real hardware test ROMs pin behaviour, and where hardware
-is proven to differ from r717 that behaviour is a `PowerOn` option. SameBoy and other emulators are
-not references.
+TAS and speedrun research on a Game Boy Color with the CGB boot ROM. Accuracy target: bit-for-bit
+agreement with Gambatte-Speedrun r717 (and GSE in GBP mode) by default; real hardware test ROMs pin
+behaviour, and where hardware is proven to differ from r717 that behaviour is a `PowerOn` option.
+SameBoy and other emulators are not references.
 
 ## The machine is a transition system
 
 ```
-power_on : Rom × Sram × BootRom? × PowerOn → Gb
-cycle    : Gb × Input → Gb × Output
+power_on : Rom Ã— Sram Ã— BootRom? Ã— PowerOn â†’ Gb
+cycle    : Gb Ã— Input â†’ Gb Ã— Output
 ```
 
 - **`Gb` is plain data**: registers, latches, counters, WRAM, HRAM, VRAM, OAM, palettes, cartridge
@@ -66,7 +65,7 @@ Gambatte-Speedrun, and docs/nondeterminism.md says so.
 `Input::power = false` holds the console off. While off the CPU does nothing and all volatile state
 decays to its power-on value; only the cartridge's battery-backed RAM and RTC survive. A write to
 cartridge RAM survives exactly when it completed (its M-cycle's write point) before the power went
-down. Save corruption in Pokémon depends on this to the cycle, so it is pinned against
+down. Save corruption in a commercial game depends on this to the cycle, so it is pinned against
 Gambatte-Speedrun's hard reset behaviour (docs/semantics-power.md).
 
 ### Open bus and access blocking are state
@@ -84,7 +83,7 @@ Each crate is small, has no IO and depends only on those listed.
 | `crates/cpu` | The SM83 core, one M-cycle at a time: all opcodes, CB prefix, HALT and the HALT bug, EI delay, interrupt dispatch (incl. the IE-write-during-push quirk), STOP, illegal-opcode lockup | |
 | `crates/ppu` | The DMG/CGB picture unit, one dot at a time: modes, STAT/LY/LYC timing and IRQ edges, mode-3 length (SCX, window, sprites, CGB), VRAM/OAM blocking, OAM bug inputs, CGB palettes and VRAM banks, DMG compatibility mode | |
 | `crates/apu` | The four channels, frame sequencer (driven by the system counter), NR52, wave RAM (incl. DMG corruption), CGB PCM12/PCM34 | |
-| `crates/gb` | The console: ticks and their order, bus decode, WRAM (8 banks), HRAM, IE/IF, timer, OAM DMA, HDMA/GDMA, KEY1/STOP/double speed, serial, joypad, infrared stub, FF72–FF77, boot ROM mapping, power, `cycle`, `key` | all of the above |
+| `crates/gb` | The console: ticks and their order, bus decode, WRAM (8 banks), HRAM, IE/IF, timer, OAM DMA, HDMA/GDMA, KEY1/STOP/double speed, serial, joypad, infrared stub, FF72â€“FF77, boot ROM mapping, power, `cycle`, `key` | all of the above |
 | `crates/movie` | Input movies (own format; BizHawk/Gambatte-Speedrun input logs) and exact rational time | |
 | `src/` | The `ratboy` program: files, command line, traces, pictures, sound, serial capture, SRAM in/out | all |
 
@@ -96,13 +95,13 @@ Chips talk through values, like pins:
   It reports interrupt acknowledgement through `cpu.ack() -> Option<u8>` (the bit to clear in IF) and
   HALT/STOP state through `cpu.halted()`, `cpu.stopped()`. The CPU never sees memory.
 - **PPU.** `ppu.dot(&mut out)` advances one dot. `ppu.read(addr)`, `ppu.write(addr, v)` cover
-  $8000–$9FFF, $FE00–$FE9F and $FF40–$FF4B, $FF4F, $FF68–$FF6C with the blocking rules.
+  $8000â€“$9FFF, $FE00â€“$FE9F and $FF40â€“$FF4B, $FF4F, $FF68â€“$FF6C with the blocking rules.
   `ppu.irq_lines() -> u8` gives the VBlank and STAT interrupt request edges raised since last asked.
   `ppu.dma_write(index, v)` is OAM DMA's write; `ppu.hblank_started()` paces HDMA.
 - **APU.** `apu.tick()` per T-cycle (or per 2 MHz/1 MHz step, as the hardware does),
   `apu.frame_seq_step()` on the system-counter bit's falling edge, `apu.read(addr)`, `apu.write(addr, v)`,
   `apu.levels()`.
-- **Cartridge.** `cart.read(addr)`, `cart.write(addr, v)` for $0000–$7FFF and $A000–$BFFF,
+- **Cartridge.** `cart.read(addr)`, `cart.write(addr, v)` for $0000â€“$7FFF and $A000â€“$BFFF,
   `cart.tick()` for the RTC, `cart.sram()` to export battery RAM (+RTC) in Gambatte's .sav/.rtc layout.
   Each MBC is a variant of one enum, never a trait object.
 
@@ -133,7 +132,8 @@ TAS runs, so both are core requirements:
 
 ## What search needs (later)
 
-Search steps the same semantics the hardware tests pin. Game knowledge (Pok�mon addresses, route rules)
+Search steps the same semantics the hardware tests pin. Game knowledge (game
+addresses, route rules)
 never enters `crates/`.
 
 ## How the proofs attach (later)
