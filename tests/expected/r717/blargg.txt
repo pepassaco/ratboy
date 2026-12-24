@@ -1,0 +1,74 @@
+blargg/cgb_sound/cgb_sound.gb:cgb
+blargg/cgb_sound/rom_singles/01-registers.gb:cgb
+blargg/cgb_sound/rom_singles/02-len ctr.gb:cgb
+blargg/cgb_sound/rom_singles/03-trigger.gb:cgb
+blargg/cgb_sound/rom_singles/04-sweep.gb:cgb
+blargg/cgb_sound/rom_singles/05-sweep details.gb:cgb
+blargg/cgb_sound/rom_singles/06-overflow on trigger.gb:cgb
+blargg/cgb_sound/rom_singles/07-len sweep period sync.gb:cgb
+blargg/cgb_sound/rom_singles/08-len ctr during power.gb:cgb
+blargg/cgb_sound/rom_singles/09-wave read while on.gb:cgb
+blargg/cgb_sound/rom_singles/10-wave trigger while on.gb:cgb
+blargg/cgb_sound/rom_singles/11-regs after power.gb:cgb
+blargg/cgb_sound/rom_singles/12-wave.gb:cgb
+blargg/cpu_instrs/cpu_instrs.gb:cgb
+blargg/cpu_instrs/cpu_instrs.gb:dmg
+blargg/cpu_instrs/individual/01-special.gb:cgb
+blargg/cpu_instrs/individual/01-special.gb:dmg
+blargg/cpu_instrs/individual/02-interrupts.gb:cgb
+blargg/cpu_instrs/individual/02-interrupts.gb:dmg
+blargg/cpu_instrs/individual/03-op sp,hl.gb:cgb
+blargg/cpu_instrs/individual/03-op sp,hl.gb:dmg
+blargg/cpu_instrs/individual/04-op r,imm.gb:cgb
+blargg/cpu_instrs/individual/04-op r,imm.gb:dmg
+blargg/cpu_instrs/individual/05-op rp.gb:cgb
+blargg/cpu_instrs/individual/05-op rp.gb:dmg
+blargg/cpu_instrs/individual/06-ld r,r.gb:cgb
+blargg/cpu_instrs/individual/06-ld r,r.gb:dmg
+blargg/cpu_instrs/individual/07-jr,jp,call,ret,rst.gb:cgb
+blargg/cpu_instrs/individual/07-jr,jp,call,ret,rst.gb:dmg
+blargg/cpu_instrs/individual/08-misc instrs.gb:cgb
+blargg/cpu_instrs/individual/08-misc instrs.gb:dmg
+blargg/cpu_instrs/individual/09-op r,r.gb:cgb
+blargg/cpu_instrs/individual/09-op r,r.gb:dmg
+blargg/cpu_instrs/individual/10-bit ops.gb:cgb
+blargg/cpu_instrs/individual/10-bit ops.gb:dmg
+blargg/cpu_instrs/individual/11-op a,(hl).gb:cgb
+blargg/cpu_instrs/individual/11-op a,(hl).gb:dmg
+blargg/dmg_sound/dmg_sound.gb:dmg
+blargg/dmg_sound/rom_singles/01-registers.gb:dmg
+blargg/dmg_sound/rom_singles/02-len ctr.gb:dmg
+blargg/dmg_sound/rom_singles/03-trigger.gb:dmg
+blargg/dmg_sound/rom_singles/04-sweep.gb:dmg
+blargg/dmg_sound/rom_singles/05-sweep details.gb:dmg
+blargg/dmg_sound/rom_singles/06-overflow on trigger.gb:dmg
+blargg/dmg_sound/rom_singles/07-len sweep period sync.gb:dmg
+blargg/dmg_sound/rom_singles/08-len ctr during power.gb:dmg
+blargg/dmg_sound/rom_singles/09-wave read while on.gb:dmg
+blargg/dmg_sound/rom_singles/10-wave trigger while on.gb:dmg
+blargg/dmg_sound/rom_singles/11-regs after power.gb:dmg
+blargg/dmg_sound/rom_singles/12-wave write while on.gb:dmg
+blargg/halt_bug.gb:cgb
+blargg/halt_bug.gb:dmg
+blargg/instr_timing/instr_timing.gb:cgb
+blargg/instr_timing/instr_timing.gb:dmg
+blargg/interrupt_time/interrupt_time.gb:cgb
+blargg/mem_timing-2/mem_timing.gb:cgb
+blargg/mem_timing-2/mem_timing.gb:dmg
+blargg/mem_timing-2/rom_singles/01-read_timing.gb:cgb
+blargg/mem_timing-2/rom_singles/01-read_timing.gb:dmg
+blargg/mem_timing-2/rom_singles/02-write_timing.gb:cgb
+blargg/mem_timing-2/rom_singles/02-write_timing.gb:dmg
+blargg/mem_timing-2/rom_singles/03-modify_timing.gb:cgb
+blargg/mem_timing-2/rom_singles/03-modify_timing.gb:dmg
+blargg/mem_timing/individual/01-read_timing.gb:cgb
+blargg/mem_timing/individual/01-read_timing.gb:dmg
+blargg/mem_timing/individual/02-write_timing.gb:cgb
+blargg/mem_timing/individual/02-write_timing.gb:dmg
+blargg/mem_timing/individual/03-modify_timing.gb:cgb
+blargg/mem_timing/individual/03-modify_timing.gb:dmg
+blargg/mem_timing/mem_timing.gb:cgb
+blargg/mem_timing/mem_timing.gb:dmg
+blargg/oam_bug/rom_singles/1-lcd_sync.gb:dmg
+blargg/oam_bug/rom_singles/3-non_causes.gb:dmg
+blargg/oam_bug/rom_singles/6-timing_no_bug.gb:dmg

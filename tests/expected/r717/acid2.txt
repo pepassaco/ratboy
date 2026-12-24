@@ -1,0 +1,2 @@
+cgb-acid2/cgb-acid2.gbc:cgb
+dmg-acid2/dmg-acid2.gb:dmg
