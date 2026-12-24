@@ -85,7 +85,9 @@ order"). The PPU has two parts:
 - **Other write rules from hardware tests:** DMG LCDC clearing BG_EN just before the first
   visible pixel is off for that pixel (mealybug `m3_lcdc_bg_en_change`, DMG-B); the window's
   blank-pixel insertion on a WX re-match happens on CPU CGB C too (mealybug
-  `m3_wx_4_change_sprites`; SameBoy limits it to DMG).
+  `m3_wx_4_change_sprites`; SameBoy limits it to DMG); DMG LCDC.5 cleared by the dot after a
+  window tile's first fetcher dot still makes that tile a background one (mealybug
+  `m3_lcdc_win_en_change_multiple_wx`, DMG-B; UNPINNED beyond it).
 - **Not modelled:** STOP's PPU blocking, the fetchers' HDMA bus conflicts, the mode-3 abort when mode 3 overruns
   the line (the rest of the line is white; UNPINNED). The pipeline's mode-3 length does not yet
   drive STAT, the mode-0 interrupt or blocking; the timing core does.
@@ -227,6 +229,6 @@ falls inside (the quick engine's bulk path) and `next_event_cc()` says when the 
   blit event (memory.cpp, LCDC write: `cc + (456*4 << ds)`); the console paints the blank frame
   on the second one, as r717 does (oracle campaign repro 3: white at +144096 ticks).
 - Gambatte PNG checks: all pass (331/331).
-- mealybug DMG-B:
-  `m3_lcdc_win_en_change_multiple_wx` (5 rows). AGE `m3-bg-bgp` on DMG (a BGP write one pixel
-  early; Gambatte `dmgpalette_during_m3/*`, dmg08, pins the current timing).
+- AGE `m3-bg-bgp` on DMG: verified on a DMG-CPU C (blob), whose BGP write shows one pixel earlier
+  than DMG-B's (Gambatte `dmgpalette_during_m3/*`, dmg08, pins the current timing), as with
+  mealybug's blob pictures.

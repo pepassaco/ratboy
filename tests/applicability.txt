@@ -26,10 +26,9 @@ age-test-roms/*-ncmE.gb:cgb	n/a: verified on CPU CGB E (non-CGB mode) only
 # mealybug: the DMG target is DMG-B (a _dmg_b picture is preferred where it exists). CGB: every case run
 # has a _cgb_c picture.
 # The DMG-blob pictures are used where no _dmg_b picture exists: the two chips are assumed to agree except
-# where Gambatte's DMG-B hwtests (dmg08) prove a difference, which is exactly these three cases.
+# where Gambatte's DMG-B hwtests (dmg08) prove a difference, which is exactly these cases (palette writes).
 mealybug-tearoom-tests/ppu/m3_bgp_change.gb:dmg	n/a: DMG-blob picture; DMG-B differs by one T-cycle (Gambatte dmgpalette_during_m3)
 mealybug-tearoom-tests/ppu/m3_bgp_change_sprites.gb:dmg	n/a: DMG-blob picture; DMG-B differs by one T-cycle (Gambatte dmgpalette_during_m3)
-mealybug-tearoom-tests/ppu/m3_scx_high_5_bits.gb:dmg	n/a: DMG-blob picture; DMG-B differs by one T-cycle (Gambatte scx_during_m3)
 mealybug-tearoom-tests/ppu/m3_lcdc_bg_en_change.gb:dmg	applies
 mealybug-tearoom-tests/ppu/m3_lcdc_win_en_change_multiple_wx.gb:dmg	applies
 # blargg
@@ -73,3 +72,4 @@ gbmicrotest/wave_write_to_0xC003.gb:dmg	n/a: never writes a verdict
 # AGE oam-write: its "NOPS 2" row is flagged by the test author as unstable on DMG-CPU C ("depends on when the
 # LCD was last switched off ... TODO: we should look into this"); not measured on DMG-B.
 age-test-roms/oam/oam-write-dmgC.gb:dmg	n/a: verified on DMG-CPU C only, and its NOPS 2 row is unstable even there (test source comment)
+age-test-roms/m3-bg-bgp/m3-bg-bgp.gb:dmg	n/a: DMG-CPU C (blob) picture; DMG-B palette writes land one T-cycle later (Gambatte dmgpalette_during_m3)

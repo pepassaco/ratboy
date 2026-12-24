@@ -75,11 +75,11 @@ nothing faster exists. See [Lean model](docs/lean.md) for the details and how to
 | SameSuite | 28 / 28 (100%) ✅ |
 | blargg | 79 / 79 (100%) ✅ |
 | GBMicrotest | 480 / 480 (100%) ✅ |
-| AGE | 47 / 48 (97.9%) |
-| mealybug-tearoom | 46 / 48 (95.8%) |
+| AGE | 47 / 47 (100%) ✅ |
+| mealybug-tearoom | 49 / 49 (100%) ✅ |
 | acid2 family | 4 / 4 (100%) ✅ |
 | Other picture tests | 9 / 9 (100%) ✅ |
-| **All test ROM runs** | **6,100 / 6,103 (99.95%)** |
+| **All test ROM runs** | **6,103 / 6,103 (100%)** ✅ |
 
 Some runs in these test sets are written for other hardware revisions or give no verdict, and are not
 counted; [Project status](docs/status.md) says which and why.
