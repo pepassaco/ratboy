@@ -1,0 +1,14 @@
+build/
+/work/
+*.gb
+*.gbc
+*.sgb
+*.sav
+*.rtc
+*.bin
+*.zip
+*.7z
+*.bk2
+*.gbm
+__pycache__/
+*.pyc

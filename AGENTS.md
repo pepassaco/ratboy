@@ -1,0 +1,70 @@
+# Working on ratboy
+
+ratboy is a hardware-accurate Game Boy / Game Boy Color emulator written in Rattle, modelled on
+ratnes (a reference checkout is at `D:\PKM\ref\ratnes`; read its code to see working Rattle in
+this style). Read [docs/design.md](docs/design.md) before changing anything: it fixes how the
+machine is modelled, and the code has to keep to it.
+
+## Rattle is not Rust
+
+Rattle looks like Rust and most Rust you write will compile, but it is its own language with its
+own standard library. Its docs and library are at `D:\PKM\ref\rattle` (`rattle/docs/GUIDE.md`,
+`rattle/tests/dialect/README.md`, `rattle/library/{core,alloc,std}/src`, and `skills/`). If a
+method you expect is missing, grep the library before working around it.
+
+- Source files end in `.rt`. A crate root starts with `#![dialect(Rust)]` and
+  `#![targets("x86_64-linux")]`; other files start with `#![dialect(Rust)]`.
+- `+ - * << >>`, indexing and slicing **abort** on overflow or a bad index. Registers wrap on the
+  hardware, so write `wrapping_add`, `wrapping_sub` and masks wherever a value can wrap. `as`
+  truncates.
+- No `static mut`, `union`, `include_bytes!`, procedural macros or `unsafe`. Constant tables are
+  arrays of plain integers, never of tuples or structs.
+- `format!`, `Vec`, `String`, `Option`, `Result`, `std::fs::read`, `std::env::args` exist.
+  Buffered writers do not: build a `String`/`Vec<u8>` and write once.
+
+## How the code must be shaped (so it can be proved later)
+
+- State is plain data: structs, fixed arrays, `Vec<u8>`, integers, bools, enums. No references
+  between parts, no `Rc`, `RefCell`, `Box<dyn>`, callbacks, globals or statics.
+- No IO and no host state in `crates/`. Only `src/` and `tools/` do IO.
+- Enums, not traits, for variants (MBCs, opcodes groups, PPU modes). No `dyn`.
+- Small functions: bodies under ~60 lines, each `match` under ~40 arms (split a 256-opcode
+  dispatch into groups).
+- Plain control flow: `for`, `while`, `if`, `match` with plain arms; no match guards, no closures
+  capturing `&mut`, no iterator chains in machine logic.
+- No hidden hardware constants: anything consoles differ on is a `PowerOn` field.
+- Keep the public interfaces in each crate's `lib.rt` as docs/design.md describes them; if you need
+  a change, write it in your report.
+
+## Hardware facts need a source and a test
+
+You remember Game Boy behaviour imperfectly. Treat memory as a guess.
+
+- Before implementing a behaviour, read the source and cite its URL/file in a comment:
+  Pan Docs (https://gbdev.io/pandocs/), Gekkio's Game Boy: Complete Technical Reference
+  (https://gekkio.fi/files/gb-docs/gbctr.pdf), the test ROM sources (mooneye-test-suite,
+  Gambatte's hwtests, SameSuite, blargg, mealybug-tearoom), and SameBoy's source (MIT, OK to read).
+  Gambatte is GPL: read it to understand behaviour, never copy its code.
+- A behaviour counts as right only when a test pins it. Mark untested timing constants `UNPINNED`.
+
+## Building and testing
+
+The Rattle compiler is not yet available on this machine (it is being set up). Until
+`tools/build.sh` exists, write code carefully against the dialect rules and the ratnes examples,
+and write the tests that will run once it builds. Tests are Python `unittest` files
+`tests/test_*.py` that drive the built executable; `tests/harness.py` builds synthetic ROMs. Test
+ROM suites are fetched by `tools/fetch-test-roms.sh` into `F:\ratboy-roms` (never into the repo).
+Never add a ROM, boot ROM or save file to the repository.
+
+## Boundaries
+
+- Change only the files your brief lists. Report needed changes elsewhere.
+- Do not run git commands that change anything (no commit, push, checkout, reset, stash). The
+  orchestrator commits.
+- Do not weaken or delete a test to make it pass.
+- Never kill processes by name; only PIDs you started.
+
+## Your report
+
+End with: what you built, tests written and their status, every hardware behaviour implemented but
+not pinned by a test (with its source), and anything unfinished.
