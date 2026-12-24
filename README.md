@@ -67,19 +67,19 @@ nothing faster exists. See [Lean model](docs/lean.md) for the details and how to
 
 ## Where it stands
 
-| Test set (runs that apply to the emulated consoles) | ratboy | Gambatte-Speedrun r717 |
-| --- | ---: | ---: |
-| Processor tests (SingleStepTests) | 500,000 / 500,000 (100%) | not run |
-| Gambatte hardware tests | 5,225 / 5,225 (100%) | 5,225 / 5,225 (100%) |
-| Mooneye | 182 / 182 (100%) | 159 / 182 (87.4%) |
-| SameSuite | 28 / 28 (100%) | 12 / 28 (42.9%) |
-| blargg | 79 / 79 (100%) | 74 / 79 (93.7%) |
-| GBMicrotest | 480 / 480 (100%) | 462 / 480 (96.2%) |
-| AGE | 47 / 48 (97.9%) | 35 / 48 (72.9%) |
-| mealybug-tearoom | 46 / 48 (95.8%) | 21 / 48 (43.8%) |
-| acid2 family | 4 / 4 (100%) | 2 / 4 (50.0%) |
-| Other picture tests | 9 / 9 (100%) | 5 / 9 (55.6%) |
-| **All test ROM runs** | **6,100 / 6,103 (99.95%)** | **5,995 / 6,103 (98.2%)** |
+| Test set (runs that apply to the emulated consoles) | Passing |
+| --- | ---: |
+| Processor tests (SingleStepTests) | 500,000 / 500,000 (100%) ✅ |
+| Gambatte hardware tests | 5,225 / 5,225 (100%) ✅ |
+| Mooneye | 182 / 182 (100%) ✅ |
+| SameSuite | 28 / 28 (100%) ✅ |
+| blargg | 79 / 79 (100%) ✅ |
+| GBMicrotest | 480 / 480 (100%) ✅ |
+| AGE | 47 / 48 (97.9%) |
+| mealybug-tearoom | 46 / 48 (95.8%) |
+| acid2 family | 4 / 4 (100%) ✅ |
+| Other picture tests | 9 / 9 (100%) ✅ |
+| **All test ROM runs** | **6,100 / 6,103 (99.95%)** |
 
 Some runs in these test sets are written for other hardware revisions or give no verdict, and are not
 counted; [Project status](docs/status.md) says which and why.
