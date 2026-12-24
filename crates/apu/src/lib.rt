@@ -19,8 +19,8 @@ pub mod state;
 #[cfg(test)]
 pub mod tests;
 
-/// Which APU silicon is modelled. The default core (r717) only tells a DMG
-/// from a CGB; the hardware core also tells the CGB revisions apart.
+/// Which APU silicon is asked for. The unit only tells a DMG from a CGB; ratboy
+/// models a CGB-C and a DMG-B.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ApuModel {
     /// DMG and MGB.

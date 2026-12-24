@@ -1,18 +1,10 @@
 # APU semantics
 
-Code: `crates/apu`. Two cores behind `apu::Apu`:
+Code: `crates/apu`. One behaviour: the sound core of Gambatte-Speedrun r717
+(`libgambatte/src/sound*`, GPL-2.0-only), which matches the CGB-C / DMG measurements of Gambatte's
+hwtests.
 
-| Core | Where | Follows | Licence of origin |
-|---|---|---|---|
-| `Apu::Gambatte` (default) | `src/gsr*` | Gambatte-Speedrun r717 `libgambatte/src/sound*` | GPL-2.0-only |
-| `Apu::Hardware` | `src/hw*` | SameBoy `Core/apu.c`; passes more of SameSuite | MIT |
-
-r717 is the reference emulator, so it is the default. The hardware core exists because
-SameSuite (measured on real CGBs) shows behaviour r717 does not have. It is selected with
-`Apu::hardware(model, wave_ram)` / `Apu::hardware_post_boot(cgb)`; the console has no `PowerOn`
-field for it yet (docs/interfaces.md, Requests).
-
-## The default core
+## The model
 
 - One step per 2 dots (2^21 Hz). The APU keeps its own clock `cc` modulo $8000; length, envelope
   and sweep events are times on it (r717 `PSG::accumulateChannels`, the units' `counter_`).
@@ -36,21 +28,19 @@ generators' phase and `cc` after the real boot are not reproduced (UNPINNED).
 
 ## Tests
 
-Unit tests: `src/tests.rt` (default core), `src/hw/tests.rt` (hardware core). The pinned Rattle
+Unit tests: `src/tests.rt`. The pinned Rattle
 build does not run them; they were run by compiling a copy with `rustc --test` with the dialect
 attributes removed.
 
 Hardware: Gambatte hwtests `sound/` and `speedchange/`, blargg `dmg_sound` / `cgb_sound`,
 SameSuite `apu/`.
 
+Last measured: Gambatte `sound/` 300/300, speed-switch sound cases 64/64, blargg sound 26/26,
+SameSuite `apu/` 33/69. SameSuite's APU tests probe behaviour through PCM12/34, much of it specific
+to later CGB revisions; the failing ones are not examined one by one here.
+
 ## Unpinned or not modelled
 
 - Where two of a channel's events fall on the same step as a CPU access, r717 handles only one before
   the access; here both happen. These event times cannot coincide in normal running.
 - DAC fade, high-pass filter, VIN: analog.
-
-## Hardware core
-
-Ported from SameBoy before the reference policy changed. Its unit tests name their sources.
-Unpinned there: the wave RAM byte picked by the CPU address bus or PC in two CGB cases,
-revision-specific NR43 glitch patterns, `NR10_CORRUPTION` (instance specific).
