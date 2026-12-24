@@ -76,6 +76,10 @@ bash tools/build.sh run CMD ARG.. # run a command in the sandbox: tree at /ratne
                                   # executables in /work/build, test ROMs in /roms
 ```
 
+**Always set `RATBOY_OUT=<your agent name>`** (e.g. `RATBOY_OUT=fifo bash tools/build.sh fast`): outputs then go to
+`/work/build/<name>/`, so other agents' builds never overwrite the executable you are testing. Point
+`RATBOY=/work/build/<name>/ratboy-fast` at your own copy.
+
 These builds check no proof. Compile often: it takes seconds. Other agents share the machine, so do
 not run more than one build at a time from your own work, and never in a tight loop. Crate list and
 dependencies: `tools/crates.txt` (orchestrator-owned).

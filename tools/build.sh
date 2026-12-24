@@ -9,13 +9,16 @@
 #   tools/build.sh test [ARGS]     dev + cpucheck, then run the Python suite (tests/) in the sandbox
 #   tools/build.sh run CMD ARG..   run any command in the sandbox (tree at /ratnes, output under /work)
 #
+# Outputs go to /work/build/$RATBOY_OUT/ (WSL ~/rb/work/build/$RATBOY_OUT/) when RATBOY_OUT is set, so agents
+# building at the same time never overwrite each other's executables; otherwise to /work/build/.
+#
 # Setup (done once): ~/rb/upstream = pinned Rattle (ratnes tools/preview-toolchain.sh),
 # ~/rb/tools/sandbox.sh = ratnes's sandbox, ~/rb/roms -> test ROMs (F:\ratboy-roms).
 # Inside the sandbox: tree /ratnes (read-only), test ROMs /roms, writable /work, executables /work/build.
 set -euo pipefail
 if [[ ! -e /proc/version ]] || ! grep -qi microsoft /proc/version 2>/dev/null; then
     if command -v wsl >/dev/null 2>&1; then
-        exec wsl -e bash -lc "cd /mnt/d/PKM/ratboy && bash tools/build.sh $(printf '%q ' "$@")"
+        exec wsl -e bash -lc "cd /mnt/d/PKM/ratboy && RATBOY_OUT=$(printf '%q' "${RATBOY_OUT:-}") bash tools/build.sh $(printf '%q ' "$@")"
     fi
 fi
 src=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -23,7 +26,8 @@ rb=$HOME/rb
 tree=$rb/trees/tree-$$
 mkdir -p "$rb/trees"
 trap 'rm -rf "$tree" "$tree.new"' EXIT
-mkdir -p "$rb/work/build"
+out=/work/build${RATBOY_OUT:+/$RATBOY_OUT}
+mkdir -p "$rb/work/build${RATBOY_OUT:+/$RATBOY_OUT}"
 # Copy the working tree (without .git) with Unix line endings.
 rm -rf "$tree.new"; mkdir -p "$tree.new"
 (cd "$src" && tar --exclude=.git -cf - .) | (cd "$tree.new" && tar -xf -)
@@ -53,12 +57,12 @@ print(' '.join('%s=%s' % (n, spec[n]) for n in out))
 PY
 }
 case ${1:-} in
-check)  c=${2:?crate}; build /work/build/check-$c check $(deps_of $c) "check=tools/check/src/main.rt,core,std,$c" ;;
-dev)    build /work/build/ratboy ratboy $(crates) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie" ;;
-fast)   RB_FLAGS="-O3 --whole-program" build /work/build/ratboy-fast ratboy $(crates) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie" ;;
-cpucheck) build /work/build/cpucheck cpucheck $(deps_of cpu) "cpucheck=tools/cpucheck/src/main.rt,core,std,cpu" ;;
+check)  c=${2:?crate}; build $out/check-$c check $(deps_of $c) "check=tools/check/src/main.rt,core,std,$c" ;;
+dev)    build $out/ratboy ratboy $(crates) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie,quick" ;;
+fast)   RB_FLAGS="-O3 --whole-program" build $out/ratboy-fast ratboy $(crates) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie,quick" ;;
+cpucheck) build $out/cpucheck cpucheck $(deps_of cpu) "cpucheck=tools/cpucheck/src/main.rt,core,std,cpu" ;;
 test)   shift; "$0" dev; "$0" cpucheck
-        sb env RATBOY=/work/build/ratboy CPUCHECK=/work/build/cpucheck RATBOY_ROMS=/roms \
+        sb env RATBOY=$out/ratboy CPUCHECK=$out/cpucheck RATBOY_ROMS=/roms \
             python3 -B tools/test_parallel.py "$@" ;;
 run)    shift; sb "$@" ;;
 *)      sed -n '2,12p' "$0"; exit 2 ;;

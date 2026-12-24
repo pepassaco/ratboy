@@ -2,8 +2,9 @@
 
 ## Gambatte-Speedrun r717 (GPL-2.0-only)
 
-Parts of ratboy, notably `crates/ppu` and parts of `crates/gb` (OAM DMA, HDMA/GDMA, serial, timer and
-interrupt timing), are derived from Gambatte-Speedrun r717's libgambatte
+Parts of ratboy, notably `crates/ppu`, parts of `crates/gb` (bus, clock, OAM DMA, HDMA/GDMA, serial,
+timer, speed switch, joypad, power and initial state), the HALT logic in `crates/cpu`, the default sound core in `crates/apu` (`src/gsr.rt`, `src/gsr/`), and the r717
+cartridge behaviour in `crates/cart` (`r717.rt`, `rtc_r717.rt`, and the `.rtc` layout in `save.rt`), are derived from Gambatte-Speedrun r717's libgambatte
 (https://github.com/pokemon-speedrunning/gambatte-speedrun), Copyright (C) 2007 sinamas
 <sinamas at users.sourceforge.net> and the Gambatte/Gambatte-Speedrun contributors, licensed under the
 GNU General Public License version 2 (see `LICENSE`). Each derived file says so in its header.
@@ -11,8 +12,8 @@ GNU General Public License version 2 (see `LICENSE`). Each derived file says so 
 ## SameBoy (Expat/MIT, GPL-compatible)
 
 
-Parts of `crates/apu` (from SameBoy's Core/apu.c) and `crates/ppu/src/oam_bug.rt` (from SameBoy's OAM
-corruption code) are ported from SameBoy (https://github.com/LIJI32/SameBoy),
+`crates/ppu/src/oam_bug.rt` (from SameBoy's OAM
+corruption code) is ported from SameBoy (https://github.com/LIJI32/SameBoy),
 under the following license:
 
 ```
