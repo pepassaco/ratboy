@@ -1,0 +1,66 @@
+name: Lean model
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "lean/**"
+      - ".github/workflows/lean.yml"
+permissions:
+  contents: read
+# A newer push to a pull request replaces the run before it; pushes to main all run.
+concurrency:
+  group: lean-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lean:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # elan (the Lean version manager) from its v4.5.0 release, pinned by commit.
+      # The toolchain itself is read from lean/lean-toolchain, so the one that is cached
+      # is always the one the project names.
+      - name: Cache elan and the Lake build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.elan
+            lean/.lake
+          key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}
+      - name: Install elan and the pinned toolchain
+        run: |
+          set -euo pipefail
+          if [[ ! -x "$HOME/.elan/bin/elan" ]]; then
+            curl -sSfL --retry 8 --retry-delay 5 --retry-all-errors \
+              https://raw.githubusercontent.com/leanprover/elan/36ddaff586712bd1b667caf5ee2a55137eb5a89a/elan-init.sh \
+              -o "$RUNNER_TEMP/elan-init.sh"
+            sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(tr -d '\r\n' < lean/lean-toolchain)"
+      - name: Build the Lean model (lake build)
+        working-directory: lean
+        run: |
+          set -euo pipefail
+          "$HOME/.elan/bin/lake" build
+          test -x .lake/build/bin/ratboy-cpu-check
+      # The same script and cache key as .github/workflows/test.yml, with DEST outside the
+      # repository. It verifies the pinned SingleStepTests/sm83 commit and manifest hash.
+      # It also downloads the c-sp test ROMs, which this job does not use.
+      - name: Cache the pinned test data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/roms
+          key: test-roms-${{ hashFiles('tools/fetch-test-roms.sh') }}
+      - name: Fetch the pinned SingleStepTests sm83 vectors
+        run: bash tools/fetch-test-roms.sh "$RUNNER_TEMP/roms"
+      # Checks all 500,000 SingleStepTests sm83 cases against the Lean model. The checker
+      # exits non-zero on any failure or when it checks no cases.
+      - name: Run the Lean SM83 vector checker
+        working-directory: lean
+        run: ./.lake/build/bin/ratboy-cpu-check "$RUNNER_TEMP/roms/sm83/v1"

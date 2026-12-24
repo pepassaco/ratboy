@@ -52,7 +52,7 @@ it is meant to become very fast at it.
 | Mealybug (mid-line graphics changes) | 40 of 51 pass (78.4%) |
 | Proofs about the emulator | None yet |
 | Lean model | Started: processor and one cartridge type |
-| Speed | Faster than Gambatte-Speedrun headless (about 1.3x on one core) |
+| Speed | About 9x faster than a real Game Boy; still about 2.7x slower than Gambatte's core headless (work in progress) |
 
 Full numbers and what they mean: [Project status](docs/status.md).
 
