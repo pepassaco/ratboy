@@ -1,0 +1,154 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/initstate.cpp (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
+//! Power-on memory contents (`InitData`).
+//!
+//! Real consoles power on with semi-random RAM; Gambatte-Speedrun uses fixed dumps, which are GPL
+//! data and are never stored in this repository (docs/nondeterminism.md). They are loaded at run
+//! time from a file built by `tools/extract-poweron.py` from a local reference checkout. Without
+//! that file, `InitData::builtin` gives the documented algorithmic part of the pattern (no
+//! per-byte overrides) and the documented register values.
+//!
+//! File layout (`--poweron FILE`), all sections back to back:
+//!
+//! | offset  | size   | contents |
+//! |---------|--------|----------|
+//! | $0000   | $8000  | WRAM, 8 banks of 4 KiB (a DMG file uses the first $2000) |
+//! | $8000   | $4000  | VRAM, bank 0 then bank 1 |
+//! | $C000   | $0100  | $FE00-$FEFF (OAM, then the $FEA0-$FEFF area) |
+//! | $C100   | $0100  | $FF00-$FFFF (IO registers, HRAM, IE) |
+//! | $C200   | $0040  | CGB background palette RAM |
+//! | $C240   | $0040  | CGB object palette RAM |
+//!
+//! Total $C280 bytes.
+#![dialect(Rust)]
+
+use crate::Model;
+
+pub const FILE_SIZE: usize = 0xC280;
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct InitData {
+    pub wram: Vec<u8>,
+    pub vram: Vec<u8>,
+    /// $FE00-$FEFF.
+    pub fe00: Vec<u8>,
+    /// $FF00-$FFFF.
+    pub io: Vec<u8>,
+    pub bg_pal: Vec<u8>,
+    pub obj_pal: Vec<u8>,
+}
+
+fn slice(bytes: &[u8], from: usize, len: usize) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::new();
+    v.extend_from_slice(&bytes[from..from + len]);
+    v
+}
+
+fn filled(len: usize, value: u8) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::new();
+    v.resize(len, value);
+    v
+}
+
+impl InitData {
+    /// Reads the file described above.
+    pub fn parse(bytes: &[u8]) -> Result<InitData, String> {
+        if bytes.len() != FILE_SIZE {
+            return Err(format!("power-on file has {} bytes, expected {}", bytes.len(), FILE_SIZE));
+        }
+        Ok(InitData {
+            wram: slice(bytes, 0, 0x8000),
+            vram: slice(bytes, 0x8000, 0x4000),
+            fe00: slice(bytes, 0xC000, 0x100),
+            io: slice(bytes, 0xC100, 0x100),
+            bg_pal: slice(bytes, 0xC200, 0x40),
+            obj_pal: slice(bytes, 0xC240, 0x40),
+        })
+    }
+
+    /// The documented part of r717's power-on state, without the GPL dumps.
+    /// WRAM (CGB, docs/nondeterminism.md "WRAM pattern", steps 1-4): in bank 0, rows of 16 bytes
+    /// are 8 × $FF then 8 × $00 in $000-$7FF and the reverse in $800-$FFF, and in $E00-$FFF
+    /// byte 2 of each row is $FF and byte 10 is $00; banks 1 and 3-7 copy bank 0; bank 2 is
+    /// zero. DMG: 256-byte stripes of $00/$FF, inverted in the second 2 KiB, bank 1 a copy.
+    /// VRAM, OAM, HRAM zero. BG palettes $7FFF. IO: the register values listed in
+    /// docs/nondeterminism.md and Pan Docs "Power Up Sequence" ($FF00 $CF, SC $7C, TAC $F8,
+    /// IF $E1, KEY1 $7E, VBK $FE, RP $3E, SVBK $F8, FF75 $8F), the rest of $FF00-$FF7F $FF,
+    /// wave RAM $00/$FF alternating, HRAM and IE zero.
+    pub fn builtin(model: Model) -> InitData {
+        let mut wram = filled(0x8000, 0);
+        match model {
+            Model::Cgb => cgb_wram(&mut wram),
+            Model::Dmg => dmg_wram(&mut wram),
+        }
+        let mut io = filled(0x100, 0xFF);
+        let regs: [u16; 22] = [
+            0x00CF, 0x0100, 0x027C, 0x0400, 0x0500, 0x0600, 0x07F8, 0x0FE1, 0x4000, 0x4100,
+            0x4200, 0x4300, 0x4500, 0x47FC, 0x4A00, 0x4B00, 0x4D7E, 0x4FFE, 0x563E, 0x70F8,
+            0x728F, 0x7300,
+        ];
+        for i in 0..regs.len() {
+            io[(regs[i] >> 8) as usize] = (regs[i] & 0xFF) as u8;
+        }
+        io[0x72] = 0x00;
+        io[0x74] = 0x00;
+        io[0x75] = 0x8F;
+        for i in 0x80..0x100usize {
+            io[i] = 0;
+        }
+        for i in 0x30..0x40usize {
+            io[i] = if i & 1 == 0 { 0x00 } else { 0xFF };
+        }
+        let mut bg_pal = filled(0x40, 0);
+        for i in 0..0x20usize {
+            bg_pal[2 * i] = 0xFF;
+            bg_pal[2 * i + 1] = 0x7F;
+        }
+        InitData {
+            wram,
+            vram: filled(0x4000, 0),
+            fe00: filled(0x100, 0),
+            io,
+            bg_pal,
+            obj_pal: filled(0x40, 0),
+        }
+    }
+}
+
+fn cgb_wram(wram: &mut Vec<u8>) {
+    for i in 0..0x1000usize {
+        let col = i & 0x0F;
+        let mut v: u8 = if i < 0x800 {
+            if col < 8 { 0xFF } else { 0x00 }
+        } else if col < 8 {
+            0x00
+        } else {
+            0xFF
+        };
+        if i >= 0xE00 {
+            if col == 2 {
+                v = 0xFF;
+            }
+            if col == 10 {
+                v = 0x00;
+            }
+        }
+        wram[i] = v;
+    }
+    for bank in 1..8usize {
+        for i in 0..0x1000usize {
+            let v = if bank == 2 { 0 } else { wram[i] };
+            wram[bank * 0x1000 + i] = v;
+        }
+    }
+}
+
+fn dmg_wram(wram: &mut Vec<u8>) {
+    for i in 0..0x1000usize {
+        let stripe = (i >> 8) & 1 == 1;
+        let second = i >= 0x800;
+        let v = if stripe != second { 0xFF } else { 0x00 };
+        wram[i] = v;
+        wram[0x1000 + i] = v;
+    }
+}

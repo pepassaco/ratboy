@@ -1,0 +1,303 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/memory.cpp (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
+//! The CPU's address space: decode, the console's own registers, and OAM DMA bus conflicts.
+//!
+//! Sources: Pan Docs "Memory Map" (https://gbdev.io/pandocs/Memory_Map.html), "I/O Ranges",
+//! "CGB Registers" (KEY0, KEY1, VBK, SVBK, RP, FF72-FF77), "OAM DMA Transfer" (conflicts).
+#![dialect(Rust)]
+
+use crate::{dma, hdma, joypad, speed, Gb, Model, Output};
+
+
+/// The PPU's registers ($FF40-$FF4B but DMA $FF46, $FF4F, $FF68-$FF6C): writes to these may land
+/// at another T-cycle than the access point (`Ppu::write_offset`).
+pub fn is_ppu_register(addr: u16) -> bool {
+    (addr >= 0xFF40 && addr <= 0xFF4B && addr != 0xFF46) || addr == 0xFF4F || (addr >= 0xFF68 && addr <= 0xFF6C)
+}
+
+/// A CPU read in this M-cycle. During an OAM DMA byte, $FE00-$FEFF read $FF and the source's
+/// conflict area sees the DMA (dma.rt).
+pub fn cpu_read(gb: &mut Gb, addr: u16) -> u8 {
+    if gb.dma.busy() {
+        if addr >= 0xFE00 && addr < 0xFF00 {
+            return 0xFF;
+        }
+        if dma::in_conflict_area(gb.dma.src, gb.config.is_cgb(), addr) {
+            return dma::conflict_read(gb, addr);
+        }
+    }
+    read_plain(gb, addr)
+}
+
+/// A CPU write in this M-cycle (OAM DMA as in `cpu_read`).
+pub fn cpu_write(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
+    if gb.dma.busy() {
+        if addr >= 0xFE00 && addr < 0xFF00 {
+            return;
+        }
+        if dma::in_conflict_area(gb.dma.src, gb.config.is_cgb(), addr) {
+            dma::conflict_write(gb, addr, v);
+            return;
+        }
+    }
+    write_plain(gb, addr, v, out);
+}
+
+fn boot_read(gb: &Gb, addr: u16) -> Option<u8> {
+    if !gb.boot_mapped {
+        return None;
+    }
+    let a = addr as usize;
+    let len = gb.boot.len();
+    let mapped = if len > 0x100 { a < 0x100 || (a >= 0x200 && a < len) } else { a < len };
+    if mapped { Some(gb.boot[a]) } else { None }
+}
+
+/// The WRAM offset of $C000-$DFFF (after removing the echo).
+pub fn wram_index(gb: &Gb, addr: u16) -> usize {
+    let a = (addr & 0x1FFF) as usize;
+    if a < 0x1000 {
+        return a;
+    }
+    let mut bank = if gb.cgb_mode { (gb.svbk & 7) as usize } else { 1 };
+    if bank == 0 {
+        bank = 1;
+    }
+    if bank * 0x1000 >= gb.wram.len() {
+        bank = 1;
+    }
+    bank * 0x1000 + (a - 0x1000)
+}
+
+/// Whether the PPU answers a read of `addr` (VRAM, OAM, its registers).
+fn ppu_owned(addr: u16) -> bool {
+    (addr >= 0x8000 && addr < 0xA000) || (addr >= 0xFE00 && addr < 0xFEA0) || is_ppu_register(addr)
+}
+
+/// A read with no DMA conflict. PPU reads may have side effects (r717's LCD catches up).
+pub fn read_plain(gb: &mut Gb, addr: u16) -> u8 {
+    if ppu_owned(addr) {
+        return gb.ppu.read(addr);
+    }
+    if addr >= 0xFEA0 && addr < 0xFF00 && gb.ppu.oam_read_blocked() {
+        return 0xFF;
+    }
+    read_other(gb, addr)
+}
+
+/// What the address holds now, with no DMA conflict and no side effect at all.
+pub fn peek_plain(gb: &Gb, addr: u16) -> u8 {
+    if ppu_owned(addr) {
+        return gb.ppu.peek(addr);
+    }
+    read_other(gb, addr)
+}
+
+/// Everything the PPU does not answer.
+pub fn read_other(gb: &Gb, addr: u16) -> u8 {
+    if addr < 0x8000 {
+        match boot_read(gb, addr) {
+            Some(v) => v,
+            None => gb.cart.read(addr),
+        }
+    } else if addr < 0xC000 {
+        gb.cart.read(addr)
+    } else if addr < 0xFE00 {
+        gb.wram[wram_index(gb, addr)]
+    } else if addr < 0xFF00 {
+        read_unusable(gb, addr)
+    } else {
+        read_high(gb, addr)
+    }
+}
+
+/// $FEA0-$FEFF. DMG: $00, or $FF while the PPU blocks OAM. CGB revision E: the high nibble of
+/// the address's low byte, twice. Earlier CGB: a small RAM (r717 keeps these bytes in its
+/// OAM/IO array, initialised from its dump). Pan Docs "Memory Map", "FEA0-FEFF range".
+/// UNPINNED: the CGB-0..D RAM's mirroring. (The $FF while blocked is applied by `read_plain`.)
+fn read_unusable(gb: &Gb, addr: u16) -> u8 {
+    match gb.config.model {
+        Model::Dmg => 0x00,
+        Model::Cgb => {
+            if gb.config.revision >= 5 {
+                let n = (addr as u8) & 0xF0;
+                n | (n >> 4)
+            } else {
+                gb.fea0[(addr - 0xFEA0) as usize]
+            }
+        }
+    }
+}
+
+fn write_unusable(gb: &mut Gb, addr: u16, v: u8) {
+    if gb.config.model == Model::Cgb && gb.config.revision < 5 && !gb.ppu.oam_write_blocked() {
+        gb.fea0[(addr - 0xFEA0) as usize] = v;
+    }
+}
+
+fn read_high(gb: &Gb, addr: u16) -> u8 {
+    if addr >= 0xFF80 && addr < 0xFFFF {
+        return gb.hram[(addr - 0xFF80) as usize];
+    }
+    if addr == 0xFFFF {
+        return gb.ie;
+    }
+    if addr >= 0xFF10 && addr < 0xFF40 {
+        return gb.apu.read(addr);
+    }
+    let cgb_hw = gb.config.is_cgb();
+    match addr {
+        0xFF00 => gb.joypad.read(),
+        0xFF01 => gb.serial.sb,
+        0xFF02 => gb.serial.read_sc(cgb_hw),
+        0xFF04 => gb.timer.div(),
+        0xFF05 => gb.timer.tima,
+        0xFF06 => gb.timer.tma,
+        0xFF07 => gb.timer.read_tac(),
+        0xFF0F => 0xE0 | gb.iflag,
+        0xFF46 => gb.dma.reg,
+        0xFF4C => gb.key0,
+        0xFF4D => speed::read_key1(gb),
+        0xFF55 => if cgb_hw { gb.hdma.read5() } else { 0xFF },
+        0xFF56 => if cgb_hw { (gb.rp & 0xC1) | 0x3E } else { 0xFF },
+        0xFF70 => if cgb_hw { 0xF8 | gb.svbk } else { 0xFF },
+        0xFF72 => if cgb_hw { gb.ff72 } else { 0xFF },
+        0xFF73 => if cgb_hw { gb.ff73 } else { 0xFF },
+        0xFF74 => if cgb_hw { gb.ff74 } else { 0xFF },
+        0xFF75 => if cgb_hw { 0x8F | gb.ff75 } else { 0xFF },
+        0xFF76 => if cgb_hw && gb.config.pcm_registers { gb.apu.pcm12() } else { gb.init.io[0x76] },
+        0xFF77 => if cgb_hw && gb.config.pcm_registers { gb.apu.pcm34() } else { gb.init.io[0x77] },
+        _ => 0xFF,
+    }
+}
+
+/// A write with no DMA conflict.
+pub fn write_plain(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
+    if addr < 0x8000 {
+        gb.cart.write(addr, v);
+    } else if addr < 0xA000 {
+        gb.ppu.write(addr, v);
+    } else if addr < 0xC000 {
+        gb.cart.write(addr, v);
+    } else if addr < 0xFE00 {
+        let i = wram_index(gb, addr);
+        gb.wram[i] = v;
+    } else if addr < 0xFEA0 {
+        gb.ppu.write(addr, v);
+    } else if addr < 0xFF00 {
+        write_unusable(gb, addr, v);
+    } else if addr >= 0xFF80 && addr < 0xFFFF {
+        gb.hram[(addr - 0xFF80) as usize] = v;
+    } else if addr == 0xFFFF {
+        gb.ie = v;
+    } else if addr >= 0xFF10 && addr < 0xFF40 {
+        gb.apu.write(addr, v);
+    } else if is_ppu_register(addr) {
+        gb.ppu.write(addr, v);
+    } else {
+        write_io(gb, addr, v, out);
+    }
+}
+
+fn write_io(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
+    let cgb_hw = gb.config.is_cgb();
+    match addr {
+        0xFF00 => joypad::write(gb, v),
+        0xFF01 => gb.serial.sb = v,
+        0xFF02 => {
+            let counter = gb.timer.counter;
+            if let Some(b) = gb.serial.write_sc(v, cgb_hw, counter) {
+                out.serial.push(b);
+            }
+        }
+        0xFF04 => write_div(gb),
+        0xFF05 => gb.timer.write_tima(v),
+        0xFF06 => gb.timer.write_tma(v),
+        0xFF07 => {
+            let agb = gb.config.agb && cgb_hw;
+            if gb.timer.write_tac(v, agb) {
+                gb.iflag = gb.iflag | 0x04;
+            }
+        }
+        0xFF0F => gb.iflag = v & 0x1F,
+        0xFF46 => dma::write(gb, v),
+        0xFF4C => {
+            if gb.boot_mapped {
+                gb.key0 = v;
+            }
+        }
+        0xFF4D => {
+            if gb.cgb_mode {
+                gb.speed_armed = (v & 1) != 0;
+            }
+        }
+        0xFF50 => write_ff50(gb, v),
+        0xFF51 | 0xFF52 | 0xFF53 | 0xFF54 => hdma::write(gb, addr, v),
+        0xFF55 => {
+            if cgb_hw {
+                hdma::write(gb, addr, v);
+            }
+        }
+        0xFF56 => {
+            if cgb_hw {
+                gb.rp = v & 0xC1;
+            }
+        }
+        0xFF70 => {
+            if gb.cgb_mode {
+                gb.svbk = v & 7;
+            }
+        }
+        0xFF72 => {
+            if cgb_hw {
+                gb.ff72 = v;
+            }
+        }
+        0xFF73 => {
+            if cgb_hw {
+                gb.ff73 = v;
+            }
+        }
+        0xFF74 => {
+            if cgb_hw {
+                gb.ff74 = v;
+            }
+        }
+        0xFF75 => {
+            if cgb_hw {
+                gb.ff75 = v & 0x70;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// DIV write: the counter clears, which may clock TIMA, the APU frame sequencer and the serial
+/// clock (timer.rt).
+fn write_div(gb: &mut Gb) {
+    let apu_mask = crate::timer::apu_bit(gb.double_speed);
+    let edges = gb.timer.write_div(apu_mask, 0);
+    if edges.irq {
+        gb.iflag = gb.iflag | 0x04;
+    }
+    if edges.apu_fall {
+        gb.apu.frame_seq_step();
+    }
+    gb.serial.div_reset();
+}
+
+/// $FF50 unmaps the boot ROM (r717: any value; GSE and hardware: bit 0). On a CGB, KEY0 bit 2
+/// as the boot ROM left it latches DMG compatibility mode then (docs/semantics-power.md; Pan
+/// Docs "CGB Registers", KEY0).
+fn write_ff50(gb: &mut Gb, v: u8) {
+    if !gb.boot_mapped {
+        return;
+    }
+    if !gb.config.ff50_any_value && (v & 1) == 0 {
+        return;
+    }
+    gb.boot_mapped = false;
+    let compat = gb.config.is_cgb() && (gb.key0 & 0x04) != 0;
+    gb.cgb_mode = gb.config.is_cgb() && !compat;
+    gb.ppu.set_compat(compat);
+}

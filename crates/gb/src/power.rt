@@ -1,0 +1,316 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/initstate.cpp (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
+//! Power-on, the post-boot state, power-off and hard reset.
+//!
+//! Sources: docs/semantics-power.md (Gambatte-Speedrun r717 hard reset: only cartridge RAM and
+//! RTC survive; the console is re-initialised from fixed power-on data and the CPU stalls),
+//! docs/nondeterminism.md (the `PowerOn` defaults), Pan Docs "Power Up Sequence"
+//! (https://gbdev.io/pandocs/Power_Up_Sequence.html) for the post-boot registers.
+#![dialect(Rust)]
+
+use std::sync::Arc;
+
+use apu::{Apu, ApuModel};
+use cart::Cart;
+use cpu::{Cpu, Regs};
+use ppu::Ppu;
+
+use crate::clock;
+use crate::{Counters, Gb, Hdma, InitData, Joypad, Model, OamDma, PowerOn, Serial, Timer};
+
+/// The boot ROM as the CPU sees it: a CGB image of $800 bytes gets the $100-$1FF gap inserted so
+/// that it is indexed by address ($900 bytes); in AGB mode the r717 patch is applied
+/// (docs/semantics-power.md "AGB patch": `b[F3] ^= 3`, `b[F5..=FA] = old b[F6..=FB]`,
+/// `b[FB] ^= $74`; checked against r717's `readBios` offsets on a CGB boot ROM image).
+pub fn prepare_boot(boot: Vec<u8>, config: &PowerOn) -> Vec<u8> {
+    if boot.len() == 0 {
+        return boot;
+    }
+    let mut b: Vec<u8> = Vec::new();
+    if boot.len() == 0x800 {
+        b.extend_from_slice(&boot[0..0x100]);
+        b.resize(0x200, 0);
+        b.extend_from_slice(&boot[0x100..0x800]);
+    } else {
+        b = boot;
+    }
+    if config.is_cgb() && config.agb && b.len() >= 0x100 {
+        let old = b.clone();
+        b[0xF3] = old[0xF3] ^ 3;
+        for i in 0xF5..0xFBusize {
+            b[i] = old[i + 1];
+        }
+        b[0xFB] = old[0xFB] ^ 0x74;
+    }
+    b
+}
+
+fn apu_model(config: &PowerOn) -> ApuModel {
+    match config.model {
+        Model::Dmg => ApuModel::Dmg,
+        Model::Cgb => match config.revision {
+            0 | 1 | 2 => ApuModel::CgbB,
+            3 => ApuModel::CgbC,
+            4 => ApuModel::CgbD,
+            _ => ApuModel::CgbE,
+        },
+    }
+}
+
+fn copy_into(dst: &mut [u8], src: &[u8]) {
+    let n = if dst.len() < src.len() { dst.len() } else { src.len() };
+    for i in 0..n {
+        dst[i] = src[i];
+    }
+}
+
+/// The machine as power comes up. With a boot ROM: every register zero, PC = 0, the boot ROM
+/// mapped, memories from `init` (r717 `setInitState`). Without one: the post-boot state.
+pub fn fresh(cart: Cart, boot: Arc<Vec<u8>>, init: Arc<InitData>, config: PowerOn, counters: Counters) -> Gb {
+    let cgb = config.is_cgb();
+    let has_boot = boot.len() > 0;
+    let mut wave = [0u8; 16];
+    for i in 0..16usize {
+        wave[i] = init.io[0x30 + i];
+    }
+    let mut gb = Gb {
+        config,
+        init: init.clone(),
+        boot: boot.clone(),
+        counters,
+        cpu: Cpu::power_on(),
+        ppu: Ppu::power_on(cgb),
+        apu: Apu::with_model(apu_model(&config), wave),
+        cart,
+        wram: Vec::new(),
+        hram: [0u8; 127],
+        fea0: [0u8; 96],
+        ie: 0,
+        iflag: 0,
+        timer: Timer::power_on(config.counter),
+        dma: OamDma::idle(),
+        hdma: Hdma::idle(),
+        serial: Serial::idle(),
+        joypad: Joypad::power_on(),
+        svbk: 0,
+        key0: 0,
+        double_speed: false,
+        speed_armed: false,
+        switch_pause: 0,
+        stop_mode: false,
+        stall: 0,
+        boot_mapped: has_boot,
+        cgb_mode: cgb,
+        ff72: 0,
+        ff73: 0,
+        ff74: 0,
+        ff75: 0,
+        rp: 0,
+        powered: true,
+        tick_phase: 0,
+        lcd_off_dots: 0,
+        ppu_irq_hold: 0,
+        ppu_irq_due: 0,
+        blank_lcd: false,
+    };
+    gb.wram.resize(if cgb { 0x8000 } else { 0x2000 }, 0);
+    copy_into(&mut gb.wram, &init.wram);
+    copy_into(&mut gb.ppu.vram, &init.vram);
+    copy_into(&mut gb.ppu.oam, &init.fe00[0..160]);
+    copy_into(&mut gb.fea0, &init.fe00[160..256]);
+    gb.ppu.load_extra_oam(&init.fe00[160..256]);
+    apply_io(&mut gb, &init);
+    if !has_boot {
+        post_boot(&mut gb);
+    }
+    gb
+}
+
+/// The bytes of the IO dump that are state of the console, as r717 copies its `ioamhram` dump
+/// (initstate.cpp `setInitialCgbIoamhram`, then DIV = LCDC = LY = 0). The PPU registers are
+/// written through the PPU while the LCD is off, and the CGB palettes through BCPS/OCPS with
+/// auto-increment.
+fn apply_io(gb: &mut Gb, init: &InitData) {
+    let io = &init.io;
+    gb.joypad.select = io[0x00] & 0x30;
+    gb.serial.sb = io[0x01];
+    gb.serial.sc = io[0x02] & 0x83;
+    gb.timer.tima = io[0x05];
+    gb.timer.tma = io[0x06];
+    gb.timer.tac = io[0x07] & 7;
+    gb.iflag = io[0x0F] & 0x1F;
+    gb.speed_armed = gb.config.is_cgb() && (io[0x4D] & 1) != 0;
+    gb.rp = io[0x56] & 0xC1;
+    gb.key0 = io[0x4C];
+    gb.svbk = io[0x70] & 7;
+    gb.ff72 = io[0x72];
+    gb.ff73 = io[0x73];
+    gb.ff74 = io[0x74];
+    gb.ff75 = io[0x75] & 0x70;
+    for i in 0..127usize {
+        gb.hram[i] = io[0x80 + i];
+    }
+    gb.ie = io[0xFF];
+    gb.dma.reg = io[0x46];
+    let ppu_regs: [u16; 8] = [0xFF42, 0xFF43, 0xFF45, 0xFF47, 0xFF48, 0xFF49, 0xFF4A, 0xFF4B];
+    for i in 0..ppu_regs.len() {
+        let a = ppu_regs[i];
+        gb.ppu.write(a, io[(a & 0xFF) as usize]);
+    }
+    if gb.config.is_cgb() {
+        gb.ppu.load_palettes(&init.bg_pal, &init.obj_pal);
+    }
+}
+
+/// The state a boot ROM leaves, for a run without one. CPU registers: Pan Docs "Power Up
+/// Sequence" (hardware). System counter and PPU position: GSE's `setPostBiosState`
+/// (docs/semantics-power.md table: counter $1EA0 CGB / $1EA4 AGB / $ABCC DMG; PPU at line 144
+/// dot 164 / 168 / line 153 dot 396). DMG compatibility palettes for a DMG cartridge on a CGB:
+/// docs/interfaces.md "Test runner needs" (non-Nintendo title: BG $FFFFFF,$7BFF31,$0063C6,
+/// $000000; OBJ $FFFFFF,$FF8484,$943939,$000000).
+fn post_boot(gb: &mut Gb) {
+    let cgb = gb.config.is_cgb();
+    let agb = gb.config.agb;
+    let compat = cgb && (gb.cart.header_byte(0x0143) & 0x80) == 0;
+    let regs = post_boot_regs(gb.config.model, agb, compat);
+    gb.cpu = Cpu::with_regs(regs);
+    gb.boot_mapped = false;
+    gb.cgb_mode = cgb && !compat;
+    gb.key0 = if compat { 0x04 } else { gb.cart.header_byte(0x0143) };
+    let (counter, ly, dot): (u16, u8, u16) = match gb.config.model {
+        Model::Dmg => (0xABCC, 153, 396),
+        Model::Cgb => {
+            if agb { (0x1EA4, 144, 168) } else { (0x1EA0, 144, 164) }
+        }
+    };
+    gb.timer.counter = counter;
+    let vram = gb.ppu.vram.clone();
+    let oam = gb.ppu.oam;
+    gb.ppu = Ppu::post_boot(cgb, compat, ly, dot);
+    gb.ppu.vram = vram;
+    gb.ppu.oam = oam;
+    gb.apu = Apu::post_boot(cgb);
+    gb.iflag = 0x01;
+    gb.serial.sc = if cgb { 0x01 } else { 0x00 };
+    gb.joypad.select = 0x00;
+    gb.speed_armed = false;
+    gb.svbk = 0;
+    if compat {
+        gb.ppu.write(0xFF6C, 0x01);
+        let bg: [u16; 4] = [0x7FFF, 0x1BEF, 0x6180, 0x0000];
+        let obj: [u16; 4] = [0x7FFF, 0x421F, 0x1CF2, 0x0000];
+        write_palette(gb, 0xFF68, 0, &bg);
+        write_palette(gb, 0xFF6A, 0, &obj);
+        write_palette(gb, 0xFF6A, 1, &obj);
+    }
+    gb.ppu.set_compat(compat);
+}
+
+fn write_palette(gb: &mut Gb, spec: u16, index: u8, colours: &[u16; 4]) {
+    gb.ppu.write(spec, 0x80 | (index * 8));
+    for i in 0..4usize {
+        gb.ppu.write(spec + 1, (colours[i] & 0xFF) as u8);
+        gb.ppu.write(spec + 1, (colours[i] >> 8) as u8);
+    }
+}
+
+/// Pan Docs "Power Up Sequence", CPU registers. DMG F = $B0 (header checksum non-zero). CGB in
+/// DMG mode with B = 0 (licensee check failed): HL = $007C. AGB: B = 1 and Z clear.
+pub fn post_boot_regs(model: Model, agb: bool, compat: bool) -> Regs {
+    let mut r = Regs { a: 0x01, f: 0xB0, b: 0x00, c: 0x13, d: 0x00, e: 0xD8, h: 0x01, l: 0x4D, sp: 0xFFFE, pc: 0x0100, ime: false };
+    if model == Model::Cgb {
+        r.a = 0x11;
+        r.f = 0x80;
+        r.b = 0;
+        r.c = 0;
+        if compat {
+            r.d = 0x00;
+            r.e = 0x08;
+            r.h = 0x00;
+            r.l = 0x7C;
+        } else {
+            r.d = 0xFF;
+            r.e = 0x56;
+            r.h = 0x00;
+            r.l = 0x0D;
+        }
+        if agb {
+            r.b = r.b.wrapping_add(1);
+            r.f = 0x00;
+        }
+    }
+    r
+}
+
+/// Acts on the power line at the start of an M-cycle. Returns whether the machine runs this
+/// M-cycle. With `cut_at_instruction`, a power-down waits for the next instruction boundary
+/// (docs/semantics-power.md "The cut is at an instruction boundary").
+pub fn settle(gb: &mut Gb, power: bool) -> bool {
+    if gb.powered {
+        if power {
+            return true;
+        }
+        if gb.config.cut_at_instruction && !at_boundary(gb) {
+            return true;
+        }
+        gb.powered = false;
+        gb.cart.power_cycle();
+        gb.lcd_off_dots = 0;
+        return false;
+    }
+    if !power {
+        return false;
+    }
+    power_up(gb);
+    true
+}
+
+/// A power cycle that takes no time (r717 `GB::reset`): the caller is at an instruction boundary.
+pub fn hard_reset(gb: &mut Gb) {
+    gb.powered = false;
+    gb.cart.power_cycle();
+    power_up(gb);
+}
+
+/// Between instructions: about to fetch, or in HALT/STOP, locked, or not yet released.
+pub fn at_boundary(gb: &Gb) -> bool {
+    gb.cpu.at_fetch() || gb.cpu.halted() || gb.cpu.stopped() || gb.cpu.locked() || gb.stall > 0
+}
+
+/// Power comes back: everything but the cartridge's RAM and RTC returns to its power-on value
+/// (r717 `GB::reset`: `setInitState` without `setInitStateCart`), then the CPU is held for
+/// `reset_stall_t`. GSE keeps WRAM and VRAM (`keep_ram_on_reset`).
+fn power_up(gb: &mut Gb) {
+    gb.cart.power_cycle();
+    let wram = gb.wram.clone();
+    let vram = gb.ppu.vram.clone();
+    let mut counters = gb.counters;
+    counters.resets = counters.resets.wrapping_add(1);
+    let mut next = fresh(gb.cart.clone(), gb.boot.clone(), gb.init.clone(), gb.config, counters);
+    if gb.config.keep_ram_on_reset {
+        next.wram = wram;
+        next.ppu.vram = vram;
+    }
+    next.stall = clock::stall_cycles(gb.config.reset_stall_t);
+    next.tick_phase = gb.tick_phase;
+    next.blank_lcd = gb.blank_lcd;
+    *gb = next;
+}
+
+/// One M-cycle's worth of time (8 ticks) with the power off: only the cartridge's crystal runs.
+/// Frames keep their 70224-dot pace so that frame-based drivers go on.
+pub fn off_cycle(gb: &mut Gb) {
+    for _ in 0..8 {
+        gb.tick_phase = gb.tick_phase.wrapping_add(1);
+        if gb.tick_phase == 0 {
+            gb.cart.tick();
+        }
+    }
+    gb.counters.ticks = gb.counters.ticks.wrapping_add(8);
+    gb.counters.cycles = gb.counters.cycles.wrapping_add(1);
+    gb.lcd_off_dots = gb.lcd_off_dots + 4;
+    if gb.lcd_off_dots >= clock::FRAME_DOTS {
+        gb.lcd_off_dots = gb.lcd_off_dots - clock::FRAME_DOTS;
+        gb.counters.frames = gb.counters.frames.wrapping_add(1);
+    }
+}

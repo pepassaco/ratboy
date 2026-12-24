@@ -1,0 +1,251 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/tima.cpp (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
+//! The 16-bit system counter and the timer that hangs off it: DIV, TIMA, TMA, TAC.
+//!
+//! The counter advances once per CPU T-cycle (so twice as fast in real time at CGB double speed),
+//! and DIV is its upper byte. TIMA counts falling edges of `counter bit & TAC enable`; the APU's
+//! frame sequencer and the serial clock count falling edges of other bits of the same counter.
+//!
+//! Sources:
+//! - Pan Docs, "Timer and Divider Registers" and "Timer obscure behaviour"
+//!   https://gbdev.io/pandocs/Timer_and_Divider_Registers.html
+//!   https://gbdev.io/pandocs/Timer_Obscure_Behaviour.html
+//! - Gekkio, Game Boy: Complete Technical Reference, "Timer" (https://gekkio.fi/files/gb-docs/gbctr.pdf)
+//! - Tests: mooneye-test-suite acceptance/timer/* (div_write, rapid_toggle, tim00..tim11,
+//!   tim*_div_trigger, tima_reload, tima_write_reloading, tma_write_reloading).
+#![dialect(Rust)]
+
+/// Where TIMA is in its overflow sequence. Pan Docs: "When TIMA overflows, the value from TMA is
+/// copied, and the timer flag is set in IF, but one M-cycle later. [...] During [that] M-cycle
+/// (cycle A) TIMA reads $00. [...] cycle B: TMA is copied into TIMA and IF is set."
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reload {
+    /// Nothing pending.
+    Idle,
+    /// TIMA overflowed: TIMA reads $00 for the next `RELOAD_T` T-cycles (cycle A).
+    Overflowed,
+    /// TMA was copied in at the end of cycle A: the next `RELOAD_T` T-cycles are cycle B.
+    Reloaded,
+}
+
+/// Which falling edges one advance of the counter produced.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Edges {
+    /// The timer requested its interrupt (IF bit 2).
+    pub irq: bool,
+    /// The DIV-APU bit fell / rose.
+    pub apu_fall: bool,
+    pub apu_rise: bool,
+    /// The serial clock bit fell.
+    pub serial_fall: bool,
+}
+
+impl Edges {
+    pub fn none() -> Edges {
+        Edges { irq: false, apu_fall: false, apu_rise: false, serial_fall: false }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Timer {
+    /// The 16-bit system counter. DIV = counter >> 8.
+    pub counter: u16,
+    pub tima: u8,
+    pub tma: u8,
+    /// TAC, low three bits.
+    pub tac: u8,
+    pub reload: Reload,
+    /// T-cycles left in the current step of `reload`.
+    pub reload_t: u8,
+    /// The interrupt of the current overflow was already requested (by a DIV write in cycle A).
+    pub irq_sent: bool,
+}
+
+/// Length of cycle A and of cycle B in T-cycles: one M-cycle each (Pan Docs).
+pub const RELOAD_T: u8 = 4;
+
+/// The counter bit TIMA follows for each TAC frequency: 00 → 4096 Hz (bit 9), 01 → 262144 Hz
+/// (bit 3), 10 → 65536 Hz (bit 5), 11 → 16384 Hz (bit 7). Pan Docs, "FF07 — TAC".
+pub fn tac_bit(tac: u8) -> u16 {
+    match tac & 3 {
+        0 => 1 << 9,
+        1 => 1 << 3,
+        2 => 1 << 5,
+        _ => 1 << 7,
+    }
+}
+
+/// The DIV-APU bit: "DIV bit 4 (bit 5 in double speed)" i.e. counter bit 12 / 13.
+/// https://gbdev.io/pandocs/Audio_details.html#div-apu
+pub fn apu_bit(double_speed: bool) -> u16 {
+    if double_speed { 1 << 13 } else { 1 << 12 }
+}
+
+/// The serial clock bit for an internal-clock transfer: 8192 Hz at normal speed is one bit per
+/// 512 T-cycles, a full period of counter bit 8; CGB fast clock (SC bit 1) 262144 Hz is bit 3.
+/// The rates double at double speed because the counter does. Pan Docs, "Serial Data Transfer".
+/// UNPINNED: which bit and which edge (mooneye acceptance/serial/boot_sclk_align-dmgABCmgb pins
+/// the phase on DMG).
+pub fn serial_bit(fast: bool) -> u16 {
+    if fast { 1 << 3 } else { 1 << 8 }
+}
+
+impl Timer {
+    pub fn power_on(counter: u16) -> Timer {
+        Timer { counter, tima: 0, tma: 0, tac: 0, reload: Reload::Idle, reload_t: 0, irq_sent: false }
+    }
+
+    pub fn div(&self) -> u8 {
+        (self.counter >> 8) as u8
+    }
+
+    /// The input of the timer's falling-edge detector.
+    fn signal(&self, counter: u16, tac: u8) -> bool {
+        (tac & 4) != 0 && (counter & tac_bit(tac)) != 0
+    }
+
+    fn increment(&mut self) {
+        if self.tima == 0xFF {
+            self.tima = 0;
+            self.reload = Reload::Overflowed;
+            self.reload_t = RELOAD_T;
+            self.irq_sent = false;
+        } else {
+            self.tima = self.tima.wrapping_add(1);
+        }
+    }
+
+    /// One CPU T-cycle: the overflow sequence moves on, then the counter advances by one.
+    /// `apu_mask` and `serial_mask` are the counter bits whose edges the caller wants (0 for none).
+    pub fn tick(&mut self, apu_mask: u16, serial_mask: u16) -> Edges {
+        let mut edges = Edges::none();
+        match self.reload {
+            Reload::Overflowed => {
+                self.reload_t = self.reload_t.wrapping_sub(1);
+                if self.reload_t == 0 {
+                    self.tima = self.tma;
+                    self.reload = Reload::Reloaded;
+                    self.reload_t = RELOAD_T;
+                    edges.irq = !self.irq_sent;
+                }
+            }
+            Reload::Reloaded => {
+                self.reload_t = self.reload_t.wrapping_sub(1);
+                if self.reload_t == 0 {
+                    self.reload = Reload::Idle;
+                }
+            }
+            Reload::Idle => {}
+        }
+        let old = self.counter;
+        let new = old.wrapping_add(1);
+        self.counter = new;
+        if self.signal(old, self.tac) && !self.signal(new, self.tac) {
+            self.increment();
+        }
+        edges.apu_fall = (old & !new & apu_mask) != 0;
+        edges.apu_rise = (new & !old & apu_mask) != 0;
+        edges.serial_fall = (old & !new & serial_mask) != 0;
+        edges
+    }
+
+    /// An increment caused by a register write (DIV, TAC): r717 shifts its timer phase back so
+    /// that the tick happens now, and an overflow then reloads TMA and requests the interrupt at
+    /// once (`Tima::divReset`, `Tima::setTac`: `updateTima` with `tmatime` already past).
+    /// Returns whether the interrupt was requested.
+    fn glitch_increment(&mut self) -> bool {
+        if self.tima == 0xFF {
+            self.tima = self.tma;
+            self.reload = Reload::Idle;
+            return true;
+        }
+        self.tima = self.tima.wrapping_add(1);
+        false
+    }
+
+    /// A write to DIV ($FF04) clears the whole counter. With the timer enabled and its selected bit
+    /// 1, TIMA ticks now. An interrupt still due from an overflow (cycle A) is requested now; the
+    /// TMA reload still happens at its time (r717 `Tima::divReset`). Pan Docs "Timer obscure
+    /// behaviour"; mooneye div_write, tim*_div_trigger.
+    pub fn write_div(&mut self, apu_mask: u16, serial_mask: u16) -> Edges {
+        let old = self.counter;
+        let mut edges = Edges::none();
+        if (self.tac & 4) != 0 {
+            if self.reload == Reload::Overflowed && !self.irq_sent {
+                edges.irq = true;
+                self.irq_sent = true;
+            }
+            if (old & tac_bit(self.tac)) != 0 && self.glitch_increment() {
+                edges.irq = true;
+            }
+        }
+        self.counter = 0;
+        edges.apu_fall = (old & apu_mask) != 0;
+        edges.serial_fall = (old & serial_mask) != 0;
+        edges
+    }
+
+    /// Sets the counter to 0 as a DIV write does (STOP, the speed switch: r717 `Memory::stop`
+    /// writes DIV).
+    pub fn reset_counter(&mut self, apu_mask: u16, serial_mask: u16) -> Edges {
+        self.write_div(apu_mask, serial_mask)
+    }
+
+    /// TAC ($FF07), as r717 `Tima::setTac` (no difference between DMG and CGB there; Pan Docs says
+    /// a CGB does not tick when the timer is disabled, a hardware difference r717 does not model).
+    /// Only a changed value acts. With the timer enabled before: TIMA ticks now if the old selected
+    /// bit is 1 and the new detector input (enable & new bit) is 0; an overflow still waiting for
+    /// its reload (cycle A) requests the interrupt now and loses the reload; a pending cycle B
+    /// ends. With the timer enabled after, in Game Boy Player mode (`agb`): TIMA also ticks (no
+    /// overflow handling) if the old selected bit is 1 and the new one 0 (r717 "timer quirk").
+    /// Returns whether the timer interrupt was requested.
+    pub fn write_tac(&mut self, v: u8, agb: bool) -> bool {
+        let new_tac = v & 7;
+        let mut irq = false;
+        if new_tac != self.tac {
+            let c = self.counter;
+            let old_bit = (c & tac_bit(self.tac)) != 0;
+            let new_bit = (c & tac_bit(new_tac)) != 0;
+            if (self.tac & 4) != 0 {
+                if self.reload == Reload::Overflowed && !self.irq_sent {
+                    irq = true;
+                }
+                self.reload = Reload::Idle;
+                let new_signal = (new_tac & 4) != 0 && new_bit;
+                if old_bit && !new_signal && self.glitch_increment() {
+                    irq = true;
+                }
+            }
+            if (new_tac & 4) != 0 && agb && old_bit && !new_bit {
+                self.tima = self.tima.wrapping_add(1);
+            }
+        }
+        self.tac = new_tac;
+        irq
+    }
+
+    /// TIMA ($FF05). In cycle A the write cancels the reload and the interrupt; in cycle B it is
+    /// ignored. Pan Docs; mooneye tima_write_reloading.
+    pub fn write_tima(&mut self, v: u8) {
+        match self.reload {
+            Reload::Overflowed => {
+                self.tima = v;
+                self.reload = Reload::Idle;
+            }
+            Reload::Reloaded => {}
+            Reload::Idle => self.tima = v,
+        }
+    }
+
+    /// TMA ($FF06). In cycle B the new value also goes into TIMA. mooneye tma_write_reloading.
+    pub fn write_tma(&mut self, v: u8) {
+        self.tma = v;
+        if self.reload == Reload::Reloaded {
+            self.tima = v;
+        }
+    }
+
+    pub fn read_tac(&self) -> u8 {
+        0xF8 | self.tac
+    }
+}

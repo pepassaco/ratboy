@@ -1,0 +1,64 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/memory.cpp (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
+//! The joypad register P1/JOYP ($FF00) and the joypad interrupt.
+//!
+//! Sources: Pan Docs, "Joypad Input" (https://gbdev.io/pandocs/Joypad_Input.html): bit 5 = 0
+//! selects the buttons (Start, Select, B, A on bits 3-0), bit 4 = 0 the d-pad (Down, Up, Left,
+//! Right); a pressed button reads 0; with neither selected the low nibble reads $F. Pan Docs
+//! "Interrupt Sources": the joypad interrupt is requested when any of P10-P13 goes from high to
+//! low. Unused bits 6-7 read 1 (Pan Docs "Power Up Sequence": $CF).
+#![dialect(Rust)]
+
+use crate::Gb;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Joypad {
+    /// Bits 4-5 as written.
+    pub select: u8,
+    /// The buttons held (Input layout: A, B, Select, Start, Right, Left, Up, Down from bit 0).
+    pub buttons: u8,
+    /// P10-P13 as last seen, to find falling edges.
+    pub lines: u8,
+}
+
+impl Joypad {
+    pub fn power_on() -> Joypad {
+        Joypad { select: 0x30, buttons: 0, lines: 0x0F }
+    }
+
+    /// P10-P13 now (1 = high = not pressed or not selected).
+    pub fn lines_now(&self) -> u8 {
+        let mut low: u8 = 0x0F;
+        if (self.select & 0x10) == 0 {
+            low = low & !(self.buttons >> 4);
+        }
+        if (self.select & 0x20) == 0 {
+            low = low & !(self.buttons & 0x0F);
+        }
+        low & 0x0F
+    }
+
+    pub fn read(&self) -> u8 {
+        0xC0 | (self.select & 0x30) | self.lines_now()
+    }
+}
+
+/// Recomputes the lines (buttons or the select bits changed). The joypad interrupt is requested
+/// when the lines go from all high to not all high (r717 `Memory::updateInput`; hardware requests
+/// it on any falling line, Pan Docs "Interrupt Sources" — the two differ only when one line falls
+/// while another is already low).
+pub fn update(gb: &mut Gb) {
+    let now = gb.joypad.lines_now();
+    if gb.joypad.lines == 0x0F && now != 0x0F {
+        gb.iflag = gb.iflag | 0x10;
+    }
+    gb.joypad.lines = now;
+    // r717's STOP ignores the buttons (cpu.cpp case 0x10); the Pan Docs chart applies only with
+    // the hardware STOP.
+    gb.cpu.set_joypad_held(now != 0x0F && !gb.config.stop_freezes);
+}
+
+pub fn write(gb: &mut Gb, v: u8) {
+    gb.joypad.select = v & 0x30;
+    update(gb);
+}

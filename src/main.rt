@@ -1,0 +1,748 @@
+//! ratboy: a hardware-accurate Game Boy / Game Boy Color emulator in Rattle. See docs/design.md.
+//!
+//! This crate is the only one that does IO. The machine itself is in crates/. The command line is
+//! specified in docs/interfaces.md, "`ratboy` command line".
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+mod dump;
+mod png;
+
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+use gb::{Gb, InitData, Input, Model, Output, PowerOn};
+
+const USAGE: &str = "usage: ratboy run ROM [--boot FILE] [--model dmg|cgb] [--revision N]
+                  [--preset plain|r717|gse] [--poweron FILE] [--sram FILE] [--rtc FILE]
+                  [--movie FILE] [--cycles N | --frames N | --ticks N]
+                  [--until-serial TEXT] [--until-pc HEX] [--mooneye] [--trace] [--serial-out]
+                  [--png FILE] [--hash] [--state-hash] [--save-sram FILE] [--save-rtc FILE]
+                  [--peek HEX]... [--regs] [--audio-silence]
+       ratboy bench ROM [--frames N] [run options]
+       ratboy selftest
+";
+
+pub fn say(text: &str) {
+    let _ = io::stderr().write_all(text.as_bytes());
+}
+
+pub fn print(text: &str) {
+    let _ = io::stdout().write_all(text.as_bytes());
+}
+
+fn digit_of(byte: u8) -> Option<u64> {
+    if byte >= b'0' && byte <= b'9' {
+        Some((byte - b'0') as u64)
+    } else if byte >= b'a' && byte <= b'f' {
+        Some((byte - b'a') as u64 + 10)
+    } else if byte >= b'A' && byte <= b'F' {
+        Some((byte - b'A') as u64 + 10)
+    } else {
+        None
+    }
+}
+
+/// A number in `radix`, or hexadecimal with a `0x` or `$` prefix.
+fn number(text: &str, radix: u64) -> Option<u64> {
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    let mut r = radix;
+    if bytes.len() > 2 && bytes[0] == b'0' && (bytes[1] == b'x' || bytes[1] == b'X') {
+        start = 2;
+        r = 16;
+    } else if bytes.len() > 1 && bytes[0] == b'$' {
+        start = 1;
+        r = 16;
+    }
+    if start >= bytes.len() {
+        return None;
+    }
+    let mut value: u64 = 0;
+    for i in start..bytes.len() {
+        if bytes[i] == b'_' {
+            continue;
+        }
+        let digit = match digit_of(bytes[i]) {
+            Some(d) => d,
+            None => return None,
+        };
+        if digit >= r || value > (u64::MAX - digit) / r {
+            return None;
+        }
+        value = value * r + digit;
+    }
+    Some(value)
+}
+
+struct Options {
+    rom: String,
+    boot: String,
+    model: String,
+    revision: Option<u8>,
+    preset: String,
+    poweron: String,
+    sram: String,
+    rtc: String,
+    movie: String,
+    cycles: Option<u64>,
+    frames: Option<u64>,
+    ticks: Option<u64>,
+    until_serial: String,
+    until_pc: Option<u16>,
+    mooneye: bool,
+    trace: bool,
+    serial_out: bool,
+    png: String,
+    hash: bool,
+    state_hash: bool,
+    save_sram: String,
+    save_rtc: String,
+    peek: Vec<u16>,
+    regs: bool,
+    audio_silence: bool,
+    dump: String,
+    dump_every: u64,
+    dump_at: String,
+    dump_dir: String,
+}
+
+impl Options {
+    fn new() -> Options {
+        Options {
+            rom: String::new(),
+            boot: String::new(),
+            model: String::new(),
+            revision: None,
+            preset: String::new(),
+            poweron: String::new(),
+            sram: String::new(),
+            rtc: String::new(),
+            movie: String::new(),
+            cycles: None,
+            frames: None,
+            ticks: None,
+            until_serial: String::new(),
+            until_pc: None,
+            mooneye: false,
+            trace: false,
+            serial_out: false,
+            png: String::new(),
+            hash: false,
+            state_hash: false,
+            save_sram: String::new(),
+            save_rtc: String::new(),
+            peek: Vec::new(),
+            regs: false,
+            audio_silence: false,
+            dump: String::new(),
+            dump_every: 140448,
+            dump_at: String::new(),
+            dump_dir: String::from("."),
+        }
+    }
+}
+
+fn set_switch(o: &mut Options, arg: &str) -> bool {
+    match arg {
+        "--mooneye" => o.mooneye = true,
+        "--trace" => o.trace = true,
+        "--serial-out" => o.serial_out = true,
+        "--hash" => o.hash = true,
+        "--state-hash" => o.state_hash = true,
+        "--regs" => o.regs = true,
+        "--audio-silence" => o.audio_silence = true,
+        _ => return false,
+    }
+    true
+}
+
+fn set_path(o: &mut Options, arg: &str, value: &str) -> bool {
+    let v = value.to_string();
+    match arg {
+        "--boot" => o.boot = v,
+        "--model" => o.model = v,
+        "--preset" => o.preset = v,
+        "--poweron" => o.poweron = v,
+        "--sram" => o.sram = v,
+        "--rtc" => o.rtc = v,
+        "--movie" => o.movie = v,
+        "--png" => o.png = v,
+        "--save-sram" => o.save_sram = v,
+        "--save-rtc" => o.save_rtc = v,
+        "--until-serial" => o.until_serial = v,
+        "--dump" => o.dump = v,
+        "--dump-at" => o.dump_at = v,
+        "--dump-dir" => o.dump_dir = v,
+        _ => return false,
+    }
+    true
+}
+
+/// A flag with a numeric value. Returns false if the flag is unknown or the value bad.
+fn set_number(o: &mut Options, arg: &str, value: &str) -> bool {
+    let radix = if arg == "--until-pc" || arg == "--peek" { 16 } else { 10 };
+    let n = match number(value, radix) {
+        Some(n) => n,
+        None => return false,
+    };
+    match arg {
+        "--cycles" => o.cycles = Some(n),
+        "--frames" => o.frames = Some(n),
+        "--ticks" => o.ticks = Some(n),
+        "--revision" => o.revision = Some(n as u8),
+        "--until-pc" => o.until_pc = Some(n as u16),
+        "--peek" => o.peek.push(n as u16),
+        "--dump-every" => {
+            if n == 0 {
+                return false;
+            }
+            o.dump_every = n;
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn parse_run(rest: &[String]) -> Option<Options> {
+    let mut o = Options::new();
+    let mut i = 0usize;
+    while i < rest.len() {
+        let arg = rest[i].as_str();
+        if set_switch(&mut o, arg) {
+            i += 1;
+            continue;
+        }
+        if arg.starts_with("--") {
+            if i + 1 >= rest.len() {
+                return None;
+            }
+            let value = rest[i + 1].as_str();
+            if !set_path(&mut o, arg, value) && !set_number(&mut o, arg, value) {
+                return None;
+            }
+            i += 2;
+            continue;
+        }
+        if !o.rom.is_empty() {
+            return None;
+        }
+        o.rom = arg.to_string();
+        i += 1;
+    }
+    if o.rom.is_empty() {
+        return None;
+    }
+    Some(o)
+}
+
+fn read_file(path: &str) -> Option<Vec<u8>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(_) => {
+            say(&format!("ratboy: cannot read {}\n", path));
+            None
+        }
+    }
+}
+
+fn fnv(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for i in 0..bytes.len() {
+        h = h ^ (bytes[i] as u64);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn frame_hash(frame: &[u16]) -> u64 {
+    let mut bytes: Vec<u8> = Vec::with_capacity(frame.len() * 2);
+    for i in 0..frame.len() {
+        bytes.push((frame[i] & 0xFF) as u8);
+        bytes.push((frame[i] >> 8) as u8);
+    }
+    fnv(&bytes)
+}
+
+fn escape(bytes: &[u8]) -> String {
+    let mut s = String::new();
+    for i in 0..bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            s.push_str("\\\\");
+        } else if b == b'\n' {
+            s.push_str("\\n");
+        } else if b >= 0x20 && b < 0x7F {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("\\x{:02x}", b));
+        }
+    }
+    s
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return false;
+    }
+    for i in 0..(hay.len() - needle.len() + 1) {
+        let mut same = true;
+        for j in 0..needle.len() {
+            if hay[i + j] != needle[j] {
+                same = false;
+                break;
+            }
+        }
+        if same {
+            return true;
+        }
+    }
+    false
+}
+
+fn config_for(o: &Options, model: Model, has_boot: bool) -> Option<PowerOn> {
+    let mut c = if o.preset == "r717" || o.preset == "gse" {
+        PowerOn::default()
+    } else if o.preset.is_empty() || o.preset == "plain" {
+        PowerOn::plain(model)
+    } else {
+        return None;
+    };
+    if o.preset == "gse" {
+        c.keep_ram_on_reset = true;
+        c.load_stall_t = 971_616;
+        c.ff50_any_value = false;
+    }
+    c.model = model;
+    if model == Model::Dmg {
+        c.agb = false;
+        c.revision = 1;
+    }
+    if let Some(r) = o.revision {
+        c.revision = r;
+    }
+    if !has_boot {
+        c.load_stall_t = 0;
+    }
+    Some(c)
+}
+
+fn pick_model(o: &Options, cgb_flag: u8) -> Option<Model> {
+    if o.model == "dmg" {
+        Some(Model::Dmg)
+    } else if o.model == "cgb" {
+        Some(Model::Cgb)
+    } else if o.model.is_empty() {
+        if cgb_flag & 0x80 != 0 { Some(Model::Cgb) } else { Some(Model::Dmg) }
+    } else {
+        None
+    }
+}
+
+fn load_init(o: &Options, model: Model) -> Option<InitData> {
+    if o.poweron.is_empty() {
+        return Some(InitData::builtin(model));
+    }
+    let bytes = read_file(&o.poweron)?;
+    match InitData::parse(&bytes) {
+        Ok(i) => Some(i),
+        Err(e) => {
+            say(&format!("ratboy: {}\n", e));
+            None
+        }
+    }
+}
+
+fn optional_file(path: &str) -> Option<Vec<u8>> {
+    if path.is_empty() {
+        return Some(Vec::new());
+    }
+    read_file(path)
+}
+
+fn build(o: &Options) -> Option<Gb> {
+    let rom = read_file(&o.rom)?;
+    let cgb_flag = if rom.len() > 0x143 { rom[0x143] } else { 0 };
+    let model = match pick_model(o, cgb_flag) {
+        Some(m) => m,
+        None => {
+            say("ratboy: --model must be dmg or cgb\n");
+            return None;
+        }
+    };
+    let mut cart = match cart::Cart::new(rom) {
+        Ok(c) => c,
+        Err(e) => {
+            say(&format!("ratboy: bad ROM: {:?}\n", e));
+            return None;
+        }
+    };
+    let sram = optional_file(&o.sram)?;
+    if sram.len() > 0 {
+        cart.load_sram(&sram);
+    }
+    let rtc = optional_file(&o.rtc)?;
+    if rtc.len() > 0 {
+        cart.load_rtc(&rtc);
+    }
+    let boot = optional_file(&o.boot)?;
+    let init = load_init(o, model)?;
+    let config = match config_for(o, model, boot.len() > 0) {
+        Some(c) => c,
+        None => {
+            say("ratboy: --preset must be plain, r717 or gse\n");
+            return None;
+        }
+    };
+    Some(Gb::power_on(cart, boot, init, config))
+}
+
+fn load_movie(path: &str) -> Option<(Vec<movie::Event>, Option<u64>)> {
+    if path.is_empty() {
+        return Some((Vec::new(), None));
+    }
+    let bytes = read_file(path)?;
+    match movie::rbm::parse(&bytes) {
+        Ok(m) => Some((m.events, Some(m.header.length))),
+        Err(e) => {
+            say(&format!("ratboy: bad movie: {}\n", e.describe()));
+            None
+        }
+    }
+}
+
+/// What ended the run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    Limit,
+    MooneyePass,
+    MooneyeFail,
+    Pc,
+    Serial,
+}
+
+fn mooneye_verdict(gb: &Gb) -> End {
+    let c = &gb.cpu;
+    if c.b == 3 && c.c == 5 && c.d == 8 && c.e == 13 && c.h == 21 && c.l == 34 {
+        End::MooneyePass
+    } else {
+        End::MooneyeFail
+    }
+}
+
+fn trace_line(gb: &Gb) -> String {
+    let c = &gb.cpu;
+    format!(
+        "PC={:04x} op={:02x} A={:02x} F={:02x} B={:02x} C={:02x} D={:02x} E={:02x} H={:02x} L={:02x} SP={:04x} LY={:02x} ticks={}\n",
+        c.pc, gb.peek(c.pc), c.a, c.f, c.b, c.c, c.d, c.e, c.h, c.l, c.sp, gb.peek(0xFF44), gb.counters.ticks
+    )
+}
+
+struct Audio {
+    last: Option<apu::Levels>,
+    changed: bool,
+    frame_changed: bool,
+    last_frame: u64,
+}
+
+struct Limits {
+    frames: Option<u64>,
+    ticks: Option<u64>,
+}
+
+struct Run {
+    input: Input,
+    next_event: usize,
+    serial_len: usize,
+    trace: String,
+}
+
+/// Whether the run should stop before the next cycle, and why.
+fn should_stop(o: &Options, gb: &Gb, out: &Output, st: &mut Run, limits: &Limits, at_boundary: bool) -> Option<End> {
+    if let Some(n) = o.cycles {
+        if gb.counters.cycles >= n {
+            return Some(End::Limit);
+        }
+    }
+    if let Some(n) = limits.frames {
+        if gb.counters.frames >= n {
+            return Some(End::Limit);
+        }
+    }
+    if let Some(n) = limits.ticks {
+        if gb.counters.ticks >= n && ((at_boundary && !dump::dispatch_due(gb)) || o.dump.is_empty() || !gb.powered) {
+            return Some(End::Limit);
+        }
+    }
+    if gb.powered && gb.cpu.at_fetch() && gb.stall == 0 && !gb.hdma.copying {
+        let pc = gb.cpu.pc;
+        if o.mooneye && gb.peek(pc) == 0x40 {
+            return Some(mooneye_verdict(gb));
+        }
+        if o.until_pc == Some(pc) {
+            return Some(End::Pc);
+        }
+        if o.trace {
+            st.trace.push_str(&trace_line(gb));
+            if st.trace.len() > (1 << 20) {
+                say(&st.trace);
+                st.trace = String::new();
+            }
+        }
+    }
+    if !o.until_serial.is_empty() && out.serial.len() != st.serial_len {
+        st.serial_len = out.serial.len();
+        if contains(&out.serial, o.until_serial.as_bytes()) {
+            return Some(End::Serial);
+        }
+    }
+    None
+}
+
+/// Applies the movie's events that are due. A power-off followed by a power-on that is also due
+/// (an instant hard reset, as r717's) resets the machine at once. Returns nothing; the run loop
+/// calls this only at instruction boundaries or while the power is off, as the oracle does.
+fn apply_events(events: &[movie::Event], gb: &mut Gb, st: &mut Run) {
+    while st.next_event < events.len() && events[st.next_event].tick <= gb.counters.ticks {
+        match events[st.next_event].kind {
+            movie::EventKind::Buttons(b) => st.input.buttons = b,
+            movie::EventKind::Power(p) => {
+                if !p && gb.powered {
+                    let n = st.next_event + 1;
+                    let instant = n < events.len()
+                        && events[n].tick <= gb.counters.ticks
+                        && events[n].kind == movie::EventKind::Power(true);
+                    if instant {
+                        gb.hard_reset();
+                        st.next_event = n;
+                        st.input.power = true;
+                    } else {
+                        st.input.power = false;
+                    }
+                } else {
+                    st.input.power = p;
+                }
+            }
+        }
+        st.next_event += 1;
+    }
+}
+
+fn run(o: &Options) -> ExitCode {
+    let mut gb = match build(o) {
+        Some(g) => g,
+        None => return ExitCode::from(2),
+    };
+    let (events, movie_length) = match load_movie(&o.movie) {
+        Some(e) => e,
+        None => return ExitCode::from(2),
+    };
+    let mut dumper = if o.dump.is_empty() {
+        None
+    } else {
+        match dump::parse_list(&o.dump_at) {
+            Some(at) => Some(dump::Dumper::new(o.dump_every, at, o.dump_dir.clone())),
+            None => {
+                say("ratboy: bad --dump-at list\n");
+                return ExitCode::from(2);
+            }
+        }
+    };
+    let mut out = Output::new();
+    out.want_audio = o.audio_silence;
+    let mut audio = Audio { last: None, changed: false, frame_changed: false, last_frame: 0 };
+    let mut limits = Limits { frames: o.frames, ticks: o.ticks };
+    if o.ticks.is_none() {
+        limits.ticks = movie_length;
+    }
+    if o.cycles.is_none() && limits.frames.is_none() && limits.ticks.is_none() {
+        limits.frames = Some(600);
+    }
+    let mut st = Run { input: Input { buttons: 0, power: true }, next_event: 0, serial_len: 0, trace: String::new() };
+    let mut end = End::Limit;
+    let mut last_frame: Vec<u16> = Vec::new();
+    last_frame.resize(160 * 144, 0);
+    let mut vblanks = gb.counters.frames;
+    let mut ok = true;
+    loop {
+        let at_boundary = dump::boundary(&gb);
+        if at_boundary || !gb.powered {
+            apply_events(&events, &mut gb, &mut st);
+        }
+        if let Some(d) = dumper.as_mut() {
+            if !gb.powered {
+                d.skip_to(gb.counters.ticks);
+            } else if at_boundary && !dump::dispatch_due(&gb) {
+                ok = d.sample(&gb, &last_frame) && ok;
+            }
+        }
+        if let Some(e) = should_stop(o, &gb, &out, &mut st, &limits, at_boundary) {
+            end = e;
+            break;
+        }
+        gb.cycle(st.input, &mut out);
+        if gb.counters.frames != vblanks {
+            vblanks = gb.counters.frames;
+            last_frame.copy_from_slice(&out.video.frame);
+        }
+        if o.audio_silence {
+            track_audio(&mut audio, &mut out, gb.counters.frames);
+        }
+    }
+    say(&st.trace);
+    if let Some(d) = dumper.as_mut() {
+        d.end(&gb, &last_frame);
+        let text = std::mem::take(&mut d.text);
+        ok = write_out(&o.dump, text.into_bytes()) && ok;
+    }
+    if !ok {
+        say("ratboy: cannot write the dump\n");
+        return ExitCode::from(2);
+    }
+    report(o, &gb, &out, &audio, end)
+}
+
+fn track_audio(audio: &mut Audio, out: &mut Output, frames: u64) {
+    if frames != audio.last_frame {
+        audio.last_frame = frames;
+        audio.frame_changed = audio.changed;
+        audio.changed = false;
+    }
+    for i in 0..out.audio.len() {
+        let l = out.audio[i];
+        if let Some(p) = audio.last {
+            if p != l {
+                audio.changed = true;
+            }
+        }
+        audio.last = Some(l);
+    }
+    out.audio.clear();
+}
+
+fn write_out(path: &str, bytes: Vec<u8>) -> bool {
+    if path.is_empty() {
+        return true;
+    }
+    if std::fs::write(path, bytes).is_err() {
+        say(&format!("ratboy: cannot write {}\n", path));
+        return false;
+    }
+    true
+}
+
+fn report(o: &Options, gb: &Gb, out: &Output, audio: &Audio, end: End) -> ExitCode {
+    let mut text = String::new();
+    if o.serial_out {
+        text.push_str(&format!("serial: {}\n", escape(&out.serial)));
+    }
+    if o.regs {
+        text.push_str(&format!("regs: {}\n", gb.regs_line()));
+    }
+    for i in 0..o.peek.len() {
+        let a = o.peek[i];
+        text.push_str(&format!("peek {:04x}: {:02x}\n", a, gb.peek(a)));
+    }
+    if o.hash {
+        text.push_str(&format!("frame-hash: {:016x}\n", frame_hash(&out.video.frame)));
+    }
+    if o.state_hash {
+        let mut key: Vec<u8> = Vec::new();
+        gb.key(&mut key);
+        text.push_str(&format!("state-hash: {:016x}\n", fnv(&key)));
+    }
+    if o.audio_silence {
+        text.push_str(if audio.frame_changed { "audio: varying\n" } else { "audio: constant\n" });
+    }
+    if end == End::MooneyePass {
+        text.push_str("mooneye: pass\n");
+    } else if end == End::MooneyeFail {
+        text.push_str("mooneye: fail\n");
+    }
+    text.push_str(&format!(
+        "ticks: {}\ncycles: {}\nframes: {}\n",
+        gb.counters.ticks, gb.counters.cycles, gb.counters.frames
+    ));
+    print(&text);
+    let mut ok = true;
+    if !o.png.is_empty() {
+        ok = ok && write_out(&o.png, png::encode(&out.video.frame, gb.config.model == Model::Cgb));
+    }
+    ok = ok && write_out(&o.save_sram, gb.sram());
+    ok = ok && write_out(&o.save_rtc, gb.rtc());
+    if !ok {
+        return ExitCode::from(2);
+    }
+    if end == End::MooneyeFail {
+        return ExitCode::from(3);
+    }
+    ExitCode::SUCCESS
+}
+
+/// `ratboy bench`: frames per second of `Gb::cycle` with no output requested.
+fn bench(o: &Options) -> ExitCode {
+    let mut gb = match build(o) {
+        Some(g) => g,
+        None => return ExitCode::from(2),
+    };
+    let frames = match o.frames {
+        Some(n) => n,
+        None => 600,
+    };
+    let mut out = Output::new();
+    let input = Input { buttons: 0, power: true };
+    let start = std::time::Instant::now();
+    while gb.counters.frames < frames {
+        gb.cycle(input, &mut out);
+    }
+    let secs = start.elapsed().as_secs_f64();
+    let fps = if secs > 0.0 { (frames as f64) / secs } else { 0.0 };
+    let realtime = fps * 4389.0 / 262144.0;
+    print(&format!(
+        "frames: {}\nseconds: {:.3}\nframes/s: {:.1}\nx realtime: {:.2}\ncycles: {}\n",
+        frames, secs, fps, realtime, gb.counters.cycles
+    ));
+    ExitCode::SUCCESS
+}
+
+/// Every crate's built-in self test.
+fn selftest() -> ExitCode {
+    let cart = cart::selftest::run();
+    if cart != 0 {
+        print(&format!("selftest cart: fail {}\n", cart));
+        return ExitCode::FAILURE;
+    }
+    print("selftest cart: ok\n");
+    ExitCode::SUCCESS
+}
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let command = match args.next() {
+        Some(c) => c,
+        None => {
+            say(USAGE);
+            return ExitCode::from(2);
+        }
+    };
+    let mut rest: Vec<String> = Vec::new();
+    while let Some(a) = args.next() {
+        rest.push(a);
+    }
+    if command == "selftest" {
+        return selftest();
+    }
+    if command != "run" && command != "bench" {
+        say(USAGE);
+        return ExitCode::from(2);
+    }
+    match parse_run(&rest) {
+        Some(o) => {
+            if command == "bench" { bench(&o) } else { run(&o) }
+        }
+        None => {
+            say(USAGE);
+            ExitCode::from(2)
+        }
+    }
+}

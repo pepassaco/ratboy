@@ -1,0 +1,313 @@
+//! The console: the tick order inside one CPU M-cycle, the bus, WRAM, HRAM, IE/IF, the timer,
+//! OAM DMA, CGB HDMA/GDMA, KEY0/KEY1 and the speed switch, serial, joypad, infrared stub,
+//! FF72-FF77, the boot ROM mapping, power and hard reset, and `cycle`, the step function that
+//! everything else is defined by.
+//!
+//! No IO here. See docs/design.md, docs/interfaces.md, docs/semantics-gb.md and docs/timing.md.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+pub mod bus;
+pub mod clock;
+pub mod dma;
+pub mod hdma;
+pub mod init;
+pub mod joypad;
+pub mod key;
+pub mod power;
+pub mod serial;
+pub mod speed;
+pub mod timer;
+
+use std::sync::Arc;
+
+use apu::{Apu, Levels};
+use cart::Cart;
+use cpu::Cpu;
+use ppu::{Ppu, Video};
+
+pub use dma::OamDma;
+pub use hdma::Hdma;
+pub use init::InitData;
+pub use joypad::Joypad;
+pub use serial::Serial;
+pub use timer::Timer;
+
+/// Which console.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Model {
+    Dmg,
+    Cgb,
+}
+
+/// Everything that real consoles (and the reference emulator) leave open, as explicit
+/// parameters. Defaults: docs/nondeterminism.md (Gambatte-Speedrun r717 in Game Boy Player mode).
+/// The power-on memory contents are not here but in `InitData`, which is loaded from a file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PowerOn {
+    pub model: Model,
+    /// Game Boy Player / AGB mode: the CGB boot ROM is patched as r717 does (`memory.h`
+    /// `readBios`), so the game starts with B = 1. docs/semantics-power.md, "AGB patch".
+    pub agb: bool,
+    /// The silicon revision. CGB: 0..=5 for CGB-0, A, B, C, D, E. DMG: 0 for DMG-0, 1 for DMG
+    /// A/B/C. Default CGB-C (Gambatte's behaviour set was verified on cgb04c).
+    pub revision: u8,
+    /// The 16-bit system counter at the first M-cycle's access. r717: "the 16-bit system counter
+    /// reads 8 at the first opcode fetch" (initstate.cpp:1175).
+    pub counter: u16,
+    /// T-cycles (normal speed, 2 ticks each) the CPU is held after a hard reset, everything else
+    /// running. r717 GBP: 101 × 65536 = 6619136 (psrdata.h:81, memory.cpp `stall`).
+    pub reset_stall_t: u32,
+    /// The same after the first power-on. r717: 0; GSE GBP: 971616 (485808 samples).
+    pub load_stall_t: u32,
+    /// GSE: WRAM and VRAM keep their contents over a hard reset. r717: false.
+    pub keep_ram_on_reset: bool,
+    /// Gambatte cuts the power only at an instruction boundary: an instruction already started
+    /// completes all its writes (docs/semantics-power.md, "The cut is at an instruction
+    /// boundary"). False: the power goes down at the M-cycle the input says.
+    pub cut_at_instruction: bool,
+    /// r717: any write to $FF50 unmaps the boot ROM. GSE and hardware: only with bit 0 set.
+    pub ff50_any_value: bool,
+    /// r717 "make stop really stop" (memory.cpp `Memory::stop`): a STOP that is not a speed
+    /// switch halts the CPU for good (until power-off); DIV is not reset and everything else runs.
+    /// False: Pan Docs' hardware STOP (DIV reset, the counter stops, a joypad line wakes it).
+    pub stop_freezes: bool,
+    /// PCM12/PCM34 ($FF76/$FF77) show the channel outputs (CGB hardware, Pan Docs "Audio
+    /// Registers"). r717 does not implement them: they read the power-on IO dump ($00).
+    pub pcm_registers: bool,
+}
+
+impl PowerOn {
+    /// r717, Game Boy Player mode (the Pokémon Yellow Any% leaderboard setup).
+    pub fn default() -> PowerOn {
+        PowerOn {
+            model: Model::Cgb,
+            agb: true,
+            revision: 3,
+            counter: 8,
+            reset_stall_t: 6_619_136,
+            load_stall_t: 0,
+            keep_ram_on_reset: false,
+            cut_at_instruction: true,
+            ff50_any_value: true,
+            stop_freezes: true,
+            pcm_registers: false,
+        }
+    }
+
+    /// A plain console of `model` with no stalls, cutting power at M-cycle granularity.
+    pub fn plain(model: Model) -> PowerOn {
+        let mut p = PowerOn::default();
+        p.model = model;
+        p.agb = false;
+        p.revision = match model {
+            Model::Dmg => 1,
+            Model::Cgb => 3,
+        };
+        p.reset_stall_t = 0;
+        p.cut_at_instruction = false;
+        p.pcm_registers = true;
+        p
+    }
+
+    pub fn is_cgb(&self) -> bool {
+        self.model == Model::Cgb
+    }
+}
+
+/// What the outside world does during one M-cycle.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Input {
+    /// Bit set = pressed: A, B, Select, Start, Right, Left, Up, Down from bit 0
+    /// (`movie::BTN_*`).
+    pub buttons: u8,
+    /// The power line. False holds the console off.
+    pub power: bool,
+}
+
+impl Input {
+    pub fn none() -> Input {
+        Input { buttons: 0, power: true }
+    }
+}
+
+/// What leaves the machine. It is never read back, so it is not state.
+pub struct Output {
+    pub video: Video,
+    /// One entry per M-cycle, if `want_audio`.
+    pub audio: Vec<Levels>,
+    pub want_audio: bool,
+    /// Bytes shifted out by the serial port (captured when an internal-clock transfer starts).
+    pub serial: Vec<u8>,
+}
+
+impl Output {
+    pub fn new() -> Output {
+        Output { video: Video::new(), audio: Vec::new(), want_audio: false, serial: Vec::new() }
+    }
+}
+
+/// Host-facing counters. The machine never reads them and `Gb::key` leaves them out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Counters {
+    /// Ticks (1/2^23 s) since the first power-on, powered or not.
+    pub ticks: u64,
+    /// `Gb::cycle` calls.
+    pub cycles: u64,
+    /// Starts of VBlank, plus one per 70224 dots with the LCD off.
+    pub frames: u64,
+    /// Starts of VBlank only.
+    pub vblanks: u64,
+    /// Opcode fetches.
+    pub instructions: u64,
+    /// Hard resets (power coming back up).
+    pub resets: u64,
+}
+
+impl Counters {
+    pub fn zero() -> Counters {
+        Counters { ticks: 0, cycles: 0, frames: 0, vblanks: 0, instructions: 0, resets: 0 }
+    }
+}
+
+/// The whole machine. A savestate is this value.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Gb {
+    pub config: PowerOn,
+    /// Power-on memory contents (shared by every copy; never written).
+    pub init: Arc<InitData>,
+    /// The boot ROM image as the CPU sees it (AGB patch applied); empty for none. Shared.
+    pub boot: Arc<Vec<u8>>,
+    pub counters: Counters,
+    pub cpu: Cpu,
+    pub ppu: Ppu,
+    pub apu: Apu,
+    pub cart: Cart,
+    /// 32 KiB on CGB (8 banks of 4 KiB), 8 KiB on DMG.
+    pub wram: Vec<u8>,
+    /// $FF80-$FFFE.
+    pub hram: [u8; 127],
+    /// $FEA0-$FEFF on CGB (readable and writable there; Gambatte keeps it in its OAM/IO array).
+    pub fea0: [u8; 96],
+    pub ie: u8,
+    /// IF, low five bits.
+    pub iflag: u8,
+    pub timer: Timer,
+    pub dma: OamDma,
+    pub hdma: Hdma,
+    pub serial: Serial,
+    pub joypad: Joypad,
+    /// SVBK low three bits as written.
+    pub svbk: u8,
+    /// KEY0 ($FF4C) as the boot ROM wrote it.
+    pub key0: u8,
+    /// KEY1 bit 7 / bit 0.
+    pub double_speed: bool,
+    pub speed_armed: bool,
+    /// M-cycles left of a speed switch's pause (the CPU sits in HALT; an interrupt ends it).
+    pub switch_pause: u32,
+    /// STOP mode (not a speed switch): the CPU and the system counter stand still.
+    pub stop_mode: bool,
+    /// M-cycles the CPU is still held after power-on or a hard reset.
+    pub stall: u32,
+    /// Whether the boot ROM is mapped ($FF50 not yet written).
+    pub boot_mapped: bool,
+    /// CGB features are on: a CGB, and not latched into DMG compatibility mode.
+    pub cgb_mode: bool,
+    pub ff72: u8,
+    pub ff73: u8,
+    pub ff74: u8,
+    pub ff75: u8,
+    /// RP ($FF56) as written (bits 0, 6, 7).
+    pub rp: u8,
+    /// The power line as the machine last acted on it.
+    pub powered: bool,
+    /// Phase of the tick clock (ticks since power-on, modulo 256): dots on even, RTC on 0.
+    pub tick_phase: u8,
+    /// Dots since the last frame boundary while the power is off.
+    pub lcd_off_dots: u32,
+    /// PPU interrupt requests flagged ahead of their due PPU time, and that time.
+    pub ppu_irq_hold: u8,
+    pub ppu_irq_due: u64,
+    /// The LCD was off at the last frame boundary (r717 `blanklcd_`; it decides only what the
+    /// picture shows).
+    pub blank_lcd: bool,
+}
+
+impl Gb {
+    /// The machine as power is first applied, with `cart` in the slot (its battery RAM and RTC
+    /// already loaded), `boot` the boot ROM file (empty for none: the post-boot state is set up
+    /// instead), `init` the power-on memory contents.
+    pub fn power_on(cart: Cart, boot: Vec<u8>, init: InitData, config: PowerOn) -> Gb {
+        let boot = power::prepare_boot(boot, &config);
+        let mut gb = power::fresh(cart, Arc::new(boot), Arc::new(init), config, Counters::zero());
+        gb.stall = clock::stall_cycles(config.load_stall_t);
+        gb
+    }
+
+    /// One CPU M-cycle. This is the step function: see `clock.rt` for the order of events.
+    pub fn cycle(&mut self, input: Input, out: &mut Output) {
+        self.joypad.buttons = input.buttons;
+        if !power::settle(self, input.power) {
+            power::off_cycle(self);
+            return;
+        }
+        clock::m_cycle(self, out);
+    }
+
+    /// Power off and on again in no time, at an instruction boundary (r717's hard reset with no
+    /// off interval: a movie's `p 0` and `p 1` at the same tick). Cartridge RAM and RTC survive;
+    /// then the CPU stalls `reset_stall_t`.
+    pub fn hard_reset(&mut self) {
+        power::hard_reset(self);
+    }
+
+    /// `cycle` until the CPU is about to fetch an opcode again (at least one M-cycle).
+    pub fn run_instruction(&mut self, input: Input, out: &mut Output) {
+        self.cycle(input, out);
+        let mut guard: u32 = 0;
+        while self.powered && !self.cpu.at_fetch() && guard < 100_000 {
+            self.cycle(input, out);
+            guard = guard + 1;
+        }
+    }
+
+    /// `cycle` until the next frame boundary: the start of VBlank, or every 70224 dots with the
+    /// LCD off (also while the power is off).
+    pub fn run_frame(&mut self, input: Input, out: &mut Output) {
+        let frame = self.counters.frames;
+        while self.counters.frames == frame {
+            self.cycle(input, out);
+        }
+    }
+
+    /// What the CPU would read at `addr` now, without side effects (and ignoring OAM DMA's bus
+    /// conflicts).
+    pub fn peek(&self, addr: u16) -> u8 {
+        bus::peek_plain(self, addr)
+    }
+
+    /// The canonical search key: every byte that decides future behaviour, without `counters`,
+    /// the ROM, the boot ROM image and the power-on data. See key.rt.
+    pub fn key(&self, out: &mut Vec<u8>) {
+        key::key(self, out);
+    }
+
+    /// Battery RAM (.sav layout) and RTC (.rtc layout), for writing out.
+    pub fn sram(&self) -> Vec<u8> {
+        self.cart.sram()
+    }
+
+    pub fn rtc(&self) -> Vec<u8> {
+        self.cart.rtc()
+    }
+
+    /// The CPU's registers (for traces).
+    pub fn regs_line(&self) -> String {
+        let c = &self.cpu;
+        format!(
+            "A={:02x} F={:02x} B={:02x} C={:02x} D={:02x} E={:02x} H={:02x} L={:02x} SP={:04x} PC={:04x}",
+            c.a, c.f, c.b, c.c, c.d, c.e, c.h, c.l, c.sp, c.pc
+        )
+    }
+}

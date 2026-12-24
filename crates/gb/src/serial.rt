@@ -1,0 +1,104 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/memory.cpp (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
+//! The serial port: SB ($FF01), SC ($FF02), as Gambatte-Speedrun r717 does it (AGENTS.md
+//! "Reference order"). Behaviour described from r717 `libgambatte/src/memory.cpp`
+//! (`updateSerial`, `serialCntFrom`, the $01/$02/$04 cases of `nontrivial_ff_write`); GPL code
+//! read, not copied. Pan Docs "Serial Data Transfer (Link Cable)" for the registers.
+//!
+//! - Only an internal-clock start (SC bits 7 and 0) completes. The transfer ends at the system
+//!   counter's last multiple of 256 (8 with the CGB fast clock, SC bit 1 in CGB mode) before the
+//!   start, plus 8 × 512 (8 × 16) T-cycles; bit k has shifted in once at most
+//!   `ceil(left / 512)` (`/16`) bits remain. With no partner every bit shifted in is 1.
+//! - At the end SC bit 7 clears and IF bit 3 is requested.
+//! - A DIV write moves the end to the nearest point in phase with the cleared counter (rounding
+//!   half a period down), never before now.
+//! - SC writes store bits 7, 1 (CGB) and 0; reads give the other bits as 1 (r717: `data | $7E`
+//!   on DMG, `| $7C` on CGB, whatever the mode).
+#![dialect(Rust)]
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Serial {
+    pub sb: u8,
+    /// SC bits 7, 1 and 0 as written (bit 7 cleared at the end).
+    pub sc: u8,
+    /// A transfer is running.
+    pub active: bool,
+    /// T-cycles until it ends.
+    pub left: u32,
+    /// Bits not yet shifted.
+    pub cnt: u8,
+    /// The fast clock was chosen at the start.
+    pub fast: bool,
+}
+
+impl Serial {
+    pub fn idle() -> Serial {
+        Serial { sb: 0, sc: 0, active: false, left: 0, cnt: 8, fast: false }
+    }
+
+    fn period(&self) -> u32 {
+        if self.fast { 16 } else { 512 }
+    }
+
+    /// Bits that should remain with `left` T-cycles to go (r717 `serialCntFrom`).
+    fn cnt_for(&self, left: u32) -> u8 {
+        let p = self.period();
+        ((left + p - 1) / p) as u8
+    }
+
+    /// One CPU T-cycle. Returns true when the transfer just ended (request IF bit 3).
+    pub fn tick(&mut self) -> bool {
+        if !self.active {
+            return false;
+        }
+        self.left = self.left - 1;
+        let target = self.cnt_for(self.left);
+        while self.cnt > target {
+            self.sb = (self.sb << 1) | 1;
+            self.cnt = self.cnt - 1;
+        }
+        if self.left == 0 {
+            self.active = false;
+            self.sc = self.sc & 0x7F;
+            return true;
+        }
+        false
+    }
+
+    /// SC as read.
+    pub fn read_sc(&self, cgb: bool) -> u8 {
+        if cgb { self.sc | 0x7C } else { self.sc | 0x7E }
+    }
+
+    /// A write to SC with the system counter at `counter`. Returns the byte sent when an
+    /// internal-clock transfer starts (for the host's capture).
+    pub fn write_sc(&mut self, v: u8, cgb: bool, counter: u16) -> Option<u8> {
+        self.sc = v & (if cgb { 0x83 } else { 0x81 });
+        self.cnt = 8;
+        if (v & 0x81) != 0x81 {
+            self.active = false;
+            return None;
+        }
+        self.fast = cgb && (v & 0x02) != 0;
+        let align: u32 = if self.fast { 8 } else { 0x100 };
+        let since = (counter as u32) % align;
+        self.left = 8 * self.period() - since;
+        self.active = true;
+        Some(self.sb)
+    }
+
+    /// The system counter was cleared by a DIV write (r717 `case 0x04`).
+    pub fn div_reset(&mut self) {
+        if !self.active || self.left == 0 {
+            return;
+        }
+        let align: u32 = if self.fast { 8 } else { 0x100 };
+        let half: u32 = align / 2;
+        let m = (align - (self.left % align)) % align;
+        let n: i64 = if m < half { (self.left + m) as i64 } else { (self.left as i64) + (m as i64) - (align as i64) };
+        self.left = if n < 0 { 0 } else { n as u32 };
+        if self.left == 0 {
+            self.left = 1;
+        }
+    }
+}

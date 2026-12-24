@@ -1,0 +1,181 @@
+//! `ratboy run --dump`: the state samples of docs/interfaces.md "Oracle dump format", line for line
+//! the same as the r717 oracle's (docs/oracle.md), for bit-exact comparison.
+#![dialect(Rust)]
+
+use gb::Gb;
+
+pub struct Dumper {
+    pub every: u64,
+    pub next_sample: u64,
+    pub index: u64,
+    pub text: String,
+    /// Sample indices that also get full region files, as inclusive ranges.
+    pub at: Vec<(u64, u64)>,
+    pub dir: String,
+}
+
+/// FNV-1a 64.
+pub fn fnv(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for i in 0..bytes.len() {
+        h = h ^ (bytes[i] as u64);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Parses `1,5,100-110`.
+pub fn parse_list(text: &str) -> Option<Vec<(u64, u64)>> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for part in text.split(',') {
+        if part.is_empty() {
+            continue;
+        }
+        let mut a: u64 = 0;
+        let mut b: u64 = 0;
+        let mut second = false;
+        let mut any = false;
+        for ch in part.bytes() {
+            if ch == b'-' && !second {
+                second = true;
+                any = false;
+                continue;
+            }
+            if ch < b'0' || ch > b'9' {
+                return None;
+            }
+            let d = (ch - b'0') as u64;
+            if second { b = b * 10 + d; } else { a = a * 10 + d; }
+            any = true;
+        }
+        if !any {
+            return None;
+        }
+        out.push((a, if second { b } else { a }));
+    }
+    Some(out)
+}
+
+/// Between instructions, as the oracle samples: about to fetch, or halted, stopped, stalled.
+pub fn boundary(gb: &Gb) -> bool {
+    if !gb.powered {
+        return false;
+    }
+    if gb.hdma.copying {
+        return gb.hdma.resume;
+    }
+    gb.cpu.at_fetch() || gb.cpu.halted() || gb.cpu.stopped() || gb.stall > 0
+}
+
+/// At a fetch with an interrupt about to be dispatched, or an HDMA/GDMA request about to be
+/// served: r717 handles these events before `run` can return, so the sample waits (for the vector,
+/// or for the end of the transfer).
+pub fn dispatch_due(gb: &Gb) -> bool {
+    let at = (gb.cpu.at_fetch() || gb.hdma.resume) && gb.stall == 0;
+    let irq = gb.cpu.ime && (gb.ie & gb.iflag & 0x1F) != 0;
+    let dma = gb.cpu.at_fetch() && !gb.hdma.copying && gb.hdma.request != gb::hdma::Request::None;
+    at && (irq || dma)
+}
+
+/// The eight regions of the format, in order wram, hram, vram, oam, io, sram, pal, frame.
+pub fn regions(gb: &Gb, frame: &[u16]) -> Vec<Vec<u8>> {
+    let mut r: Vec<Vec<u8>> = Vec::new();
+    r.push(gb.wram.clone());
+    let mut hram: Vec<u8> = Vec::new();
+    hram.extend_from_slice(&gb.hram);
+    r.push(hram);
+    r.push(gb.ppu.vram.clone());
+    let mut oam: Vec<u8> = Vec::new();
+    oam.extend_from_slice(&gb.ppu.oam);
+    r.push(oam);
+    let mut io: Vec<u8> = Vec::new();
+    for a in 0xFF00u16..0xFF80u16 {
+        io.push(gb.peek(a));
+    }
+    io.push(gb.ie);
+    r.push(io);
+    r.push(gb.cart.ram.clone());
+    let mut pal: Vec<u8> = Vec::new();
+    if gb.config.is_cgb() {
+        pal.extend_from_slice(&gb.ppu.bg_pal);
+        pal.extend_from_slice(&gb.ppu.obj_pal);
+    }
+    r.push(pal);
+    let mut f: Vec<u8> = Vec::with_capacity(frame.len() * 2);
+    for i in 0..frame.len() {
+        f.push((frame[i] & 0xFF) as u8);
+        f.push((frame[i] >> 8) as u8);
+    }
+    r.push(f);
+    r
+}
+
+pub const NAMES: [&str; 8] = ["wram", "hram", "vram", "oam", "io", "sram", "pal", "frame"];
+
+/// The registers as r717 shows them: after an HDMA/GDMA service the opcode is already fetched
+/// (`prefetched_`), so its PC is one past it.
+fn regs(gb: &Gb) -> String {
+    let c = &gb.cpu;
+    let pc = if gb.hdma.resume { c.pc.wrapping_add(1) } else { c.pc };
+    format!(
+        "pc {:04x} sp {:04x} af {:02x}{:02x} bc {:02x}{:02x} de {:02x}{:02x} hl {:02x}{:02x}",
+        pc, c.sp, c.a, c.f, c.b, c.c, c.d, c.e, c.h, c.l
+    )
+}
+
+impl Dumper {
+    pub fn new(every: u64, at: Vec<(u64, u64)>, dir: String) -> Dumper {
+        Dumper { every, next_sample: every, index: 0, text: String::new(), at, dir }
+    }
+
+    fn wanted(&self, k: u64) -> bool {
+        for i in 0..self.at.len() {
+            if k >= self.at[i].0 && k <= self.at[i].1 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// At a boundary: every sample now due.
+    pub fn sample(&mut self, gb: &Gb, frame: &[u16]) -> bool {
+        let mut ok = true;
+        while gb.counters.ticks >= self.next_sample {
+            self.index = self.index + 1;
+            let r = regions(gb, frame);
+            let c = &gb.cpu;
+            let ime = if c.ime { 1 } else { 0 };
+            self.text.push_str(&format!("f {} t {} {} ime {}", self.index, gb.counters.ticks, regs(gb), ime));
+            for i in 0..8 {
+                self.text.push_str(&format!(" {} {:016x}", NAMES[i], fnv(&r[i])));
+            }
+            self.text.push('\n');
+            if self.wanted(self.index) {
+                for i in 0..8 {
+                    let path = format!("{}/f{}.{}.bin", self.dir, self.index, NAMES[i]);
+                    if std::fs::write(&path, &r[i]).is_err() {
+                        ok = false;
+                    }
+                }
+            }
+            self.next_sample = self.next_sample + self.every;
+        }
+        ok
+    }
+
+    /// While the power is off no line is written; the indices that pass are skipped.
+    pub fn skip_to(&mut self, ticks: u64) {
+        while self.next_sample < ticks {
+            self.next_sample = self.next_sample + self.every;
+            self.index = self.index + 1;
+        }
+    }
+
+    pub fn end(&mut self, gb: &Gb, frame: &[u16]) {
+        let r = regions(gb, frame);
+        self.text.push_str(&format!(
+            "end t {} {} sram {:016x} frame {:016x}\n",
+            gb.counters.ticks, regs(gb), fnv(&r[5]), fnv(&r[7])
+        ));
+    }
+}

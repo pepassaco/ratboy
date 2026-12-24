@@ -1,0 +1,290 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/memory.cpp (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
+//! The order of events inside one CPU M-cycle. Every constant here is a hardware claim: change
+//! one only with the test that pins it, and name that test beside it.
+//!
+//! The model is Gambatte-Speedrun r717's (cpu.cpp `READ`/`WRITE`: the access happens at
+//! `cycleCounter`, then 4 T-cycles pass). So one `cycle`:
+//!
+//! 1. Joypad lines are recomputed from the input; STOP mode may wake; HBlank-DMA bookkeeping
+//!    around HALT.
+//! 2. OAM DMA takes its step (`dma::begin`), so the CPU's access sees its bus conflict.
+//! 3. The CPU's access (`cpu.pins()`): a read samples the bus now, a write lands now
+//!    (`ACCESS_T`). The PPU applies r717's per-register write offsets itself.
+//! 4. `IE & IF` is sampled right after the access (`IRQ_SAMPLE`) and the CPU completes its
+//!    M-cycle; an acknowledged interrupt latches what r717's `ackIrq` latches and clears its bit;
+//!    STOP's outcome is acted on.
+//! 5. The M-cycle's 4 T-cycles run: each advances the system counter (timer, TIMA reload, APU
+//!    frame sequencer edges, serial), and every second tick of absolute time is a PPU dot (with its
+//!    IF requests, HDMA requests, frame boundaries) and an APU tick; every 256th tick the
+//!    cartridge crystal.
+//!
+//! So at the start of a `cycle`, `counters.ticks` is the time of this M-cycle's access, which is
+//! r717's `cycleCounter` at an instruction boundary (the oracle's sample time). Held M-cycles
+//! (stall, HDMA/GDMA) run 2 and 5 only; see `hdma_cycle`.
+#![dialect(Rust)]
+
+use cpu::{Access, Irq};
+
+use crate::{bus, dma, hdma, joypad, speed, Gb, Output};
+
+/// T-cycles per M-cycle (both speeds).
+pub const M_T: u8 = 4;
+
+/// Dots per frame (154 lines × 456 dots). Pan Docs, "Rendering".
+pub const FRAME_DOTS: u32 = 70224;
+
+/// T-cycle offset of a plain CPU access from the start of its M-cycle's window: all pending
+/// T-cycles run first. Pinned only as a whole by the mooneye timing tests
+/// (acceptance/*_timing, ppu/*), UNPINNED individually.
+pub const ACCESS_T: u8 = 0;
+
+/// Where `IE & IF` is sampled for the CPU: immediately after the access of the same M-cycle
+/// (a write to IF/IE in this M-cycle counts; a request raised by this M-cycle's own T-cycles is
+/// seen next M-cycle). The CPU decides fetch versus dispatch with the value of the fetch M-cycle
+/// itself (docs/interfaces.md, cpu request). Pinned as a whole by mooneye acceptance/intr_timing,
+/// ie_push, timer/tima_reload: UNPINNED until those pass.
+pub const IRQ_SAMPLE: u8 = 0;
+
+/// Ticks per CPU T-cycle.
+pub fn ticks_per_t(gb: &Gb) -> u8 {
+    if gb.double_speed { 1 } else { 2 }
+}
+
+/// Normal-speed T-cycles to M-cycles (the reset stall is given in T-cycles at single speed).
+pub fn stall_cycles(t: u32) -> u32 {
+    t / (M_T as u32)
+}
+
+/// One CPU M-cycle with the power on. See the module comment for the order.
+pub fn m_cycle(gb: &mut Gb, out: &mut Output) {
+    gb.counters.cycles = gb.counters.cycles.wrapping_add(1);
+    joypad::update(gb);
+    speed::stop_wake(gb);
+    hdma::track_halt(gb);
+    if gb.hdma.copying {
+        hdma_cycle(gb, out);
+    } else if gb.stall > 0 {
+        dma::begin(gb);
+        gb.stall = gb.stall - 1;
+        run_t(gb, M_T, out);
+    } else {
+        cpu_cycle(gb, out);
+    }
+    gb.ppu.set_halted(gb.cpu.halted());
+    if out.want_audio {
+        out.audio.push(gb.apu.levels());
+    }
+}
+
+/// An M-cycle in which the CPU is held by an HDMA/GDMA service (hdma.rt): byte windows, then
+/// one empty M-cycle (r717 `dma`'s `cc += 4`), then a zero-length step at which the CPU
+/// completes the interrupted opcode fetch (the instruction boundary: interrupt check, sampling).
+fn hdma_cycle(gb: &mut Gb, out: &mut Output) {
+    if gb.hdma.resume {
+        gb.hdma.resume = false;
+        gb.hdma.copying = false;
+        dma::begin(gb);
+        let opcode = gb.hdma.fetched;
+        complete_cpu(gb, opcode, out);
+        run_t(gb, M_T, out);
+    } else if gb.hdma.tail {
+        run_t(gb, M_T, out);
+        hdma::finish(gb);
+        gb.hdma.copying = true;
+        gb.hdma.resume = true;
+    } else if hdma::copy_cycle(gb, out) {
+        gb.hdma.tail = true;
+    }
+}
+
+/// An M-cycle in which the CPU makes its access: OAM DMA step, the access, the CPU completes the
+/// M-cycle, then its four T-cycles run. At an opcode fetch with an HDMA/GDMA request the
+/// service starts instead, and this M-cycle's T-cycles are its first byte window.
+fn cpu_cycle(gb: &mut Gb, out: &mut Output) {
+    let access = gb.cpu.pins();
+    let fetch = gb.cpu.at_fetch();
+    if fetch {
+        gb.counters.instructions = gb.counters.instructions.wrapping_add(1);
+    }
+    dma::begin(gb);
+    let mut data: u8 = 0xFF;
+    match access {
+        Access::Read(addr) => data = bus::cpu_read(gb, addr),
+        Access::Write(addr, v) => bus::cpu_write(gb, addr, v, out),
+        Access::Idle => {}
+    }
+    if gb.config.model == crate::Model::Dmg {
+        oam_bug(gb, access);
+    }
+    if fetch && gb.hdma.request != hdma::Request::None {
+        hdma::start(gb, data);
+        if hdma::copy_cycle(gb, out) {
+            gb.hdma.tail = true;
+        }
+        return;
+    }
+    complete_cpu(gb, data, out);
+    run_t(gb, M_T, out);
+}
+
+/// The CPU completes its M-cycle with `IE & IF` as it stands (`IRQ_SAMPLE`).
+fn complete_cpu(gb: &mut Gb, data: u8, out: &mut Output) {
+    let irq = Irq { pending: gb.ie & gb.iflag & 0x1F };
+    gb.cpu.clock(data, irq);
+    if let Some(mask) = gb.cpu.ack() {
+        ack_irq(gb, mask, out);
+    }
+    speed::after_clock(gb);
+}
+
+/// An interrupt is acknowledged (r717 `Memory::ackIrq`): requests due within the next few
+/// T-cycles are latched first (serial within 3 + CGB, timer within 2 + CGB, the LCD within 2),
+/// then the acknowledged bit clears.
+fn ack_irq(gb: &mut Gb, mask: u8, out: &mut Output) {
+    let cgb: u32 = if gb.config.is_cgb() { 1 } else { 0 };
+    if gb.serial.active && gb.serial.left <= 3 + cgb {
+        gb.serial.left = 1;
+        if gb.serial.tick() {
+            gb.iflag = gb.iflag | 0x08;
+        }
+    }
+    let t = &mut gb.timer;
+    if t.reload == crate::timer::Reload::Overflowed && !t.irq_sent && (t.reload_t as u32) <= 3 + cgb {
+        t.irq_sent = true;
+        gb.iflag = gb.iflag | 0x04;
+    }
+    gb.ppu.sync_ahead(2, &mut out.video);
+    take_ppu_irqs(gb);
+    if gb.ppu_irq_hold != 0 {
+        gb.iflag = gb.iflag | gb.ppu_irq_hold;
+        gb.ppu_irq_hold = 0;
+    }
+    gb.iflag = gb.iflag & !mask;
+}
+
+/// The DMG OAM corruption bug's inputs: a CPU access or an IDU inc/dec of an address in
+/// $FE00-$FEFF. The PPU decides whether it is in the OAM scan. Pan Docs "OAM Corruption Bug".
+fn oam_bug(gb: &mut Gb, access: Access) {
+    if gb.dma.busy() {
+        return;
+    }
+    match access {
+        Access::Read(a) => {
+            if a >= 0xFE00 && a <= 0xFEFF {
+                gb.ppu.oam_bug(a, 0);
+            }
+        }
+        Access::Write(a, _) => {
+            if a >= 0xFE00 && a <= 0xFEFF {
+                gb.ppu.oam_bug(a, 1);
+            }
+        }
+        Access::Idle => {}
+    }
+    if let Some(a) = gb.cpu.oam_bug_addr() {
+        if a >= 0xFE00 && a <= 0xFEFF {
+            gb.ppu.oam_bug(a, 2);
+        }
+    }
+}
+
+/// Runs `n` CPU T-cycles of everything but the CPU.
+pub fn run_t(gb: &mut Gb, n: u8, out: &mut Output) {
+    for _ in 0..n {
+        t_cycle(gb, out);
+    }
+}
+
+/// One CPU T-cycle: the system counter, then the ticks of absolute time it spans.
+fn t_cycle(gb: &mut Gb, out: &mut Output) {
+    if !(gb.stop_mode && !gb.config.stop_freezes) {
+        let apu_mask = crate::timer::apu_bit(gb.double_speed);
+        let edges = gb.timer.tick(apu_mask, 0);
+        apply_edges(gb, edges, out);
+        if gb.serial.tick() {
+            gb.iflag = gb.iflag | 0x08;
+        }
+    }
+    let ticks = ticks_per_t(gb);
+    for _ in 0..ticks {
+        tick(gb, out);
+    }
+}
+
+/// Acts on the falling/rising edges of the system counter.
+pub fn apply_edges(gb: &mut Gb, edges: crate::timer::Edges, out: &mut Output) {
+    if edges.irq {
+        gb.iflag = gb.iflag | 0x04;
+    }
+    if edges.apu_fall {
+        gb.apu.frame_seq_step();
+    }
+    if edges.apu_rise {
+        gb.apu.set_div_apu_bit(true);
+    }
+    let _ = out;
+}
+
+/// One tick (1/2^23 s): a PPU dot and an APU tick on every second one, the cartridge crystal on
+/// every 256th.
+fn tick(gb: &mut Gb, out: &mut Output) {
+    gb.tick_phase = gb.tick_phase.wrapping_add(1);
+    gb.counters.ticks = gb.counters.ticks.wrapping_add(1);
+    if gb.tick_phase & 1 == 0 {
+        dot(gb, out);
+    }
+    if gb.tick_phase == 0 {
+        gb.cart.tick();
+    }
+}
+
+/// The PPU's interrupt requests. One that r717 flags ahead of its time (`flagIrq(bit, cc)` with a
+/// later `cc`, e.g. after `sync_ahead`) waits until the PPU's clock reaches it (`irq_cc`).
+fn take_ppu_irqs(gb: &mut Gb) {
+    let due = gb.ppu.irq_cc();
+    let bits = gb.ppu.irq_lines() & 0x03;
+    if bits != 0 {
+        if due != 0 && due != u64::MAX && due > gb.ppu.cc() {
+            gb.ppu_irq_hold = gb.ppu_irq_hold | bits;
+            gb.ppu_irq_due = due;
+        } else {
+            gb.iflag = gb.iflag | bits;
+        }
+    }
+    if gb.ppu_irq_hold != 0 && gb.ppu.cc() >= gb.ppu_irq_due {
+        gb.iflag = gb.iflag | gb.ppu_irq_hold;
+        gb.ppu_irq_hold = 0;
+    }
+}
+
+/// What the picture shows at a frame boundary when the PPU drew nothing (r717 `intevent_blit`):
+/// while the CPU is held by the reset stall or a speed-switch pause the frame is black; a frame
+/// that starts with the LCD off after one that ended with it off is white (CGB $7FFF, DMG shade
+/// 0). Output only.
+fn blit(gb: &mut Gb, out: &mut Output) {
+    let lcden = gb.ppu.lcd_on();
+    if lcden || gb.blank_lcd {
+        let held = gb.stall > 0 || gb.switch_pause > 0;
+        if held || gb.blank_lcd {
+            let colour: u16 = if held { if gb.config.is_cgb() { 0x0000 } else { 3 } } else if gb.config.is_cgb() { 0x7FFF } else { 0 };
+            for i in 0..out.video.frame.len() {
+                out.video.frame[i] = colour;
+            }
+        }
+    }
+    gb.blank_lcd = !lcden;
+}
+
+fn dot(gb: &mut Gb, out: &mut Output) {
+    gb.ppu.dot(&mut out.video);
+    take_ppu_irqs(gb);
+    if gb.ppu.vblank_started() {
+        blit(gb, out);
+        gb.counters.frames = gb.counters.frames.wrapping_add(1);
+        if gb.ppu.lcd_on() {
+            gb.counters.vblanks = gb.counters.vblanks.wrapping_add(1);
+        }
+    }
+    gb.apu.tick();
+}

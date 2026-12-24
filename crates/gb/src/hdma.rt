@@ -1,0 +1,229 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/memory.cpp (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
+//! CGB VRAM DMA ($FF51-$FF55), as Gambatte-Speedrun r717 does it (AGENTS.md "Reference order").
+//! Behaviour described from r717 `libgambatte/src/memory.cpp` (the $51-$55 cases of
+//! `nontrivial_ff_write`, `Memory::dma`, the `intevent_dma` event, `Memory::halt` and the unhalt
+//! path of `intevent_interrupts`) and `video.cpp` (`enableHdma`, `disableHdma`, `isHdmaPeriod`,
+//! the `memevent_hdma` event); GPL code read, not copied. Pan Docs "VRAM DMA Transfers" for the
+//! register layout.
+//!
+//! - A request (general-purpose: on the FF55 write; HBlank: when the PPU reaches the HBlank
+//!   trigger point, or at once when HDMA is enabled inside an HBlank or with the LCD off) is
+//!   served at the next instruction boundary: the opcode fetch M-cycle reads its opcode, then the
+//!   CPU waits while the bytes move, then one more M-cycle, and only then completes the fetch
+//!   (interrupt check included) with the opcode read before.
+//! - Bytes move at 2 T-cycles each at single speed (one per T-cycle pair, written at the end of
+//!   it) and 4 at double speed, i.e. 16 bytes per 8 (single) or 16 (double) M-cycles.
+//! - Length: an HBlank request moves 16 bytes, a general one all (FF55 & $7F) + 1 blocks. If the
+//!   destination counter would pass $FFFF the length is cut there and FF55 bit 7 is set. With the
+//!   LCD off nothing remains after the request. Source $8000-$9FFF and $FE00-$FFFF read $FF;
+//!   destination $8000 | (counter & $1FFF), through the normal VRAM write (blocked in mode 3).
+//! - FF55 then reads (blocks left - 1) with bit 7 as before (clear while an HBlank DMA runs), $FF
+//!   when done; writing bit 7 = 0 while HBlank DMA is enabled stops it (bit 7 set).
+//! - OAM DMA steps continue during the transfer and copy the HDMA byte to OAM[source & $FF].
+#![dialect(Rust)]
+
+use crate::{bus, Gb, Output};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Request {
+    None,
+    Hblank,
+    General,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Hdma {
+    /// Source counter (16 bits; low nibble cleared by the FF52 write).
+    pub src: u16,
+    /// Destination counter (16 bits as written to FF53/FF54; VRAM offset = counter & $1FFF).
+    pub dst: u16,
+    /// FF55 as read.
+    pub ff55: u8,
+    /// A request waiting for the next instruction boundary.
+    pub request: Request,
+    /// The CPU is held while a request is served.
+    pub copying: bool,
+    /// Bytes left in the request being served.
+    pub bytes_left: u16,
+    /// Bytes that remain in a general request after this service (for FF55).
+    pub after_len: u16,
+    /// The bytes have moved; one more M-cycle, then the CPU completes its fetch.
+    pub tail: bool,
+    /// The extra M-cycle is over: the next `cycle` (which takes no time) completes the fetch.
+    pub resume: bool,
+    /// The opcode read by the fetch M-cycle that the transfer interrupted.
+    pub fetched: u8,
+    /// Whether the CPU was halted at the previous M-cycle (to see it wake up).
+    pub was_halted: bool,
+    /// An HBlank request was due while the CPU was halted (r717 `hdma_requested`), or HALT began
+    /// inside an HBlank period (r717 `hdma_high`): 0 low, 1 high, 2 requested.
+    pub halt_state: u8,
+}
+
+impl Hdma {
+    pub fn idle() -> Hdma {
+        Hdma {
+            src: 0,
+            dst: 0,
+            ff55: 0xFF,
+            request: Request::None,
+            copying: false,
+            tail: false,
+            resume: false,
+            bytes_left: 0,
+            after_len: 0,
+            fetched: 0,
+            was_halted: false,
+            halt_state: 0,
+        }
+    }
+
+    pub fn read5(&self) -> u8 {
+        self.ff55
+    }
+}
+
+/// r717 `LCD::isHdmaPeriod`, from the PPU.
+fn hdma_period(gb: &mut Gb) -> bool {
+    gb.ppu.hdma_period()
+}
+
+pub fn write(gb: &mut Gb, addr: u16, v: u8) {
+    match addr {
+        0xFF51 => gb.hdma.src = ((v as u16) << 8) | (gb.hdma.src & 0x00FF),
+        0xFF52 => gb.hdma.src = (gb.hdma.src & 0xFF00) | ((v & 0xF0) as u16),
+        0xFF53 => gb.hdma.dst = ((v as u16) << 8) | (gb.hdma.dst & 0x00FF),
+        0xFF54 => gb.hdma.dst = (gb.hdma.dst & 0xFF00) | ((v & 0xF0) as u16),
+        _ => write5(gb, v),
+    }
+}
+
+/// FF55 (r717 `nontrivial_ff_write` $55; the PPU keeps "HBlank DMA enabled", `LCD::enableHdma`
+/// raising a request at once inside an HBlank period).
+fn write5(gb: &mut Gb, v: u8) {
+    gb.hdma.ff55 = v & 0x7F;
+    if gb.ppu.hdma_enabled() {
+        if (v & 0x80) == 0 {
+            gb.hdma.ff55 = gb.hdma.ff55 | 0x80;
+            gb.ppu.disable_hdma();
+        }
+        return;
+    }
+    if (v & 0x80) != 0 {
+        if gb.ppu.lcd_on() {
+            gb.ppu.enable_hdma();
+            poll(gb);
+        } else {
+            gb.hdma.request = Request::Hblank;
+        }
+    } else {
+        gb.hdma.request = Request::General;
+    }
+}
+
+/// Takes the PPU's HBlank request (r717 `memevent_hdma` → `flagHdmaReq`, only while not halted).
+pub fn poll(gb: &mut Gb) {
+    if gb.ppu.take_hdma_request() {
+        if gb.cpu.halted() {
+            gb.hdma.halt_state = 2;
+        } else {
+            gb.hdma.request = Request::Hblank;
+        }
+    }
+}
+
+/// HALT entry / exit as it affects HBlank DMA (r717 `Memory::halt`: the state is noted and the
+/// request dropped; the unhalt path of `intevent_interrupts`/`intevent_unhalt` raises it again).
+/// Called once per M-cycle.
+pub fn track_halt(gb: &mut Gb) {
+    poll(gb);
+    let halted = gb.cpu.halted();
+    if halted && !gb.hdma.was_halted {
+        if gb.hdma.request == Request::Hblank {
+            gb.hdma.halt_state = 2;
+        } else if gb.ppu.hdma_enabled() && hdma_period(gb) {
+            gb.hdma.halt_state = 1;
+        } else {
+            gb.hdma.halt_state = 0;
+        }
+        gb.hdma.request = Request::None;
+    } else if !halted && gb.hdma.was_halted {
+        let enabled = gb.ppu.hdma_enabled();
+        if (enabled && gb.hdma.halt_state == 0 && hdma_period(gb)) || gb.hdma.halt_state == 2 {
+            gb.hdma.request = Request::Hblank;
+        }
+        gb.hdma.halt_state = 0;
+    }
+    gb.hdma.was_halted = halted;
+}
+
+/// At an opcode fetch M-cycle with a request waiting: the fetch's read has just been made
+/// (`opcode`); the transfer starts and the CPU's `clock` for the fetch waits until it ends.
+pub fn start(gb: &mut Gb, opcode: u8) {
+    let total = (((gb.hdma.ff55 & 0x7F) as u16) + 1) * 16;
+    let mut len = if gb.hdma.request == Request::Hblank { 16 } else { total };
+    if (gb.hdma.dst as u32) + (len as u32) >= 0x10000 {
+        len = (0x10000u32 - (gb.hdma.dst as u32)) as u16;
+        gb.hdma.ff55 = gb.hdma.ff55 | 0x80;
+    }
+    let mut after = total - len;
+    if !gb.ppu.lcd_on() {
+        after = 0;
+    }
+    gb.hdma.bytes_left = len;
+    gb.hdma.after_len = after;
+    gb.hdma.fetched = opcode;
+    gb.hdma.copying = true;
+    gb.ppu.set_hdma_in_progress(true);
+}
+
+/// One byte: read the source, step OAM DMA, write VRAM.
+fn copy_byte(gb: &mut Gb, out: &mut Output, oam_step: bool) {
+    let src = gb.hdma.src;
+    let v = if (src & 0xE000) == 0x8000 || src >= 0xFE00 { 0xFF } else { bus::read_other(gb, src) };
+    gb.hdma.src = src.wrapping_add(1);
+    if oam_step {
+        crate::dma::step_during_hdma(gb, src, v);
+    }
+    let dst = 0x8000 | (gb.hdma.dst & 0x1FFF);
+    gb.hdma.dst = gb.hdma.dst.wrapping_add(1);
+    bus::write_plain(gb, dst, v, out);
+    gb.hdma.bytes_left = gb.hdma.bytes_left - 1;
+}
+
+/// The T-cycles of one held M-cycle while bytes move (instead of `run_t(pending)`). Returns
+/// true once the last byte has moved.
+pub fn copy_cycle(gb: &mut Gb, out: &mut Output) -> bool {
+    let pending = crate::clock::M_T;
+    if gb.double_speed {
+        crate::clock::run_t(gb, pending, out);
+        if gb.hdma.bytes_left > 0 {
+            copy_byte(gb, out, true);
+        }
+    } else {
+        let half = pending / 2;
+        crate::clock::run_t(gb, half, out);
+        if gb.hdma.bytes_left > 0 {
+            copy_byte(gb, out, false);
+        }
+        crate::clock::run_t(gb, pending - half, out);
+        if gb.hdma.bytes_left > 0 {
+            copy_byte(gb, out, true);
+        }
+    }
+    gb.hdma.bytes_left == 0
+}
+
+/// The end of a service: FF55, and HBlank DMA switches off once done.
+pub fn finish(gb: &mut Gb) {
+    gb.hdma.copying = false;
+    gb.hdma.tail = false;
+    gb.hdma.request = Request::None;
+    gb.ppu.set_hdma_in_progress(false);
+    let blocks = (gb.hdma.after_len / 16) as u8;
+    gb.hdma.ff55 = (blocks.wrapping_sub(1)) | (gb.hdma.ff55 & 0x80);
+    if (gb.hdma.ff55 & 0x80) != 0 && gb.ppu.hdma_enabled() {
+        gb.ppu.disable_hdma();
+    }
+}

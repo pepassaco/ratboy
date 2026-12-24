@@ -16,23 +16,21 @@ as in ratnes). `gb` depends on all of `cpu ppu apu cart`; `src/` on all six.
 
 - The tick is 1/2^23 s. A PPU dot is 2 ticks. A CPU M-cycle is 8 ticks (normal speed) or 4 ticks
   (CGB double speed). One `Gb::cycle` is one CPU M-cycle.
-- Inside one M-cycle the console does, in this order (`crates/gb/src/clock.rt` is the authority):
-  1. `let access = cpu.pins();` (and `cpu.oam_bug_addr()`, see below)
-  2. The bus access lands **at the start of the M-cycle** (`ACCESS_T = 0`): a read samples the
-     addressed chip's state as it is now, a write takes effect now. (Model: SameBoy's
-     `cycle_read`/`cycle_write`, which advance the pending cycles and then access.) A chip that needs
-     a write to land later inside the M-cycle (e.g. a PPU register on DMG) asks under Requests; the
-     console then splits the M-cycle around it (`clock::write_delay`).
-  3. `irq = IE & IF & 0x1F` is sampled **right after the access** (so a write to IF/IE in this
-     M-cycle is seen, and anything raised during this M-cycle's T-cycles is not).
-  4. The M-cycle's T-cycles run (4 T-cycles; at double speed 4 T-cycles of 1 tick). For each
-     T-cycle, in order: system counter += 1 (and its falling edges: timer, APU frame sequencer,
-     serial), then — on every 2nd tick of absolute time, i.e. once per dot — `ppu.dot(&mut video)`,
-     `ppu.irq_lines()` into IF, `ppu.hblank_started()` for HDMA, and `apu.tick()`; `cart.tick()`
-     once every 256 ticks of absolute time (32768 Hz).
-  5. OAM DMA and HDMA/GDMA progress once per M-cycle (after the T-cycles).
-  6. `cpu.clock(data, irq)` completes the M-cycle (`data` is the byte read; `0xFF` for a write or
-     Idle), then `cpu.ack()` is taken and its bit cleared in IF.
+- Inside one M-cycle the console does, in this order (`crates/gb/src/clock.rt` is the authority;
+  r717's `READ`/`WRITE`: access at `cycleCounter`, then 4 T-cycles):
+  1. joypad lines, STOP wake, HBlank-DMA bookkeeping around HALT;
+  2. the OAM DMA step;
+  3. the CPU's access (`cpu.pins()`) — reads sample now, writes land now (the PPU applies r717's
+     register offsets itself);
+  4. `irq = IE & IF & 0x1F` sampled right after the access, `cpu.clock(data, irq)`, `cpu.ack()`
+     (r717 `ackIrq`: serial/timer requests due within 3+CGB / 2+CGB T-cycles and the PPU via
+     `sync_ahead(2)` are latched, then the bit clears), STOP's outcome;
+  5. the M-cycle's 4 T-cycles: system counter (timer, serial, APU frame sequencer edges), and on
+     every 2nd tick of absolute time `ppu.dot(&mut video)` (IF bits, HDMA request, frame
+     boundary) and `apu.tick()`; `cart.tick()` every 256 ticks.
+  So at the start of a `cycle`, `counters.ticks` is the time of that M-cycle's access (r717's
+  `cycleCounter`). An HDMA/GDMA request is served at an opcode fetch: byte windows (2 T per byte,
+  4 at double speed), one empty M-cycle, then a zero-length step where the CPU completes the fetch.
 - At double speed the PPU, APU and RTC see the same real-time clock (a dot is still 2 ticks); only
   the CPU, the system counter (timer/DIV/serial) and OAM DMA run twice as fast.
 
