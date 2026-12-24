@@ -40,22 +40,23 @@ method you expect is missing, grep the library before working around it.
 
 You remember Game Boy behaviour imperfectly. Treat memory as a guess.
 
-**Reference order.** ratboy's reference emulators are Gambatte-Speedrun r717 and GSE (GBP mode), with a
-GBC boot ROM. So:
-1. **Gambatte-Speedrun r717 is the behaviour ratboy must reproduce by default** (source at
-   `F:\ratboy-ref\gsr-r717`; GSE at `F:\ratboy-ref\GSE`). Where it and anything else disagree, the
-   default follows r717. ratboy is GPL-2.0-only, so porting r717 code is allowed: every file that
+**Reference order.** ratboy is not a port of another emulator: its **default** behaviour is the real
+hardware's. Gambatte-Speedrun r717 (and GSE, GBP mode) is reproduced exactly under `--preset r717`/`gse`.
+1. **Hardware evidence decides the default**: hardware test ROMs (Gambatte's hwtests, mooneye, blargg,
+   SameSuite, mealybug, acid2, AGE) and documented reverse engineering. Where hardware-tested sources
+   disagree, they target different console revisions: the `PowerOn` revision chooses, documented in
+   docs/nondeterminism.md.
+2. **Gambatte-Speedrun r717 is the reference for the `r717` preset**, bit for bit (source at
+   `F:\ratboy-ref\gsr-r717`; GSE at `F:\ratboy-ref\GSE`), and the best available reference where hardware
+   behaviour is unknown. ratboy is GPL-2.0-only, so porting r717 code is allowed: every file that
    derives from it starts with a comment `// Derived from Gambatte-Speedrun r717 libgambatte/src/FILE
    (GPL-2.0-only), Copyright (C) 2007 sinamas and contributors.` and `THIRD_PARTY_NOTICES.md` lists it.
-   Power-on data tables may be ported too, with the same attribution.
-2. **Hardware test ROMs** (Gambatte's hwtests, which r717 passes, plus mooneye, blargg, SameSuite,
-   mealybug, acid2) pin behaviour. If a test proves real hardware differs from r717, keep r717's
-   behaviour as the default and add the hardware behaviour as a `PowerOn` option, documented in
-   docs/nondeterminism.md.
+   Where r717 deviates from hardware, keep r717's behaviour behind the preset and the hardware behaviour
+   as the default.
 3. Pan Docs (https://gbdev.io/pandocs/) and Gekkio's gbctr (https://gekkio.fi/files/gb-docs/gbctr.pdf)
    for explanations.
-4. **SameBoy is not an allowed emulator.** Use it only as a hint; never trust it where it can differ
-   from Gambatte. Code already ported from it (crates/apu) must be checked against r717 behaviour.
+4. **Other emulators (SameBoy etc.) are not hardware evidence.** Use them only as hints; the optional
+   hardware sound core (crates/apu src/hw*) came from SameBoy and is judged by hardware tests.
    If you port logic from SameBoy (MIT), say so in a comment and make sure `THIRD_PARTY_NOTICES.md`
    covers that file.
 

@@ -49,3 +49,20 @@ bugs or missing work.
   times faster than a real Game Boy, and the planned fast mode has not been written.
 - **Speedrun search.** Not started.
 - **Playing interactively.** There is no window, sound output or controller support.
+
+## Real hardware or Gambatte?
+
+ratboy is not a copy of another emulator. By default it follows the real hardware. A compatibility mode,
+`--preset r717`, reproduces Gambatte-Speedrun r717 exactly, including the places where Gambatte differs
+from the hardware.
+
+How do we know which is which? Mostly from hardware test programs: small programs whose expected results
+were measured on real consoles (Gambatte's own test set, mooneye, blargg, SameSuite, mealybug, AGE), and
+from published reverse engineering of the chips (Pan Docs, Gekkio's technical reference). One example:
+for the MBC1 and MBC2 cartridge chips, ratboy's default passes all 56 of mooneye's cartridge tests while
+Gambatte fails 20. Those particular tests are hard to run on a real console and are usually checked only
+in emulators, so here "more accurate" means "agrees with the published reverse engineering", not
+"measured by us on a real Game Boy".
+
+When two hardware-tested sources disagree, it is usually because they were measured on different
+revisions of the console. ratboy treats the revision as a setting instead of picking a winner.
