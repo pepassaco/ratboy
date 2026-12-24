@@ -1,3 +1,5 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/video* (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
 #![dialect(Rust)]
 //! The LY=LYC interrupt and the mode-interrupt blocking state: Gambatte r717 `video/lyc_irq.cpp`
 //! (`LycIrq`) and `video/mstat_irq.h` (`MStatIrqEvent`). Pinned by Gambatte's hwtests

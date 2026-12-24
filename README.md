@@ -13,3 +13,10 @@ Goals, in order:
 Status: early scaffolding. See [docs/design.md](docs/design.md) and [AGENTS.md](AGENTS.md).
 
 No ROM, boot ROM or save file is ever stored in this repository.
+
+## License
+
+ratboy is licensed under the GNU General Public License, version 2 only (see `LICENSE`). Parts of it
+are derived from [Gambatte-Speedrun](https://github.com/pokemon-speedrunning/gambatte-speedrun) r717
+(GPLv2, Copyright (C) 2007 sinamas and contributors), the emulator the Pokémon speedrun leaderboards
+require; see `THIRD_PARTY_NOTICES.md`.

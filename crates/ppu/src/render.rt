@@ -1,3 +1,5 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/video* (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
 #![dialect(Rust)]
 //! The PPU proper: a per-cycle state machine with a cycle budget (Gambatte r717 `video/ppu.cpp`,
 //! the `M2_Ly0`, `M2_LyNon0`, `M3Start` and `M3Loop::{Tile, LoadSprites, StartWindowDraw}` state

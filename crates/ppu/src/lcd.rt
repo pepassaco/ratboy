@@ -1,3 +1,5 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/video* (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
 #![dialect(Rust)]
 //! The LCD around the PPU: its events (interrupts, the sprite map, HBlank DMA, LY), the register
 //! paths and their timing, VRAM/OAM/palette blocking, STAT and LY as read. Gambatte r717

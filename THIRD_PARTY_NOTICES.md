@@ -1,5 +1,16 @@
 # Third-party notices
 
+## Gambatte-Speedrun r717 (GPL-2.0-only)
+
+Parts of ratboy, notably `crates/ppu` and parts of `crates/gb` (OAM DMA, HDMA/GDMA, serial, timer and
+interrupt timing), are derived from Gambatte-Speedrun r717's libgambatte
+(https://github.com/pokemon-speedrunning/gambatte-speedrun), Copyright (C) 2007 sinamas
+<sinamas at users.sourceforge.net> and the Gambatte/Gambatte-Speedrun contributors, licensed under the
+GNU General Public License version 2 (see `LICENSE`). Each derived file says so in its header.
+
+## SameBoy (Expat/MIT, GPL-compatible)
+
+
 Parts of `crates/apu` (from SameBoy's Core/apu.c) and `crates/ppu/src/oam_bug.rt` (from SameBoy's OAM
 corruption code) are ported from SameBoy (https://github.com/LIJI32/SameBoy),
 under the following license:

@@ -44,8 +44,10 @@ You remember Game Boy behaviour imperfectly. Treat memory as a guess.
 mode), with a GBC boot ROM; every other emulator is banned. So:
 1. **Gambatte-Speedrun r717 is the behaviour ratboy must reproduce by default** (source at
    `F:\ratboy-ref\gsr-r717`; GSE at `F:\ratboy-ref\GSE`). Where it and anything else disagree, the
-   default follows r717. Gambatte is GPL: read it to understand behaviour, never copy its code or data
-   tables into this repository.
+   default follows r717. ratboy is GPL-2.0-only, so porting r717 code is allowed: every file that
+   derives from it starts with a comment `// Derived from Gambatte-Speedrun r717 libgambatte/src/FILE
+   (GPL-2.0-only), Copyright (C) 2007 sinamas and contributors.` and `THIRD_PARTY_NOTICES.md` lists it.
+   Power-on data tables may be ported too, with the same attribution.
 2. **Hardware test ROMs** (Gambatte's hwtests, which r717 passes, plus mooneye, blargg, SameSuite,
    mealybug, acid2) pin behaviour. If a test proves real hardware differs from r717, keep r717's
    behaviour as the default and add the hardware behaviour as a `PowerOn` option, documented in
