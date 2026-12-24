@@ -4,9 +4,10 @@ ratboy is a hardware-accurate Game Boy / Game Boy Color emulator written in Ratt
 [ratnes](https://github.com/mikolalysenko/ratnes). It is two things at once: an emulator you can run,
 and a definition of what the console does that tools and proofs can reason about. Its first use is
 speedrun research on Pokémon Yellow (English) on a Game Boy Color with the CGB boot ROM, the setup
-the Any% leaderboard requires. Accuracy target: at least Gambatte's (the speedrun emulator), with
-real hardware test ROMs as the ground truth. Other emulators (Gambatte-Speedrun, SameBoy) are
-differential references only: hardware tests decide who is right.
+the Any% leaderboard requires. Accuracy target: bit-for-bit agreement with Gambatte-Speedrun r717 (and GSE in GBP mode), the only
+emulators the leaderboards allow, by default; real hardware test ROMs pin behaviour, and where hardware
+is proven to differ from r717 that behaviour is a `PowerOn` option. SameBoy and other emulators are
+not references.
 
 ## The machine is a transition system
 
@@ -54,7 +55,7 @@ host reads sit in `Gb::counters` and are not part of a state's identity (`Gb::ke
 ### Nothing is random; everything unknown is a parameter
 
 Each difference between real consoles is a field of `PowerOn` with a documented default, never a
-hidden constant: the model (DMG, CGB) and revision, the contents of WRAM/HRAM/VRAM/OAM at power-on,
+hidden constant: the model (DMG, CGB, CGB in GBP/AGB mode) and revision, the contents of WRAM/HRAM/VRAM/OAM at power-on,
 the CPU/PPU phase at power-on, the boot ROM (an input file supplied by the user, never stored in this
 repository; or a documented post-boot register state when there is none), and the length of the
 power-off interval of a hard reset. The default for each is the value that makes ratboy agree with

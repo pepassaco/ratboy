@@ -40,13 +40,25 @@ method you expect is missing, grep the library before working around it.
 
 You remember Game Boy behaviour imperfectly. Treat memory as a guess.
 
-- Before implementing a behaviour, read the source and cite its URL/file in a comment:
-  Pan Docs (https://gbdev.io/pandocs/), Gekkio's Game Boy: Complete Technical Reference
-  (https://gekkio.fi/files/gb-docs/gbctr.pdf), the test ROM sources (mooneye-test-suite,
-  Gambatte's hwtests, SameSuite, blargg, mealybug-tearoom), and SameBoy's source (MIT, OK to read).
-  Gambatte is GPL: read it to understand behaviour, never copy its code or data tables. If you port
-  logic from SameBoy (MIT), say so in a comment and make sure `THIRD_PARTY_NOTICES.md` covers that file.
-- A behaviour counts as right only when a test pins it. Mark untested timing constants `UNPINNED`.
+**Reference order.** The Pokémon speedrun leaderboards allow only Gambatte-Speedrun r717 and GSE (GBP
+mode), with a GBC boot ROM; every other emulator is banned. So:
+1. **Gambatte-Speedrun r717 is the behaviour ratboy must reproduce by default** (source at
+   `F:\ratboy-ref\gsr-r717`; GSE at `F:\ratboy-ref\GSE`). Where it and anything else disagree, the
+   default follows r717. Gambatte is GPL: read it to understand behaviour, never copy its code or data
+   tables into this repository.
+2. **Hardware test ROMs** (Gambatte's hwtests, which r717 passes, plus mooneye, blargg, SameSuite,
+   mealybug, acid2) pin behaviour. If a test proves real hardware differs from r717, keep r717's
+   behaviour as the default and add the hardware behaviour as a `PowerOn` option, documented in
+   docs/nondeterminism.md.
+3. Pan Docs (https://gbdev.io/pandocs/) and Gekkio's gbctr (https://gekkio.fi/files/gb-docs/gbctr.pdf)
+   for explanations.
+4. **SameBoy is not an allowed emulator.** Use it only as a hint; never trust it where it can differ
+   from Gambatte. Code already ported from it (crates/apu) must be checked against r717 behaviour.
+   If you port logic from SameBoy (MIT), say so in a comment and make sure `THIRD_PARTY_NOTICES.md`
+   covers that file.
+
+Cite the source of each behaviour in a comment. A behaviour counts as right only when a test pins it.
+Mark untested timing constants `UNPINNED`.
 
 ## Building and testing
 
