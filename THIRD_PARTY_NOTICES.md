@@ -1,6 +1,7 @@
 # Third-party notices
 
-Parts of `crates/apu` are ported from SameBoy (https://github.com/LIJI32/SameBoy), Core/apu.c,
+Parts of `crates/apu` (from SameBoy's Core/apu.c) and `crates/ppu/src/oam_bug.rt` (from SameBoy's OAM
+corruption code) are ported from SameBoy (https://github.com/LIJI32/SameBoy),
 under the following license:
 
 ```

@@ -1,0 +1,655 @@
+//! The DMG/CGB picture unit, one dot at a time.
+//!
+//! The behaviour is Gambatte-Speedrun r717's LCD (`libgambatte/src/video.cpp`, `video/ppu.cpp`,
+//! `video/sprite_mapper.cpp`, `video/ly_counter.cpp`, `video/lyc_irq.cpp`, `video/mstat_irq.h`,
+//! and the PPU register paths of `memory.cpp`), the reference the speedrun leaderboard allows
+//! (AGENTS.md "Reference order"). Gambatte is GPL: this is our own code, written from reading it.
+//! It keeps Gambatte's model so that every timing comes out the same:
+//! - a machine clock `cc` in Gambatte's units (CPU T-cycles: 1 per dot at normal speed, 2 per dot
+//!   at double speed);
+//! - the LCD's interrupt and bookkeeping *events* (`lcd.rt`), each with its due time;
+//! - the PPU proper (`render.rt`), a per-cycle state machine with a cycle budget, which Gambatte
+//!   runs lazily up to the time of each access and which ratboy runs every dot;
+//! - predictions of when mode 3 ends (`predict.rt`), which Gambatte uses for STAT, the mode-0
+//!   interrupt and HBlank DMA.
+//! See docs/semantics-ppu.md for every rule, its source and the tests that pin it.
+//!
+//! # How the console drives it (docs/interfaces.md)
+//! - [`Ppu::dot`] once per dot (2 ticks), at both CPU speeds.
+//! - CPU reads/writes land at the start of the M-cycle (Gambatte's `cycleCounter` at the access);
+//!   the PPU applies Gambatte's own per-register offsets inside.
+//! - [`Ppu::irq_lines`] after each dot ([`Ppu::irq_cc`] gives the due time of the earliest one);
+//!   [`Ppu::take_hdma_request`] for HBlank DMA; [`Ppu::sync_ahead`] where Gambatte updates the LCD
+//!   ahead of the CPU (interrupt acknowledge: `ackIrq` runs it 2 cycles ahead).
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+pub mod irqs;
+pub mod lcd;
+pub mod lycnt;
+pub mod oam_bug;
+pub mod palette;
+pub mod predict;
+pub mod render;
+pub mod sprites;
+
+/// Width and height of the picture in pixels.
+pub const WIDTH: usize = 160;
+pub const HEIGHT: usize = 144;
+
+/// Gambatte `lcddef.h`: 456 cycles per line, 154 lines, 144 visible.
+pub const LINE_CYCLES: u64 = 456;
+pub const LINES_PER_FRAME: u64 = 154;
+pub const VRES: u64 = 144;
+pub const FRAME_CYCLES: u64 = 70224;
+
+/// An event that is not scheduled (Gambatte's `disabled_time`; ratboy's clock never wraps, so the
+/// largest value stands in for Gambatte's 0xFFFFFFFF).
+pub const DISABLED: u64 = u64::MAX;
+
+/// The picture leaving the PPU. Output only: never read back by the machine.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Video {
+    /// 160*144 entries, row-major. CGB (either mode): BGR555. DMG: the shade 0..=3 after
+    /// BGP/OBP0/OBP1. Entries are overwritten as pixels come out.
+    pub frame: Vec<u16>,
+    /// Pixels emitted since `new` (host-facing).
+    pub pixels: u64,
+}
+
+impl Video {
+    pub fn new() -> Video {
+        Video { frame: vec![0u16; 23040], pixels: 0 }
+    }
+
+    pub fn put(&mut self, x: u32, y: u32, color: u16) {
+        if (x as usize) < WIDTH && (y as usize) < HEIGHT {
+            let i = (y as usize) * WIDTH + (x as usize);
+            self.frame[i] = color;
+            self.pixels = self.pixels.wrapping_add(1);
+        }
+    }
+}
+
+/// The chip. Gambatte r717 tells only DMG from CGB apart in its PPU; the CGB revision is kept for
+/// the console and for hardware options. Default CGB = CGB-C (Gambatte's hwtests: `cgb04c`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Chip {
+    DmgB,
+    CgbC,
+    CgbD,
+    CgbE,
+}
+
+/// The PPU's per-cycle states (Gambatte `ppu.cpp` `PPUState`s: `M2_Ly0::f0`, `M2_LyNon0::f0/f1`,
+/// `M3Start::f0/f1`, `M3Loop::Tile::f0..f5`, `M3Loop::LoadSprites::f0..f5`,
+/// `M3Loop::StartWindowDraw::f0..f5`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PState {
+    M2Ly0,
+    M2LyNon0F0,
+    M2LyNon0F1,
+    M3StartF0,
+    M3StartF1,
+    Tile0,
+    Tile1,
+    Tile2,
+    Tile3,
+    Tile4,
+    Tile5,
+    Load0,
+    Load1,
+    Load2,
+    Load3,
+    Load4,
+    Load5,
+    Win0,
+    Win1,
+    Win2,
+    Win3,
+    Win4,
+    Win5,
+}
+
+/// The LCD's events (Gambatte `LCD::MemEvent`, then `event_ly`). Index order matters: among
+/// events due at the same time the one with the higher index runs first (Gambatte's MinKeeper
+/// keeps the right-hand child on ties), and `event_ly` runs before all of them.
+pub const EV_ONESHOT_STATIRQ: usize = 0;
+pub const EV_ONESHOT_UPDATEWY2: usize = 1;
+pub const EV_M1IRQ: usize = 2;
+pub const EV_LYCIRQ: usize = 3;
+pub const EV_SPRITEMAP: usize = 4;
+pub const EV_HDMA: usize = 5;
+pub const EV_M2IRQ: usize = 6;
+pub const EV_M0IRQ: usize = 7;
+pub const NUM_EVENTS: usize = 8;
+
+/// Every latch of the PPU, its VRAM, OAM and palette RAM.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Ppu {
+    // ---- What the console fixes ----
+    pub chip: Chip,
+    /// Gambatte `PPUPriv::cgb`: the hardware is a CGB.
+    pub cgb: bool,
+    /// Gambatte `cgbDmg`: a CGB in DMG compatibility mode (set at FF50 from KEY0 bit 2).
+    pub cgb_dmg: bool,
+    /// The CPU is halted (Gambatte only raises the video HBlank-DMA request when it is not).
+    pub cpu_halted: bool,
+    /// OAM DMA owns OAM: the CPU reads 0xFF, its writes are lost, and the PPU reads Gambatte's
+    /// 0xFF page instead of OAM (`Memory::startOamDma`: `lcd_.oamChange(rdisabledRam)`).
+    pub oam_dma: bool,
+    /// Hardware option (not in r717): the DMG OAM corruption bug. Default off, as r717.
+    pub oam_bug_enabled: bool,
+    /// The OAM row the corruption applies to (set by `oam_bug`).
+    pub accessed_oam_row: u8,
+
+    // ---- Clock ----
+    /// The machine clock in Gambatte cycles (CPU T-cycles): +1 per dot, +2 at double speed.
+    pub cc: u64,
+
+    // ---- Memories ----
+    /// 0x4000 bytes on CGB (bank 1 at 0x2000), 0x2000 on DMG.
+    pub vram: Vec<u8>,
+    pub oam: [u8; 160],
+    /// FEA0-FEFF: plain RAM on CGB in r717 (writable only on CGB; DMG keeps its power-on bytes).
+    pub extra_oam: [u8; 96],
+    /// CGB palette RAM (Gambatte `bgpData_`, `objpData_`).
+    pub bg_pal: [u8; 64],
+    pub obj_pal: [u8; 64],
+    /// The 12 DMG colours (BG 0-3, OBP0 4-7, OBP1 8-11): shades 0..=3 on DMG, BGR555 copied from
+    /// the CGB palettes in compatibility mode (`LCD::copyCgbPalettesToDmg`).
+    pub dmg_colors: [u16; 12],
+    /// The colours the PPU draws with (Gambatte `bgPalette`, `spPalette`), updated exactly when
+    /// Gambatte updates them: 8 palettes x 4 colours.
+    pub bg_palette: [u16; 32],
+    pub sp_palette: [u16; 32],
+
+    // ---- Register values as the CPU reads them back (Gambatte `ioamhram_[0x140..]`) ----
+    pub io_lcdc: u8,
+    pub io_stat: u8,
+    pub io_scy: u8,
+    pub io_scx: u8,
+    pub io_lyc: u8,
+    pub io_dma: u8,
+    pub io_bgp: u8,
+    pub io_obp0: u8,
+    pub io_obp1: u8,
+    pub io_wy: u8,
+    pub io_wx: u8,
+    pub io_vbk: u8,
+    pub io_bcps: u8,
+    pub io_ocps: u8,
+    pub io_opri: u8,
+    pub vram_bank: u8,
+
+    // ---- LCD (video.cpp) ----
+    /// `LCD::statReg_`: the last value written to STAT.
+    pub stat_reg: u8,
+    /// Due times of the memory events (index `EV_*`), and of `event_ly`.
+    pub ev: [u64; 8],
+    pub ev_ly: u64,
+    /// `NextM0Time`: the predicted time of the next mode 0 (0 = to be recomputed).
+    pub next_m0_time: u64,
+    /// `MStatIrqEvent`.
+    pub ms_lyc: u8,
+    pub ms_stat: u8,
+    /// `LycIrq`.
+    pub lyc_time: u64,
+    pub lyc_src: u8,
+    pub lyc_stat_src: u8,
+    pub lyc_cur: u8,
+    pub lyc_stat_cur: u8,
+
+    // ---- LyCounter ----
+    pub ly: u8,
+    /// Time of the next LY increment.
+    pub ly_time: u64,
+    pub ds: bool,
+
+    // ---- PPU proper (ppu.cpp PPUPriv) ----
+    pub state: PState,
+    /// The PPU's own time (may run ahead of `cc`).
+    pub now: u64,
+    pub last_m0_time: u64,
+    /// The cycle budget: the state runs while it is >= 0.
+    pub cycles: i64,
+    pub tileword: u32,
+    pub ntileword: u32,
+    pub lcdc: u8,
+    pub scy: u8,
+    pub scx: u8,
+    pub wy: u8,
+    pub wy2: u8,
+    pub wx: u8,
+    pub win_draw_state: u8,
+    pub wscx: u8,
+    pub win_ypos: u8,
+    pub reg0: u8,
+    pub reg1: u8,
+    pub attrib: u8,
+    pub nattrib: u8,
+    pub xpos: u8,
+    pub endx: u8,
+    pub we_master: bool,
+    /// The sprite list of the line (11 entries, the last a 0xFF terminator).
+    pub sp_x: [u8; 11],
+    pub sp_oampos: [u8; 11],
+    pub sp_line: [u8; 11],
+    pub sp_attrib: [u8; 11],
+    pub sp_word: [u32; 11],
+    pub next_sprite: u8,
+    pub current_sprite: u8,
+    /// The frame-buffer line pixels go to (LY at the start of the PPU's run).
+    pub fb_line: u8,
+
+    // ---- SpriteMapper / OamReader ----
+    /// Y and X of each OAM entry as the scan last read them.
+    pub oam_buf: [u8; 80],
+    /// Whether each entry is 8x16, as the scan last saw LCDC bit 2.
+    pub oam_lsbuf: [bool; 40],
+    /// Time up to which the OamReader is up to date (`lu_`).
+    pub oam_lu: u64,
+    /// The scan position of the last OAM change, 0xFF for none.
+    pub oam_last_change: u8,
+    pub large_sprites_src: bool,
+    /// Per line, the OAM entries (as 2 x index) on it, up to 10, and their count with bit 7 =
+    /// "still to be sorted by X".
+    pub sprite_map: [u8; 1440],
+    pub sprite_num: [u8; 144],
+
+    // ---- Signals for the console ----
+    /// IF bits raised since `irq_lines` was last called, and the due time of the first.
+    pub irq: u8,
+    pub irq_time: u64,
+    /// An HBlank-DMA request was raised (sticky until `take_hdma_request`).
+    pub hdma_request: bool,
+    pub hblank_edge: bool,
+    pub vblank_edge: bool,
+    /// Cycles since the LCD was turned off, for frame pacing while it is off.
+    pub off_cycles: u64,
+    /// Pixels drawn since the last `dot` handed them out (x | y << 8 | colour << 16); output only.
+    pub pend_px: [u64; 32],
+    pub pend_n: u8,
+}
+
+/// Where a CPU write lands (kept for the console's interface). With Gambatte's model the PPU
+/// applies each register's own offset itself, so every write lands at the access point.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WriteTiming {
+    pub glitch: bool,
+    pub glitch_at: i8,
+    pub at: i8,
+}
+
+impl Ppu {
+    /// The PPU at power-on: LCD off. Register values are Gambatte's power-on values (initstate);
+    /// VRAM, OAM, FEA0-FEFF and OBJ palette RAM are zero here and filled by the console from
+    /// `PowerOn`.
+    pub fn power_on(cgb: bool) -> Ppu {
+        let chip = if cgb { Chip::CgbC } else { Chip::DmgB };
+        Ppu::with_chip(chip)
+    }
+
+    pub fn with_chip(chip: Chip) -> Ppu {
+        let cgb = chip != Chip::DmgB;
+        let vram_len = if cgb { 0x4000 } else { 0x2000 };
+        let mut p = Ppu {
+            chip,
+            cgb,
+            cgb_dmg: false,
+            cpu_halted: false,
+            oam_dma: false,
+            oam_bug_enabled: false,
+            accessed_oam_row: 0xFF,
+            cc: 0,
+            vram: vec![0u8; vram_len],
+            oam: [0u8; 160],
+            extra_oam: [0u8; 96],
+            bg_pal: [0u8; 64],
+            obj_pal: [0u8; 64],
+            dmg_colors: [0u16; 12],
+            bg_palette: [0u16; 32],
+            sp_palette: [0u16; 32],
+            io_lcdc: 0,
+            io_stat: 0x80,
+            io_scy: 0,
+            io_scx: 0,
+            io_lyc: 0,
+            io_dma: 0,
+            io_bgp: 0xFC,
+            io_obp0: 0,
+            io_obp1: 0,
+            io_wy: 0,
+            io_wx: 0,
+            io_vbk: if cgb { 0xFE } else { 0xFF },
+            io_bcps: if cgb { 0xC0 } else { 0xFF },
+            io_ocps: if cgb { 0xC1 } else { 0xFF },
+            io_opri: if cgb { 0xFE } else { 0xFF },
+            vram_bank: 0,
+            stat_reg: 0,
+            ev: [DISABLED; 8],
+            ev_ly: DISABLED,
+            next_m0_time: 0,
+            ms_lyc: 0,
+            ms_stat: 0,
+            lyc_time: DISABLED,
+            lyc_src: 0,
+            lyc_stat_src: 0,
+            lyc_cur: 0,
+            lyc_stat_cur: 0,
+            ly: 0,
+            ly_time: LINE_CYCLES,
+            ds: false,
+            state: PState::M2Ly0,
+            now: 0,
+            last_m0_time: 0,
+            cycles: -4396,
+            tileword: 0,
+            ntileword: 0,
+            lcdc: 0,
+            scy: 0,
+            scx: 0,
+            wy: 0,
+            wy2: 0,
+            wx: 0,
+            win_draw_state: 0,
+            wscx: 0,
+            win_ypos: 0xFF,
+            reg0: 0,
+            reg1: 0,
+            attrib: 0,
+            nattrib: 0,
+            xpos: 0,
+            endx: 0,
+            we_master: false,
+            sp_x: [0u8; 11],
+            sp_oampos: [0u8; 11],
+            sp_line: [0u8; 11],
+            sp_attrib: [0u8; 11],
+            sp_word: [0u32; 11],
+            next_sprite: 0,
+            current_sprite: 0,
+            fb_line: 0,
+            oam_buf: [0u8; 80],
+            oam_lsbuf: [false; 40],
+            oam_lu: 0,
+            oam_last_change: 0xFF,
+            large_sprites_src: false,
+            sprite_map: [0u8; 1440],
+            sprite_num: [0x80u8; 144],
+            irq: 0,
+            irq_time: DISABLED,
+            hdma_request: false,
+            hblank_edge: false,
+            vblank_edge: false,
+            off_cycles: 0,
+            pend_px: [0u64; 32],
+            pend_n: 0,
+        };
+        palette::power_on_palettes(&mut p);
+        p
+    }
+
+    /// The state the boot ROM leaves with the LCD on: LCDC = $91, BGP = $FC, `ly`/`dot` the
+    /// Gambatte "video cycle" (`ly * 456 + dot`, docs/semantics-power.md), positioned the way
+    /// Gambatte's `PPU::loadState` positions a state with that video cycle.
+    pub fn post_boot(cgb: bool, compat: bool, ly: u8, dot: u16) -> Ppu {
+        let mut p = Ppu::power_on(cgb);
+        lcd::post_boot(&mut p, compat, (ly as u64) * LINE_CYCLES + (dot as u64));
+        p
+    }
+
+    /// Runs one dot.
+    pub fn dot(&mut self, video: &mut Video) {
+        self.hblank_edge = false;
+        self.vblank_edge = false;
+        let step: u64 = if self.ds { 2 } else { 1 };
+        self.cc = self.cc + step;
+        if self.lcdc & 0x80 == 0 {
+            self.off_cycles = self.off_cycles + step;
+            let frame = if self.ds { FRAME_CYCLES * 2 } else { FRAME_CYCLES };
+            if self.off_cycles >= frame {
+                self.off_cycles = 0;
+                self.vblank_edge = true;
+            }
+            return;
+        }
+        let cc = self.cc;
+        lcd::update(self, cc);
+        self.flush(video);
+    }
+
+    /// Queues a pixel for the next `flush`.
+    pub fn push_pixel(&mut self, x: u32, y: u32, color: u16) {
+        if (self.pend_n as usize) < 32 {
+            let i = self.pend_n as usize;
+            self.pend_px[i] = (x as u64) | ((y as u64) << 8) | ((color as u64) << 16);
+            self.pend_n = self.pend_n + 1;
+        }
+    }
+
+    /// Hands the queued pixels to `video`.
+    pub fn flush(&mut self, video: &mut Video) {
+        let mut i: usize = 0;
+        while i < (self.pend_n as usize) {
+            let v = self.pend_px[i];
+            video.put((v & 0xFF) as u32, ((v >> 8) & 0xFF) as u32, ((v >> 16) & 0xFFFF) as u16);
+            i = i + 1;
+        }
+        self.pend_n = 0;
+    }
+
+    /// Runs the LCD `ahead` cycles beyond the clock, as Gambatte does at some points (interrupt
+    /// acknowledge: `Memory::ackIrq` calls `lcd_.update(cc + 2)`).
+    pub fn sync_ahead(&mut self, ahead: u8, video: &mut Video) {
+        let cc = self.cc + (ahead as u64);
+        lcd::update(self, cc);
+        self.flush(video);
+    }
+
+    pub fn is_cgb(&self) -> bool {
+        self.cgb
+    }
+
+    /// The machine clock (Gambatte cycles).
+    pub fn cc(&self) -> u64 {
+        self.cc
+    }
+
+    /// IF bits (bit 0 VBlank, bit 1 STAT) requested since the last call; clears them.
+    pub fn irq_lines(&mut self) -> u8 {
+        let bits = self.irq;
+        self.irq = 0;
+        self.irq_time = DISABLED;
+        bits
+    }
+
+    /// The due time (Gambatte cycles) of the earliest interrupt in `irq_lines`, for Gambatte's
+    /// `flagIrq(bit, cc)` (the CPU may not take it before that time).
+    pub fn irq_cc(&self) -> u64 {
+        self.irq_time
+    }
+
+    /// An HBlank-DMA request was raised in the last dot (or by a write since).
+    pub fn hblank_started(&self) -> bool {
+        self.hblank_edge || self.hdma_request
+    }
+
+    /// Returns and clears the pending HBlank-DMA request (Gambatte `flagHdmaReq`).
+    pub fn take_hdma_request(&mut self) -> bool {
+        let r = self.hdma_request;
+        self.hdma_request = false;
+        r
+    }
+
+    /// The VBlank interrupt event ran in the last dot, or a frame's worth of cycles passed with the
+    /// LCD off.
+    pub fn vblank_started(&self) -> bool {
+        self.vblank_edge
+    }
+
+    /// Gambatte `LCD::nextMode1IrqTime` (the frame boundary Gambatte blits at).
+    pub fn next_mode1_irq_time(&self) -> u64 {
+        self.ev[EV_M1IRQ]
+    }
+
+    pub fn lcd_on(&self) -> bool {
+        self.lcdc & 0x80 != 0
+    }
+
+    /// OAM DMA writes OAM[index], ignoring blocking.
+    pub fn dma_write(&mut self, index: u8, v: u8) {
+        if (index as usize) < 160 {
+            self.oam[index as usize] = v;
+        }
+    }
+
+    /// OAM DMA starts (true) or ends (false): Gambatte `startOamDma` / `endOamDma`.
+    pub fn set_oam_dma(&mut self, active: bool) {
+        if active == self.oam_dma {
+            return;
+        }
+        let cc = self.cc;
+        lcd::update(self, cc);
+        sprites::oam_change_source(self, active, cc);
+        if self.lcdc & 0x80 != 0 {
+            self.ev[EV_SPRITEMAP] = sprites::schedule(self, cc);
+        }
+    }
+
+    /// HDMA/GDMA writes a byte to VRAM in the bank VBK selects, ignoring blocking.
+    pub fn vram_dma_write(&mut self, offset: u16, v: u8) {
+        let base: usize = if self.vram_bank != 0 && self.vram.len() > 0x2000 { 0x2000 } else { 0 };
+        let i = base + ((offset & 0x1FFF) as usize);
+        self.vram[i] = v;
+    }
+
+    /// At FF50: a CGB enters DMG compatibility mode if KEY0 bit 2 was set
+    /// (`Memory::nontrivial_ff_write` case 0x50: `copyCgbPalettesToDmg`, `setCgbDmg(true)`).
+    pub fn set_compat(&mut self, on: bool) {
+        if on && self.cgb {
+            palette::copy_cgb_palettes_to_dmg(self);
+            self.cgb_dmg = true;
+        }
+    }
+
+    /// The CGB speed switch (Gambatte `LCD::speedChange`). Call it where Gambatte's
+    /// `Memory::stop` does, with the clock at the STOP's cycle; like Gambatte it takes effect at
+    /// `cc + 8` when switching from normal speed.
+    pub fn set_double_speed(&mut self, on: bool) {
+        if on == self.ds {
+            return;
+        }
+        let at = if self.ds { self.cc } else { self.cc + 8 };
+        lcd::speed_change(self, at);
+    }
+
+    pub fn set_halted(&mut self, on: bool) {
+        self.cpu_halted = on;
+    }
+
+    /// Kept for the console's interface; Gambatte's PPU does not change in STOP.
+    pub fn set_stopped(&mut self, _on: bool) {}
+
+    /// Kept for the console's interface; Gambatte's PPU does not see HDMA bytes.
+    pub fn set_hdma_in_progress(&mut self, _on: bool) {}
+
+    /// HBlank DMA enabled by a write to FF55 (Gambatte `LCD::enableHdma`).
+    pub fn enable_hdma(&mut self) {
+        lcd::enable_hdma(self);
+    }
+
+    /// HBlank DMA disabled (Gambatte `LCD::disableHdma`).
+    pub fn disable_hdma(&mut self) {
+        self.ev[EV_HDMA] = DISABLED;
+    }
+
+    pub fn hdma_enabled(&self) -> bool {
+        self.ev[EV_HDMA] != DISABLED
+    }
+
+    /// Gambatte `LCD::isHdmaPeriod(cc)` at the clock.
+
+    /// The DMG OAM corruption bug (hardware option, off by default as in r717).
+    pub fn oam_bug(&mut self, addr: u16, kind: u8) {
+        if self.oam_bug_enabled {
+            oam_bug::trigger(self, addr, kind);
+        }
+    }
+
+    /// A CPU read at the clock, with Gambatte's side effects (its reads may refresh the mode-0
+    /// prediction and sort a line's sprites).
+    pub fn read(&mut self, addr: u16) -> u8 {
+        lcd::cpu_read(self, addr)
+    }
+
+    /// A side-effect-free read (debugger / `Gb::peek`).
+    pub fn peek(&self, addr: u16) -> u8 {
+        let mut copy = self.clone();
+        lcd::cpu_read(&mut copy, addr)
+    }
+
+    /// A CPU write at the clock.
+    pub fn write(&mut self, addr: u16, v: u8) {
+        lcd::cpu_write(self, addr, v);
+    }
+
+    /// Kept for the console: every PPU write lands at the access point (Gambatte's per-register
+    /// offsets are applied inside `write`).
+    pub fn write_timing(&self, _addr: u16, _v: u8) -> WriteTiming {
+        WriteTiming { glitch: false, glitch_at: 0, at: 0 }
+    }
+
+    /// Kept for the console: no two-step writes in Gambatte's model.
+    pub fn write_glitch(&mut self, _addr: u16, _v: u8) {}
+
+    /// Gambatte `LCD::isHdmaPeriod` at the clock.
+    pub fn hdma_period(&mut self) -> bool {
+        let cc = self.cc;
+        lcd::is_hdma_period(self, cc)
+    }
+
+    /// STAT's mode bits as the CPU would read them now.
+    pub fn stat_mode(&mut self) -> u8 {
+        let cc = self.cc;
+        let lyc = self.io_lyc;
+        lcd::get_stat(self, lyc, cc) & 3
+    }
+
+    /// The CPU cannot read OAM now (Gambatte `!oamReadable`).
+    pub fn oam_read_blocked(&mut self) -> bool {
+        let cc = self.cc;
+        !lcd::oam_readable(self, cc)
+    }
+
+    /// The CPU cannot write OAM now (Gambatte `!oamWritable`).
+    pub fn oam_write_blocked(&mut self) -> bool {
+        let cc = self.cc;
+        !lcd::oam_writable(self, cc)
+    }
+
+    /// Loads CGB palette RAM (a start without the boot ROM, or `PowerOn` contents) and refreshes
+    /// the drawing palettes (Gambatte `refreshPalettes`).
+    pub fn load_palettes(&mut self, bg: &[u8], obj: &[u8]) {
+        let mut i: usize = 0;
+        while i < 64 {
+            if i < bg.len() {
+                self.bg_pal[i] = bg[i];
+            }
+            if i < obj.len() {
+                self.obj_pal[i] = obj[i];
+            }
+            i = i + 1;
+        }
+        palette::refresh_palettes(self);
+    }
+
+    /// Loads FEA0-FEFF (`PowerOn`).
+    pub fn load_extra_oam(&mut self, bytes: &[u8]) {
+        let mut i: usize = 0;
+        while i < 96 && i < bytes.len() {
+            self.extra_oam[i] = bytes[i];
+            i = i + 1;
+        }
+    }
+}

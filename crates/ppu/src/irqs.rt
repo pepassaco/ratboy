@@ -1,0 +1,140 @@
+#![dialect(Rust)]
+//! The LY=LYC interrupt and the mode-interrupt blocking state: Gambatte r717 `video/lyc_irq.cpp`
+//! (`LycIrq`) and `video/mstat_irq.h` (`MStatIrqEvent`). Pinned by Gambatte's hwtests
+//! `lycint_*`, `lyc0int_m0irq`, `lyc153int_m2irq`, `lycEnable`, `m0int_*`, `m1`, `m2int_*`,
+//! `miscmstatirq`, `lcdirq_precedence`.
+
+use crate::lycnt;
+use crate::{Ppu, DISABLED};
+
+/// When the LYC interrupt for (STAT, LYC) is next due: LYC * 456 - 2 into the frame (line 153's
+/// LYC=0 at 153 * 456 + 6), if enabled.
+fn schedule(p: &Ppu, stat: u8, lyc: u8, cc: u64) -> u64 {
+    if stat & 0x40 != 0 && (lyc as u64) < crate::LINES_PER_FRAME {
+        let fc = if lyc != 0 { (lyc as u64) * 456 - 2 } else { 153 * 456 + 6 };
+        lycnt::next_frame_cycle(p, fc, cc)
+    } else {
+        DISABLED
+    }
+}
+
+fn blocked_by_m2_or_m1(ly: u8, stat: u8) -> bool {
+    if ly <= 144 && ly > 0 {
+        stat & 0x20 != 0
+    } else {
+        stat & 0x10 != 0
+    }
+}
+
+/// `LycIrq::regChange`.
+fn lyc_reg_change(p: &mut Ppu, stat: u8, lyc: u8, cc: u64) {
+    let time_src = schedule(p, stat, lyc, cc);
+    p.lyc_stat_src = stat;
+    p.lyc_src = lyc;
+    if time_src < p.lyc_time {
+        p.lyc_time = time_src;
+    }
+    let ahead = p.lyc_time.wrapping_sub(cc);
+    if p.cgb {
+        let limit: u64 = if p.ds { 10 } else { 6 };
+        if ahead > limit || (time_src != p.lyc_time && ahead > 2) {
+            p.lyc_cur = lyc;
+        }
+        if ahead > 2 {
+            p.lyc_stat_cur = stat;
+        }
+    } else {
+        if ahead > 4 || time_src != p.lyc_time {
+            p.lyc_cur = lyc;
+        }
+        p.lyc_stat_cur = stat;
+    }
+}
+
+pub fn lyc_stat_change(p: &mut Ppu, stat: u8, cc: u64) {
+    let lyc = p.lyc_src;
+    lyc_reg_change(p, stat, lyc, cc);
+}
+
+pub fn lyc_lyc_change(p: &mut Ppu, lyc: u8, cc: u64) {
+    let stat = p.lyc_stat_src;
+    lyc_reg_change(p, stat, lyc, cc);
+}
+
+/// `LycIrq::doEvent`: whether the LYC interrupt fires now.
+pub fn lyc_do_event(p: &mut Ppu) -> bool {
+    let mut flag = false;
+    if (p.lyc_stat_cur | p.lyc_stat_src) & 0x40 != 0 {
+        let cmp: u8 = if (p.ly as u64) == crate::LINES_PER_FRAME - 1 { 0 } else { p.ly + 1 };
+        flag = p.lyc_cur == cmp && !blocked_by_m2_or_m1(p.lyc_cur, p.lyc_stat_cur);
+    }
+    p.lyc_cur = p.lyc_src;
+    p.lyc_stat_cur = p.lyc_stat_src;
+    let t = p.lyc_time;
+    p.lyc_time = schedule(p, p.lyc_stat_cur, p.lyc_cur, t);
+    flag
+}
+
+/// `LycIrq::reschedule`.
+pub fn lyc_reschedule(p: &mut Ppu, cc: u64) {
+    let a = schedule(p, p.lyc_stat_cur, p.lyc_cur, cc);
+    let b = schedule(p, p.lyc_stat_src, p.lyc_src, cc);
+    p.lyc_time = if a < b { a } else { b };
+}
+
+/// `LycIrq::lcdReset`.
+pub fn lyc_lcd_reset(p: &mut Ppu) {
+    p.lyc_stat_cur = p.lyc_stat_src;
+    p.lyc_cur = p.lyc_src;
+}
+
+fn min3(a: u64, b: u64, c: u64) -> u64 {
+    let m = if a < b { a } else { b };
+    if m < c { m } else { c }
+}
+
+/// `MStatIrqEvent::lycRegChange`.
+pub fn ms_lyc_change(p: &mut Ppu, lyc: u8, cc: u64) {
+    let m0 = p.ev[crate::EV_M0IRQ];
+    let m2 = p.ev[crate::EV_M2IRQ];
+    let first = if m0 < m2 { m0 } else { m2 };
+    let t = cc + (if p.cgb { 5 } else { 0 }) + 1 - (if p.ds { 1 } else { 0 });
+    if t < first {
+        p.ms_lyc = lyc;
+    }
+}
+
+/// `MStatIrqEvent::statRegChange`.
+pub fn ms_stat_change(p: &mut Ppu, stat: u8, cc: u64) {
+    let first = min3(p.ev[crate::EV_M0IRQ], p.ev[crate::EV_M1IRQ], p.ev[crate::EV_M2IRQ]);
+    let t = cc + (if p.cgb { 2 } else { 0 });
+    if t < first {
+        p.ms_stat = stat;
+    }
+}
+
+/// `doM0Event`.
+pub fn ms_do_m0(p: &mut Ppu, ly: u8, stat: u8, lyc: u8) -> bool {
+    let flag = (stat | p.ms_stat) & 0x08 != 0 && (p.ms_stat & 0x40 == 0 || ly != p.ms_lyc);
+    p.ms_lyc = lyc;
+    p.ms_stat = stat;
+    flag
+}
+
+/// `doM1Event`.
+pub fn ms_do_m1(p: &mut Ppu, stat: u8) -> bool {
+    let flag = stat & 0x10 != 0 && p.ms_stat & (0x20 | 0x08) == 0;
+    p.ms_stat = stat;
+    flag
+}
+
+/// `doM2Event`.
+pub fn ms_do_m2(p: &mut Ppu, ly: u8, stat: u8, lyc: u8) -> bool {
+    let blocked_m1 = ly == 0 && p.ms_stat & 0x10 != 0;
+    let prev: u8 = if ly == 0 { 0 } else { ly - 1 };
+    let blocked_lyc = p.ms_stat & 0x40 != 0 && prev == p.ms_lyc;
+    let flag = !blocked_m1 && !blocked_lyc;
+    p.ms_lyc = lyc;
+    p.ms_stat = stat;
+    flag
+}

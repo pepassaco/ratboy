@@ -1,0 +1,143 @@
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+//! A trace driver for the PPU crate alone (not part of the machine): prints, for a CGB and a DMG,
+//! the dots (counted from the LCD-on write) at which STAT's mode, LY and the interrupt lines
+//! change, and a few rendering checks. Build and run:
+//!   tools/build.sh run bash -c "bash /ratnes/tools/rb-build.sh /work/build/ppucheck ppucheck \
+//!     ppu=crates/ppu/src/lib.rt,core,std ppucheck=crates/ppu/check/main.rt,core,std,ppu \
+//!     && /work/build/ppucheck"
+
+use ppu::{Chip, Ppu, Video};
+
+fn trace(chip: Chip, lcdc: u8, scx: u8, lines: u32) {
+    let mut p = Ppu::with_chip(chip);
+    p.write(0xFF41, 0x78);
+    p.write(0xFF43, scx);
+    p.write(0xFF45, 2);
+    p.write(0xFF40, lcdc);
+    let mut v = Video::new();
+    let mut mode = p.read(0xFF41) & 3;
+    let mut ly = p.read(0xFF44);
+    let mut lyc = p.read(0xFF41) & 4;
+    let mut n: u32 = 0;
+    let mut out = String::new();
+    out.push_str(&format!("== {:?} lcdc={:02x} scx={} ==\n", chip, lcdc, scx));
+    while n < lines * 456 {
+        p.dot(&mut v);
+        n = n + 1;
+        let m = p.read(0xFF41) & 3;
+        let l = p.read(0xFF44);
+        let c = p.read(0xFF41) & 4;
+        let irq = p.irq_lines();
+        let show = n < 3 * 456 || (n > 143 * 456 && n < 146 * 456) || n > 152 * 456;
+        if show && (m != mode || l != ly || irq != 0 || c != lyc) {
+            out.push_str(&format!("dot {:6} line {:3}+{:3}: mode {} ly {:3} lyc {} irq {}\n",
+                n, n / 456, n % 456, m, l, c >> 2, irq));
+        }
+        mode = m;
+        ly = l;
+        lyc = c;
+    }
+    print!("{}", out);
+}
+
+/// Draws one frame with a checkerboard tile and an object, prints a few pixels.
+fn render(chip: Chip) {
+    let mut p = Ppu::with_chip(chip);
+    // Tile 1: rows of colour 1 (lo=FF, hi=00) and colour 3.
+    let mut i: u16 = 0;
+    while i < 8 {
+        p.write(0x8010 + i * 2, 0xFF);
+        p.write(0x8011 + i * 2, if i & 1 == 0 { 0x00 } else { 0xFF });
+        i = i + 1;
+    }
+    // Map: tile 1 at (1, 0).
+    p.write(0x9801, 1);
+    // Object 0: tile 1 at screen (20, 4) -> OAM y=20, x=28.
+    p.write(0xFE00, 20);
+    p.write(0xFE01, 28);
+    p.write(0xFE02, 1);
+    p.write(0xFE03, 0);
+    p.write(0xFF47, 0xE4);
+    p.write(0xFF48, 0x1B);
+    // CGB palettes: BG pal 0 = 0000, 1111, 2222, 3333; OBJ pal 0 = 4444...
+    p.write(0xFF68, 0x80);
+    let mut k: u8 = 0;
+    while k < 8 {
+        p.write(0xFF69, 0x11 * (k / 2 + 1));
+        k = k + 1;
+    }
+    p.write(0xFF6A, 0x80);
+    k = 0;
+    while k < 8 {
+        p.write(0xFF6B, 0x11 * (k / 2 + 5));
+        k = k + 1;
+    }
+    p.write(0xFF40, 0x93);
+    let mut v = Video::new();
+    let mut n: u32 = 0;
+    while n < 2 * 70224 {
+        p.dot(&mut v);
+        n = n + 1;
+    }
+    let mut out = String::new();
+    out.push_str(&format!("== render {:?} ==\n", chip));
+    let mut y: usize = 0;
+    while y < 6 {
+        let mut x: usize = 0;
+        out.push_str(&format!("y{}: ", y));
+        while x < 32 {
+            out.push_str(&format!("{:x} ", v.frame[y * 160 + x] & 0xF));
+            x = x + 1;
+        }
+        out.push_str("\n");
+        y = y + 1;
+    }
+    out.push_str(&format!("pixels {}\n", v.pixels));
+    print!("{}", out);
+}
+
+/// Mode 3 length (dots STAT shows 3) on line 1 for a given SCX and number of objects at x.
+fn mode3_len(chip: Chip, scx: u8, objs: u8, x: u8) -> u32 {
+    let mut p = Ppu::with_chip(chip);
+    let mut i: u8 = 0;
+    while i < objs {
+        p.write(0xFE00 + (i as u16) * 4, 16);
+        p.write(0xFE01 + (i as u16) * 4, x);
+        i = i + 1;
+    }
+    p.write(0xFF43, scx);
+    p.write(0xFF40, 0x93);
+    let mut v = Video::new();
+    let mut n: u32 = 0;
+    let mut len: u32 = 0;
+    while n < 2 * 456 + 456 {
+        p.dot(&mut v);
+        n = n + 1;
+        if p.read(0xFF44) == 1 && p.read(0xFF41) & 3 == 3 {
+            len = len + 1;
+        }
+    }
+    len
+}
+
+fn main() {
+    trace(Chip::CgbC, 0x91, 0, 154);
+    trace(Chip::DmgB, 0x91, 0, 154);
+    render(Chip::CgbC);
+    render(Chip::DmgB);
+    let mut out = String::new();
+    let scxs: [u8; 4] = [0, 1, 5, 7];
+    for s in scxs {
+        out.push_str(&format!("CGB mode3 scx={} len={}\n", s, mode3_len(Chip::CgbC, s, 0, 0)));
+        out.push_str(&format!("DMG mode3 scx={} len={}\n", s, mode3_len(Chip::DmgB, s, 0, 0)));
+    }
+    let xs: [u8; 6] = [0, 1, 8, 9, 12, 167];
+    for x in xs {
+        out.push_str(&format!("DMG 1 obj x={} len={}\n", x, mode3_len(Chip::DmgB, 0, 1, x)));
+        out.push_str(&format!("CGB 1 obj x={} len={}\n", x, mode3_len(Chip::CgbC, 0, 1, x)));
+    }
+    out.push_str(&format!("DMG 10 obj x=8 len={}\n", mode3_len(Chip::DmgB, 0, 10, 8)));
+    out.push_str(&format!("DMG 10 obj x=0 len={}\n", mode3_len(Chip::DmgB, 0, 10, 0)));
+    print!("{}", out);
+}

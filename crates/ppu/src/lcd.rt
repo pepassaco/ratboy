@@ -1,0 +1,960 @@
+#![dialect(Rust)]
+//! The LCD around the PPU: its events (interrupts, the sprite map, HBlank DMA, LY), the register
+//! paths and their timing, VRAM/OAM/palette blocking, STAT and LY as read. Gambatte r717
+//! `video.cpp` (`LCD`), with the PPU-register parts of `memory.cpp` (`nontrivial_read`,
+//! `nontrivial_ff_read`, `nontrivial_ff_write`, `nontrivial_write`). Our own code, from reading
+//! Gambatte (GPL). Rules, sources and pinning tests: docs/semantics-ppu.md.
+
+use crate::irqs;
+use crate::lycnt;
+use crate::palette;
+use crate::predict;
+use crate::render;
+use crate::sprites;
+use crate::{Ppu, DISABLED, EV_HDMA, EV_LYCIRQ, EV_M0IRQ, EV_M1IRQ, EV_M2IRQ};
+use crate::{EV_ONESHOT_STATIRQ, EV_ONESHOT_UPDATEWY2, EV_SPRITEMAP, NUM_EVENTS};
+
+fn dsu(p: &Ppu) -> u64 {
+    if p.ds { 1 } else { 0 }
+}
+
+fn cgbu(p: &Ppu) -> u64 {
+    if p.cgb { 1 } else { 0 }
+}
+
+/// Raises IF bits; `time` is the interrupt's due time (0 = now).
+pub fn flag_irq(p: &mut Ppu, bits: u8, time: u64) {
+    p.irq = p.irq | bits;
+    if time < p.irq_time {
+        p.irq_time = time;
+    }
+}
+
+/// `VideoInterruptRequester::flagHdmaReq`: only while the CPU is not halted.
+fn flag_hdma_video(p: &mut Ppu) {
+    if !p.cpu_halted {
+        p.hdma_request = true;
+        p.hblank_edge = true;
+    }
+}
+
+// ---- Schedules (video.cpp, anonymous namespace) ----
+
+/// `mode1IrqSchedule`: frame cycle 144 * 456 - 2.
+pub fn mode1_irq_schedule(p: &Ppu, cc: u64) -> u64 {
+    lycnt::next_frame_cycle(p, 144 * 456 - 2, cc)
+}
+
+/// `mode2IrqSchedule`: line cycle 452 (line 0's at frame cycle 153 * 456 + 454), if enabled.
+pub fn mode2_irq_schedule(p: &Ppu, stat: u8, cc: u64) -> u64 {
+    if stat & 0x20 == 0 {
+        return DISABLED;
+    }
+    let last_m2: u64 = 143 * 456 + 452;
+    let ly0_m2: u64 = 153 * 456 + 454;
+    let fc = lycnt::frame_cycles(p, cc);
+    if fc.wrapping_sub(last_m2) < ly0_m2 - last_m2 || stat & 0x08 != 0 {
+        lycnt::next_frame_cycle(p, ly0_m2, cc)
+    } else {
+        lycnt::next_line_cycle(p, 452, cc)
+    }
+}
+
+/// `LCD::m0TimeOfCurrentLine`: the predicted mode-0 time of this line (re-predicted once the last
+/// prediction has passed).
+pub fn m0_time_of_current_line(p: &mut Ppu, cc: u64) -> u64 {
+    if cc >= p.next_m0_time {
+        update(p, cc);
+        p.next_m0_time = predict::predicted_next_xpos_time(p, 167);
+    }
+    if p.next_m0_time < p.ly_time {
+        p.next_m0_time
+    } else {
+        p.last_m0_time
+    }
+}
+
+/// `isHdmaPeriod`.
+fn hdma_period(p: &Ppu, m0: u64, cc: u64) -> bool {
+    (p.ly as u64) < crate::VRES && cc + 3 + 3 * dsu(p) < p.ly_time && cc >= m0
+}
+
+pub fn is_hdma_period(p: &mut Ppu, cc: u64) -> bool {
+    if p.lcdc & 0x80 == 0 {
+        return false;
+    }
+    update(p, cc);
+    let m0 = m0_time_of_current_line(p, cc);
+    hdma_period(p, m0, cc)
+}
+
+/// `LCD::enableHdma`.
+pub fn enable_hdma(p: &mut Ppu) {
+    let cc = p.cc;
+    if p.lcdc & 0x80 == 0 {
+        p.hdma_request = true;
+        return;
+    }
+    update(p, cc);
+    let m0 = m0_time_of_current_line(p, cc);
+    if hdma_period(p, m0, cc + 4) {
+        flag_hdma_video(p);
+    }
+    p.ev[EV_HDMA] = p.next_m0_time;
+}
+
+// ---- The event loop ----
+
+/// The next memory event: the earliest, the highest index among equals (Gambatte's MinKeeper).
+fn next_mem_event(p: &Ppu) -> (u64, usize) {
+    let mut best = DISABLED;
+    let mut idx: usize = 0;
+    let mut i: usize = 0;
+    while i < NUM_EVENTS {
+        if p.ev[i] <= best {
+            best = p.ev[i];
+            idx = i;
+        }
+        i = i + 1;
+    }
+    (best, idx)
+}
+
+/// `LCD::update(cc)`: runs the PPU and the events due up to `cc`, in order.
+pub fn update(p: &mut Ppu, cc: u64) {
+    if p.lcdc & 0x80 == 0 {
+        return;
+    }
+    let mut guard: u32 = 0;
+    while guard < 10000 {
+        guard = guard + 1;
+        let (mem_time, idx) = next_mem_event(p);
+        let ly_first = p.ev_ly <= mem_time;
+        let t = if ly_first { p.ev_ly } else { mem_time };
+        if cc < t {
+            break;
+        }
+        render::update(p, t);
+        if ly_first {
+            lycnt::ly_event(p);
+            p.ev_ly = p.ly_time;
+        } else {
+            mem_event(p, idx, t);
+        }
+    }
+    render::update(p, cc);
+}
+
+fn mem_event(p: &mut Ppu, idx: usize, t: u64) {
+    match idx {
+        EV_M1IRQ => {
+            let stat = p.stat_reg;
+            let bits = if irqs::ms_do_m1(p, stat) { 3 } else { 1 };
+            flag_irq(p, bits, t);
+            p.ev[EV_M1IRQ] = t.wrapping_add(render::shl_ds(p, crate::FRAME_CYCLES));
+            p.vblank_edge = true;
+        }
+        EV_LYCIRQ => {
+            if irqs::lyc_do_event(p) {
+                flag_irq(p, 2, t);
+            }
+            p.ev[EV_LYCIRQ] = p.lyc_time;
+        }
+        EV_SPRITEMAP => {
+            p.ev[EV_SPRITEMAP] = sprites::do_event(p, t);
+            mode3_cycles_change(p);
+        }
+        EV_HDMA => {
+            flag_hdma_video(p);
+            p.next_m0_time = predict::predicted_next_xpos_time(p, 167);
+            p.ev[EV_HDMA] = p.next_m0_time;
+        }
+        EV_M2IRQ => mode2_irq_event(p, t),
+        EV_M0IRQ => {
+            let ly = p.ly;
+            let stat = p.stat_reg;
+            let lyc = p.lyc_src;
+            if irqs::ms_do_m0(p, ly, stat, lyc) {
+                flag_irq(p, 2, t);
+            }
+            p.ev[EV_M0IRQ] = if p.stat_reg & 0x08 != 0 {
+                predict::predicted_next_xpos_time(p, 166)
+            } else {
+                DISABLED
+            };
+        }
+        EV_ONESHOT_STATIRQ => {
+            flag_irq(p, 2, 0);
+            p.ev[EV_ONESHOT_STATIRQ] = DISABLED;
+        }
+        _ => {
+            p.wy2 = p.wy;
+            mode3_cycles_change(p);
+            p.ev[EV_ONESHOT_UPDATEWY2] = DISABLED;
+        }
+    }
+}
+
+fn inc_ly(ly: u8) -> u8 {
+    if ly == 153 { 0 } else { ly + 1 }
+}
+
+/// `LCD::doMode2IrqEvent`.
+fn mode2_irq_event(p: &mut Ppu, t: u64) {
+    let ly = if p.ev_ly.wrapping_sub(t) < 16 { inc_ly(p.ly) } else { p.ly };
+    let stat = p.stat_reg;
+    let lyc = p.lyc_src;
+    if irqs::ms_do_m2(p, ly, stat, lyc) {
+        flag_irq(p, 2, t);
+    }
+    let mut next: u64 = crate::FRAME_CYCLES;
+    if p.stat_reg & 0x08 == 0 {
+        next = 456;
+        if ly == 0 {
+            next = next - 2;
+        } else if ly == 144 {
+            next = next + 456 * 9 + 2;
+        }
+    }
+    p.ev[EV_M2IRQ] = t.wrapping_add(render::shl_ds(p, next));
+}
+
+/// `LCD::mode3CyclesChange`: a register that changes mode 3's length was written.
+fn mode3_cycles_change(p: &mut Ppu) {
+    p.next_m0_time = 0;
+    if p.ev[EV_M0IRQ] != DISABLED && p.ev[EV_M0IRQ] > p.now {
+        p.ev[EV_M0IRQ] = predict::predicted_next_xpos_time(p, 166);
+    }
+    if p.ev[EV_HDMA] != DISABLED && p.ev[EV_HDMA] > p.last_m0_time {
+        p.next_m0_time = predict::predicted_next_xpos_time(p, 167);
+        p.ev[EV_HDMA] = p.next_m0_time;
+    }
+}
+
+/// Schedules every event after the LCD turns on (`from_m0` false: the mode-0 event follows STAT)
+/// or the speed changes (`from_m0` true: it is re-predicted if it was scheduled).
+fn schedule_all(p: &mut Ppu, cc: u64, from_m0: bool) {
+    p.next_m0_time = predict::predicted_next_xpos_time(p, 167);
+    irqs::lyc_reschedule(p, cc);
+    p.ev_ly = p.ly_time;
+    p.ev[EV_SPRITEMAP] = sprites::schedule(p, cc);
+    p.ev[EV_LYCIRQ] = p.lyc_time;
+    p.ev[EV_M1IRQ] = mode1_irq_schedule(p, cc);
+    let stat = p.stat_reg;
+    p.ev[EV_M2IRQ] = mode2_irq_schedule(p, stat, cc);
+    let m0_on = if from_m0 { p.ev[EV_M0IRQ] != DISABLED } else { p.stat_reg & 0x08 != 0 };
+    if m0_on {
+        p.ev[EV_M0IRQ] = predict::predicted_next_xpos_time(p, 166);
+    }
+    if p.ev[EV_HDMA] != DISABLED {
+        p.ev[EV_HDMA] = p.next_m0_time;
+    }
+}
+
+/// `LCD::speedChange(cc)`.
+pub fn speed_change(p: &mut Ppu, cc: u64) {
+    update(p, cc);
+    let now0 = p.now;
+    let vc = if p.lcdc & 0x80 != 0 { lycnt::frame_cycles(p, now0) } else { 0 };
+    p.now = now0 - dsu(p);
+    sprites::reader_update(p, now0);
+    p.oam_lu = p.oam_lu.wrapping_sub(now0 - p.now);
+    p.ds = !p.ds;
+    let now = p.now;
+    lycnt::reset(p, vc, now);
+    if p.lcdc & 0x80 != 0 {
+        schedule_all(p, now, true);
+    }
+}
+
+// ---- LCDC ----
+
+/// `LCD::lcdcChange`.
+fn lcdc_change(p: &mut Ppu, data: u8, cc: u64) {
+    let old = p.lcdc;
+    if (old ^ data) & 0x80 != 0 {
+        update(p, cc);
+        render::set_lcdc(p, data, cc);
+        if data & 0x80 != 0 {
+            irqs::lyc_lcd_reset(p);
+            p.ms_lyc = p.lyc_src;
+            let hdma = p.ev[EV_HDMA];
+            p.ev = [DISABLED; 8];
+            p.ev[EV_HDMA] = hdma;
+            schedule_all(p, cc, false);
+        } else {
+            p.ev = [DISABLED; 8];
+        }
+    } else if data & 0x80 != 0 {
+        if p.cgb {
+            update(p, cc + 1);
+            render::set_lcdc(p, (old & !0x10) | (data & 0x10), cc + 1);
+            update(p, cc + 2);
+            render::set_lcdc(p, data, cc + 2);
+            if (old ^ data) & 0x04 != 0 {
+                p.ev[EV_SPRITEMAP] = sprites::schedule(p, cc + 2);
+            }
+            if (old ^ data) & 0x20 != 0 {
+                mode3_cycles_change(p);
+            }
+        } else {
+            update(p, cc);
+            render::set_lcdc(p, (old & 0x04) | (data & !0x04), cc);
+            if (old ^ data) & 0x04 != 0 {
+                update(p, cc + 2);
+                render::set_lcdc(p, data, cc + 2);
+                p.ev[EV_SPRITEMAP] = sprites::schedule(p, cc + 2);
+            }
+            if (old ^ data) & (0x20 | 0x02) != 0 {
+                mode3_cycles_change(p);
+            }
+        }
+    } else {
+        update(p, cc);
+        render::set_lcdc(p, data, cc);
+    }
+}
+
+/// A CPU write to FF40 (`Memory::nontrivial_ff_write` case 0x40).
+fn write_lcdc(p: &mut Ppu, data: u8, cc: u64) {
+    if p.io_lcdc == data {
+        return;
+    }
+    if (p.io_lcdc ^ data) & 0x80 != 0 {
+        let stat = if data & 0x80 != 0 {
+            p.io_stat
+        } else {
+            let lyc = p.io_lyc;
+            get_stat(p, lyc, cc)
+        };
+        let hdma_was = p.ev[EV_HDMA] != DISABLED;
+        lcdc_change(p, data, cc);
+        p.io_stat = p.io_stat & 0xF8;
+        if data & 0x80 != 0 {
+            if p.io_stat & 0x40 != 0 && p.io_lyc == 0 && stat & 0x04 == 0 {
+                flag_irq(p, 2, 0);
+            }
+        } else {
+            p.io_stat = p.io_stat | (stat & 0x04);
+            p.off_cycles = 0;
+            if hdma_was {
+                p.hdma_request = true;
+            }
+        }
+    } else {
+        lcdc_change(p, data, cc);
+    }
+    p.io_lcdc = data;
+}
+
+// ---- STAT and LYC (with Gambatte's write-time interrupt rules) ----
+
+/// Gambatte's `int timeToNextLy = lyCounter.time() - cc`.
+fn time_to_next_ly(p: &Ppu, cc: u64) -> i64 {
+    (p.ly_time.wrapping_sub(cc) as u32) as i32 as i64
+}
+
+/// `getLycCmpLy`: the LY the LYC comparator sees at `cc`, and the time to its next change.
+fn lyc_cmp_ly(p: &Ppu, cc: u64) -> (u8, i64) {
+    let mut ly = p.ly;
+    let mut t = time_to_next_ly(p, cc);
+    let line = lycnt::line_time(p) as i64;
+    let ds = dsu(p) as i64;
+    if (ly as u64) == crate::LINES_PER_FRAME - 1 {
+        t = t - (line - 6 - 6 * ds);
+        if t <= 0 {
+            ly = 0;
+            t = t + line;
+        }
+    } else {
+        t = t - (2 + 2 * ds);
+        if t <= 0 {
+            ly = ly + 1;
+            t = t + line;
+        }
+    }
+    (ly, t)
+}
+
+/// `statChangeTriggersM2IrqCgb`.
+fn stat_triggers_m2_cgb(p: &Ppu, old: u8, data: u8, ly: u8, t: i64) -> bool {
+    if old & 0x20 != 0 || data & (0x20 | 0x08) != 0x20 {
+        return false;
+    }
+    let ds = dsu(p) as i64;
+    if (ly as u64) < crate::VRES - 1 {
+        return t <= (456 - 452) * (1 + ds) && t > 2;
+    }
+    if (ly as u64) == crate::VRES - 1 {
+        return t <= (456 - 452) * (1 + ds) && t > 4 + 2 * ds;
+    }
+    if (ly as u64) == crate::LINES_PER_FRAME - 1 {
+        return t <= (456 - 454) * (1 + ds) && t > 2;
+    }
+    false
+}
+
+/// `statChangeTriggersM0LycOrM1StatIrqCgb`.
+fn stat_triggers_m0_lyc_m1_cgb(p: &Ppu, old: u8, data: u8, lycperiod: bool, cc: u64) -> bool {
+    let ly = p.ly as i64;
+    let t = time_to_next_ly(p, cc);
+    let ds = dsu(p) as i64;
+    let m1_inv: i64 = 456 - ((144 * 456 - 2) % 456);
+    let lyc_irq = lycperiod && data & 0x40 != 0;
+    if ly < 143 || (ly == 143 && t > m1_inv * (1 + ds)) {
+        let near: i64 = if ly < 143 { 4 + 4 * ds } else { 4 + 2 * ds };
+        if p.ev[EV_M0IRQ] < p.ly_time || t <= near {
+            return lyc_irq;
+        }
+        if old & 0x08 != 0 {
+            return false;
+        }
+        return data & 0x08 != 0 || lyc_irq;
+    }
+    if old & 0x10 != 0 && (ly < 153 || t > 3 + 3 * ds) {
+        return false;
+    }
+    (data & 0x10 != 0 && (ly < 153 || t > 4 + 2 * ds)) || lyc_irq
+}
+
+/// `statChangeTriggersStatIrqCgb`.
+fn stat_triggers_cgb(p: &Ppu, old: u8, data: u8, cc: u64) -> bool {
+    if data & !old & (0x40 | 0x20 | 0x10 | 0x08) == 0 {
+        return false;
+    }
+    let ly = p.ly;
+    let t = time_to_next_ly(p, cc);
+    let (cmp_ly, cmp_t) = lyc_cmp_ly(p, cc);
+    let lycperiod = cmp_ly == p.lyc_src && cmp_t > 2;
+    if lycperiod && old & 0x40 != 0 {
+        return false;
+    }
+    stat_triggers_m0_lyc_m1_cgb(p, old, data, lycperiod, cc) || stat_triggers_m2_cgb(p, old, data, ly, t)
+}
+
+/// `statChangeTriggersStatIrqDmg`.
+fn stat_triggers_dmg(p: &mut Ppu, old: u8, cc: u64) -> bool {
+    let (cmp_ly, _) = lyc_cmp_ly(p, cc);
+    let lyc_hit = cmp_ly == p.lyc_src;
+    if (p.ly as u64) < crate::VRES {
+        let upper: u64 = 456 - 80 - 160;
+        let mut m0 = p.ev[EV_M0IRQ];
+        if m0 == DISABLED && p.ly_time.wrapping_sub(cc) < upper {
+            update(p, cc);
+            m0 = predict::predicted_next_xpos_time(p, 166);
+        }
+        if m0 == DISABLED || m0 < p.ly_time {
+            return lyc_hit && old & 0x40 == 0;
+        }
+        return old & 0x08 == 0 && !(lyc_hit && old & 0x40 != 0);
+    }
+    old & 0x10 == 0 && !(lyc_hit && old & 0x40 != 0)
+}
+
+/// `LCD::lcdstatChange`.
+fn lcdstat_change(p: &mut Ppu, data: u8, cc: u64) {
+    update(p, cc);
+    let old = p.stat_reg;
+    p.stat_reg = data;
+    irqs::lyc_stat_change(p, data, cc);
+    if p.lcdc & 0x80 != 0 {
+        if data & 0x08 != 0 && p.ev[EV_M0IRQ] == DISABLED {
+            update(p, cc);
+            p.ev[EV_M0IRQ] = predict::predicted_next_xpos_time(p, 166);
+        }
+        p.ev[EV_M2IRQ] = mode2_irq_schedule(p, data, cc);
+        p.ev[EV_LYCIRQ] = p.lyc_time;
+        let trig = if p.cgb { stat_triggers_cgb(p, old, data, cc) } else { stat_triggers_dmg(p, old, cc) };
+        if trig {
+            flag_irq(p, 2, 0);
+        }
+    }
+    irqs::ms_stat_change(p, data, cc);
+}
+
+/// A CPU write to FF41.
+fn write_stat(p: &mut Ppu, data: u8, cc: u64) {
+    lcdstat_change(p, data, cc);
+    let mask: u8 = if p.cgb { data } else { 0xFF };
+    if p.io_lcdc & 0x80 == 0 && p.io_stat & 0x04 != 0 && (!p.io_stat & 0x40 & mask) != 0 {
+        flag_irq(p, 2, 0);
+    }
+    p.io_stat = (p.io_stat & 0x87) | (data & 0x78);
+}
+
+/// `lycRegChangeStatTriggerBlockedByM0OrM1Irq`.
+fn lyc_trigger_blocked(p: &Ppu, data: u8, cc: u64) -> bool {
+    let t = time_to_next_ly(p, cc);
+    if (p.ly as u64) < crate::VRES {
+        return p.stat_reg & 0x08 != 0 && p.ev[EV_M0IRQ] > p.ly_time && data == p.ly;
+    }
+    let near = 2 + 2 * (dsu(p) as i64) + 2 * (cgbu(p) as i64);
+    p.stat_reg & 0x10 != 0 && !((p.ly as u64) == crate::LINES_PER_FRAME - 1 && t <= near)
+}
+
+/// `lycRegChangeTriggersStatIrq`.
+fn lyc_triggers(p: &Ppu, old: u8, data: u8, cc: u64) -> bool {
+    if p.stat_reg & 0x40 == 0 || (data as u64) >= crate::LINES_PER_FRAME || lyc_trigger_blocked(p, data, cc) {
+        return false;
+    }
+    let (mut ly, t) = lyc_cmp_ly(p, cc);
+    let near = 4 + 4 * (dsu(p) as i64) + 2 * (cgbu(p) as i64);
+    if t <= near {
+        if old == ly && t > 2 * (cgbu(p) as i64) {
+            return false;
+        }
+        ly = inc_ly(ly);
+    }
+    data == ly
+}
+
+/// `LCD::lycRegChange`.
+fn lyc_change(p: &mut Ppu, data: u8, cc: u64) {
+    let old = p.lyc_src;
+    if data == old {
+        return;
+    }
+    update(p, cc);
+    irqs::lyc_lyc_change(p, data, cc);
+    irqs::ms_lyc_change(p, data, cc);
+    if p.lcdc & 0x80 != 0 {
+        p.ev[EV_LYCIRQ] = p.lyc_time;
+        if lyc_triggers(p, old, data, cc) {
+            if p.cgb && !p.ds {
+                p.ev[EV_ONESHOT_STATIRQ] = cc + 5;
+            } else {
+                flag_irq(p, 2, 0);
+            }
+        }
+    }
+}
+
+/// `LCD::getStat`: the mode bits and the LY=LYC flag as read at `cc`.
+pub fn get_stat(p: &mut Ppu, lyc: u8, cc: u64) -> u8 {
+    if p.lcdc & 0x80 == 0 {
+        return 0;
+    }
+    update(p, cc);
+    let mut stat: u8 = 0;
+    let t = time_to_next_ly(p, cc);
+    let line = 456 - (if p.ds { t >> 1 } else { t });
+    let frame = (p.ly as i64) * 456 + line;
+    let vstart = (crate::VRES * 456) as i64;
+    let fend = crate::FRAME_CYCLES as i64;
+    if frame >= vstart - 3 && frame < fend - 3 {
+        if frame >= vstart - 2 && frame < fend - 4 + (dsu(p) as i64) {
+            stat = 1;
+        }
+    } else if line < 77 || line >= 456 - 3 {
+        if !sprites::inactive_after_enable(p, cc + 1) {
+            stat = 2;
+        }
+    } else {
+        let m0 = m0_time_of_current_line(p, cc);
+        if cc + 2 < m0 && !sprites::inactive_after_enable(p, cc + 1) {
+            stat = 3;
+        }
+    }
+    let (cmp_ly, cmp_t) = lyc_cmp_ly(p, cc);
+    if lyc == cmp_ly && cmp_t > 2 {
+        stat = stat | 0x04;
+    }
+    stat
+}
+
+/// `LCD::getLyReg`: LY as read at `cc` (the next line's number a few cycles before the LY counter
+/// moves on; 0 during line 153).
+pub fn get_ly_reg(p: &mut Ppu, cc: u64) -> u8 {
+    if p.lcdc & 0x80 == 0 {
+        return 0;
+    }
+    if cc >= p.ly_time {
+        update(p, cc);
+    }
+    let mut ly = p.ly;
+    let ahead = p.ly_time.wrapping_sub(cc);
+    if (ly as u64) == crate::LINES_PER_FRAME - 1 {
+        if ahead <= 2 * 456 - 2 {
+            ly = 0;
+        }
+    } else if ahead <= 10 && ahead <= 6 + 4 * dsu(p) {
+        ly = if ahead == 6 + 4 * dsu(p) { ly & (ly + 1) } else { ly + 1 };
+    }
+    ly
+}
+
+// ---- Blocking (LCD::vramReadable etc.) ----
+
+fn inactive(p: &Ppu, cc: u64) -> bool {
+    sprites::inactive_after_enable(p, cc)
+}
+
+pub fn vram_readable(p: &mut Ppu, cc: u64) -> bool {
+    update(p, cc);
+    if p.lcdc & 0x80 == 0 || (p.ly as u64) >= crate::VRES {
+        return true;
+    }
+    if inactive(p, cc + 1 - cgbu(p) + dsu(p)) {
+        return true;
+    }
+    if (lycnt::line_cycles(p, cc) as u64) + dsu(p) < 76 + 3 * cgbu(p) {
+        return true;
+    }
+    cc + 2 >= m0_time_of_current_line(p, cc)
+}
+
+pub fn vram_writable(p: &mut Ppu, cc: u64) -> bool {
+    update(p, cc);
+    if p.lcdc & 0x80 == 0 || (p.ly as u64) >= crate::VRES {
+        return true;
+    }
+    if inactive(p, cc + 1 - cgbu(p) + dsu(p)) {
+        return true;
+    }
+    if (lycnt::line_cycles(p, cc) as u64) + dsu(p) < 79 {
+        return true;
+    }
+    cc + 2 >= m0_time_of_current_line(p, cc)
+}
+
+pub fn cgbp_accessible(p: &mut Ppu, cc: u64) -> bool {
+    update(p, cc);
+    if p.lcdc & 0x80 == 0 || (p.ly as u64) >= crate::VRES || inactive(p, cc) {
+        return true;
+    }
+    if (lycnt::line_cycles(p, cc) as u64) + dsu(p) < 80 {
+        return true;
+    }
+    cc >= m0_time_of_current_line(p, cc) + 2
+}
+
+pub fn oam_readable(p: &mut Ppu, cc: u64) -> bool {
+    if p.lcdc & 0x80 == 0 || inactive(p, cc + 4) {
+        return true;
+    }
+    update(p, cc);
+    let ly = p.ly as u64;
+    if (lycnt::line_cycles(p, cc) as u64) + 4 - dsu(p) >= 456 {
+        return ly >= crate::VRES - 1 && ly < crate::LINES_PER_FRAME - 1;
+    }
+    ly >= crate::VRES || cc + 2 >= m0_time_of_current_line(p, cc)
+}
+
+pub fn oam_writable(p: &mut Ppu, cc: u64) -> bool {
+    if p.lcdc & 0x80 == 0 || inactive(p, cc + 4 + dsu(p)) {
+        return true;
+    }
+    update(p, cc);
+    let ly = p.ly as u64;
+    let lc = lycnt::line_cycles(p, cc) as u64;
+    if lc + 3 + cgbu(p) >= 456 {
+        return ly >= crate::VRES - 1 && ly < crate::LINES_PER_FRAME - 1;
+    }
+    ly >= crate::VRES || cc + 2 >= m0_time_of_current_line(p, cc) || (lc == 76 && !p.cgb)
+}
+
+// ---- Scroll and window registers ----
+
+fn scx_change(p: &mut Ppu, v: u8, cc: u64) {
+    update(p, cc + 2 * cgbu(p));
+    p.scx = v;
+    mode3_cycles_change(p);
+}
+
+fn scy_change(p: &mut Ppu, v: u8, cc: u64) {
+    update(p, cc + 2 * cgbu(p));
+    p.scy = v;
+}
+
+fn wx_change(p: &mut Ppu, v: u8, cc: u64) {
+    update(p, cc + 1 + cgbu(p));
+    p.wx = v;
+    mode3_cycles_change(p);
+}
+
+/// `LCD::wyChange`: WY reaches the line comparison at once, and the "WY2" copy used inside mode 3
+/// 6 cycles later on CGB (5 at double speed), 2 on DMG.
+fn wy_change(p: &mut Ppu, v: u8, cc: u64) {
+    update(p, cc + 1 + cgbu(p));
+    p.wy = v;
+    if p.cgb && p.lcdc & 0x80 != 0 {
+        p.ev[EV_ONESHOT_UPDATEWY2] = cc + 6 - dsu(p);
+    } else {
+        update(p, cc + 2);
+        p.wy2 = p.wy;
+        mode3_cycles_change(p);
+    }
+}
+
+/// `LCD::oamChange(cc)`: a CPU write to OAM.
+fn oam_change(p: &mut Ppu, cc: u64) {
+    if p.lcdc & 0x80 != 0 {
+        update(p, cc);
+        sprites::change(p, cc);
+        p.ev[EV_SPRITEMAP] = sprites::schedule(p, cc);
+    }
+}
+
+// ---- CPU access ----
+
+fn vram_index(p: &Ppu, addr: u16) -> usize {
+    let bank: usize = if p.vram_bank != 0 && p.vram.len() > 0x2000 { 0x2000 } else { 0 };
+    bank + ((addr & 0x1FFF) as usize)
+}
+
+/// A CPU read at the clock.
+pub fn cpu_read(p: &mut Ppu, addr: u16) -> u8 {
+    let cc = p.cc;
+    if addr >= 0x8000 && addr <= 0x9FFF {
+        if !vram_readable(p, cc) {
+            return 0xFF;
+        }
+        return p.vram[vram_index(p, addr)];
+    }
+    if addr >= 0xFE00 && addr <= 0xFEFF {
+        if !oam_readable(p, cc) || p.oam_dma {
+            return 0xFF;
+        }
+        let a = (addr & 0xFF) as usize;
+        return if a < 160 { p.oam[a] } else { p.extra_oam[a - 160] };
+    }
+    read_reg(p, addr, cc)
+}
+
+fn read_reg(p: &mut Ppu, addr: u16, cc: u64) -> u8 {
+    match addr {
+        0xFF40 => p.io_lcdc,
+        0xFF41 => {
+            let lyc = p.io_lyc;
+            p.io_stat | get_stat(p, lyc, cc)
+        }
+        0xFF42 => p.io_scy,
+        0xFF43 => p.io_scx,
+        0xFF44 => get_ly_reg(p, cc),
+        0xFF45 => p.io_lyc,
+        0xFF46 => p.io_dma,
+        0xFF47 => p.io_bgp,
+        0xFF48 => p.io_obp0,
+        0xFF49 => p.io_obp1,
+        0xFF4A => p.io_wy,
+        0xFF4B => p.io_wx,
+        0xFF4F => p.io_vbk,
+        0xFF68 => p.io_bcps,
+        0xFF6A => p.io_ocps,
+        0xFF69 => read_color(p, true, cc),
+        0xFF6B => read_color(p, false, cc),
+        0xFF6C => p.io_opri,
+        _ => 0xFF,
+    }
+}
+
+/// `cgbBgColorRead` / `cgbSpColorRead`.
+fn read_color(p: &mut Ppu, bg: bool, cc: u64) -> u8 {
+    if !p.cgb || !cgbp_accessible(p, cc) {
+        return 0xFF;
+    }
+    if bg {
+        p.bg_pal[(p.io_bcps & 0x3F) as usize]
+    } else {
+        p.obj_pal[(p.io_ocps & 0x3F) as usize]
+    }
+}
+
+/// A CPU write at the clock.
+pub fn cpu_write(p: &mut Ppu, addr: u16, v: u8) {
+    let cc = p.cc;
+    if addr >= 0x8000 && addr <= 0x9FFF {
+        if vram_writable(p, cc) {
+            update(p, cc);
+            let i = vram_index(p, addr);
+            p.vram[i] = v;
+        }
+        return;
+    }
+    if addr >= 0xFE00 && addr <= 0xFEFF {
+        let a = (addr & 0xFF) as usize;
+        if oam_writable(p, cc) && !p.oam_dma && (a < 160 || p.cgb) {
+            oam_change(p, cc);
+            if a < 160 {
+                p.oam[a] = v;
+            } else {
+                p.extra_oam[a - 160] = v;
+            }
+        }
+        return;
+    }
+    write_reg(p, addr, v, cc);
+}
+
+fn write_reg(p: &mut Ppu, addr: u16, v: u8, cc: u64) {
+    match addr {
+        0xFF40 => write_lcdc(p, v, cc),
+        0xFF41 => write_stat(p, v, cc),
+        0xFF42 => {
+            scy_change(p, v, cc);
+            p.io_scy = v;
+        }
+        0xFF43 => {
+            scx_change(p, v, cc);
+            p.io_scx = v;
+        }
+        0xFF45 => {
+            lyc_change(p, v, cc);
+            p.io_lyc = v;
+        }
+        0xFF46 => p.io_dma = v,
+        0xFF47 => write_dmg_palette(p, 0, v, cc),
+        0xFF48 => write_dmg_palette(p, 1, v, cc),
+        0xFF49 => write_dmg_palette(p, 2, v, cc),
+        0xFF4A => {
+            wy_change(p, v, cc);
+            p.io_wy = v;
+        }
+        0xFF4B => {
+            wx_change(p, v, cc);
+            p.io_wx = v;
+        }
+        0xFF4F => {
+            if p.cgb && !p.cgb_dmg {
+                p.vram_bank = v & 1;
+                p.io_vbk = 0xFE | v;
+            }
+        }
+        0xFF68 => {
+            if p.cgb {
+                p.io_bcps = v | 0x40;
+            }
+        }
+        0xFF6A => {
+            if p.cgb {
+                p.io_ocps = v | 0x40;
+            }
+        }
+        0xFF69 => write_color(p, true, v, cc),
+        0xFF6B => write_color(p, false, v, cc),
+        0xFF6C => {
+            if p.cgb {
+                p.io_opri = v | 0xFE;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// BGP/OBP0/OBP1: they colour the picture on DMG and in compatibility mode only; the value is
+/// always stored.
+fn write_dmg_palette(p: &mut Ppu, which: u8, v: u8, cc: u64) {
+    if !p.cgb || p.cgb_dmg {
+        update(p, cc);
+        palette::dmg_palette_change(p, which, v);
+    }
+    match which {
+        0 => p.io_bgp = v,
+        1 => p.io_obp0 = v,
+        _ => p.io_obp1 = v,
+    }
+}
+
+/// BCPD/OCPD: the byte is written only while palettes are accessible, and only if it differs;
+/// the index auto-increments either way.
+fn write_color(p: &mut Ppu, bg: bool, v: u8, cc: u64) {
+    if !p.cgb {
+        return;
+    }
+    let reg = if bg { p.io_bcps } else { p.io_ocps };
+    let index = (reg & 0x3F) as usize;
+    let current = if bg { p.bg_pal[index] } else { p.obj_pal[index] };
+    if current != v && cgbp_accessible(p, cc) {
+        update(p, cc);
+        palette::cgb_color_change(p, bg, index, v);
+    }
+    let next = (reg & !0x3F) | (((index as u8) + (reg >> 7)) & 0x3F);
+    if bg {
+        p.io_bcps = next;
+    } else {
+        p.io_ocps = next;
+    }
+}
+
+// ---- Post-boot state ----
+
+/// Positions an LCD-on state at video cycle `vc` the way Gambatte's `PPU::loadState` and
+/// `LCD::loadState` do for a state saved outside mode 3 (UNPINNED: used only without a boot ROM).
+pub fn post_boot(p: &mut Ppu, compat: bool, vc: u64) {
+    let cc = p.cc;
+    p.io_lcdc = 0x91;
+    p.lcdc = 0x91;
+    p.io_bgp = 0xFC;
+    if !p.cgb {
+        palette::dmg_palette_change(p, 0, 0xFC);
+    }
+    if compat && p.cgb {
+        p.cgb_dmg = true;
+    }
+    p.now = cc;
+    lycnt::reset(p, vc, cc);
+    p.oam_lu = cc;
+    sprites::change(p, cc);
+    sprites::map_sprites(p);
+    p.win_ypos = 0xFF;
+    p.wy2 = p.wy;
+    p.xpos = 0;
+    p.endx = 8;
+    p.last_m0_time = cc.wrapping_sub(1234);
+    position_state(p, vc);
+    p.stat_reg = p.io_stat;
+    p.lyc_src = p.io_lyc;
+    p.lyc_stat_src = p.io_stat;
+    p.lyc_cur = p.io_lyc;
+    p.lyc_stat_cur = p.io_stat;
+    p.ms_lyc = p.io_lyc;
+    p.ms_stat = p.io_stat;
+    let now = p.now;
+    p.next_m0_time = predict::predicted_next_xpos_time(p, 167);
+    irqs::lyc_reschedule(p, now);
+    p.ev = [DISABLED; 8];
+    p.ev_ly = p.ly_time;
+    p.ev[EV_SPRITEMAP] = sprites::schedule(p, now);
+    p.ev[EV_LYCIRQ] = p.lyc_time;
+    p.ev[EV_M1IRQ] = mode1_irq_schedule(p, now);
+    let stat = p.stat_reg;
+    p.ev[EV_M2IRQ] = mode2_irq_schedule(p, stat, now);
+    if p.stat_reg & 0x08 != 0 {
+        p.ev[EV_M0IRQ] = now;
+    }
+    palette::refresh_palettes(p);
+}
+
+/// The state and budget for a line cycle outside mode 3 (`PPU::loadState`'s `lineCycleStates`).
+fn position_state(p: &mut Ppu, vc: u64) {
+    let m3s = render::m3_start_line_cycle(p);
+    let lc = (vc % 456) as i64;
+    if vc < 143 * 456 + (m3s as u64) + 80 {
+        let marks: [i64; 4] = [m3s, m3s + 80, render::WE_MASTER_PRIOR, render::WE_MASTER_AFTER];
+        let mut pos: usize = 0;
+        while pos < 4 && marks[pos] <= lc {
+            pos = pos + 1;
+        }
+        let at = match pos {
+            0 => m3s,
+            1 => m3s + 80,
+            2 => render::WE_MASTER_PRIOR,
+            3 => render::WE_MASTER_AFTER,
+            _ => m3s + 456,
+        };
+        p.state = match pos {
+            1 => crate::PState::M3StartF1,
+            2 => crate::PState::M2LyNon0F0,
+            3 => crate::PState::M2LyNon0F1,
+            _ => crate::PState::M3StartF0,
+        };
+        p.cycles = lc - at;
+        if pos == 1 {
+            p.xpos = (lc - m3s + 1) as u8;
+            p.cycles = -1;
+        }
+    } else {
+        p.cycles = (vc as i64) - (crate::FRAME_CYCLES as i64) - render::we_master_check_ly0(p);
+        p.state = crate::PState::M2Ly0;
+    }
+}

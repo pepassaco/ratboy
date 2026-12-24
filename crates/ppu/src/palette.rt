@@ -1,0 +1,119 @@
+#![dialect(Rust)]
+//! Palettes as Gambatte r717 keeps them (`video.cpp`: `setDmgPalette`, `refreshPalettes`,
+//! `copyCgbPalettesToDmg`, `doCgbColorChange`; `video.h` `dmgBgPaletteChange`, ...): the PPU
+//! draws with `bg_palette`/`sp_palette`, which change only when Gambatte changes them. Colours
+//! are kept as BGR555 (CGB) or as the DMG shade 0..=3 (DMG), not converted to RGB32: the
+//! conversion is the host's. Pinned by cgb-acid2, dmg-acid2, Gambatte `cgbpal_m3/*`,
+//! `dmgpalette_during_m3/*`.
+
+use crate::Ppu;
+
+/// Power-on palette state (Gambatte `setInitState`): BG palette RAM all $7FFF; DMG colours the
+/// identity shades (ratboy outputs shades on DMG). OBJ palette RAM is a power-on dump in Gambatte;
+/// the console loads it (`Ppu::load_palettes`).
+pub fn power_on_palettes(p: &mut Ppu) {
+    let mut i: usize = 0;
+    while i < 64 {
+        p.bg_pal[i] = if i & 1 == 0 { 0xFF } else { 0x7F };
+        i = i + 1;
+    }
+    let mut k: usize = 0;
+    while k < 12 {
+        p.dmg_colors[k] = (k & 3) as u16;
+        k = k + 1;
+    }
+    if !p.cgb {
+        p.bg_pal[0] = p.io_bgp;
+        p.obj_pal[0] = p.io_obp0;
+        p.obj_pal[1] = p.io_obp1;
+    }
+    refresh_palettes(p);
+}
+
+/// `setDmgPalette`: four entries from a DMG palette register and four DMG colours.
+fn set_dmg(p: &mut Ppu, which: u8, data: u8) {
+    let mut i: usize = 0;
+    while i < 4 {
+        let shade = ((data >> (2 * i)) & 3) as usize;
+        match which {
+            0 => p.bg_palette[i] = p.dmg_colors[shade],
+            1 => p.sp_palette[i] = p.dmg_colors[4 + shade],
+            _ => p.sp_palette[4 + i] = p.dmg_colors[8 + shade],
+        }
+        i = i + 1;
+    }
+}
+
+fn ram_color(ram: &[u8; 64], i: usize) -> u16 {
+    ((ram[2 * i] as u16) | ((ram[2 * i + 1] as u16) << 8)) & 0x7FFF
+}
+
+/// `refreshPalettes`.
+pub fn refresh_palettes(p: &mut Ppu) {
+    if p.cgb && !p.cgb_dmg {
+        let mut i: usize = 0;
+        while i < 32 {
+            p.bg_palette[i] = ram_color(&p.bg_pal, i);
+            p.sp_palette[i] = ram_color(&p.obj_pal, i);
+            i = i + 1;
+        }
+    } else {
+        let b = p.bg_pal[0];
+        let o0 = p.obj_pal[0];
+        let o1 = p.obj_pal[1];
+        set_dmg(p, 0, b);
+        set_dmg(p, 1, o0);
+        set_dmg(p, 2, o1);
+    }
+}
+
+/// `copyCgbPalettesToDmg` (at FF50 in compatibility mode): BG colours from CGB BG palette 0,
+/// OBJ colours from CGB OBJ palettes 0 and 1.
+pub fn copy_cgb_palettes_to_dmg(p: &mut Ppu) {
+    let mut i: usize = 0;
+    while i < 4 {
+        p.dmg_colors[i] = (p.bg_pal[2 * i] as u16) | ((p.bg_pal[2 * i + 1] as u16) << 8);
+        i = i + 1;
+    }
+    let mut k: usize = 0;
+    while k < 8 {
+        p.dmg_colors[k + 4] = (p.obj_pal[2 * k] as u16) | ((p.obj_pal[2 * k + 1] as u16) << 8);
+        k = k + 1;
+    }
+}
+
+/// A DMG palette register write (`dmgBgPaletteChange`, `dmgSpPalette1Change`, ...): `which` 0 BGP,
+/// 1 OBP0, 2 OBP1.
+pub fn dmg_palette_change(p: &mut Ppu, which: u8, data: u8) {
+    match which {
+        0 => p.bg_pal[0] = data,
+        1 => p.obj_pal[0] = data,
+        _ => p.obj_pal[1] = data,
+    }
+    set_dmg(p, which, data);
+}
+
+/// `doCgbColorChange`: one byte of CGB palette RAM, and the colour it belongs to.
+pub fn cgb_color_change(p: &mut Ppu, bg: bool, index: usize, data: u8) {
+    let i = index & 63;
+    if bg {
+        p.bg_pal[i] = data;
+        p.bg_palette[i / 2] = ram_color(&p.bg_pal, i / 2);
+    } else {
+        p.obj_pal[i] = data;
+        p.sp_palette[i / 2] = ram_color(&p.obj_pal, i / 2);
+    }
+}
+
+/// `cgbSpPalette`: CGB object colour `spdata` with attributes `attrib` (compatibility mode uses
+/// OBP0/OBP1 by attribute bit 4).
+pub fn cgb_sp_color(p: &Ppu, attrib: u8, spdata: u32) -> u16 {
+    let base: usize = if !p.cgb_dmg {
+        ((attrib & 7) as usize) * 4
+    } else if attrib & 0x10 != 0 {
+        4
+    } else {
+        0
+    };
+    p.sp_palette[base + (spdata as usize)]
+}

@@ -272,23 +272,31 @@ ratboy run ROM [--boot FILE] [--model dmg|cgb] [--sram FILE] [--rtc FILE] [--mov
   with an interrupt pending needs no pause: call `leave_stop()` at once; an interrupt during the
   pause ends it.
 
-- ppu (to gb-core): implemented as listed, plus (all in `crates/ppu/src/lib.rt`):
-  `Ppu::with_chip(ppu::Chip::{DmgB, CgbC, CgbD, CgbE})` (`power_on(true)` = CGB-C, Gambatte's
-  `cgb04c`); `set_double_speed(bool)` (call on every KEY1 switch: line 153, OAM blocking, STAT and
-  LCDC write timing change with it); `set_halted(bool)`, `set_stopped(bool)` (STOP freezes the PPU's
-  view of OAM/VRAM/palettes; the DMG PPU stops in STOP); `set_hdma_in_progress(bool)`;
-  `write_timing(addr, v) -> ppu::bus::WriteTiming { glitch, glitch_at, at }` and
-  `write_glitch(addr, v)` (table in docs/semantics-ppu.md "Write timing"); `load_palettes(bg, obj)`.
-- ppu (to gb-core): call `set_compat(on)` at the FF50 write for **every** CGB boot, with `on = false`
-  for a CGB-mode game: it also marks the boot ROM as finished, which gates BCPD/OCPD (compat mode)
-  and OPRI. `post_boot` sets it itself.
-- ppu (to gb-core): `read`/`write` never corrupt OAM; the DMG OAM bug happens only through
-  `oam_bug(addr, kind)` (call it for CPU reads and writes of FE00-FEFF too, as clock.rt does).
-- ppu (to gb-core): `hblank_started()` is SameBoy's `hdma_on` point (3 dots after STAT shows mode
-  0) and also fires when the LCD is turned off outside mode 0; start a block only if the CPU is
-  not halted/stopped (SameBoy).
-- ppu (to gb-core): `post_boot(cgb, compat, ly, dot)`: `dot` counts from the PPU's line start, 3
-  dots before LY changes on lines 1-143 (2 on lines 144-153); map Gambatte's video cycle onto that.
+- ppu (to gb-core), **r717 rewrite** (crates/ppu now ports Gambatte r717's LCD; all in
+  `crates/ppu/src/lib.rt`). Kept: `power_on(cgb)`, `post_boot(cgb, compat, ly, dot)` (`ly*456+dot`
+  = Gambatte's video cycle), `dot(&mut Video)` once per dot, `irq_lines()`, `hblank_started()`,
+  `vblank_started()`, `lcd_on()`, `dma_write`, `set_oam_dma(bool)` (call at Gambatte's
+  `startOamDma`/`endOamDma` moments), `set_compat(bool)` (FF50, only `true` matters),
+  `set_double_speed(bool)`, `set_halted(bool)`, `set_stopped`/`set_hdma_in_progress` (no-ops),
+  `oam_bug(addr, kind)` (DMG option, off by default as in r717), `write(addr, v)`,
+  `load_palettes(bg, obj)`, `load_extra_oam(bytes)`, pub `vram`, `oam`, `vram_bank`, `bg_pal`,
+  `obj_pal` (raw palette RAM), `write_timing` (always `at: 0`, no glitch) and `write_glitch`
+  (no-op): **Gambatte applies each register's offset inside `write`, so every PPU write must land
+  at the access point (cycle start); do not split M-cycles for PPU registers any more.**
+  Changed: `read(&mut self, addr)` (Gambatte's reads have side effects); `peek(&self, addr)` for
+  side-effect-free reads. Removed fields → methods: `stat` → `stat_mode()` (mode bits as read),
+  `oam_read_blocked` → `oam_read_blocked()`, `oam_write_blocked` → `oam_write_blocked()`.
+  `ly` is now Gambatte's LY *counter* (the register is `read(0xFF44)`).
+  New: `cc()` (the PPU's clock in Gambatte cycles: +1 per dot, +2 per dot at double speed);
+  `irq_cc()` (due time of the earliest IRQ in `irq_lines`, for Gambatte's `flagIrq(bit, cc)` /
+  `minIntTime`; 0 = no constraint); `sync_ahead(n, &mut Video)` — call `sync_ahead(2, ..)` where
+  Gambatte's `Memory::ackIrq` does `lcd_.update(cc + 2)`; `take_hdma_request()` (sticky
+  `flagHdmaReq`, r717's memevent_hdma, only raised while not halted; also raised when the LCD is
+  turned off with HDMA enabled, and by `enable_hdma` when the LCD is off); `enable_hdma()` /
+  `disable_hdma()` / `hdma_enabled()` (Gambatte `LCD::enableHdma`/`disableHdma`, call on FF55
+  writes as memory.cpp does); `hdma_period()` (r717 `isHdmaPeriod`); `next_mode1_irq_time()`.
+  `set_double_speed(on)`: call at the STOP's cycle as Gambatte's `Memory::stop` calls
+  `lcd_.speedChange(cc + 8*!ds)`; the PPU adds the +8 itself.
 
 ## Test runner needs
 

@@ -1,0 +1,61 @@
+#![dialect(Rust)]
+//! LY and line timing (Gambatte r717 `video/ly_counter.cpp`): `ly` and the time of its next
+//! increment, in Gambatte cycles. All differences are unsigned and wrap, as in Gambatte.
+
+use crate::render::shl_ds;
+use crate::Ppu;
+
+/// Cycles per line: 456, or 912 at double speed.
+pub fn line_time(p: &Ppu) -> u64 {
+    if p.ds { 912 } else { 456 }
+}
+
+/// `lineCycles(cc)`: the line cycle (0..455) at `cc`, as Gambatte's 32-bit `unsigned`.
+pub fn line_cycles(p: &Ppu, cc: u64) -> u32 {
+    let d = p.ly_time.wrapping_sub(cc);
+    let d = if p.ds { d >> 1 } else { d };
+    (456u64.wrapping_sub(d)) as u32
+}
+
+/// `frameCycles(cc)`.
+pub fn frame_cycles(p: &Ppu, cc: u64) -> u64 {
+    (p.ly as u64) * 456 + (line_cycles(p, cc) as u64)
+}
+
+/// `nextLineCycle(lineCycle, cc)`: the next time at or after `cc` (within a line) of that line
+/// cycle.
+pub fn next_line_cycle(p: &Ppu, line_cycle: u64, cc: u64) -> u64 {
+    let mut tmp = p.ly_time.wrapping_add(shl_ds(p, line_cycle));
+    if tmp.wrapping_sub(cc) > line_time(p) {
+        tmp = tmp.wrapping_sub(line_time(p));
+    }
+    tmp
+}
+
+/// `nextFrameCycle(frameCycle, cc)`.
+pub fn next_frame_cycle(p: &Ppu, frame_cycle: u64, cc: u64) -> u64 {
+    let ahead = (153 - (p.ly as u64)) * 456 + frame_cycle;
+    let mut tmp = p.ly_time.wrapping_add(shl_ds(p, ahead));
+    let frame = shl_ds(p, crate::FRAME_CYCLES);
+    if tmp.wrapping_sub(cc) > frame {
+        tmp = tmp.wrapping_sub(frame);
+    }
+    tmp
+}
+
+/// `reset(videoCycles, lastUpdate)`.
+pub fn reset(p: &mut Ppu, video_cycles: u64, last_update: u64) {
+    let ly = video_cycles / 456;
+    p.ly = ly as u8;
+    let rest = 456 - (video_cycles - ly * 456);
+    p.ly_time = last_update.wrapping_add(shl_ds(p, rest));
+}
+
+/// `doEvent`: LY increments.
+pub fn ly_event(p: &mut Ppu) {
+    p.ly = p.ly + 1;
+    if (p.ly as u64) == crate::LINES_PER_FRAME {
+        p.ly = 0;
+    }
+    p.ly_time = p.ly_time.wrapping_add(line_time(p));
+}

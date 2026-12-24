@@ -1,0 +1,686 @@
+#![dialect(Rust)]
+//! The PPU proper: a per-cycle state machine with a cycle budget (Gambatte r717 `video/ppu.cpp`,
+//! the `M2_Ly0`, `M2_LyNon0`, `M3Start` and `M3Loop::{Tile, LoadSprites, StartWindowDraw}` state
+//! functions, `plotPixel`, `xposEnd`, `PPU::update`, `PPU::setLcdc`). Our own code, written from
+//! reading Gambatte (GPL). Gambatte's `doFullTilesUnrolled` is a speed path that only acts when
+//! the budget holds a whole tile (8+ cycles); with one update per dot it never does, so it is left
+//! out. Pinned by Gambatte's hwtests (`sprites/*`, `window/*`, `scx_during_m3/*`, `m0int_*`,
+//! `bgtiledata/*`, `bgtilemap/*`), dmg-acid2, cgb-acid2.
+
+use crate::lycnt;
+use crate::sprites;
+use crate::{PState, Ppu};
+
+pub const XPOS_END: u32 = 168;
+pub const WIN_DRAW_START: u8 = 1;
+pub const WIN_DRAW_STARTED: u8 = 2;
+pub const MAX_M3START_CYCLES: u32 = 80;
+
+/// Line cycle at which mode 3 starts (`m3StartLineCycle`): 83 DMG, 84 CGB.
+pub fn m3_start_line_cycle(p: &Ppu) -> i64 {
+    if p.cgb { 84 } else { 83 }
+}
+
+/// Line cycle of the WY check on line 0 (`weMasterCheckLy0LineCycle`): 1 DMG, 2 CGB.
+pub fn we_master_check_ly0(p: &Ppu) -> i64 {
+    if p.cgb { 2 } else { 1 }
+}
+
+pub const WE_MASTER_PRIOR: i64 = 450;
+pub const WE_MASTER_AFTER: i64 = 454;
+
+/// `x << ds` without overflow checks on a value that may be two's-complement negative.
+pub fn shl_ds(p: &Ppu, x: u64) -> u64 {
+    if p.ds { x.wrapping_add(x) } else { x }
+}
+
+/// Gambatte `nextCall`: take `cycles` from the budget and go to `s` (the driver runs `s` at once
+/// while the budget is not negative).
+pub fn next_call(p: &mut Ppu, cycles: i64, s: PState) {
+    p.cycles = p.cycles - cycles;
+    p.state = s;
+}
+
+/// Gambatte `PPU::update(cc)`: give the PPU the cycles up to `cc` and run it.
+pub fn update(p: &mut Ppu, cc: u64) {
+    let diff = cc.wrapping_sub(p.now);
+    let shifted = if p.ds { diff >> 1 } else { diff };
+    let cycles = shifted as i64;
+    p.now = p.now.wrapping_add(shl_ds(p, cycles as u64));
+    p.cycles = p.cycles.wrapping_add(cycles);
+    if p.cycles >= 0 {
+        p.fb_line = p.ly;
+        run(p);
+    }
+}
+
+/// Runs states while the budget lasts.
+fn run(p: &mut Ppu) {
+    let mut guard: u32 = 0;
+    while p.cycles >= 0 && guard < 100000 {
+        dispatch(p);
+        guard = guard + 1;
+    }
+}
+
+fn dispatch(p: &mut Ppu) {
+    match p.state {
+        PState::M2Ly0 => m2_ly0(p),
+        PState::M2LyNon0F0 => m2_lynon0_f0(p),
+        PState::M2LyNon0F1 => m2_lynon0_f1(p),
+        PState::M3StartF0 => m3_start_f0(p),
+        PState::M3StartF1 => m3_start_f1(p),
+        PState::Tile0 => tile_f0(p),
+        PState::Tile1 => tile_simple(p, PState::Tile2),
+        PState::Tile2 => tile_f2(p),
+        PState::Tile3 => tile_simple(p, PState::Tile4),
+        PState::Tile4 => tile_f4(p),
+        PState::Tile5 => tile_f5(p),
+        PState::Load0 => load_f0(p),
+        PState::Load1 => load_f1(p),
+        PState::Load2 => load_byte(p, false),
+        PState::Load3 => load_f3(p),
+        PState::Load4 => load_byte(p, true),
+        PState::Load5 => load_f5(p),
+        PState::Win0 => win_f0(p),
+        PState::Win1 => win_inc(p, PState::Win2),
+        PState::Win2 => win_f2(p),
+        PState::Win3 => win_inc(p, PState::Win4),
+        PState::Win4 => win_f4(p),
+        PState::Win5 => win_inc(p, PState::Tile0),
+    }
+}
+
+fn win_en(p: &Ppu) -> bool {
+    p.lcdc & 0x20 != 0
+}
+
+fn obj_en(p: &Ppu) -> bool {
+    p.lcdc & 0x02 != 0
+}
+
+/// A VRAM byte (0 beyond the end, as Gambatte's zeroed second DMG bank).
+pub fn vram_at(p: &Ppu, i: usize) -> u8 {
+    if i < p.vram.len() { p.vram[i] } else { 0 }
+}
+
+/// What the PPU reads from OAM: OAM, or Gambatte's 0xFF page while OAM DMA runs.
+pub fn oam_at(p: &Ppu, i: usize) -> u8 {
+    if p.oam_dma || i >= 160 { 0xFF } else { p.oam[i] }
+}
+
+/// Spreads a tile byte into a 2-bits-per-pixel word, leftmost pixel in bits 0-1 (Gambatte
+/// `expand_lut`; `xflip` takes the bits the other way round).
+pub fn expand(byte: u8, xflip: bool) -> u32 {
+    let mut w: u32 = 0;
+    let mut k: u32 = 0;
+    while k < 8 {
+        let bit = if xflip { (byte >> k) & 1 } else { (byte >> (7 - k)) & 1 };
+        w = w | ((bit as u32) << (2 * k));
+        k = k + 1;
+    }
+    w
+}
+
+fn tile_word(lo: u8, hi: u8, attrib: u8) -> u32 {
+    let f = attrib & 0x20 != 0;
+    expand(lo, f) + expand(hi, f) * 2
+}
+
+// ---- Mode 2 (the scan itself is the sprite mapper's; the PPU only checks WY) ----
+
+/// `M2_Ly0::f0`: line 0's WY check, then wait for mode 3.
+fn m2_ly0(p: &mut Ppu) {
+    p.we_master = win_en(p) && p.wy == 0;
+    p.win_ypos = 0xFF;
+    let wait = m3_start_line_cycle(p) - we_master_check_ly0(p);
+    next_call(p, wait, PState::M3StartF0);
+}
+
+/// `M2_LyNon0::f0` at line cycle 450 (before LY increments).
+fn m2_lynon0_f0(p: &mut Ppu) {
+    if win_en(p) && p.ly == p.wy {
+        p.we_master = true;
+    }
+    next_call(p, WE_MASTER_AFTER - WE_MASTER_PRIOR, PState::M2LyNon0F1);
+}
+
+/// `M2_LyNon0::f1` at line cycle 454 (after LY increments): WY = LY + 1.
+fn m2_lynon0_f1(p: &mut Ppu) {
+    if win_en(p) && (p.ly as u32) + 1 == (p.wy as u32) {
+        p.we_master = true;
+    }
+    let wait = 456 - WE_MASTER_AFTER + m3_start_line_cycle(p);
+    next_call(p, wait, PState::M3StartF0);
+}
+
+// ---- Tile fetches ----
+
+/// The tile data byte (`loadTileDataByte0/1`) for tile `reg1` with attributes `nattrib`.
+pub fn tile_byte(p: &Ppu, high: bool) -> u8 {
+    let yoffset: u32 = if p.win_draw_state & WIN_DRAW_STARTED != 0 {
+        p.win_ypos as u32
+    } else {
+        (p.scy as u32) + (p.ly as u32)
+    };
+    let flip: u32 = if p.nattrib & 0x40 != 0 { 7 } else { 0 };
+    let row = (yoffset & 7) ^ flip;
+    let bank: usize = if p.nattrib & 0x08 != 0 { 0x2000 } else { 0 };
+    let low_table = p.reg1 & 0x80 != 0 || p.lcdc & 0x10 != 0;
+    let base: usize = if low_table { 0 } else { 0x1000 };
+    let i = bank + base + (p.reg1 as usize) * 16 + (row as usize) * 2 + (if high { 1 } else { 0 });
+    vram_at(p, i)
+}
+
+/// Background map row base: 0x1800/0x1C00 + 32 * ((SCY + LY) / 8 % 32).
+fn bg_map_row(p: &Ppu) -> usize {
+    let sel: usize = if p.lcdc & 0x08 != 0 { 0x400 } else { 0 };
+    let y = ((p.scy as usize) + (p.ly as usize)) & 0xF8;
+    0x1800 + sel + y * 4
+}
+
+/// Window map row base: 0x1800/0x1C00 + 32 * (window line / 8).
+fn win_map_row(p: &Ppu) -> usize {
+    let sel: usize = if p.lcdc & 0x40 != 0 { 0x400 } else { 0 };
+    0x1800 + sel + ((p.win_ypos as usize) & 0xF8) * 4
+}
+
+/// Reads tile number and attributes at map address `a`.
+fn fetch_map(p: &mut Ppu, a: usize) {
+    p.reg1 = vram_at(p, a);
+    p.nattrib = vram_at(p, a + 0x2000);
+}
+
+// ---- M3Start: the first tile and the SCX fine-scroll wait ----
+
+/// `M3Start::f0`: a window that was requested on the previous line starts at x = 0.
+fn m3_start_f0(p: &mut Ppu) {
+    p.xpos = 0;
+    if p.win_draw_state & WIN_DRAW_START != 0 && win_en(p) {
+        p.win_draw_state = WIN_DRAW_STARTED;
+        p.wscx = 8 + (p.scx & 7);
+        p.win_ypos = p.win_ypos.wrapping_add(1);
+    } else {
+        p.win_draw_state = 0;
+    }
+    p.state = PState::M3StartF1;
+}
+
+/// `M3Start::f1`: fetches the first tile during the SCX & 7 cycles, then sets up the line's
+/// sprites and enters the tile loop.
+fn m3_start_f1(p: &mut Ppu) {
+    while (p.xpos as u32) < MAX_M3START_CYCLES {
+        if (p.xpos & 7) == (p.scx & 7) {
+            break;
+        }
+        let phase = p.xpos & 7;
+        if phase == 0 {
+            if p.win_draw_state & WIN_DRAW_STARTED != 0 {
+                let a = win_map_row(p) + ((p.wscx as usize) / 8) % 32;
+                fetch_map(p, a);
+            } else {
+                let a = bg_map_row(p) + (p.scx as usize) / 8;
+                fetch_map(p, a);
+            }
+        } else if phase == 2 {
+            p.reg0 = tile_byte(p, false);
+        } else if phase == 4 {
+            let r1 = tile_byte(p, true);
+            p.ntileword = tile_word(p.reg0, r1, p.nattrib);
+        }
+        p.xpos = p.xpos + 1;
+        p.cycles = p.cycles - 1;
+        if p.cycles < 0 {
+            return;
+        }
+    }
+    load_sprite_list(p);
+    p.xpos = 0;
+    p.endx = 8 - (p.scx & 7);
+    let next = match p.scx & 7 {
+        0 => PState::Tile0,
+        1 => PState::Tile1,
+        2 => PState::Tile2,
+        3 => PState::Tile3,
+        4 => PState::Tile4,
+        _ => PState::Tile5,
+    };
+    let c: i64 = if p.cgb { 0 } else { 1 };
+    next_call(p, c, next);
+}
+
+/// The line's sprites from the sprite mapper, sorted by X, with a 0xFF terminator.
+fn load_sprite_list(p: &mut Ppu) {
+    let ly = p.ly as usize;
+    sprites::ensure_sorted(p, ly);
+    let n = sprites::num_sprites(p, ly);
+    let mut i: usize = 0;
+    while i < n {
+        let pos = p.sprite_map[ly * 10 + i] as usize;
+        let spy = p.oam_buf[pos];
+        let spx = p.oam_buf[pos + 1];
+        p.sp_x[i] = spx;
+        p.sp_line[i] = (p.ly as u8).wrapping_add(16).wrapping_sub(spy);
+        p.sp_oampos[i] = (pos * 2) as u8;
+        p.sp_word[i] = 0;
+        i = i + 1;
+    }
+    p.sp_x[n] = 0xFF;
+    p.next_sprite = 0;
+}
+
+// ---- Pixels ----
+
+/// `plotPixel`: the window start check at this x, the background pixel, sprite mixing, output.
+pub fn plot_pixel(p: &mut Ppu) {
+    let xpos = p.xpos as i32;
+    let tileword = p.tileword;
+    let wy_hit = p.we_master || (p.wy2 == p.ly && win_en(p));
+    if (p.wx as i32) == xpos && wy_hit && xpos < 167 {
+        if p.win_draw_state == 0 && win_en(p) {
+            p.win_draw_state = WIN_DRAW_START | WIN_DRAW_STARTED;
+            p.win_ypos = p.win_ypos.wrapping_add(1);
+        } else if !p.cgb && (p.win_draw_state == 0 || xpos == 166) {
+            p.win_draw_state = p.win_draw_state | WIN_DRAW_START;
+        }
+    }
+    let mask: u32 = if p.lcdc & 1 != 0 || p.cgb { 3 } else { 0 };
+    let twdata = tileword & mask;
+    let mut pixel = p.bg_palette[(twdata as usize) + ((p.attrib & 7) as usize) * 4];
+    let i = (p.next_sprite as i32) - 1;
+    if i >= 0 && (p.sp_x[i as usize] as i32) > xpos - 8 {
+        pixel = mix_sprites(p, i, xpos, twdata, pixel);
+    }
+    if xpos >= 8 {
+        p.push_pixel((xpos - 8) as u32, p.fb_line as u32, pixel);
+    }
+    p.xpos = p.xpos + 1;
+    p.tileword = tileword >> 2;
+}
+
+/// The sprite part of `plotPixel`: shifts every sprite word under this pixel and picks the
+/// winner (CGB: lowest OAM index; DMG: first in the X-sorted list).
+fn mix_sprites(p: &mut Ppu, first: i32, xpos: i32, twdata: u32, bg: u16) -> u16 {
+    let mut i = first;
+    let mut spdata: u32 = 0;
+    let mut attrib: u8 = 0;
+    let mut min_id: u32 = 0xFF;
+    while i >= 0 && (p.sp_x[i as usize] as i32) > xpos - 8 {
+        let k = i as usize;
+        let d = p.sp_word[k] & 3;
+        if p.cgb {
+            if d != 0 && (p.sp_oampos[k] as u32) < min_id {
+                spdata = d;
+                attrib = p.sp_attrib[k];
+                min_id = p.sp_oampos[k] as u32;
+            }
+        } else if d != 0 {
+            spdata = d;
+            attrib = p.sp_attrib[k];
+        }
+        p.sp_word[k] = p.sp_word[k] >> 2;
+        i = i - 1;
+    }
+    if spdata == 0 || !obj_en(p) {
+        return bg;
+    }
+    if p.cgb {
+        let behind = (attrib | p.attrib) & 0x80 != 0;
+        if !behind || twdata == 0 || p.lcdc & 1 == 0 {
+            return crate::palette::cgb_sp_color(p, attrib, spdata);
+        }
+        return bg;
+    }
+    if attrib & 0x80 == 0 || twdata == 0 {
+        let base: usize = if attrib & 0x10 != 0 { 4 } else { 0 };
+        return p.sp_palette[base + (spdata as usize)];
+    }
+    bg
+}
+
+/// `plotPixelIfNoSprite`: a sprite due at this x stops the pixel unless sprites are off (DMG).
+pub fn plot_pixel_if_no_sprite(p: &mut Ppu) {
+    if p.sp_x[p.next_sprite as usize] == p.xpos {
+        if !(obj_en(p) || p.cgb) {
+            let mut guard: u32 = 0;
+            while p.sp_x[p.next_sprite as usize] == p.xpos && guard < 11 {
+                p.next_sprite = p.next_sprite + 1;
+                guard = guard + 1;
+            }
+            plot_pixel(p);
+        }
+    } else {
+        plot_pixel(p);
+    }
+}
+
+/// `nextM2Time`: the time of the next line's M2 state (cycle 450 of this line, or line 0's).
+pub fn next_m2_time(p: &Ppu) -> u64 {
+    let nm2: u64 = if (p.ly as u64) < crate::VRES - 1 {
+        WE_MASTER_PRIOR as u64
+    } else {
+        456 * (154 - (p.ly as u64)) + (we_master_check_ly0(p) as u64)
+    };
+    p.ly_time.wrapping_sub(lycnt::line_time(p)).wrapping_add(shl_ds(p, nm2))
+}
+
+/// `xposEnd`: mode 3 is over; record when, and wait for the next line's M2 state.
+pub fn xpos_end(p: &mut Ppu) {
+    p.last_m0_time = p.now.wrapping_sub(shl_ds(p, p.cycles as u64));
+    let nextm2 = next_m2_time(p);
+    if p.now >= nextm2 {
+        let d = p.now - nextm2;
+        p.cycles = (if p.ds { d >> 1 } else { d }) as i64;
+    } else {
+        let d = nextm2 - p.now;
+        p.cycles = -((if p.ds { d >> 1 } else { d }) as i64);
+    }
+    let next = if (p.ly as u64) == crate::VRES - 1 { PState::M2Ly0 } else { PState::M2LyNon0F0 };
+    next_call(p, 0, next);
+}
+
+/// `handleWinDrawStartReq` on a given x and window state (`wds` is updated as Gambatte does).
+pub fn win_start_req(p: &Ppu, xpos: u32, wds: &mut u8) -> bool {
+    let mut start = false;
+    if xpos < 167 || p.cgb {
+        *wds = *wds & WIN_DRAW_STARTED;
+        start = *wds != 0;
+    }
+    if !win_en(p) {
+        *wds = *wds & !WIN_DRAW_STARTED;
+    }
+    start
+}
+
+/// The window-start check at the top of most M3Loop states. Returns true when the state has
+/// switched to `StartWindowDraw::f0` (which then runs at once).
+fn check_win(p: &mut Ppu) -> bool {
+    if p.win_draw_state & WIN_DRAW_START == 0 {
+        return false;
+    }
+    let mut wds = p.win_draw_state;
+    let xpos = p.xpos as u32;
+    let start = win_start_req(p, xpos, &mut wds);
+    p.win_draw_state = wds;
+    if start {
+        p.state = PState::Win0;
+        return true;
+    }
+    false
+}
+
+/// After `endx`: on to the next tile, or the end of mode 3 at x = 168.
+fn end_of_tile(p: &mut Ppu) {
+    if (p.xpos as u32) < XPOS_END {
+        next_call(p, 1, PState::Tile0);
+    } else {
+        xpos_end(p);
+    }
+}
+
+// ---- M3Loop::Tile ----
+
+fn tile_inc(p: &mut Ppu, next: PState) {
+    plot_pixel_if_no_sprite(p);
+    if (p.xpos as u32) == XPOS_END {
+        xpos_end(p);
+    } else {
+        next_call(p, 1, next);
+    }
+}
+
+/// `Tile::f0`: latch the fetched tile and fetch the next tile number.
+fn tile_f0(p: &mut Ppu) {
+    if check_win(p) {
+        return;
+    }
+    p.tileword = p.ntileword;
+    p.attrib = p.nattrib;
+    p.endx = core::cmp::min(XPOS_END, (p.xpos as u32) + 8) as u8;
+    if p.win_draw_state & WIN_DRAW_STARTED != 0 {
+        let col = (((p.xpos as usize) + (p.wscx as usize)) / 8) % 32;
+        let a = win_map_row(p) + col;
+        fetch_map(p, a);
+    } else {
+        let lag: usize = if p.cgb { 1 } else { 0 };
+        let col = (((p.scx as usize) + (p.xpos as usize) + 1 - lag) / 8) & 0x1F;
+        let a = bg_map_row(p) + col;
+        fetch_map(p, a);
+    }
+    tile_inc(p, PState::Tile1);
+}
+
+fn tile_simple(p: &mut Ppu, next: PState) {
+    if check_win(p) {
+        return;
+    }
+    tile_inc(p, next);
+}
+
+fn tile_f2(p: &mut Ppu) {
+    if check_win(p) {
+        return;
+    }
+    p.reg0 = tile_byte(p, false);
+    tile_inc(p, PState::Tile3);
+}
+
+fn tile_f4(p: &mut Ppu) {
+    if check_win(p) {
+        return;
+    }
+    let r1 = tile_byte(p, true);
+    p.ntileword = tile_word(p.reg0, r1, p.nattrib);
+    plot_pixel_if_no_sprite(p);
+    if (p.xpos as u32) == XPOS_END {
+        xpos_end(p);
+    } else {
+        next_call(p, 1, PState::Tile5);
+    }
+}
+
+/// `Tile::f5`: pixels until the tile ends, stopping for a sprite or the window.
+fn tile_f5(p: &mut Ppu) {
+    let endx = p.endx;
+    p.state = PState::Tile5;
+    let mut guard: u32 = 0;
+    while guard < 512 {
+        guard = guard + 1;
+        if check_win(p) {
+            return;
+        }
+        if p.sp_x[p.next_sprite as usize] == p.xpos {
+            if obj_en(p) || p.cgb {
+                p.current_sprite = p.next_sprite;
+                p.state = PState::Load0;
+                return;
+            }
+            let mut g: u32 = 0;
+            while p.sp_x[p.next_sprite as usize] == p.xpos && g < 11 {
+                p.next_sprite = p.next_sprite + 1;
+                g = g + 1;
+            }
+        }
+        plot_pixel(p);
+        if p.xpos == endx {
+            if (endx as u32) < XPOS_END {
+                next_call(p, 1, PState::Tile0);
+            } else {
+                xpos_end(p);
+            }
+            return;
+        }
+        p.cycles = p.cycles - 1;
+        if p.cycles < 0 {
+            return;
+        }
+    }
+}
+
+// ---- M3Loop::LoadSprites ----
+
+fn load_inc(p: &mut Ppu, next: PState) {
+    plot_pixel_if_no_sprite(p);
+    if p.xpos == p.endx {
+        end_of_tile(p);
+    } else {
+        next_call(p, 1, next);
+    }
+}
+
+fn cur(p: &Ppu) -> usize {
+    p.current_sprite as usize
+}
+
+/// `LoadSprites::f0`: the sprite's tile number from OAM.
+fn load_f0(p: &mut Ppu) {
+    p.reg1 = oam_at(p, (p.sp_oampos[cur(p)] as usize) + 2);
+    next_call(p, 1, PState::Load1);
+}
+
+/// `LoadSprites::f1`: its attributes.
+fn load_f1(p: &mut Ppu) {
+    if check_win(p) {
+        return;
+    }
+    let c = cur(p);
+    p.sp_attrib[c] = oam_at(p, (p.sp_oampos[c] as usize) + 3);
+    load_inc(p, PState::Load2);
+}
+
+/// The VRAM address of the sprite row (`LoadSprites::f2/f4`).
+fn sprite_row_addr(p: &Ppu) -> usize {
+    let c = cur(p);
+    let attrib = p.sp_attrib[c];
+    let line = p.sp_line[c] as usize;
+    let spline = (if attrib & 0x40 != 0 { line ^ 15 } else { line }) * 2;
+    let bank: usize = if p.cgb && attrib & 0x08 != 0 { 0x2000 } else { 0 };
+    let t = (p.reg1 as usize) * 16;
+    let a = if p.lcdc & 0x04 != 0 { (t & !16) | spline } else { t | (spline & !16) };
+    bank + a
+}
+
+/// `LoadSprites::f2` (low byte) and `f4` (high byte).
+fn load_byte(p: &mut Ppu, high: bool) {
+    if check_win(p) {
+        return;
+    }
+    let a = sprite_row_addr(p);
+    if high {
+        p.reg1 = vram_at(p, a + 1);
+        load_inc(p, PState::Load5);
+    } else {
+        p.reg0 = vram_at(p, a);
+        load_inc(p, PState::Load3);
+    }
+}
+
+fn load_f3(p: &mut Ppu) {
+    if check_win(p) {
+        return;
+    }
+    load_inc(p, PState::Load4);
+}
+
+/// `LoadSprites::f5`: the sprite joins the list of sprites being drawn.
+fn load_f5(p: &mut Ppu) {
+    if check_win(p) {
+        return;
+    }
+    plot_pixel_if_no_sprite(p);
+    let c = cur(p);
+    let mut entry = c;
+    if entry == p.next_sprite as usize {
+        p.next_sprite = p.next_sprite + 1;
+    } else {
+        entry = (p.next_sprite as usize) - 1;
+        p.sp_x[entry] = p.sp_x[c];
+        p.sp_oampos[entry] = p.sp_oampos[c];
+        p.sp_line[entry] = p.sp_line[c];
+        p.sp_attrib[entry] = p.sp_attrib[c];
+    }
+    let a = p.sp_attrib[entry];
+    p.sp_word[entry] = tile_word(p.reg0, p.reg1, a);
+    p.sp_x[entry] = p.xpos;
+    if p.xpos == p.endx {
+        end_of_tile(p);
+    } else {
+        next_call(p, 1, PState::Tile5);
+    }
+}
+
+// ---- M3Loop::StartWindowDraw ----
+
+fn win_inc(p: &mut Ppu, next: PState) {
+    if !win_en(p) && p.cgb {
+        plot_pixel_if_no_sprite(p);
+        if p.xpos == p.endx {
+            end_of_tile(p);
+            return;
+        }
+    }
+    next_call(p, 1, next);
+}
+
+/// `StartWindowDraw::f0`: the first window tile (column 0).
+fn win_f0(p: &mut Ppu) {
+    if p.xpos == p.endx {
+        p.tileword = p.ntileword;
+        p.attrib = p.nattrib;
+        p.endx = core::cmp::min(XPOS_END, (p.xpos as u32) + 8) as u8;
+    }
+    p.wscx = 8u8.wrapping_sub(p.xpos);
+    if p.win_draw_state & WIN_DRAW_STARTED != 0 {
+        let a = win_map_row(p);
+        fetch_map(p, a);
+    } else {
+        let a = bg_map_row(p);
+        fetch_map(p, a);
+    }
+    win_inc(p, PState::Win1);
+}
+
+fn win_f2(p: &mut Ppu) {
+    p.reg0 = tile_byte(p, false);
+    win_inc(p, PState::Win3);
+}
+
+fn win_f4(p: &mut Ppu) {
+    let r1 = tile_byte(p, true);
+    p.ntileword = tile_word(p.reg0, r1, p.nattrib);
+    win_inc(p, PState::Win5);
+}
+
+// ---- LCDC ----
+
+/// `PPU::setLcdc`: turning the LCD on restarts the PPU at line 0 (no M2), window enable changes
+/// mid-line, and LCDC bit 2 changes the sprite mapper's size source.
+pub fn set_lcdc(p: &mut Ppu, lcdc: u8, cc: u64) {
+    let rising = (p.lcdc ^ lcdc) & lcdc & 0x80 != 0;
+    if rising {
+        p.now = cc;
+        p.last_m0_time = 0;
+        lycnt::reset(p, 0, cc);
+        sprites::enable_display(p, cc);
+        p.we_master = lcdc & 0x20 != 0 && p.wy == 0;
+        p.win_draw_state = 0;
+        p.state = PState::M3StartF0;
+        p.cycles = -(m3_start_line_cycle(p) + 2);
+    } else if (p.lcdc ^ lcdc) & 0x20 != 0 {
+        if lcdc & 0x20 == 0 {
+            if p.win_draw_state == WIN_DRAW_STARTED || (p.xpos as u32) == XPOS_END {
+                p.win_draw_state = p.win_draw_state & !WIN_DRAW_STARTED;
+            }
+        } else if p.win_draw_state == WIN_DRAW_START {
+            p.win_draw_state = p.win_draw_state | WIN_DRAW_STARTED;
+            p.win_ypos = p.win_ypos.wrapping_add(1);
+        }
+    }
+    if (p.lcdc ^ lcdc) & 0x04 != 0 {
+        if p.lcdc & lcdc & 0x80 != 0 {
+            sprites::change(p, cc);
+        }
+        p.large_sprites_src = lcdc & 0x04 != 0;
+    }
+    p.lcdc = lcdc;
+}

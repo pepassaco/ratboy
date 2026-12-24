@@ -1,0 +1,182 @@
+#![dialect(Rust)]
+//! The OAM scan as Gambatte r717 models it (`video/sprite_mapper.cpp`): the `OamReader` copies each
+//! entry's Y and X (and the 8x16 flag) as the scan passes it (entry i at line cycle 2i - 1), and
+//! at line cycle 80 the `SpriteMapper` rebuilds, for every line, the list of up to 10 entries on
+//! it; a line's list is sorted by X (stable) when first used. Pinned by Gambatte's hwtests
+//! `sprites/*`, `oam_access/*`, `oamdma/*`.
+
+use crate::lycnt;
+use crate::Ppu;
+
+/// `SpriteMapper::schedule`: line cycle 80.
+pub fn schedule(p: &Ppu, cc: u64) -> u64 {
+    lycnt::next_line_cycle(p, 80, cc)
+}
+
+/// `toPosCycles`: the scan position at `cc` (line cycle + 1, wrapping at 456).
+fn to_pos_cycles(p: &Ppu, cc: u64) -> u32 {
+    let mut lc = lycnt::line_cycles(p, cc).wrapping_add(1);
+    if lc >= 456 {
+        lc = lc - 456;
+    }
+    lc
+}
+
+fn min_u32(a: u32, b: u32) -> u32 {
+    if a < b { a } else { b }
+}
+
+fn oam_src(p: &Ppu, i: usize) -> u8 {
+    crate::render::oam_at(p, i)
+}
+
+/// `OamReader::update(cc)`: copies the entries the scan passed since the last update, if OAM
+/// changed meanwhile.
+pub fn reader_update(p: &mut Ppu, cc: u64) {
+    if cc <= p.oam_lu {
+        return;
+    }
+    if p.oam_last_change != 0xFF {
+        let lulc = to_pos_cycles(p, p.oam_lu);
+        let mut pos = min_u32(lulc, 80);
+        let mut distance: u32 = 80;
+        let elapsed = cc - p.oam_lu;
+        let elapsed = if p.ds { elapsed >> 1 } else { elapsed };
+        if elapsed < 456 {
+            let cclc = to_pos_cycles(p, cc);
+            let wrap: u32 = if cclc < lulc { 80 } else { 0 };
+            distance = min_u32(cclc, 80).wrapping_sub(pos).wrapping_add(wrap);
+        }
+        let lc = p.oam_last_change as u32;
+        let wrap2: u32 = if lc <= pos { 80 } else { 0 };
+        let target = lc.wrapping_sub(pos).wrapping_add(wrap2);
+        if target <= distance {
+            distance = target;
+            p.oam_last_change = 0xFF;
+        }
+        copy_scanned(p, pos, distance);
+    }
+    p.oam_lu = cc;
+}
+
+fn copy_scanned(p: &mut Ppu, start: u32, distance: u32) {
+    let mut pos = start;
+    let mut left = distance;
+    while left > 0 {
+        left = left - 1;
+        if pos & 1 == 0 {
+            if pos == 80 {
+                pos = 0;
+            }
+            let k = pos as usize;
+            if p.cgb {
+                p.oam_lsbuf[k / 2] = p.large_sprites_src;
+            }
+            p.oam_buf[k] = oam_src(p, 2 * k);
+            p.oam_buf[k + 1] = oam_src(p, 2 * k + 1);
+        } else {
+            let k = (pos / 2) as usize;
+            p.oam_lsbuf[k] = (p.oam_lsbuf[k] && p.cgb) || p.large_sprites_src;
+        }
+        pos = pos + 1;
+    }
+}
+
+/// `OamReader::change(cc)`: OAM (or the LCDC size bit) changes at `cc`.
+pub fn change(p: &mut Ppu, cc: u64) {
+    reader_update(p, cc);
+    let lu = p.oam_lu;
+    p.oam_last_change = min_u32(to_pos_cycles(p, lu), 80) as u8;
+}
+
+/// `OamReader::change(oamram, cc)`: OAM DMA starts or ends, switching what the scan reads.
+pub fn oam_change_source(p: &mut Ppu, dma: bool, cc: u64) {
+    change(p, cc);
+    p.oam_dma = dma;
+}
+
+/// `OamReader::enableDisplay`: the LCD turns on; the copy is cleared and the first scan is
+/// treated as a change covering the whole of OAM.
+pub fn enable_display(p: &mut Ppu, cc: u64) {
+    p.oam_buf = [0u8; 80];
+    p.oam_lsbuf = [false; 40];
+    let scan: u64 = if p.ds { 160 } else { 80 };
+    p.oam_lu = cc + scan + 1;
+    p.oam_last_change = 80;
+}
+
+/// Whether `cc` is in the inactive period after the LCD was turned on
+/// (`inactivePeriodAfterDisplayEnable`).
+pub fn inactive_after_enable(p: &Ppu, cc: u64) -> bool {
+    cc < p.oam_lu
+}
+
+/// `SpriteMapper::mapSprites`: rebuild every line's list from the copied positions.
+pub fn map_sprites(p: &mut Ppu) {
+    p.sprite_num = [0x80u8; 144];
+    let mut i: usize = 0;
+    while i < 40 {
+        let height: u32 = if p.oam_lsbuf[i] { 16 } else { 8 };
+        let bottom = (p.oam_buf[2 * i] as u32).wrapping_sub(17).wrapping_add(height);
+        if bottom < 143 + height {
+            let top = (bottom as i64) + 1 - (height as i64);
+            let mut ly: usize = if top > 0 { top as usize } else { 0 };
+            let end = (min_u32(bottom, 143) + 1) as usize;
+            let mut guard: u32 = 0;
+            while guard < 200 {
+                guard = guard + 1;
+                if p.sprite_num[ly] < 0x80 + 10 {
+                    let n = (p.sprite_num[ly] - 0x80) as usize;
+                    p.sprite_map[ly * 10 + n] = (2 * i) as u8;
+                    p.sprite_num[ly] = p.sprite_num[ly] + 1;
+                }
+                ly = ly + 1;
+                if ly == end {
+                    break;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    p.next_m0_time = 0;
+}
+
+/// Sorts line `ly`'s list by X (stable) if it is still unsorted (`SpriteMapper::sprites`).
+pub fn ensure_sorted(p: &mut Ppu, ly: usize) {
+    if ly >= 144 || p.sprite_num[ly] & 0x80 == 0 {
+        return;
+    }
+    p.sprite_num[ly] = p.sprite_num[ly] & 0x7F;
+    let n = p.sprite_num[ly] as usize;
+    let mut a: usize = 1;
+    while a < n {
+        let e = p.sprite_map[ly * 10 + a];
+        let ex = p.oam_buf[(e as usize) + 1];
+        let mut b = a;
+        while b > 0 && ex < p.oam_buf[(p.sprite_map[ly * 10 + b - 1] as usize) + 1] {
+            p.sprite_map[ly * 10 + b] = p.sprite_map[ly * 10 + b - 1];
+            b = b - 1;
+        }
+        p.sprite_map[ly * 10 + b] = e;
+        a = a + 1;
+    }
+}
+
+/// Entries on line `ly`.
+pub fn num_sprites(p: &Ppu, ly: usize) -> usize {
+    if ly >= 144 {
+        return 0;
+    }
+    (p.sprite_num[ly] & 0x7F) as usize
+}
+
+/// `SpriteMapper::doEvent` (line cycle 80): returns the next due time.
+pub fn do_event(p: &mut Ppu, time: u64) -> u64 {
+    reader_update(p, time);
+    map_sprites(p);
+    if p.oam_last_change != 0xFF {
+        time + lycnt::line_time(p)
+    } else {
+        crate::DISABLED
+    }
+}

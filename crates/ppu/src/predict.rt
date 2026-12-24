@@ -1,0 +1,312 @@
+#![dialect(Rust)]
+//! When will the PPU reach a given x? (Gambatte r717 `ppu.cpp` `predictCyclesUntilXpos_*` and
+//! `PPU::predictedNextXposTime`.) Gambatte times the mode-0 interrupt (x = 166), the end of mode 3
+//! as STAT and the blocking rules see it (x = 167) and HBlank DMA from this prediction, not from
+//! the drawing itself. It simulates the rest of the line (and, if needed, the next) from the
+//! current state with no further register changes. Arithmetic is Gambatte's: `cycles` is a 32-bit
+//! unsigned that wraps. Our own code, from reading Gambatte (GPL). Pinned by Gambatte's
+//! `m0int_*`, `m0enable/*`, `sprites/*`, `window/*`, `vram_m3/*`, `cgbpal_m3/*`.
+
+use crate::render::{self, WIN_DRAW_START, WIN_DRAW_STARTED, XPOS_END};
+use crate::sprites;
+use crate::{PState, Ppu};
+
+/// `PPU::predictedNextXposTime(xpos)`.
+pub fn predicted_next_xpos_time(p: &mut Ppu, xpos: u32) -> u64 {
+    let cycles = (p.cycles.wrapping_neg()) as u32;
+    let c = from_state(p, xpos as i32, cycles);
+    p.now.wrapping_add(render::shl_ds(p, c as u64))
+}
+
+fn win_en(p: &Ppu) -> bool {
+    p.lcdc & 0x20 != 0
+}
+
+fn obj_en(p: &Ppu) -> bool {
+    p.lcdc & 0x02 != 0
+}
+
+fn min_i32(a: i32, b: i32) -> i32 {
+    if a < b { a } else { b }
+}
+
+/// The current state's `predictCyclesUntilXpos_f`.
+fn from_state(p: &mut Ppu, tx: i32, c: u32) -> u32 {
+    let wds = p.win_draw_state;
+    let wm = p.we_master;
+    match p.state {
+        PState::M2Ly0 => m2_ly0(p, wds, tx, c),
+        PState::M2LyNon0F0 => m2_lynon0_f0(p, wds, tx, c),
+        PState::M2LyNon0F1 => m2_lynon0_f1(p, wm, wds, tx, c),
+        PState::M3StartF0 => {
+            let near: u8 = if p.ly_time.wrapping_sub(p.now) < 16 { 1 } else { 0 };
+            let ly = p.ly.wrapping_add(near);
+            m3_start_f0(p, ly, wm, wds, tx, c)
+        }
+        PState::M3StartF1 => {
+            let x = p.xpos as u32;
+            let ly = p.ly;
+            m3_start_f1(p, x, ly, wm, wds, tx, c)
+        }
+        PState::Tile0 => {
+            let endx = min_i32(XPOS_END as i32, (p.xpos as i32) + 8);
+            tile_cur(p, endx, 0, tx, c)
+        }
+        PState::Tile1 => tile_cur(p, p.endx as i32, 1, tx, c),
+        PState::Tile2 => tile_cur(p, p.endx as i32, 2, tx, c),
+        PState::Tile3 => tile_cur(p, p.endx as i32, 3, tx, c),
+        PState::Tile4 => tile_cur(p, p.endx as i32, 4, tx, c),
+        PState::Tile5 => tile_cur(p, p.endx as i32, 5, tx, c),
+        PState::Load0 => load(p, 0, tx, c),
+        PState::Load1 => load(p, 1, tx, c),
+        PState::Load2 => load(p, 2, tx, c),
+        PState::Load3 => load(p, 3, tx, c),
+        PState::Load4 => load(p, 4, tx, c),
+        PState::Load5 => load(p, 5, tx, c),
+        PState::Win0 => {
+            let endx = if p.xpos == p.endx {
+                min_i32(XPOS_END as i32, (p.xpos as i32) + 8)
+            } else {
+                p.endx as i32
+            };
+            win_cur(p, endx, 0, tx, c)
+        }
+        PState::Win1 => win_cur(p, p.endx as i32, 1, tx, c),
+        PState::Win2 => win_cur(p, p.endx as i32, 2, tx, c),
+        PState::Win3 => win_cur(p, p.endx as i32, 3, tx, c),
+        PState::Win4 => win_cur(p, p.endx as i32, 4, tx, c),
+        PState::Win5 => win_cur(p, p.endx as i32, 5, tx, c),
+    }
+}
+
+/// The part of a line the tile loop predicts, from a given position.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Pos {
+    pub xpos: i32,
+    pub endx: i32,
+    pub ly: u8,
+    pub next_sprite: usize,
+    pub we_master: bool,
+    pub wds: u8,
+    pub fno: i32,
+}
+
+fn tile_cur(p: &mut Ppu, endx: i32, fno: i32, tx: i32, c: u32) -> u32 {
+    let pos = Pos {
+        xpos: p.xpos as i32,
+        endx,
+        ly: p.ly,
+        next_sprite: p.next_sprite as usize,
+        we_master: p.we_master,
+        wds: p.win_draw_state,
+        fno,
+    };
+    tile(p, pos, tx, c)
+}
+
+fn win_cur(p: &mut Ppu, endx: i32, fno: i32, tx: i32, c: u32) -> u32 {
+    let pos = Pos {
+        xpos: p.xpos as i32,
+        endx,
+        ly: p.ly,
+        next_sprite: p.next_sprite as usize,
+        we_master: p.we_master,
+        wds: p.win_draw_state,
+        fno,
+    };
+    win(p, pos, tx, c)
+}
+
+/// `LoadSprites::predictCyclesUntilXpos_fn`.
+fn load(p: &mut Ppu, fno: i32, tx: i32, c: u32) -> u32 {
+    let mut cycles = c;
+    let mut next = p.next_sprite as usize;
+    if obj_en(p) || p.cgb {
+        cycles = cycles.wrapping_add((6 - fno) as u32);
+        next = next + 1;
+    }
+    let pos = Pos {
+        xpos: p.xpos as i32,
+        endx: p.endx as i32,
+        ly: p.ly,
+        next_sprite: next,
+        we_master: p.we_master,
+        wds: p.win_draw_state,
+        fno: 5,
+    };
+    tile(p, pos, tx, cycles)
+}
+
+/// `predictCyclesUntilXposNextLine`.
+fn next_line(p: &mut Ppu, wds_in: u8, tx: i32) -> u32 {
+    let mut wds = wds_in;
+    let wy_hit = p.we_master || (p.wy2 == p.ly && win_en(p));
+    if p.wx == 166 && !p.cgb && (p.xpos as u32) < 167 && wy_hit {
+        wds = WIN_DRAW_START | (if win_en(p) { WIN_DRAW_STARTED } else { 0 });
+    }
+    let d = render::next_m2_time(p).wrapping_sub(p.now);
+    let cycles = (if p.ds { d >> 1 } else { d }) as u32;
+    if (p.ly as u64) == crate::VRES - 1 {
+        m2_ly0(p, wds, tx, cycles)
+    } else {
+        m2_lynon0_f0(p, wds, tx, cycles)
+    }
+}
+
+/// `Tile::addSpriteCycles`: 6 cycles per sprite, 11 - d for the first sprite on a tile at
+/// distance d < 5 from the tile's start.
+fn add_sprite_cycles(p: &Ppu, ly: usize, start: usize, end: usize, max_spx: u32, first_tile_x: u32, prev_tile: u32, acc: &mut u32) -> usize {
+    let mut k = start;
+    let mut prev = prev_tile;
+    let mut sum: i32 = 0;
+    while k < end {
+        let spx = p.oam_buf[(p.sprite_map[ly * 10 + k] as usize) + 1] as u32;
+        if spx > max_spx {
+            break;
+        }
+        let mut cycles: i32 = 6;
+        let rel = spx.wrapping_sub(first_tile_x);
+        let dist = (rel % 8) as i32;
+        let tile_no = rel & !7u32;
+        if dist < 5 && tile_no != prev {
+            cycles = 11 - dist;
+        }
+        prev = tile_no;
+        sum = sum + cycles;
+        k = k + 1;
+    }
+    *acc = acc.wrapping_add(sum as u32);
+    k
+}
+
+/// `Tile::predictCyclesUntilXpos_fn`.
+fn tile(p: &mut Ppu, pos_in: Pos, tx: i32, c: u32) -> u32 {
+    let mut pos = pos_in;
+    if pos.wds & WIN_DRAW_START != 0 {
+        let mut wds = pos.wds;
+        let start = render::win_start_req(p, pos.xpos as u32, &mut wds);
+        pos.wds = wds;
+        if start {
+            pos.fno = 0;
+            return win(p, pos, tx, c);
+        }
+    }
+    if pos.xpos > tx {
+        return next_line(p, pos.wds, tx);
+    }
+    let mut nwx: i32 = 0xFF;
+    let mut cycles = c.wrapping_add((tx - pos.xpos) as u32);
+    let wx_rel = (p.wx as u32).wrapping_sub(pos.xpos as u32);
+    let tx_rel = (tx as u32).wrapping_sub(pos.xpos as u32);
+    let wy_hit = pos.we_master || p.wy2 == pos.ly;
+    if wx_rel < tx_rel && win_en(p) && wy_hit && pos.wds & WIN_DRAW_STARTED == 0 && (p.cgb || p.wx != 166) {
+        nwx = p.wx as i32;
+        cycles = cycles.wrapping_add(6);
+    }
+    if obj_en(p) || p.cgb {
+        cycles = tile_sprites(p, pos, nwx, tx, cycles);
+    }
+    cycles
+}
+
+/// The sprite part of `Tile::predictCyclesUntilXpos_fn`.
+fn tile_sprites(p: &mut Ppu, pos: Pos, nwx: i32, tx: i32, c: u32) -> u32 {
+    let ly = pos.ly as usize;
+    sprites::ensure_sorted(p, ly);
+    let end = sprites::num_sprites(p, ly);
+    let mut k = pos.next_sprite;
+    let mut cycles = c;
+    if k >= end {
+        return cycles;
+    }
+    let spx = p.oam_buf[(p.sprite_map[ly * 10 + k] as usize) + 1] as i32;
+    let mut first_tile_x = (pos.endx as u32) % 8;
+    let mut prev_tile = (pos.xpos as u32).wrapping_sub(first_tile_x) & !7u32;
+    let d = pos.fno + spx - pos.xpos;
+    if d < 5 && spx <= nwx {
+        cycles = cycles.wrapping_add((11 - d) as u32);
+        k = k + 1;
+    }
+    if nwx < tx {
+        k = add_sprite_cycles(p, ly, k, end, nwx as u32, first_tile_x, prev_tile, &mut cycles);
+        first_tile_x = (nwx + 1) as u32;
+        prev_tile = 1;
+    }
+    add_sprite_cycles(p, ly, k, end, tx as u32, first_tile_x, prev_tile, &mut cycles);
+    cycles
+}
+
+/// `StartWindowDraw::predictCyclesUntilXpos_fn`.
+fn win(p: &mut Ppu, pos_in: Pos, tx: i32, c: u32) -> u32 {
+    let mut pos = pos_in;
+    if pos.xpos > tx {
+        return next_line(p, pos.wds, tx);
+    }
+    let mut cinc: i32 = 6 - pos.fno;
+    if !win_en(p) && p.cgb {
+        let xinc = min_i32(cinc, min_i32(pos.endx, tx + 1) - pos.xpos);
+        let live_spx = p.sp_x[if pos.next_sprite < 11 { pos.next_sprite } else { 10 }] as i32;
+        if (obj_en(p) || p.cgb) && live_spx < pos.xpos + xinc {
+            pos.xpos = live_spx;
+        } else {
+            cinc = xinc;
+            pos.xpos = pos.xpos + xinc;
+        }
+    }
+    let cycles = c.wrapping_add(cinc as u32);
+    if pos.xpos <= tx {
+        pos.endx = min_i32(XPOS_END as i32, pos.xpos + 8);
+        pos.fno = 0;
+        return tile(p, pos, tx, cycles);
+    }
+    cycles.wrapping_sub(1)
+}
+
+/// `M3Start::predictCyclesUntilXpos_f1`.
+fn m3_start_f1(p: &mut Ppu, xpos: u32, ly: u8, wm: bool, wds: u8, tx: i32, c: u32) -> u32 {
+    let scx = p.scx as u32;
+    let a = scx.wrapping_sub(xpos) % 8;
+    let b = 80u32.wrapping_sub(xpos);
+    let wait = if a < b { a } else { b };
+    let lag: u32 = if p.cgb { 0 } else { 1 };
+    let cycles = c.wrapping_add(wait).wrapping_add(lag);
+    let fno = if scx % 8 < 5 { (scx % 8) as i32 } else { 5 };
+    let pos = Pos {
+        xpos: 0,
+        endx: (8 - (scx % 8)) as i32,
+        ly,
+        next_sprite: 0,
+        we_master: wm,
+        wds,
+        fno,
+    };
+    tile(p, pos, tx, cycles)
+}
+
+/// `M3Start::predictCyclesUntilXpos_f0`.
+fn m3_start_f0(p: &mut Ppu, ly: u8, wm: bool, wds_in: u8, tx: i32, c: u32) -> u32 {
+    let wds = if wds_in & WIN_DRAW_START != 0 && win_en(p) { WIN_DRAW_STARTED } else { 0 };
+    m3_start_f1(p, 0, ly, wm, wds, tx, c)
+}
+
+/// `M2_Ly0::predictCyclesUntilXpos_f0`.
+fn m2_ly0(p: &mut Ppu, wds: u8, tx: i32, c: u32) -> u32 {
+    let wm = win_en(p) && p.wy == 0;
+    let wait = (render::m3_start_line_cycle(p) - render::we_master_check_ly0(p)) as u32;
+    m3_start_f0(p, 0, wm, wds, tx, c.wrapping_add(wait))
+}
+
+/// `M2_LyNon0::predictCyclesUntilXpos_f1`.
+fn m2_lynon0_f1(p: &mut Ppu, wm_in: bool, wds: u8, tx: i32, c: u32) -> u32 {
+    let ly = p.ly.wrapping_add(1);
+    let wm = wm_in || (win_en(p) && ly == p.wy);
+    let wait = (456 - render::WE_MASTER_AFTER + render::m3_start_line_cycle(p)) as u32;
+    m3_start_f0(p, ly, wm, wds, tx, c.wrapping_add(wait))
+}
+
+/// `M2_LyNon0::predictCyclesUntilXpos_f0`.
+fn m2_lynon0_f0(p: &mut Ppu, wds: u8, tx: i32, c: u32) -> u32 {
+    let wm = p.we_master || (win_en(p) && p.ly == p.wy);
+    let wait = (render::WE_MASTER_AFTER - render::WE_MASTER_PRIOR) as u32;
+    m2_lynon0_f1(p, wm, wds, tx, c.wrapping_add(wait))
+}
