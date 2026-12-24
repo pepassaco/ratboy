@@ -1,0 +1,125 @@
+name: Test ratboy
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+# A newer push to a pull request replaces the run before it; pushes to main all run.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Same pinned Rattle compiler and library as ratnes (tools/ci/preview-toolchain.sh).
+      # The compiler lands in $RUNNER_TEMP/toolchain/rattle/build/rattle and the library in
+      # $RUNNER_TEMP/toolchain/rattle/library, as tools/rb-build.sh expects under /rattle/rattle.
+      - name: Fetch pinned Rattle toolchain
+        run: |
+          grep -qw avx2 /proc/cpuinfo
+          bash tools/ci/preview-toolchain.sh "$RUNNER_TEMP/toolchain"
+          test -x "$RUNNER_TEMP/toolchain/rattle/build/rattle"
+      # tools/rb-build.sh with the sandbox removed: the runner is disposable, so the
+      # compiler runs directly. Same arguments: crate specs from tools/crates.txt, the
+      # same standard-library crates, --unproved as in rb-build.sh.
+      - name: Build ratboy, cpucheck and every crate check
+        run: |
+          set -euo pipefail
+          R="$RUNNER_TEMP/toolchain/rattle"
+          libs="$R/library"
+          B="$RUNNER_TEMP/build"
+          mkdir -p "$B"
+          LIB="core=$libs/core/src/lib.rt os=$libs/os/src/lib.rt,core access=$libs/access/src/lib.rt,core,os heap=$libs/heap/src/lib.rt,core,access,os global=$libs/global/src/lib.rt,core alloc=$libs/alloc/src/lib.rt,core,global std=$libs/std/src/lib.rt,core,access,alloc,global,heap,os"
+
+          rb_build() { # OUTPUT NAME CRATE-SPECS..
+            local out=$1 name=$2
+            shift 2
+            mkdir -p "$(dirname "$out")"
+            "$R/build/rattle" build --unproved ${RB_FLAGS:-} --library-crates core,os,access,heap,global,alloc,std \
+              --crate-name "$name" --output "$out" $LIB "$@"
+          }
+          crate_names() { grep -v -e '^#' -e '^$' tools/crates.txt | cut -d= -f1; }
+          all_specs() { grep -v -e '^#' -e '^$' tools/crates.txt | tr '\n' ' '; }
+          deps_of() { # NAME: its spec and its dependencies' specs, dependencies first
+            python3 -I - tools/crates.txt "$1" <<'PY'
+          import sys
+          spec = {}
+          for line in open(sys.argv[1]):
+              line = line.strip()
+              if line and not line.startswith('#'):
+                  name, rest = line.split('=', 1)
+                  spec[name] = rest
+          out = []
+          def visit(n):
+              if n in out or n not in spec:
+                  return
+              for d in spec[n].split(',')[1:]:
+                  visit(d)
+              out.append(n)
+          visit(sys.argv[2])
+          print(' '.join('%s=%s' % (n, spec[n]) for n in out))
+          PY
+          }
+
+          for c in $(crate_names); do
+            rb_build "$B/check-$c" check $(deps_of "$c") "check=tools/check/src/main.rt,core,std,$c"
+          done
+          rb_build "$B/ratboy" ratboy $(all_specs) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie"
+          rb_build "$B/cpucheck" cpucheck $(deps_of cpu) "cpucheck=tools/cpucheck/src/main.rt,core,std,cpu"
+          test -x "$B/ratboy" && test -x "$B/cpucheck"
+      # Public suites only (c-sp/game-boy-test-roms, SingleStepTests). Cached by the
+      # script's hash, which also pins the archive hashes it checks.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/roms
+          key: test-roms-${{ hashFiles('tools/fetch-test-roms.sh') }}
+      - name: Fetch the pinned test ROMs
+        run: bash tools/fetch-test-roms.sh "$RUNNER_TEMP/roms"
+      # No boot ROM and no game ROM exist in CI. RATBOY_GAMES names a directory that
+      # does not exist, so tests/test_gambatte.py runs without boot ROMs, and
+      # RATBOY_REQUIRE_ROMS makes a missing test ROM fail instead of being skipped.
+      # test_gambatte.py is left out: its expectations are measured with the boot ROMs,
+      # so without them its results would not mean what the file says.
+      - name: Run the tests without boot or game ROMs
+        # Report only until tests/expected holds a recorded baseline (see docs/test-roms.md).
+        continue-on-error: true
+        timeout-minutes: 90
+        env:
+          RATBOY: ${{ runner.temp }}/build/ratboy
+          CPUCHECK: ${{ runner.temp }}/build/cpucheck
+          RATBOY_ROMS: ${{ runner.temp }}/roms
+          RATBOY_REQUIRE_ROMS: "1"
+          RATBOY_GAMES: ${{ runner.temp }}/no-boot-roms
+          RATBOY_RESULTS: ${{ runner.temp }}/results
+        run: |
+          set -o pipefail
+          python3 -B tools/test_parallel.py -p 'test_[!g]*.py' -v 2>&1 | tee "$RUNNER_TEMP/test.log"
+      - name: Collect results and their diff against tests/expected
+        if: always()
+        run: |
+          out="$RUNNER_TEMP/artifacts"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/test.log" "$out/" 2>/dev/null || true
+          if [ -d "$RUNNER_TEMP/results" ]; then
+            cp -r "$RUNNER_TEMP/results" "$out/results"
+          fi
+          if [ -d "$RUNNER_TEMP/results" ]; then
+            diff -ruN tests/expected "$RUNNER_TEMP/results" > "$out/results-vs-expected.diff" || true
+          else
+            echo "no results were written" > "$out/results-vs-expected.diff"
+          fi
+          cat "$out/results-vs-expected.diff"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-results
+          path: ${{ runner.temp }}/artifacts
+          retention-days: 14
+          if-no-files-found: warn
