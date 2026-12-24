@@ -1,5 +1,5 @@
 name: Check Rattle proofs
-# Proves crates/cpu with the pinned compiler: every contract (Cpu::clock computes
+# Proves crates/cpu and crates/cart with the pinned compiler: every contract (Cpu::clock computes
 # specs.step.clock) and totality, then type checks the theorem. Modelled on ratnes's check.yml,
 # without Bazel: tools/lean/trial.py runs the compiler's steps. See docs/lean.md.
 on:
@@ -7,12 +7,14 @@ on:
     branches: [main, 'proof/**']
     paths:
       - "crates/cpu/**"
+      - "crates/cart/**"
       - "tools/lean/**"
       - "tools/ci/**"
       - ".github/workflows/proof.yml"
   pull_request:
     paths:
       - "crates/cpu/**"
+      - "crates/cart/**"
       - "tools/lean/**"
       - "tools/ci/**"
       - ".github/workflows/proof.yml"
@@ -24,7 +26,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  cpu:
+  prove:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -38,7 +40,8 @@ jobs:
           grep -qw avx2 /proc/cpuinfo
           bash tools/ci/preview-toolchain.sh "$RUNNER_TEMP/toolchain"
           test -x "$RUNNER_TEMP/toolchain/rattle/build/rattle"
-      - name: Prove crates/cpu
+      - name: Prove crates/cpu and crates/cart
         run: |
-          RATTLE_HOME="$RUNNER_TEMP/toolchain/rattle" RATBOY_TRIAL_STATE="$RUNNER_TEMP/trial" \
-            python3 -B tools/lean/trial.py crates/cpu --full
+          export RATTLE_HOME="$RUNNER_TEMP/toolchain/rattle" RATBOY_TRIAL_STATE="$RUNNER_TEMP/trial"
+          python3 -B tools/lean/trial.py crates/cpu --full
+          python3 -B tools/lean/trial.py crates/cart --full

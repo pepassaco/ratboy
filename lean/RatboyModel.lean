@@ -16,3 +16,4 @@ import RatboyModel.Cart.Huc3Theorems
 import RatboyModel.Timer
 import RatboyModel.Timer.Theorems
 import RatboyModel.Gb.Irq
+import RatboyModel.Cart.Link

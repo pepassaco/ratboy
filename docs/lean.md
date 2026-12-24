@@ -13,7 +13,7 @@ checker, and an axiom audit printed by `lake build`.
 | Cartridge, every board (`RatboyModel/Cart/`) | written; agrees with `crates/cart` on 3,000 random operation streams (see "Peripherals") |
 | Timer, IE/IF, CPU dispatch (`Timer.lean`, `Gb/Irq.lean`) | written; agrees with `crates/gb` on 3,000 timer streams and 3,000 programs (1.8 M M-cycles) |
 | Bus, OAM DMA, HDMA, serial, joypad, console power, PPU, APU | not started |
-| Tie to the Rattle code | **CPU: done.** `Cpu::clock` is proved equal to a specification that is exported to Lean, and the model's `clock` is proved equal to it (`clock_eq`). `crates/cpu` is `#![total]`. The other components are related to `crates/` only by testing |
+| Tie to the Rattle code | **CPU and cartridge**: proved equal to specifications that are exported to Lean, and the models proved equal to those ("The formal link"). The other components are related to `crates/` only by testing |
 
 A theorem proved here is a theorem about the Lean definitions. For the CPU it is also a theorem about
 the emulator's code ("The formal link"); for the other components it is not, yet.
@@ -190,6 +190,26 @@ So: Rattle function = AnTT spec (checked by AnTT), Lean spec = AnTT spec (trusti
 Not in the chain: `pins`, `ack`, `jump`, `with_regs`, `power_on`, `leave_stop` and the other small
 methods of `Cpu` (the model has some of them, by transliteration), and the CPU's savestate code if any.
 
+### The chain for the cartridge
+
+`crates/cart/specs/` (`CartState`, `CartMbc`, `CartRtc`, `CartHuc3`, `CartBoard`, and the unexported
+`CartAbs`), exported to `RatboyModel/Spec/Cart*.lean`; `RatboyModel/Cart/Link.lean` proves the model of
+`RatboyModel/Cart/` equal to it (audit: `RatboyCheck/AxiomsCart.lean`, `propext` and `Quot.sound`).
+
+- **Linked:** every board's register writes, bank selection and RAM window; the MBC3 clock (tick,
+  advance, latch, read, write); the HuC3 microcontroller and its clock; on the whole cartridge
+  `window`, `read`, `read_driven`, `write`, `tick`, `advance`, `reset_registers`, `power_cycle`, `rumble`.
+- **Conditions:** the ensures hold with the `r717` flags off (`specs.abs.hardware`), as `lib.rt`
+  `build` leaves them; the specification does not describe the r717 paths. The Lean theorems for
+  `advance` and `advance_seconds` need fewer than 10^18 ticks or seconds (the Rattle counters are `u64`).
+- **Not linked:** loading (`Cart::new`, the header), save files (`save.rt`), save states (`state.rt`),
+  `key.rt`.
+- **Not total:** `crates/cart` is not `#![total]` yet. Totality needs invariants on `Cart` (RAM indices
+  from `window` below `ram.len()`, ROM at least 32 KiB), measures for the loading loops, and either
+  total r717 paths or their removal.
+- Hand-written proofs are needed only for the two `&mut` dispatches (`proofs/Lib.antt`: `write_register`
+  and `reset_registers`); loop invariants are in `proofs/Invariants.antt`.
+
 ### Commands
 
 From Git Bash at the repository root:
@@ -209,8 +229,8 @@ wsl -e bash -lc 'cd /mnt/d/PKM/ratboy && python3 tools/lean/export.py --check'
 cd lean && lake build
 ```
 
-`.github/workflows/proof.yml` runs `export.py --check` and `trial.py crates/cpu --full` on every push
-that touches `crates/cpu`, `tools/lean` or `tools/ci`. `tests/test_lean_export.py` runs the check in the
+`.github/workflows/proof.yml` runs `export.py --check` and `trial.py --full` for `crates/cpu` and
+`crates/cart` on every push that touches them, `tools/lean` or `tools/ci`. `tests/test_lean_export.py` runs the check in the
 test suite.
 
 `--full` is what Bazel does for a library: the `theorem` step, then the `typing` step. `typing` needs
@@ -223,7 +243,8 @@ other crates proved too.
 - A new or changed CPU behaviour: change the Rust, `specs/*.antt` and the model, export, and run the
   three checks. `clock_eq` fails if the model and the spec differ; the trial fails if the code and the
   spec differ.
-- Another crate (`cart`, then `gb`'s timer): the same files. `State`-like spec records keep the
+- Another crate (next `gb`'s timer, which needs a `crates/gb/BUILD.bazel`): the same files, its root
+  modules added to `CRATES` in `tools/lean/export.py`. Spec module names are shared by all crates. `State`-like spec records keep the
   ensures short; an `Abs.antt` that only renames keeps the specs exportable.
 - Contract notes: a `&Cpu` argument is `cpu.now`, a `&mut Cpu` `cpu.old` / `cpu.new`; a caller sees only
   its callee's `ensures`, so annotate bottom-up; `data` is a reserved word (write `«data»` in contracts);
