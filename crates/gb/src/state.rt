@@ -1,0 +1,594 @@
+//! Flat state encoding: the bytes of the console's own state and the CPU's, for `Gb::key`,
+//! `Gb::save_state` and `Gb::load_state`. Little-endian, fixed order, no padding; every field is
+//! written, so equal bytes mean equal state. The PPU, APU and cartridge write their own sections
+//! (docs/interfaces.md "State encoding").
+#![dialect(Rust)]
+
+use cpu::{Access, Cpu, Phase};
+
+use crate::dma::DmaSrc;
+use crate::hdma::Request;
+use crate::timer::Reload;
+use crate::{Gb, Hdma, Joypad, OamDma, Serial, Timer};
+
+/// A reader over a byte slice. Every getter returns None past the end.
+pub struct Reader<'a> {
+    pub bytes: &'a [u8],
+    pub at: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(bytes: &'a [u8]) -> Reader<'a> {
+        Reader { bytes, at: 0 }
+    }
+
+    pub fn u8(&mut self) -> Option<u8> {
+        if self.at >= self.bytes.len() {
+            return None;
+        }
+        let v = self.bytes[self.at];
+        self.at = self.at + 1;
+        Some(v)
+    }
+
+    pub fn u16(&mut self) -> Option<u16> {
+        let lo = self.u8()? as u16;
+        let hi = self.u8()? as u16;
+        Some(lo | (hi << 8))
+    }
+
+    pub fn u32(&mut self) -> Option<u32> {
+        let lo = self.u16()? as u32;
+        let hi = self.u16()? as u32;
+        Some(lo | (hi << 16))
+    }
+
+    pub fn u64(&mut self) -> Option<u64> {
+        let lo = self.u32()? as u64;
+        let hi = self.u32()? as u64;
+        Some(lo | (hi << 32))
+    }
+
+    pub fn bool(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    pub fn into_slice(&mut self, dst: &mut [u8]) -> Option<()> {
+        if self.at + dst.len() > self.bytes.len() {
+            return None;
+        }
+        for i in 0..dst.len() {
+            dst[i] = self.bytes[self.at + i];
+        }
+        self.at = self.at + dst.len();
+        Some(())
+    }
+}
+
+pub fn put_u16(out: &mut Vec<u8>, v: u16) {
+    out.push(v as u8);
+    out.push((v >> 8) as u8);
+}
+
+pub fn put_u32(out: &mut Vec<u8>, v: u32) {
+    put_u16(out, v as u16);
+    put_u16(out, (v >> 16) as u16);
+}
+
+pub fn put_u64(out: &mut Vec<u8>, v: u64) {
+    put_u32(out, v as u32);
+    put_u32(out, (v >> 32) as u32);
+}
+
+pub fn put_bool(out: &mut Vec<u8>, v: bool) {
+    out.push(if v { 1 } else { 0 });
+}
+
+fn put_opt_u8(out: &mut Vec<u8>, v: Option<u8>) {
+    match v {
+        Some(x) => {
+            out.push(1);
+            out.push(x);
+        }
+        None => {
+            out.push(0);
+            out.push(0);
+        }
+    }
+}
+
+fn put_opt_u16(out: &mut Vec<u8>, v: Option<u16>) {
+    match v {
+        Some(x) => {
+            out.push(1);
+            put_u16(out, x);
+        }
+        None => {
+            out.push(0);
+            put_u16(out, 0);
+        }
+    }
+}
+
+fn get_opt_u8(r: &mut Reader) -> Option<Option<u8>> {
+    let tag = r.bool()?;
+    let v = r.u8()?;
+    Some(if tag { Some(v) } else { None })
+}
+
+fn get_opt_u16(r: &mut Reader) -> Option<Option<u16>> {
+    let tag = r.bool()?;
+    let v = r.u16()?;
+    Some(if tag { Some(v) } else { None })
+}
+
+fn phase_code(p: Phase) -> u8 {
+    match p {
+        Phase::Fetch => 0,
+        Phase::Exec => 1,
+        Phase::Interrupt => 2,
+        Phase::Halted => 3,
+        Phase::Stopped => 4,
+        Phase::Locked => 5,
+    }
+}
+
+fn phase_of(c: u8) -> Option<Phase> {
+    match c {
+        0 => Some(Phase::Fetch),
+        1 => Some(Phase::Exec),
+        2 => Some(Phase::Interrupt),
+        3 => Some(Phase::Halted),
+        4 => Some(Phase::Stopped),
+        5 => Some(Phase::Locked),
+        _ => None,
+    }
+}
+
+fn put_access(out: &mut Vec<u8>, a: Access) {
+    match a {
+        Access::Read(addr) => {
+            out.push(0);
+            put_u16(out, addr);
+            out.push(0);
+        }
+        Access::Write(addr, v) => {
+            out.push(1);
+            put_u16(out, addr);
+            out.push(v);
+        }
+        Access::Idle => {
+            out.push(2);
+            put_u16(out, 0);
+            out.push(0);
+        }
+    }
+}
+
+fn get_access(r: &mut Reader) -> Option<Access> {
+    let tag = r.u8()?;
+    let addr = r.u16()?;
+    let v = r.u8()?;
+    match tag {
+        0 => Some(Access::Read(addr)),
+        1 => Some(Access::Write(addr, v)),
+        2 => Some(Access::Idle),
+        _ => None,
+    }
+}
+
+/// Every CPU field.
+pub fn put_cpu(out: &mut Vec<u8>, c: &Cpu) {
+    let regs = [c.a, c.f, c.b, c.c, c.d, c.e, c.h, c.l];
+    out.extend_from_slice(&regs);
+    put_u16(out, c.sp);
+    put_u16(out, c.pc);
+    put_bool(out, c.ime);
+    put_bool(out, c.ime_scheduled);
+    put_bool(out, c.halt_bug);
+    out.push(phase_code(c.phase));
+    put_access(out, c.next);
+    let latches = [c.opcode, c.cb_opcode, c.step, c.z, c.w, c.irq_latch];
+    out.extend_from_slice(&latches);
+    put_opt_u8(out, c.irq_ack);
+    put_bool(out, c.joypad_held);
+    put_opt_u16(out, c.idu_addr);
+    put_bool(out, c.gambatte_halt);
+}
+
+pub fn get_cpu(r: &mut Reader, c: &mut Cpu) -> Option<()> {
+    c.a = r.u8()?;
+    c.f = r.u8()?;
+    c.b = r.u8()?;
+    c.c = r.u8()?;
+    c.d = r.u8()?;
+    c.e = r.u8()?;
+    c.h = r.u8()?;
+    c.l = r.u8()?;
+    c.sp = r.u16()?;
+    c.pc = r.u16()?;
+    c.ime = r.bool()?;
+    c.ime_scheduled = r.bool()?;
+    c.halt_bug = r.bool()?;
+    c.phase = phase_of(r.u8()?)?;
+    c.next = get_access(r)?;
+    c.opcode = r.u8()?;
+    c.cb_opcode = r.u8()?;
+    c.step = r.u8()?;
+    c.z = r.u8()?;
+    c.w = r.u8()?;
+    c.irq_latch = r.u8()?;
+    c.irq_ack = get_opt_u8(r)?;
+    c.joypad_held = r.bool()?;
+    c.idu_addr = get_opt_u16(r)?;
+    c.gambatte_halt = r.bool()?;
+    Some(())
+}
+
+fn put_timer(out: &mut Vec<u8>, t: &Timer) {
+    put_u16(out, t.counter);
+    out.push(t.tima);
+    out.push(t.tma);
+    out.push(t.tac);
+    out.push(match t.reload {
+        Reload::Idle => 0,
+        Reload::Overflowed => 1,
+        Reload::Reloaded => 2,
+    });
+    out.push(t.reload_t);
+    put_bool(out, t.irq_sent);
+}
+
+fn get_timer(r: &mut Reader, t: &mut Timer) -> Option<()> {
+    t.counter = r.u16()?;
+    t.tima = r.u8()?;
+    t.tma = r.u8()?;
+    t.tac = r.u8()?;
+    t.reload = match r.u8()? {
+        0 => Reload::Idle,
+        1 => Reload::Overflowed,
+        2 => Reload::Reloaded,
+        _ => return None,
+    };
+    t.reload_t = r.u8()?;
+    t.irq_sent = r.bool()?;
+    Some(())
+}
+
+fn src_code(s: DmaSrc) -> u8 {
+    match s {
+        DmaSrc::Off => 0,
+        DmaSrc::Rom => 1,
+        DmaSrc::Sram => 2,
+        DmaSrc::Vram => 3,
+        DmaSrc::Wram => 4,
+        DmaSrc::Invalid => 5,
+    }
+}
+
+fn src_of(c: u8) -> Option<DmaSrc> {
+    match c {
+        0 => Some(DmaSrc::Off),
+        1 => Some(DmaSrc::Rom),
+        2 => Some(DmaSrc::Sram),
+        3 => Some(DmaSrc::Vram),
+        4 => Some(DmaSrc::Wram),
+        5 => Some(DmaSrc::Invalid),
+        _ => None,
+    }
+}
+
+fn put_dma(out: &mut Vec<u8>, d: &OamDma) {
+    out.push(d.reg);
+    out.push(d.pos);
+    out.push(d.start_pos);
+    put_bool(out, d.running);
+    out.push(src_code(d.src));
+    put_bool(out, d.halted_before);
+}
+
+fn get_dma(r: &mut Reader, d: &mut OamDma) -> Option<()> {
+    d.reg = r.u8()?;
+    d.pos = r.u8()?;
+    d.start_pos = r.u8()?;
+    d.running = r.bool()?;
+    d.src = src_of(r.u8()?)?;
+    d.halted_before = r.bool()?;
+    Some(())
+}
+
+fn put_hdma(out: &mut Vec<u8>, h: &Hdma) {
+    put_u16(out, h.src);
+    put_u16(out, h.dst);
+    out.push(h.ff55);
+    out.push(match h.request {
+        Request::None => 0,
+        Request::Hblank => 1,
+        Request::General => 2,
+    });
+    put_bool(out, h.copying);
+    put_u16(out, h.bytes_left);
+    put_u16(out, h.after_len);
+    put_bool(out, h.tail);
+    put_bool(out, h.resume);
+    out.push(h.fetched);
+    put_bool(out, h.was_halted);
+    out.push(h.halt_state);
+    out.push(h.halt_snapshot);
+}
+
+fn get_hdma(r: &mut Reader, h: &mut Hdma) -> Option<()> {
+    h.src = r.u16()?;
+    h.dst = r.u16()?;
+    h.ff55 = r.u8()?;
+    h.request = match r.u8()? {
+        0 => Request::None,
+        1 => Request::Hblank,
+        2 => Request::General,
+        _ => return None,
+    };
+    h.copying = r.bool()?;
+    h.bytes_left = r.u16()?;
+    h.after_len = r.u16()?;
+    h.tail = r.bool()?;
+    h.resume = r.bool()?;
+    h.fetched = r.u8()?;
+    h.was_halted = r.bool()?;
+    h.halt_state = r.u8()?;
+    h.halt_snapshot = r.u8()?;
+    Some(())
+}
+
+fn put_serial_joypad(out: &mut Vec<u8>, s: &Serial, j: &Joypad) {
+    out.push(s.sb);
+    out.push(s.sc);
+    put_bool(out, s.active);
+    put_u32(out, s.left);
+    out.push(s.cnt);
+    put_bool(out, s.fast);
+    out.push(j.select);
+    out.push(j.buttons);
+    out.push(j.lines);
+}
+
+fn get_serial_joypad(r: &mut Reader, s: &mut Serial, j: &mut Joypad) -> Option<()> {
+    s.sb = r.u8()?;
+    s.sc = r.u8()?;
+    s.active = r.bool()?;
+    s.left = r.u32()?;
+    s.cnt = r.u8()?;
+    s.fast = r.bool()?;
+    j.select = r.u8()?;
+    j.buttons = r.u8()?;
+    j.lines = r.u8()?;
+    Some(())
+}
+
+/// The console's own registers and latches (not the chips, not memory, not counters).
+fn put_regs(out: &mut Vec<u8>, gb: &Gb) {
+    let bytes = [
+        gb.ie, gb.iflag, gb.svbk, gb.key0, gb.ff72, gb.ff73, gb.ff74, gb.ff75, gb.rp,
+        gb.tick_phase, gb.ppu_irq_hold,
+    ];
+    out.extend_from_slice(&bytes);
+    let flags = [
+        gb.double_speed, gb.speed_armed, gb.stop_mode, gb.boot_mapped, gb.cgb_mode, gb.powered,
+        gb.blank_lcd,
+    ];
+    for i in 0..flags.len() {
+        put_bool(out, flags[i]);
+    }
+    put_u32(out, gb.switch_pause);
+    put_u32(out, gb.stall);
+    put_u32(out, gb.lcd_off_dots);
+    put_u32(out, gb.halt_cycles);
+}
+
+fn get_regs(r: &mut Reader, gb: &mut Gb) -> Option<()> {
+    gb.ie = r.u8()?;
+    gb.iflag = r.u8()?;
+    gb.svbk = r.u8()?;
+    gb.key0 = r.u8()?;
+    gb.ff72 = r.u8()?;
+    gb.ff73 = r.u8()?;
+    gb.ff74 = r.u8()?;
+    gb.ff75 = r.u8()?;
+    gb.rp = r.u8()?;
+    gb.tick_phase = r.u8()?;
+    gb.ppu_irq_hold = r.u8()?;
+    gb.double_speed = r.bool()?;
+    gb.speed_armed = r.bool()?;
+    gb.stop_mode = r.bool()?;
+    gb.boot_mapped = r.bool()?;
+    gb.cgb_mode = r.bool()?;
+    gb.powered = r.bool()?;
+    gb.blank_lcd = r.bool()?;
+    gb.switch_pause = r.u32()?;
+    gb.stall = r.u32()?;
+    gb.lcd_off_dots = r.u32()?;
+    gb.halt_cycles = r.u32()?;
+    Some(())
+}
+
+/// The console's section and the CPU's, with the PPU-relative times as offsets from the PPU's
+/// clock (`ppu_irq_due`, `irq_time`) so that the bytes do not depend on when the state was
+/// reached. `absolute` writes them as they are (for save states).
+pub fn put_console(out: &mut Vec<u8>, gb: &Gb, absolute: bool) {
+    put_cpu(out, &gb.cpu);
+    put_regs(out, gb);
+    put_timer(out, &gb.timer);
+    put_dma(out, &gb.dma);
+    put_hdma(out, &gb.hdma);
+    put_serial_joypad(out, &gb.serial, &gb.joypad);
+    let now = gb.ppu.cc();
+    if absolute {
+        put_u64(out, gb.ppu_irq_due);
+        put_u64(out, gb.irq_time);
+    } else {
+        let due = if gb.ppu_irq_hold != 0 { gb.ppu_irq_due.wrapping_sub(now) } else { 0 };
+        put_u64(out, due);
+        let age = now.wrapping_sub(gb.irq_time);
+        put_u64(out, if age < 8 { age } else { 8 });
+    }
+    put_u32(out, gb.wram.len() as u32);
+    out.extend_from_slice(&gb.wram);
+    out.extend_from_slice(&gb.hram);
+    out.extend_from_slice(&gb.fea0);
+}
+
+/// Reads what `put_console(.., absolute = true)` wrote. On None, `gb` may be partly changed.
+pub fn get_console(r: &mut Reader, gb: &mut Gb) -> Option<()> {
+    get_cpu(r, &mut gb.cpu)?;
+    get_regs(r, gb)?;
+    get_timer(r, &mut gb.timer)?;
+    get_dma(r, &mut gb.dma)?;
+    get_hdma(r, &mut gb.hdma)?;
+    get_serial_joypad(r, &mut gb.serial, &mut gb.joypad)?;
+    gb.ppu_irq_due = r.u64()?;
+    gb.irq_time = r.u64()?;
+    let n = r.u32()? as usize;
+    if n != gb.wram.len() {
+        return None;
+    }
+    r.into_slice(&mut gb.wram)?;
+    r.into_slice(&mut gb.hram)?;
+    r.into_slice(&mut gb.fea0)?;
+    Some(())
+}
+
+pub const MAGIC: [u8; 4] = [b'R', b'B', b'S', b'T'];
+pub const VERSION: u8 = 1;
+
+/// Why a state was refused.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StateError {
+    /// Not a ratboy state, or another version.
+    Format,
+    /// Made for the other console model.
+    Model,
+    /// Truncated or malformed somewhere (`section`: 0 console, 1 PPU, 2 APU, 3 cartridge).
+    Section(u8),
+    /// Bytes left over at the end.
+    Trailing,
+}
+
+fn model_code(m: crate::Model) -> u8 {
+    match m {
+        crate::Model::Dmg => 0,
+        crate::Model::Cgb => 1,
+    }
+}
+
+/// The whole machine as flat bytes, appended to `out`: magic, version, model, power-on counter,
+/// the host counters, the console and CPU, the PPU, the APU, the cartridge. Not included: the
+/// ROM, the boot ROM image and the power-on data (shared and never written), and output.
+pub fn save(gb: &Gb, out: &mut Vec<u8>) {
+    out.extend_from_slice(&MAGIC);
+    out.push(VERSION);
+    out.push(model_code(gb.config.model));
+    put_u16(out, gb.config.counter);
+    let c = &gb.counters;
+    let counters = [c.ticks, c.cycles, c.frames, c.vblanks, c.instructions, c.resets];
+    for i in 0..counters.len() {
+        put_u64(out, counters[i]);
+    }
+    put_console(out, gb, true);
+    gb.ppu.save_state(out);
+    gb.apu.save_state(out);
+    gb.cart.save_state(out);
+}
+
+/// Reads what `save` wrote into `gb`, which must have been made with the same ROM (and boot ROM
+/// and power-on data, for later resets). On error `gb` is unchanged.
+pub fn load(gb: &mut Gb, bytes: &[u8]) -> Result<(), StateError> {
+    let mut next = gb.clone();
+    let mut r = Reader::new(bytes);
+    let mut magic = [0u8; 4];
+    if r.into_slice(&mut magic).is_none() || magic != MAGIC || r.u8() != Some(VERSION) {
+        return Err(StateError::Format);
+    }
+    if r.u8() != Some(model_code(gb.config.model)) {
+        return Err(StateError::Model);
+    }
+    let counter = r.u16().ok_or(StateError::Format)?;
+    next.config.counter = counter;
+    let mut counters = [0u64; 6];
+    for i in 0..6 {
+        counters[i] = r.u64().ok_or(StateError::Format)?;
+    }
+    next.counters.ticks = counters[0];
+    next.counters.cycles = counters[1];
+    next.counters.frames = counters[2];
+    next.counters.vblanks = counters[3];
+    next.counters.instructions = counters[4];
+    next.counters.resets = counters[5];
+    get_console(&mut r, &mut next).ok_or(StateError::Section(0))?;
+    let mut at = r.at;
+    if !next.ppu.load_state(bytes, &mut at) {
+        return Err(StateError::Section(1));
+    }
+    if !next.apu.load_state(bytes, &mut at) {
+        return Err(StateError::Section(2));
+    }
+    if !next.cart.load_state(bytes, &mut at) {
+        return Err(StateError::Section(3));
+    }
+    if at != bytes.len() {
+        return Err(StateError::Trailing);
+    }
+    *gb = next;
+    Ok(())
+}
+
+/// The search key: what decides future behaviour, every time relative to the chips' clocks.
+pub fn key(gb: &Gb, out: &mut Vec<u8>) {
+    out.push(model_code(gb.config.model));
+    put_u16(out, gb.config.counter);
+    put_console(out, gb, false);
+    gb.ppu.key(out);
+    gb.apu.key(out);
+    gb.cart.key(out);
+}
+
+/// Round-trip self test of the console's section (run by `ratboy selftest`). Returns 0 if good.
+pub fn selftest(gb: &Gb) -> u32 {
+    let mut a: Vec<u8> = Vec::new();
+    put_console(&mut a, gb, true);
+    let mut copy = gb.clone();
+    copy.cpu.a = copy.cpu.a.wrapping_add(1);
+    copy.timer.counter = copy.timer.counter.wrapping_add(4);
+    copy.wram[3] = copy.wram[3].wrapping_add(1);
+    let mut r = Reader::new(&a);
+    if get_console(&mut r, &mut copy).is_none() {
+        return 1;
+    }
+    if r.at != a.len() {
+        return 2;
+    }
+    let mut b: Vec<u8> = Vec::new();
+    put_console(&mut b, &copy, true);
+    if a != b {
+        return 3;
+    }
+    if copy != *gb {
+        return 4;
+    }
+    let mut x: Vec<u8> = Vec::new();
+    gb.apu.save_state(&mut x);
+    gb.cart.save_state(&mut x);
+    let mut other = gb.clone();
+    other.apu.write(0xFF26, 0x80);
+    other.apu.write(0xFF12, 0xF3);
+    let mut at: usize = 0;
+    if !other.apu.load_state(&x, &mut at) || !other.cart.load_state(&x, &mut at) || at != x.len() {
+        return 5;
+    }
+    if other != *gb {
+        return 6;
+    }
+    0
+}

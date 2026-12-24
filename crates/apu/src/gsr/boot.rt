@@ -1,0 +1,23 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/sound.cpp, initstate.cpp, memory.cpp
+// (GPL-2.0-only), Copyright (C) 2007 sinamas and contributors.
+//! The state after the boot ROM.
+#![dialect(Rust)]
+
+use super::Gsr;
+
+impl Gsr {
+    /// For running without a boot ROM. r717 always runs one; see
+    /// docs/semantics-apu.md, "Post-boot state", for how these values were
+    /// obtained.
+    pub fn post_boot(cgb: bool) -> Gsr {
+        let mut apu = Gsr::power_on(cgb, Gsr::default_wave_ram(cgb));
+        apu.write(0xFF26, 0x80);
+        apu.write(0xFF11, 0x80);
+        apu.write(0xFF12, 0xF3);
+        apu.write(0xFF25, 0xF3);
+        apu.write(0xFF24, 0x77);
+        apu.write(0xFF13, 0xC1);
+        apu.write(0xFF14, 0x87);
+        apu
+    }
+}

@@ -14,14 +14,20 @@ fn word(out: &mut Vec<u8>, v: u32) {
     }
 }
 
+fn wide(out: &mut Vec<u8>, v: u64) {
+    word(out, (v & 0xFFFFFFFF) as u32);
+    word(out, (v >> 32) as u32);
+}
+
 fn registers(mbc: &Mbc, out: &mut Vec<u8>) {
     match mbc {
-        Mbc::Plain => {}
+        Mbc::Plain(m) => flag(out, m.enable),
         Mbc::Mbc1(m) => {
             flag(out, m.ram_enable);
             out.push(m.bank1);
             out.push(m.bank2);
             flag(out, m.mode);
+            out.push(m.ram_bank);
         }
         Mbc::Mbc2(m) => {
             flag(out, m.ram_enable);
@@ -45,6 +51,8 @@ fn registers(mbc: &Mbc, out: &mut Vec<u8>) {
             out.push(m.bank);
             out.push(m.ram_bank);
             flag(out, m.led);
+            flag(out, m.ram_enable);
+            flag(out, m.mode);
         }
         Mbc::Huc3(m) => huc3(m, out),
         Mbc::Mmm01(m) => {
@@ -64,6 +72,9 @@ fn clock(r: &super::rtc::Rtc, out: &mut Vec<u8>) {
     out.push(r.days_high);
     word(out, r.sub);
     out.extend_from_slice(&r.latched);
+    wide(out, r.total);
+    wide(out, r.halt_total);
+    flag(out, r.armed);
 }
 
 fn huc3(m: &super::huc3::Huc3, out: &mut Vec<u8>) {
@@ -75,6 +86,10 @@ fn huc3(m: &super::huc3::Huc3, out: &mut Vec<u8>) {
     out.push(m.mailbox);
     flag(out, m.high_read_only);
     word(out, m.sub);
+    out.push(m.value);
+    out.push(m.shift);
+    out.push(m.direction);
+    word(out, m.writing);
 }
 
 pub fn append(cart: &Cart, out: &mut Vec<u8>) {

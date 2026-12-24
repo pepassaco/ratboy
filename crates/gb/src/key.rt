@@ -4,36 +4,17 @@
 //! Left out: `counters` (host-facing), the ROM, the boot ROM image and the power-on data (shared,
 //! never written). Everything else is in.
 //!
-//! The chips' state is written with their derived `Debug` text, which lists every field: exact
-//! but slow. A binary encoding is a later optimisation (it must stay a function of the same
-//! fields).
+//! Every part is written structurally (state.rt and the chips' `key`), with absolute times as
+//! offsets from the chips' clocks, so equal machines reached at different times have equal keys, which lists every field:
+//! exact but slow. A binary encoding is a later optimisation (it must stay a function of the same
+//! fields). Known gap: the r717 PPU keeps absolute cycle times (`cc` and event times); until it
+//! offers a key with those as offsets from `cc`, equal states reached at different times get
+//! different keys (safe for search, only less sharing).
 #![dialect(Rust)]
 
 use crate::Gb;
 
-fn put(out: &mut Vec<u8>, text: &String) {
-    out.extend_from_slice(text.as_bytes());
-    out.push(0);
-}
 
 pub fn key(gb: &Gb, out: &mut Vec<u8>) {
-    put(out, &format!("{:?}", gb.config));
-    put(out, &format!("{:?}", gb.cpu));
-    put(out, &format!("{:?}", gb.ppu));
-    put(out, &format!("{:?}", gb.apu));
-    put(out, &format!("{:?}", gb.cart.mbc));
-    out.extend_from_slice(&gb.cart.ram);
-    out.extend_from_slice(&gb.wram);
-    out.extend_from_slice(&gb.hram);
-    out.extend_from_slice(&gb.fea0);
-    put(out, &format!(
-        "{} {} {:?} {:?} {:?} {:?} {:?}",
-        gb.ie, gb.iflag, gb.timer, gb.dma, gb.hdma, gb.serial, gb.joypad
-    ));
-    put(out, &format!(
-        "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
-        gb.svbk, gb.key0, gb.double_speed, gb.speed_armed, gb.switch_pause, gb.stop_mode,
-        gb.stall, gb.boot_mapped, gb.cgb_mode, gb.ff72, gb.ff73, gb.ff74, gb.ff75, gb.rp,
-        gb.powered, gb.tick_phase, gb.lcd_off_dots
-    ));
+    crate::state::key(gb, out);
 }

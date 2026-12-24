@@ -1,0 +1,228 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/memory.cpp (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
+//! Catching up: everything but the CPU stands at tick `Quick::synced` while the CPU runs ahead;
+//! `sync` brings the timer, serial port, PPU and cartridge crystal to `counters.ticks` the way
+//! `Gb::cycle`'s T-cycles would have (crates/gb clock.rt `run_t`), and `apu_flush` the APU.
+//!
+//! Between two syncs nothing reads these parts, so the order inside the interval does not matter
+//! except within the PPU, whose own `lcd::update` keeps r717's event order. The PPU is stepped to
+//! every one of its events at the dot where `Ppu::dot` would have run it, and after each such dot
+//! the console takes its interrupt requests exactly as `clock.rt` does (`after_dot`), so `iflag`,
+//! `irq_time`, the frame counters and the picture come out the same.
+#![dialect(Rust)]
+
+use gb::{clock, Gb, Output};
+use ppu::{DISABLED, FRAME_CYCLES, NUM_EVENTS};
+
+use crate::Quick;
+
+/// Dots per PPU step when the picture is wanted: the PPU queues at most 32 pixels between flushes
+/// and draws at most one per dot (plus one left over), so 24 keeps every pixel.
+pub const CHUNK: u64 = 24;
+
+/// The tick phase (ticks since power-on, modulo 256) at tick `t`.
+pub fn phase_at(gb: &Gb, q: &Quick, t: u64) -> u64 {
+    ((gb.tick_phase as u64).wrapping_add(t.wrapping_sub(q.synced))) & 0xFF
+}
+
+/// How many ticks in `(a, a + len]` have a phase that is a multiple of `m` (2: dots, 256: the
+/// cartridge crystal), with `p` the phase at `a`.
+pub fn hits(p: u64, len: u64, m: u64) -> u64 {
+    let first = m - (p % m);
+    if len < first { 0 } else { 1 + (len - first) / m }
+}
+
+/// The tick of the `k`-th dot (k >= 1) after tick `now`, with `p` the phase at `now`.
+pub fn dot_tick(now: u64, p: u64, k: u64) -> u64 {
+    let first: u64 = if p & 1 == 0 { 2 } else { 1 };
+    now + first + 2 * (k - 1)
+}
+
+/// Brings everything but the CPU and the APU to `counters.ticks`.
+pub fn sync(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
+    let now = gb.counters.ticks;
+    if now == q.synced {
+        return;
+    }
+    cart_sync(q, gb);
+    let len = now - q.synced;
+    let p = gb.tick_phase as u64;
+    let tpt: u64 = if gb.double_speed { 1 } else { 2 };
+    let nt = len / tpt;
+    if !gb.stop_mode {
+        if crate::timer::run(&mut gb.timer, nt) {
+            gb.iflag = gb.iflag | 0x04;
+        }
+        serial(gb, nt);
+    }
+    let dots = hits(p, len, 2);
+    ppu_dots(q, gb, out, dots);
+    q.apu_owed = q.apu_owed + dots;
+    gb.tick_phase = ((p + len) & 0xFF) as u8;
+    q.synced = now;
+}
+
+fn serial(gb: &mut Gb, nt: u64) {
+    let mut i: u64 = 0;
+    while i < nt && gb.serial.active {
+        if gb.serial.tick() {
+            gb.iflag = gb.iflag | 0x08;
+        }
+        i = i + 1;
+    }
+}
+
+/// The cartridge crystal (once every 256 ticks) up to `counters.ticks`.
+pub fn cart_sync(q: &mut Quick, gb: &mut Gb) {
+    let now = gb.counters.ticks;
+    if now == q.cart_at {
+        return;
+    }
+    let p = phase_at(gb, q, q.cart_at);
+    let n = hits(p, now - q.cart_at, 256);
+    let mut i: u64 = 0;
+    while i < n {
+        gb.cart.tick();
+        i = i + 1;
+    }
+    q.cart_at = now;
+}
+
+/// The APU's owed dots.
+pub fn apu_flush(q: &mut Quick, gb: &mut Gb) {
+    if q.apu_owed > 0 {
+        gb.apu.run(q.apu_owed);
+    }
+    q.apu_owed = 0;
+}
+
+/// Dots until the PPU's next own event (an LCD event, the end of an LCD-off frame, or a held
+/// interrupt request coming due), at least 1.
+fn dots_to_event(gb: &Gb) -> u64 {
+    let p = &gb.ppu;
+    // Requests flagged since the last dot (by a register write) are taken at the next one.
+    if p.irq != 0 {
+        return 1;
+    }
+    let step: u64 = if p.ds { 2 } else { 1 };
+    let mut best = DISABLED;
+    if p.lcdc & 0x80 == 0 {
+        let frame = if p.ds { FRAME_CYCLES * 2 } else { FRAME_CYCLES };
+        best = p.cc + frame.saturating_sub(p.off_cycles);
+    } else {
+        let mut i: usize = 0;
+        while i < NUM_EVENTS {
+            if p.ev[i] < best {
+                best = p.ev[i];
+            }
+            i = i + 1;
+        }
+    }
+    if gb.ppu_irq_hold != 0 && gb.ppu_irq_due < best {
+        best = gb.ppu_irq_due;
+    }
+    if best == DISABLED {
+        return u64::MAX;
+    }
+    if best <= p.cc {
+        return 1;
+    }
+    (best - p.cc + step - 1) / step
+}
+
+/// `n` calls of `clock.rt`'s `dot` but for the APU tick, stepping straight to each PPU event.
+fn ppu_dots(q: &Quick, gb: &mut Gb, out: &mut Output, n: u64) {
+    let mut left = n;
+    while left > 0 {
+        let step: u64 = if gb.ppu.ds { 2 } else { 1 };
+        let mut k = dots_to_event(gb);
+        if k > left {
+            k = left;
+        }
+        if out.want_video && gb.ppu.lcdc & 0x80 != 0 && k > CHUNK {
+            k = CHUNK;
+        }
+        let skip = step * (k - 1);
+        gb.ppu.cc = gb.ppu.cc + skip;
+        if gb.ppu.lcdc & 0x80 == 0 {
+            gb.ppu.off_cycles = gb.ppu.off_cycles + skip;
+        }
+        gb.ppu.dot(&mut out.video);
+        after_dot(gb, out);
+        left = left - k;
+    }
+}
+
+/// What crates/gb/src/clock.rt `dot` does after `Ppu::dot`, but the APU tick (kept in step with
+/// it).
+pub fn after_dot(gb: &mut Gb, out: &mut Output) {
+    clock::take_ppu_irqs(gb);
+    if gb.ppu.vblank_started() {
+        clock::blit(gb, out);
+        gb.counters.frames = gb.counters.frames.wrapping_add(1);
+        if gb.ppu.lcd_on() {
+            gb.counters.vblanks = gb.counters.vblanks.wrapping_add(1);
+        }
+    }
+}
+
+/// The first tick at or after which the CPU might see something new: an interrupt request in a
+/// source IE enables, a frame boundary, or a timer overflow sequence under way. Everything must be
+/// counted from `synced`, where the parts that are behind stand.
+pub fn next_event(gb: &Gb, q: &Quick) -> u64 {
+    let now = q.synced;
+    let p = gb.tick_phase as u64;
+    let pp = &gb.ppu;
+    let step: u64 = if pp.ds { 2 } else { 1 };
+    let mut best = u64::MAX;
+    let mut ev = DISABLED;
+    if pp.lcdc & 0x80 == 0 {
+        let frame = if pp.ds { FRAME_CYCLES * 2 } else { FRAME_CYCLES };
+        ev = pp.cc + frame.saturating_sub(pp.off_cycles);
+    } else {
+        ev = pp.ev[ppu::EV_M1IRQ];
+        if gb.ie & 0x02 != 0 {
+            let mut i: usize = 0;
+            while i < NUM_EVENTS {
+                if pp.ev[i] < ev {
+                    ev = pp.ev[i];
+                }
+                i = i + 1;
+            }
+            if pp.ev_ly < ev {
+                ev = pp.ev_ly;
+            }
+        }
+    }
+    if gb.ppu_irq_hold != 0 && gb.ppu_irq_due < ev {
+        ev = gb.ppu_irq_due;
+    }
+    if ev != DISABLED {
+        let k = if ev <= pp.cc { 1 } else { (ev - pp.cc + step - 1) / step };
+        best = dot_tick(now, p, k);
+    }
+    // Requests flagged by a register write wait for the next dot's `take_ppu_irqs`.
+    if pp.irq != 0 {
+        best = dot_tick(now, p, 1);
+    }
+    let tpt: u64 = if gb.double_speed { 1 } else { 2 };
+    if gb.ie & 0x04 != 0 && gb.timer.tac & 4 != 0 {
+        let t = match crate::timer::until_overflow(&gb.timer) {
+            Some(n) => now + n * tpt,
+            None => now + 1,
+        };
+        if t < best {
+            best = t;
+        }
+    }
+    if gb.timer.reload != gb::timer::Reload::Idle && now + 1 < best {
+        best = now + 1;
+    }
+    if gb.ie & 0x08 != 0 && gb.serial.active {
+        let t = now + (gb.serial.left as u64) * tpt;
+        if t < best {
+            best = t;
+        }
+    }
+    best
+}

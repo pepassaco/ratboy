@@ -1,0 +1,196 @@
+#![dialect(Rust)]
+//! The pipeline's line: where it is, the window-Y checks, the OAM scan and the start of mode 3.
+//!
+//! Dots count from the line's start (SameBoy `GB_display_run`, lines 0-143): dot 0 checks WY,
+//! dot 4 checks it again and starts the OAM scan (CPU CGB reads entry i at dot 4 + 2i, the DMG
+//! at dot 6 + 2i), dot 89 starts mode 3 (`mode3.rt`). Pan Docs "OAM scan", "Pixel FIFO".
+//! The position is taken from the timing core's LY counter, so the two never drift apart.
+
+use crate::fifo::{mode3, LINE_OFFSET, LINE_OFFSET_CGB};
+use crate::{Ppu, Video};
+
+/// The first dot of mode 3.
+pub const MODE3_START: u16 = 89;
+
+/// The line and dot (0..455) of the dot that starts at `t`.
+pub fn position(p: &Ppu, t: u64) -> (u8, u16) {
+    let lt: u64 = if p.ds { 912 } else { 456 };
+    let mut ly = p.ly as u64;
+    let mut d: u64;
+    if t < p.ly_time {
+        d = p.ly_time - t;
+        if d > lt {
+            let k = (d - 1) / lt;
+            ly = (ly + 154 * (1 + k / 154) - k) % 154;
+            d = d - k * lt;
+        }
+    } else {
+        // Beyond the counter's next increment (not expected: the core runs ahead of us).
+        let k = (t - p.ly_time) / lt + 1;
+        ly = (ly + k) % 154;
+        d = p.ly_time + k * lt - t;
+    }
+    let back = if p.ds { (d - 1) >> 1 } else { d - 1 };
+    let lc = 455u64.saturating_sub(back);
+    let off = if p.cgb { LINE_OFFSET_CGB } else { LINE_OFFSET };
+    let mut dot = lc + (off as u64);
+    if dot >= 456 {
+        dot = dot - 456;
+        ly = (ly + 1) % 154;
+    }
+    (ly as u8, dot as u16)
+}
+
+/// One dot of the pipeline, the dot starting at `t`.
+pub fn dot(p: &mut Ppu, t: u64, video: &mut Video) {
+    let (ln, d) = position(p, t);
+    let follows = if p.fifo.dot == 455 {
+        d == 0 && ln == (if p.fifo.line == 153 { 0 } else { p.fifo.line + 1 })
+    } else {
+        d == p.fifo.dot + 1 && ln == p.fifo.line
+    };
+    if !p.fifo.synced || !follows {
+        resync(p, d);
+    }
+    p.fifo.line = ln;
+    p.fifo.dot = d;
+    if d == 0 {
+        line_start(p, video);
+    }
+    if p.fifo.wy_check_pending {
+        scheduled_wy_check(p);
+    }
+    if ln >= 144 {
+        return;
+    }
+    if p.fifo.m3 {
+        mode3::tick(p, video);
+        return;
+    }
+    if d >= 4 && d <= 84 && d & 1 == 0 {
+        scan_dot(p, d);
+    }
+    if d == MODE3_START {
+        mode3::start(p, video);
+    }
+}
+
+/// The position jumped (LCD turned on, rendering switched on, a speed switch): no mode 3 or
+/// objects until the next line's scan.
+fn resync(p: &mut Ppu, d: u16) {
+    p.fifo.synced = true;
+    mode3::stop(p);
+    if d > 4 {
+        p.fifo.n_vis = 0;
+    }
+    p.fifo.position_in_line = 0xF0;
+    p.fifo.line_has_fractional_scrolling = false;
+}
+
+/// Dot 0: a mode 3 still running is cut off (SameBoy "display9": the rest of the line is
+/// white; UNPINNED); the frame starts over at line 0; WY is checked.
+fn line_start(p: &mut Ppu, video: &mut Video) {
+    if p.fifo.m3 {
+        let prev = if p.fifo.line == 0 { 153 } else { p.fifo.line - 1 };
+        mode3::abort_line(p, prev, video);
+    }
+    if p.fifo.first_line && p.fifo.line != 0 {
+        p.fifo.first_line = false;
+    }
+    if p.fifo.line == 0 {
+        // A new frame: WY must match again. The window line counter was reset at the end of line
+        // 143's mode 3, so a DMG WX = 166 window started there carries into line 0 (SameBoy;
+        // Gambatte `window/on_screen/wxA6_*`, dmg08).
+        p.fifo.wy_triggered = false;
+    }
+    if p.fifo.line < 144 {
+        let c = wy_compare_line(p);
+        wy_check(p, c);
+    }
+}
+
+/// The line WY is compared with (SameBoy `wy_check`: the current line on a CGB at normal speed;
+/// otherwise `ly_for_comparison`, which is the previous line until dot 4, nothing at dot 3).
+fn wy_compare_line(p: &Ppu) -> u8 {
+    let f = &p.fifo;
+    if (p.cgb && !p.ds) || f.dot >= 3 {
+        return f.line;
+    }
+    if f.line == 0 { 0 } else { f.line - 1 }
+}
+
+pub fn wy_check(p: &mut Ppu, line: u8) {
+    if p.fifo.lcdc & 0x20 != 0 && p.fifo.wy == line {
+        p.fifo.wy_triggered = true;
+    }
+}
+
+/// A WY or LCDC write asks for a check (SameBoy `wy_check_scheduled`; SameBoy runs it at the next
+/// 8 MHz modulo-8 point, ratboy at the next dot: UNPINNED).
+fn scheduled_wy_check(p: &mut Ppu) {
+    p.fifo.wy_check_pending = false;
+    if p.fifo.wy_triggered || p.fifo.line >= 144 {
+        return;
+    }
+    let c = wy_compare_line(p);
+    wy_check(p, c);
+    if p.fifo.wy_triggered && p.fifo.m3 && p.cgb && !p.ds {
+        p.fifo.wy_just_checked = true;
+    }
+}
+
+/// An OAM scan dot (`d` even, 4..=84).
+fn scan_dot(p: &mut Ppu, d: u16) {
+    if d == 4 {
+        let l = p.fifo.line;
+        wy_check(p, l);
+        p.fifo.n_vis = 0;
+    }
+    if p.fifo.first_line {
+        return;
+    }
+    if p.cgb {
+        let i = (d - 4) / 2;
+        if i < 40 {
+            add_object(p, i as usize);
+        }
+    } else if d >= 6 {
+        add_object(p, ((d - 6) / 2) as usize);
+    }
+}
+
+/// SameBoy `add_object_from_index`: OAM entry `index` joins the line's list (at most 10), kept
+/// sorted by X descending, later entries before earlier ones of the same X. While OAM DMA runs
+/// the PPU reads 0xFF (the timing core's model, Gambatte `oamdma/*`), which matches no line.
+fn add_object(p: &mut Ppu, index: usize) {
+    if p.fifo.n_vis == 10 {
+        return;
+    }
+    let y = crate::render::oam_at(p, index * 4);
+    let x = crate::render::oam_at(p, index * 4 + 1);
+    let h: i32 = if p.fifo.lcdc & 0x04 != 0 { 16 } else { 8 };
+    let top = (y as i32) - 16;
+    let line = p.fifo.line as i32;
+    if top > line || top + h <= line {
+        return;
+    }
+    let n = p.fifo.n_vis as usize;
+    let mut j: usize = 0;
+    while j < n {
+        if p.fifo.vis_x[j] <= x {
+            break;
+        }
+        j = j + 1;
+    }
+    let mut k = n;
+    while k > j {
+        p.fifo.vis_idx[k] = p.fifo.vis_idx[k - 1];
+        p.fifo.vis_x[k] = p.fifo.vis_x[k - 1];
+        p.fifo.vis_y[k] = p.fifo.vis_y[k - 1];
+        k = k - 1;
+    }
+    p.fifo.vis_idx[j] = index as u8;
+    p.fifo.vis_x[j] = x;
+    p.fifo.vis_y[j] = y;
+    p.fifo.n_vis = (n + 1) as u8;
+}

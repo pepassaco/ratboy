@@ -1,0 +1,137 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/sound/channel3.cpp, channel3.h
+// (GPL-2.0-only), Copyright (C) 2007 sinamas and contributors.
+//! Channel 3, the wave channel.
+#![dialect(Rust)]
+
+use super::units::{due, Length, OFF};
+use super::{Gsr, WAVE_RAM};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Wave {
+    /// NR30 bit 7.
+    pub dac: bool,
+    pub nr3: u8,
+    pub nr4: u8,
+    pub length: Length,
+    /// Distance to the next sample, `OFF` while the channel is off.
+    pub cd: i32,
+    /// A sample was read on this step (r717 `cc == lastReadTime_`).
+    pub just_read: bool,
+    pub pos: u8,
+    /// 4 mutes.
+    pub shift: u8,
+    pub buf: u8,
+    pub master: bool,
+}
+
+impl Wave {
+    pub fn power_on() -> Wave {
+        Wave {
+            dac: false,
+            nr3: 0,
+            nr4: 0,
+            length: Length::power_on(0x100),
+            cd: OFF,
+            just_read: false,
+            pos: 0,
+            shift: 4,
+            buf: 0,
+            master: false,
+        }
+    }
+
+    pub fn period(&self) -> i32 {
+        0x800 - ((((self.nr4 & 7) as i32) << 8) | (self.nr3 as i32))
+    }
+
+    fn stop(&mut self) {
+        self.master = false;
+        self.cd = OFF;
+    }
+
+    pub fn output(&self) -> u8 {
+        if !self.master {
+            return 0;
+        }
+        let nibble = if self.pos & 1 != 0 { self.buf & 0x0F } else { self.buf >> 4 };
+        nibble >> self.shift
+    }
+}
+
+impl Gsr {
+    pub fn step_wave(&mut self) {
+        self.ch3.just_read = false;
+        if due(&mut self.ch3.cd) {
+            self.ch3.cd = self.ch3.cd.wrapping_add(self.ch3.period());
+            self.ch3.pos = (self.ch3.pos + 1) & 0x1F;
+            self.ch3.buf = self.regs[WAVE_RAM + ((self.ch3.pos >> 1) as usize)];
+            self.ch3.just_read = true;
+        }
+        if self.ch3.length.step() {
+            self.ch3.stop();
+        }
+    }
+
+    /// Where an access to $FF30+`offset` lands in `regs`; `None` when the
+    /// DMG's channel is on and not reading at that moment.
+    pub fn wave_ram_index(&self, offset: usize) -> Option<usize> {
+        if !self.ch3.master {
+            return Some(WAVE_RAM + (offset & 0x0F));
+        }
+        if !self.cgb && !self.ch3.just_read {
+            return None;
+        }
+        Some(WAVE_RAM + ((self.ch3.pos >> 1) as usize))
+    }
+
+    /// DMG: retriggering one step before a read overwrites the start of wave
+    /// RAM.
+    fn corrupt_wave_ram(&mut self) {
+        let at = (((self.ch3.pos + 1) >> 1) & 0x0F) as usize;
+        if at < 4 {
+            self.regs[WAVE_RAM] = self.regs[WAVE_RAM + at];
+        } else {
+            let block = at & !3usize;
+            for k in 0..4 {
+                self.regs[WAVE_RAM + k] = self.regs[WAVE_RAM + block + k];
+            }
+        }
+    }
+
+    fn write_nr34(&mut self, value: u8) {
+        if self.ch3.length.write_nr4(self.ch3.nr4, value, 0xFF, self.cc) {
+            self.ch3.stop();
+        }
+        self.ch3.nr4 = value & 0x7F;
+        if value & 0x80 == 0 || !self.ch3.dac {
+            return;
+        }
+        if !self.cgb && self.ch3.cd == 1 {
+            self.corrupt_wave_ram();
+        }
+        self.ch3.master = true;
+        self.ch3.pos = 0;
+        let freq = (((value & 7) as i32) << 8) | (self.ch3.nr3 as i32);
+        self.ch3.cd = 0x800 - freq + 3;
+    }
+
+    /// NR30-NR34, by register index.
+    pub fn write_wave(&mut self, reg: usize, value: u8) {
+        match reg {
+            0x0A => {
+                self.ch3.dac = value & 0x80 != 0;
+                if !self.ch3.dac {
+                    self.ch3.stop();
+                }
+            }
+            0x0B => self.ch3.length.write_nr1(value, 0xFF, self.ch3.nr4, self.cc),
+            0x0C => {
+                let code = (value >> 5) & 3;
+                self.ch3.shift = if code == 0 { 4 } else { code - 1 };
+            }
+            0x0D => self.ch3.nr3 = value,
+            0x0E => self.write_nr34(value),
+            _ => {}
+        }
+    }
+}

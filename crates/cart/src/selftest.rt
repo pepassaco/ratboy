@@ -3,7 +3,13 @@
 //! run it.
 #![dialect(Rust)]
 
-use super::Cart;
+use super::{Cart, CartError};
+
+/// A cartridge in the hardware profile.
+fn hw(rom: Vec<u8>) -> Result<Cart, CartError> {
+    let mut c = Cart::new(rom)?;
+    Ok(c)
+}
 
 /// An image of `banks` 16 KiB banks whose byte 0 and 1 of each bank hold the bank number.
 fn image(kind: u8, banks: usize, ram_code: u8) -> Vec<u8> {
@@ -32,7 +38,7 @@ fn open(c: &Cart, addr: u16) -> bool {
 }
 
 fn mbc5() -> u32 {
-    let mut c = match Cart::new(image(0x1B, 64, 3)) { Ok(c) => c, Err(_) => return 1 };
+    let mut c = match hw(image(0x1B, 64, 3)) { Ok(c) => c, Err(_) => return 1 };
     if bank_at(&c, 0x4000) != 1 || !open(&c, 0xA000) { return 2; }
     c.write(0x2000, 0);
     if bank_at(&c, 0x4000) != 0 { return 3; }
@@ -56,7 +62,7 @@ fn mbc5() -> u32 {
 }
 
 fn mbc1() -> u32 {
-    let mut c = match Cart::new(image(0x03, 128, 3)) { Ok(c) => c, Err(_) => return 20 };
+    let mut c = match hw(image(0x03, 128, 3)) { Ok(c) => c, Err(_) => return 20 };
     c.write(0x2000, 0);
     c.write(0x4000, 1);
     if bank_at(&c, 0x4000) != 0x21 || bank_at(&c, 0x0000) != 0 { return 21; }
@@ -66,14 +72,14 @@ fn mbc1() -> u32 {
     c.write(0xA000, 7);
     c.write(0x6000, 0);
     if !is(&c, 0xA000, 0xFF) { return 23; }
-    let mut small = match Cart::new(image(0x01, 16, 0)) { Ok(c) => c, Err(_) => return 24 };
+    let mut small = match hw(image(0x01, 16, 0)) { Ok(c) => c, Err(_) => return 24 };
     small.write(0x2000, 0x10);
     if bank_at(&small, 0x4000) != 0 { return 25; }
     0
 }
 
 fn mbc2() -> u32 {
-    let mut c = match Cart::new(image(0x06, 16, 0)) { Ok(c) => c, Err(_) => return 30 };
+    let mut c = match hw(image(0x06, 16, 0)) { Ok(c) => c, Err(_) => return 30 };
     c.write(0x2100, 5);
     if bank_at(&c, 0x4000) != 5 { return 31; }
     c.write(0x2000, 0x0A);
@@ -84,7 +90,7 @@ fn mbc2() -> u32 {
 }
 
 fn clock() -> u32 {
-    let mut c = match Cart::new(image(0x10, 128, 3)) { Ok(c) => c, Err(_) => return 40 };
+    let mut c = match hw(image(0x10, 128, 3)) { Ok(c) => c, Err(_) => return 40 };
     c.write(0x0000, 0x0A);
     c.write(0x4000, 8);
     c.write(0xA000, 59);
@@ -115,7 +121,7 @@ fn clock() -> u32 {
     if !is(&c, 0xA000, 0x80) { return 45; }
     let file = c.rtc();
     if file.len() != 22 { return 46; }
-    let mut d = match Cart::new(image(0x10, 128, 3)) { Ok(c) => c, Err(_) => return 47 };
+    let mut d = match hw(image(0x10, 128, 3)) { Ok(c) => c, Err(_) => return 47 };
     d.load_rtc(&file);
     if d.rtc() != file { return 48; }
     let old = c.rtc_r717(100000000);
@@ -138,7 +144,7 @@ fn multicart() -> u32 {
     let mut rom = image(0x01, 64, 0);
     seal(&mut rom, 0);
     seal(&mut rom, 16 * 0x4000);
-    let mut c = match Cart::new(rom) { Ok(c) => c, Err(_) => return 50 };
+    let mut c = match hw(rom) { Ok(c) => c, Err(_) => return 50 };
     c.write(0x6000, 1);
     c.write(0x4000, 2);
     c.write(0x2000, 0x12);
@@ -152,7 +158,7 @@ fn menu() -> u32 {
     rom[base + 0x147] = 0x0B;
     seal(&mut rom, 0);
     seal(&mut rom, base);
-    let mut c = match Cart::new(rom) { Ok(c) => c, Err(_) => return 60 };
+    let mut c = match hw(rom) { Ok(c) => c, Err(_) => return 60 };
     if bank_at(&c, 0x0000) != 30 || bank_at(&c, 0x4000) != 31 { return 61; }
     c.write(0x2000, 0x08);
     c.write(0x6000, 0x30);
@@ -164,12 +170,12 @@ fn menu() -> u32 {
 }
 
 fn hudson() -> u32 {
-    let mut a = match Cart::new(image(0xFF, 64, 3)) { Ok(c) => c, Err(_) => return 70 };
+    let mut a = match hw(image(0xFF, 64, 3)) { Ok(c) => c, Err(_) => return 70 };
     a.write(0xA000, 0x42);
     if !is(&a, 0xA000, 0x42) { return 71; }
     a.write(0x0000, 0x0E);
     if !is(&a, 0xA000, 0xC0) { return 72; }
-    let mut c = match Cart::new(image(0xFE, 64, 3)) { Ok(c) => c, Err(_) => return 73 };
+    let mut c = match hw(image(0xFE, 64, 3)) { Ok(c) => c, Err(_) => return 73 };
     c.advance(1966080 * 1441);
     command(&mut c, 0x60);
     command(&mut c, 0x40);
@@ -189,12 +195,12 @@ fn command(c: &mut Cart, v: u8) {
 }
 
 fn saves() -> u32 {
-    let mut c = match Cart::new(image(0x06, 16, 0)) { Ok(c) => c, Err(_) => return 80 };
+    let mut c = match hw(image(0x06, 16, 0)) { Ok(c) => c, Err(_) => return 80 };
     c.write(0x0000, 0x0A);
     c.write(0xA1FF, 0x07);
     let file = c.sram();
     if file.len() != 0x2000 || file[0x3FF] != 0xF7 { return 81; }
-    let mut d = match Cart::new(image(0x06, 16, 0)) { Ok(c) => c, Err(_) => return 82 };
+    let mut d = match hw(image(0x06, 16, 0)) { Ok(c) => c, Err(_) => return 82 };
     d.load_sram(&file);
     if d.ram != c.ram { return 83; }
     0

@@ -20,8 +20,18 @@ pub struct Rtc {
     pub days_high: u8,
     /// Ticks into the current second. Writing `seconds` clears it; halting keeps it.
     pub sub: u32,
-    /// The copy the program reads, filled by a write to $6000-$7FFF.
+    /// The copy the program reads, filled by a write to $6000-$7FFF. In r717 it is also
+    /// where a register write shows.
     pub latched: [u8; 5],
+    /// Follow r717 (rtc_r717.rt): the time is `total`, and the fields from `seconds` to
+    /// `days_high` are unused.
+    pub r717: bool,
+    /// r717: seconds counted.
+    pub total: u64,
+    /// r717: the time shown while halted.
+    pub halt_total: u64,
+    /// r717: whether the last write to $6000-$7FFF was not 0.
+    pub armed: bool,
 }
 
 impl Rtc {
@@ -35,6 +45,10 @@ impl Rtc {
             days_high: 0,
             sub: 0,
             latched: [0; 5],
+            r717: false,
+            total: 0,
+            halt_total: 0,
+            armed: false,
         }
     }
 
@@ -44,6 +58,10 @@ impl Rtc {
 
     /// One crystal period (1/32768 s).
     pub fn tick(&mut self) {
+        if self.r717 {
+            self.advance_r717(1);
+            return;
+        }
         if self.halted() {
             return;
         }
@@ -103,6 +121,10 @@ impl Rtc {
 
     /// `ticks` ticks at once; the same as `ticks` calls of `tick`.
     pub fn advance(&mut self, ticks: u64) {
+        if self.r717 {
+            self.advance_r717(ticks);
+            return;
+        }
         if self.halted() {
             return;
         }
@@ -119,6 +141,9 @@ impl Rtc {
 
     /// Reads latched register `reg` (0..=4). Unused bits read 0 (Gambatte, SameBoy).
     pub fn read(&self, reg: u8) -> u8 {
+        if self.r717 {
+            return self.latched[(reg as usize) % 5];
+        }
         match reg {
             0 => self.latched[0] & 0x3F,
             1 => self.latched[1] & 0x3F,
@@ -130,6 +155,10 @@ impl Rtc {
 
     /// Writes running register `reg` (0..=4). The latch does not change.
     pub fn write(&mut self, reg: u8, v: u8) {
+        if self.r717 {
+            self.write_r717(reg, v);
+            return;
+        }
         match reg {
             0 => {
                 self.seconds = v & 0x3F;

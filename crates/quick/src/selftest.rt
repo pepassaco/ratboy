@@ -1,0 +1,250 @@
+//! Self test of the part of the quick path that can be checked in isolation: `timer::run` against
+//! the same number of `Timer::tick` calls, from many states. Returns 0 when all agree, else the
+//! number of the first failing case.
+#![dialect(Rust)]
+
+use gb::timer::{Reload, Timer};
+
+fn next(seed: &mut u64) -> u64 {
+    let mut x = *seed;
+    x = x ^ (x << 13);
+    x = x ^ (x >> 7);
+    x = x ^ (x << 17);
+    *seed = x;
+    x
+}
+
+fn random_timer(seed: &mut u64) -> Timer {
+    let mut t = Timer::power_on(next(seed) as u16);
+    t.tima = next(seed) as u8;
+    if next(seed) % 4 == 0 {
+        t.tima = 0xFF - ((next(seed) % 3) as u8);
+    }
+    t.tma = next(seed) as u8;
+    t.tac = (next(seed) & 7) as u8;
+    let r = next(seed) % 6;
+    if r == 0 {
+        t.reload = Reload::Overflowed;
+        t.reload_t = (1 + next(seed) % 4) as u8;
+        t.irq_sent = next(seed) & 1 == 0;
+    } else if r == 1 {
+        t.reload = Reload::Reloaded;
+        t.reload_t = (1 + next(seed) % 4) as u8;
+    }
+    t
+}
+
+/// Runs the self tests: the timer (cases 1..), the block executor (20000..).
+pub fn run() -> u32 {
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut case: u32 = 1;
+    while case <= 4000 {
+        let start = random_timer(&mut seed);
+        let n = match next(&mut seed) % 4 {
+            0 => next(&mut seed) % 16,
+            1 => next(&mut seed) % 1024,
+            2 => next(&mut seed) % 70000,
+            _ => next(&mut seed) % 300000,
+        };
+        let mut a = start;
+        let mut irq_a = false;
+        let mut i: u64 = 0;
+        while i < n {
+            let e = a.tick(0, 0);
+            irq_a = irq_a || e.irq;
+            i = i + 1;
+        }
+        let mut b = start;
+        let irq_b = crate::timer::run(&mut b, n);
+        if a != b || irq_a != irq_b {
+            return case;
+        }
+        // The predicted overflow comes at the step at which a tick starts cycle A.
+        if let Some(k) = crate::timer::until_overflow(&start) {
+            if k <= 300000 {
+                let mut c = start;
+                let mut j: u64 = 0;
+                while j < k - 1 {
+                    c.tick(0, 0);
+                    j = j + 1;
+                }
+                if c.reload != Reload::Idle {
+                    return case;
+                }
+                c.tick(0, 0);
+                if c.reload != Reload::Overflowed {
+                    return case;
+                }
+            }
+        }
+        case = case + 1;
+    }
+    block()
+}
+
+/// A plain address: mostly WRAM or HRAM (so that the instruction can run), sometimes anywhere.
+fn plain_addr(seed: &mut u64) -> u16 {
+    let r = next(seed);
+    match r % 8 {
+        0 => 0xFF80 + ((r >> 8) % 0x7F) as u16,
+        1 => (r >> 8) as u16,
+        2 => ((r >> 8) % 0x8000) as u16,
+        _ => 0xC000 + ((r >> 8) % 0x2000) as u16,
+    }
+}
+
+/// The M-cycle path from one fetch to the next, plain memory only (as `quick_cycle`). None if an
+/// access is not plain or the CPU leaves Fetch/Exec.
+fn by_cycles(q: &crate::Quick, gb: &mut gb::Gb, pending: u8) -> Option<u64> {
+    let mut n: u64 = 0;
+    while n < 16 {
+        let mut data: u8 = 0xFF;
+        match gb.cpu.next {
+            cpu::Access::Read(a) => data = crate::block::rd(q, gb, a)?,
+            cpu::Access::Write(a, v) => {
+                if !((a >= 0xC000 && a < 0xFE00) || (a >= 0xFF80 && a < 0xFFFF)) {
+                    return None;
+                }
+                if a < 0xFE00 {
+                    let i = crate::wram_at(q, a);
+                    gb.wram[i] = v;
+                } else {
+                    gb.hram[(a - 0xFF80) as usize] = v;
+                }
+            }
+            cpu::Access::Idle => {}
+        }
+        gb.cpu.clock(data, cpu::Irq { pending });
+        n = n + 1;
+        if gb.cpu.ack().is_some() {
+            return None;
+        }
+        if gb.cpu.phase == cpu::Phase::Fetch {
+            return Some(n);
+        }
+        if gb.cpu.phase != cpu::Phase::Exec {
+            return None;
+        }
+    }
+    None
+}
+
+/// `block::step` against the M-cycle path for every opcode (and CB opcode) from random states.
+/// Returns 0, or 20000 + the opcode (CB: 20256 + the second byte) that differed, or 30000 + an
+/// opcode that never ran (each must run in some of its cases).
+pub fn block() -> u32 {
+    let mut seed: u64 = 0xD1B5_4A32_D192_ED03;
+    let mut rom = vec![0u8; 0x8000];
+    let mut i: usize = 0;
+    while i < rom.len() {
+        rom[i] = next(&mut seed) as u8;
+        i = i + 1;
+    }
+    rom[0x147] = 0;
+    rom[0x148] = 0;
+    let cart = match cart::Cart::new(rom) {
+        Ok(c) => c,
+        Err(_) => return 19999,
+    };
+    let base = gb::Gb::power_on(cart, Vec::new(), gb::InitData::builtin(gb::Model::Cgb), gb::PowerOn::plain(gb::Model::Cgb));
+    let mut q = crate::Quick::new();
+    crate::remap(&mut q, &base);
+    let mut code: u32 = 0;
+    while code < 512 {
+        let mut ran: u32 = 0;
+        let mut k: u32 = 0;
+        while k < 60 {
+            let mut g = base.clone();
+            randomise(&mut g, &mut seed, code);
+            let pending = (next(&mut seed) & 0x1F) as u8;
+            let mut a = g.clone();
+            let mut b = g.clone();
+            let want = by_cycles(&q, &mut a, pending);
+            let got = crate::block::step(&q, &mut b, 8, u64::MAX, pending);
+            if got != 0 {
+                ran = ran + 1;
+                match want {
+                    Some(n) => {
+                        if n != got || a.cpu != b.cpu || a.wram != b.wram || a.hram != b.hram {
+                            return 20000 + code;
+                        }
+                    }
+                    None => return 20000 + code,
+                }
+            }
+            k = k + 1;
+        }
+        if ran == 0 && !left_out(code) {
+            return 30000 + code;
+        }
+        code = code + 1;
+    }
+    0
+}
+
+/// The opcodes `block::step` leaves to the M-cycle path: STOP, HALT, the illegal ones.
+fn left_out(code: u32) -> bool {
+    let out: [u32; 13] = [0x10, 0x76, 0xD3, 0xDB, 0xDD, 0xE3, 0xE4, 0xEB, 0xEC, 0xED, 0xF4, 0xFC, 0xFD];
+    let mut i: usize = 0;
+    while i < 13 {
+        if out[i] == code {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+/// Random registers and memory around PC (in WRAM), the instruction `code` there (256.. = CB).
+fn randomise(g: &mut gb::Gb, seed: &mut u64, code: u32) {
+    let mut i: usize = 0;
+    while i < g.wram.len() {
+        g.wram[i] = next(seed) as u8;
+        i = i + 1;
+    }
+    i = 0;
+    while i < 127 {
+        g.hram[i] = next(seed) as u8;
+        i = i + 1;
+    }
+    let pc = 0xC000 + (next(seed) % 0x0FF0) as u16;
+    let hl = plain_addr(seed);
+    let bc = plain_addr(seed);
+    let de = plain_addr(seed);
+    let sp = plain_addr(seed);
+    let mut c = cpu::Cpu::power_on();
+    c.a = next(seed) as u8;
+    c.f = (next(seed) as u8) & 0xF0;
+    c.b = (bc >> 8) as u8;
+    c.c = bc as u8;
+    c.d = (de >> 8) as u8;
+    c.e = de as u8;
+    c.h = (hl >> 8) as u8;
+    c.l = hl as u8;
+    c.sp = sp;
+    c.ime = next(seed) % 4 == 0;
+    c.ime_scheduled = !c.ime && next(seed) % 4 == 0;
+    c.z = next(seed) as u8;
+    c.w = next(seed) as u8;
+    c.cb_opcode = next(seed) as u8;
+    c.opcode = next(seed) as u8;
+    c.gambatte_halt = true;
+    c.jump(pc);
+    g.cpu = c;
+    let at = (pc - 0xC000) as usize;
+    if code < 256 {
+        g.wram[at] = code as u8;
+    } else {
+        g.wram[at] = 0xCB;
+        g.wram[at + 1] = (code - 256) as u8;
+    }
+    // Operands that are addresses: point them at plain memory more often than not.
+    let target = plain_addr(seed);
+    if next(seed) % 2 == 0 {
+        g.wram[at + 1] = target as u8;
+        g.wram[at + 2] = (target >> 8) as u8;
+    }
+    if next(seed) % 2 == 0 && code < 256 {
+        g.wram[at + 1] = 0x80 + (next(seed) % 0x7F) as u8;
+    }
+}

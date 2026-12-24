@@ -1,0 +1,244 @@
+//! Flat state encoding of the sound unit (docs/interfaces.md "State encoding"): every field,
+//! little-endian, fixed order. All of the unit's times are countdowns or phases, so the key is
+//! the same bytes.
+#![dialect(Rust)]
+
+use crate::gsr::noise::Noise;
+use crate::gsr::square::Square;
+use crate::gsr::sweep::Sweep;
+use crate::gsr::units::{Envelope, Length};
+use crate::gsr::wave::Wave;
+use crate::gsr::Gsr;
+use crate::Apu;
+
+fn u16_(out: &mut Vec<u8>, v: u16) {
+    out.push(v as u8);
+    out.push((v >> 8) as u8);
+}
+
+fn i32_(out: &mut Vec<u8>, v: i32) {
+    let u = v as u32;
+    u16_(out, u as u16);
+    u16_(out, (u >> 16) as u16);
+}
+
+fn b_(out: &mut Vec<u8>, v: bool) {
+    out.push(if v { 1 } else { 0 });
+}
+
+struct R<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl<'a> R<'a> {
+    fn u8(&mut self) -> Option<u8> {
+        if self.at >= self.b.len() {
+            return None;
+        }
+        let v = self.b[self.at];
+        self.at = self.at + 1;
+        Some(v)
+    }
+    fn u16(&mut self) -> Option<u16> {
+        let lo = self.u8()? as u16;
+        let hi = self.u8()? as u16;
+        Some(lo | (hi << 8))
+    }
+    fn i32(&mut self) -> Option<i32> {
+        let lo = self.u16()? as u32;
+        let hi = self.u16()? as u32;
+        Some((lo | (hi << 16)) as i32)
+    }
+    fn b(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+}
+
+fn put_env(out: &mut Vec<u8>, e: &Envelope) {
+    i32_(out, e.cd);
+    out.push(e.nr2);
+    out.push(e.volume);
+}
+
+fn get_env(r: &mut R, e: &mut Envelope) -> Option<()> {
+    e.cd = r.i32()?;
+    e.nr2 = r.u8()?;
+    e.volume = r.u8()?;
+    Some(())
+}
+
+fn put_len(out: &mut Vec<u8>, l: &Length) {
+    i32_(out, l.cd);
+    u16_(out, l.count);
+}
+
+fn get_len(r: &mut R, l: &mut Length) -> Option<()> {
+    l.cd = r.i32()?;
+    l.count = r.u16()?;
+    Some(())
+}
+
+fn put_square(out: &mut Vec<u8>, s: &Square) {
+    i32_(out, s.cd);
+    u16_(out, s.period);
+    out.push(s.pos);
+    out.push(s.duty);
+    b_(out, s.high);
+    put_env(out, &s.env);
+    put_len(out, &s.length);
+    out.push(s.nr4);
+    b_(out, s.master);
+}
+
+fn get_square(r: &mut R, s: &mut Square) -> Option<()> {
+    s.cd = r.i32()?;
+    s.period = r.u16()?;
+    s.pos = r.u8()?;
+    s.duty = r.u8()?;
+    s.high = r.b()?;
+    get_env(r, &mut s.env)?;
+    get_len(r, &mut s.length)?;
+    s.nr4 = r.u8()?;
+    s.master = r.b()?;
+    Some(())
+}
+
+fn put_sweep(out: &mut Vec<u8>, s: &Sweep) {
+    i32_(out, s.cd);
+    u16_(out, s.shadow);
+    out.push(s.nr0);
+    b_(out, s.neg);
+}
+
+fn get_sweep(r: &mut R, s: &mut Sweep) -> Option<()> {
+    s.cd = r.i32()?;
+    s.shadow = r.u16()?;
+    s.nr0 = r.u8()?;
+    s.neg = r.b()?;
+    Some(())
+}
+
+fn put_wave(out: &mut Vec<u8>, w: &Wave) {
+    b_(out, w.dac);
+    out.push(w.nr3);
+    out.push(w.nr4);
+    put_len(out, &w.length);
+    i32_(out, w.cd);
+    b_(out, w.just_read);
+    out.push(w.pos);
+    out.push(w.shift);
+    out.push(w.buf);
+    b_(out, w.master);
+}
+
+fn get_wave(r: &mut R, w: &mut Wave) -> Option<()> {
+    w.dac = r.b()?;
+    w.nr3 = r.u8()?;
+    w.nr4 = r.u8()?;
+    get_len(r, &mut w.length)?;
+    w.cd = r.i32()?;
+    w.just_read = r.b()?;
+    w.pos = r.u8()?;
+    w.shift = r.u8()?;
+    w.buf = r.u8()?;
+    w.master = r.b()?;
+    Some(())
+}
+
+fn put_noise(out: &mut Vec<u8>, n: &Noise) {
+    put_env(out, &n.env);
+    put_len(out, &n.length);
+    out.push(n.nr3);
+    u16_(out, n.reg);
+    i32_(out, n.cd);
+    b_(out, n.live);
+    out.push(n.nr4);
+    b_(out, n.master);
+}
+
+fn get_noise(r: &mut R, n: &mut Noise) -> Option<()> {
+    get_env(r, &mut n.env)?;
+    get_len(r, &mut n.length)?;
+    n.nr3 = r.u8()?;
+    n.reg = r.u16()?;
+    n.cd = r.i32()?;
+    n.live = r.b()?;
+    n.nr4 = r.u8()?;
+    n.master = r.b()?;
+    Some(())
+}
+
+fn put_gsr(out: &mut Vec<u8>, g: &Gsr) {
+    b_(out, g.cgb);
+    b_(out, g.double_speed);
+    b_(out, g.lu_odd);
+    b_(out, g.dot_phase);
+    out.push(g.skip);
+    u16_(out, g.cc);
+    b_(out, g.enabled);
+    out.extend_from_slice(&g.regs);
+    put_square(out, &g.ch1);
+    put_square(out, &g.ch2);
+    put_sweep(out, &g.sweep);
+    put_wave(out, &g.ch3);
+    put_noise(out, &g.ch4);
+}
+
+fn get_gsr(r: &mut R, g: &mut Gsr) -> Option<()> {
+    g.cgb = r.b()?;
+    g.double_speed = r.b()?;
+    g.lu_odd = r.b()?;
+    g.dot_phase = r.b()?;
+    g.skip = r.u8()?;
+    g.cc = r.u16()?;
+    g.enabled = r.b()?;
+    for i in 0..g.regs.len() {
+        g.regs[i] = r.u8()?;
+    }
+    get_square(r, &mut g.ch1)?;
+    get_square(r, &mut g.ch2)?;
+    get_sweep(r, &mut g.sweep)?;
+    get_wave(r, &mut g.ch3)?;
+    get_noise(r, &mut g.ch4)?;
+    Some(())
+}
+
+impl Apu {
+    /// Every field, flat (docs/interfaces.md "State encoding").
+    pub fn save_state(&self, out: &mut Vec<u8>) {
+        match self {
+            Apu::Gambatte(g) => {
+                out.push(1);
+                put_gsr(out, g);
+            }
+        }
+    }
+
+    /// Reads what `save_state` wrote at `bytes[*at]`; false (and `self` unchanged) on malformed
+    /// input.
+    pub fn load_state(&mut self, bytes: &[u8], at: &mut usize) -> bool {
+        let mut r = R { b: bytes, at: *at };
+        let mut copy = *self;
+        let ok = match r.u8() {
+            Some(1) => match &mut copy {
+                Apu::Gambatte(g) => get_gsr(&mut r, g).is_some(),
+            },
+            _ => false,
+        };
+        if ok {
+            *self = copy;
+            *at = r.at;
+        }
+        ok
+    }
+
+    /// The bytes that decide future behaviour: all of them (no absolute times, no output).
+    pub fn key(&self, out: &mut Vec<u8>) {
+        self.save_state(out);
+    }
+}

@@ -1,21 +1,22 @@
-"""Running a list of ROM cases and ratcheting the result.
+"""Running a list of ROM cases and comparing the result with the expected list.
 
-tests/expected/<suite>.txt is the sorted list of case ids that pass; every other
-case is expected to fail. A run fails when a listed case fails or has vanished
-(regression), and when an unlisted case passes (record it, so that it cannot be
-lost again).
+ratboy has one behaviour (a CPU CGB-C, a DMG-B), so there is one profile: each test ROM's own
+CGB-C / DMG-B expectation is the hardware result. The boot ROMs run when they are available
+(RATBOY_GAMES), as on a real console; otherwise the machine starts in the post-boot state.
+tests/expected/<suite>.txt is the ratchet: every unlisted case is expected to fail; a run fails
+on a listed case that fails or has vanished, and on an unlisted one that passes. Cases written
+for other revisions are not listed by the runners.
 
-    RATBOY_UPDATE=1      add the newly passing cases to the lists
-    RATBOY_UPDATE=force  rewrite the lists with what passes now (drops lines)
-    RATBOY_FILTER=text   only the cases whose id contains text (no ratchet edits
-                         other than adding)
+    RATBOY_GAMES=dir     cgb_boot.bin, dmg_boot.bin, poweron-r717-{cgb,dmg}.bin (default /games)
+    RATBOY_RESULTS=dir   each run writes what passed to dir/<suite>.txt (default /work/results
+                         when /work exists, as in tools/build.sh's sandbox)
+    RATBOY_UPDATE=1      add the newly passing cases to the list
+    RATBOY_UPDATE=force  rewrite the list with what passes now (drops lines)
+    RATBOY_FILTER=text   only the cases whose id contains text
     RATBOY_JOBS=n        emulator processes at a time within one suite
-
-Each run also writes what passed to RATBOY_RESULTS/<suite>.txt (default
-/work/results when /work exists, as in tools/build.sh's sandbox, where the tree
-is read-only): copy those over tests/expected/ to ratchet.
 """
 import collections
+import functools
 import os
 import tempfile
 import traceback
@@ -31,6 +32,11 @@ Case = collections.namedtuple("Case", "id rom model run")
 COLLECTION = os.path.join(ROMS, "game-boy-test-roms")
 RESULTS = os.environ.get("RATBOY_RESULTS") or (os.path.isdir("/work") and "/work/results")
 JOBS = int(os.environ.get("RATBOY_JOBS") or min(8, os.cpu_count() or 1))
+GAMES = os.environ.get("RATBOY_GAMES", "/games")
+# One behaviour: "boot" when the boot ROMs are there, "post-boot" otherwise (for messages only).
+PROFILE = "boot" if os.path.exists(os.path.join(GAMES, "cgb_boot.bin")) else "post-boot"
+# Frames the boot ROM may take before the hand-over is given up on.
+BOOT_LIMIT = 600
 
 
 def walk(folder):
@@ -52,7 +58,45 @@ def make(rel, model, run, tag=""):
 
 
 def emulate(case, *args):
+    """`ratboy run` with exactly these options."""
     return ratboy("run", path_of(case.rom), "--model", case.model, *args)
+
+
+def boot_args(model):
+    """The options that start the console through its boot ROM; [] is the post-boot state
+    (no boot ROM for this model)."""
+    boot = os.path.join(GAMES, model + "_boot.bin")
+    if not os.path.exists(boot):
+        return []
+    args = ["--boot", boot]
+    poweron = os.path.join(GAMES, "poweron-r717-%s.bin" % model)
+    if os.path.exists(poweron):
+        args += ["--poweron", poweron]
+    return args
+
+
+@functools.lru_cache(maxsize=None)
+def handover(rom, model):
+    """The frame count at which the boot ROM jumps to the cartridge ($0100)."""
+    case = Case("", rom, model, None)
+    res = emulate(case, *boot_args(model), "--until-pc", "0100", "--frames", BOOT_LIMIT, "--regs")
+    out = fields(res.stdout)
+    if res.returncode != 0 or "PC=0100" not in out.get("regs", ""):
+        raise RuntimeError("the boot ROM did not hand over: " + (res.stderr[-500:] or res.stdout[-500:]))
+    return int(out["frames"])
+
+
+def frame_args(case, frames):
+    """Options for running `frames` frames of the cartridge: the boot ROM's own
+    frames are added, so counts start at the hand-over."""
+    boot = boot_args(case.model)
+    if not boot:
+        return ["--frames", frames]
+    return boot + ["--frames", handover(case.rom, case.model) + frames]
+
+
+def run_frames(case, frames, *args):
+    return emulate(case, *frame_args(case, frames), *args)
 
 
 def shot(case, *args):
@@ -77,7 +121,7 @@ def same_picture(pixels, png):
 def mooneye(frames):
     """The LD B,B breakpoint with B,C,D,E,H,L = 3,5,8,13,21,34."""
     def run(case):
-        res = emulate(case, "--mooneye", "--frames", frames)
+        res = run_frames(case, frames, "--mooneye")
         if res.returncode not in (0, 3):
             raise RuntimeError("exit %d: %s" % (res.returncode, res.stderr[-500:]))
         return fields(res.stdout).get("mooneye") == "pass"
@@ -87,8 +131,8 @@ def mooneye(frames):
 def screenshot(frames, *pngs, breakpoint=False):
     """Passes when the last frame equals any of the reference pictures."""
     def run(case):
-        args = ["--frames", frames] + (["--mooneye"] if breakpoint else [])
-        pixels = shot(case, *args)[1]
+        stop = ["--mooneye"] if breakpoint else []
+        pixels = shot(case, *frame_args(case, frames), *stop)[1]
         return any(same_picture(pixels, path_of(p)) for p in pngs)
     return run
 
@@ -136,7 +180,7 @@ class Suite(unittest.TestCase):
         ran = {c.id for c in cases}
         lost = sorted(i for i in listed - passed if i in ran or not only)
         new = sorted(passed - listed)
-        print("\n%s: %d/%d pass" % (self.name, len(passed), len(cases)))
+        print("\n%s [%s]: %d/%d pass" % (self.name, PROFILE, len(passed), len(cases)))
         if RESULTS and not only:
             write_ids(RESULTS, self.name, passed)
         update = os.environ.get("RATBOY_UPDATE", "")
@@ -151,7 +195,8 @@ class Suite(unittest.TestCase):
             text.append("REGRESSED (%d):\n  %s" % (len(lost), "\n  ".join(lost[:40])))
             text += [errors[i] for i in lost[:3] if i in errors]
         if new:
-            text.append("NEWLY PASSING (%d), record with RATBOY_UPDATE=1:\n  %s" % (len(new), "\n  ".join(new[:40])))
+            title = "NEWLY PASSING (%d), record with RATBOY_UPDATE=1:"
+            text.append(title % len(new) + "\n  " + "\n  ".join(new[:40]))
         # An emulator that only errors (crash, bad flag) must not look like "all expected to fail".
         if len(errors) == len(cases):
             text.append("every case raised; first:\n" + next(iter(errors.values())))

@@ -1,3 +1,5 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/cpu.cpp (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
 //! Opcodes $40-$BF: register loads, HALT and the accumulator operations.
 #![dialect(Rust)]
 
@@ -10,7 +12,7 @@ pub fn exec_load(cpu: &mut Cpu, data: u8, irq: Irq) {
     let dst = (cpu.opcode >> 3) & 7;
     let src = cpu.opcode & 7;
     if cpu.opcode == 0x76 {
-        halt(cpu, irq);
+        halt(cpu, data, irq);
     } else if src == 6 {
         if cpu.step == 0 {
             let hl = regs::hl(cpu);
@@ -34,14 +36,41 @@ pub fn exec_load(cpu: &mut Cpu, data: u8, irq: Irq) {
     }
 }
 
-/// HALT spends one internal cycle, then looks at the pending interrupts
-/// (https://gbdev.io/pandocs/halt.html; mooneye halt_ime0_ei, halt_ime0_nointr_timing,
-/// halt_ime1_timing):
-/// - none: the CPU halts;
-/// - some with IME set (EI just before HALT): the interrupt is taken and
-///   returns to the HALT itself;
-/// - some with IME clear: no halt, and the next fetch leaves PC behind.
-fn halt(cpu: &mut Cpu, irq: Irq) {
+/// HALT, as Gambatte-Speedrun r717 does it (cpu.cpp case 0x76; GPL-2.0-only, behaviour ported):
+/// the cycle after the fetch reads the next opcode (the prefetch) and looks at the pending
+/// interrupts as they stand then:
+/// - none: the CPU halts (the prefetched byte is dropped; it is fetched again on wake-up);
+/// - some with IME set (EI just before HALT): that read was the opcode fetch the interrupt
+///   dispatch throws away, and the dispatch returns to the HALT itself;
+/// - some with IME clear: that read *is* the next opcode fetch, without advancing PC (the HALT
+///   bug).
+/// Pan Docs https://gbdev.io/pandocs/halt.html; mooneye halt_ime0_ei, halt_ime0_nointr_timing,
+/// halt_ime1_timing; Gambatte hwtests halt/noime_*, halt/ifandie_*.
+///
+/// With `Cpu::gambatte_halt` false (the default, as the SingleStepTests vectors want), the second
+/// cycle is internal and a pending interrupt makes the next cycle a fresh fetch (one M-cycle more
+/// than r717 in those two cases).
+fn halt(cpu: &mut Cpu, data: u8, irq: Irq) {
+    if !cpu.gambatte_halt {
+        halt_hw(cpu, irq);
+        return;
+    }
+    if cpu.step == 0 {
+        let pc = cpu.pc;
+        regs::read(cpu, pc);
+    } else if (irq.pending & 0x1F) == 0 {
+        regs::idle(cpu);
+        cpu.phase = Phase::Halted;
+    } else if cpu.ime {
+        cpu.pc = cpu.pc.wrapping_sub(1);
+        crate::interrupt::begin(cpu);
+    } else {
+        cpu.halt_bug = true;
+        crate::fetch_done(cpu, data, irq);
+    }
+}
+
+fn halt_hw(cpu: &mut Cpu, irq: Irq) {
     if cpu.step == 0 {
         regs::idle(cpu);
     } else if (irq.pending & 0x1F) == 0 {

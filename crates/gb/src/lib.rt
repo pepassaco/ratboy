@@ -17,6 +17,7 @@ pub mod key;
 pub mod power;
 pub mod serial;
 pub mod speed;
+pub mod state;
 pub mod timer;
 
 use std::sync::Arc;
@@ -40,78 +41,45 @@ pub enum Model {
     Cgb,
 }
 
-/// Everything that real consoles (and the reference emulator) leave open, as explicit
-/// parameters. Defaults: docs/nondeterminism.md (Gambatte-Speedrun r717 in Game Boy Player mode).
-/// The power-on memory contents are not here but in `InitData`, which is loaded from a file.
+/// What is left open when power is applied: which console, and the genuine nondeterminism of
+/// real hardware. ratboy has one behaviour, the most hardware-accurate it can be: a CGB is a CPU
+/// CGB-C, a DMG a DMG-B (the revisions with the most hardware measurements). The power-on memory
+/// contents are not here but in `InitData` (loaded from a file, or a documented pattern).
+/// docs/nondeterminism.md.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PowerOn {
     pub model: Model,
-    /// Game Boy Player / AGB mode: the CGB boot ROM is patched as r717 does (`memory.h`
-    /// `readBios`), so the game starts with B = 1. docs/semantics-power.md, "AGB patch".
-    pub agb: bool,
-    /// The silicon revision. CGB: 0..=5 for CGB-0, A, B, C, D, E. DMG: 0 for DMG-0, 1 for DMG
-    /// A/B/C. Default CGB-C (Gambatte's behaviour set was verified on cgb04c).
-    pub revision: u8,
-    /// The 16-bit system counter at the first M-cycle's access. r717: "the 16-bit system counter
-    /// reads 8 at the first opcode fetch" (initstate.cpp:1175).
+    /// The 16-bit system counter at the first M-cycle's access: the phase between the CPU and
+    /// the divider at power-on, which real consoles leave to chance. Default 8 (the value
+    /// Gambatte-Speedrun r717 uses; hardware value unmeasured).
     pub counter: u16,
-    /// T-cycles (normal speed, 2 ticks each) the CPU is held after a hard reset, everything else
-    /// running. r717 GBP: 101 × 65536 = 6619136 (psrdata.h:81, memory.cpp `stall`).
-    pub reset_stall_t: u32,
-    /// The same after the first power-on. r717: 0; GSE GBP: 971616 (485808 samples).
-    pub load_stall_t: u32,
-    /// GSE: WRAM and VRAM keep their contents over a hard reset. r717: false.
-    pub keep_ram_on_reset: bool,
-    /// Gambatte cuts the power only at an instruction boundary: an instruction already started
-    /// completes all its writes (docs/semantics-power.md, "The cut is at an instruction
-    /// boundary"). False: the power goes down at the M-cycle the input says.
-    pub cut_at_instruction: bool,
-    /// r717: any write to $FF50 unmaps the boot ROM. GSE and hardware: only with bit 0 set.
-    pub ff50_any_value: bool,
-    /// r717 "make stop really stop" (memory.cpp `Memory::stop`): a STOP that is not a speed
-    /// switch halts the CPU for good (until power-off); DIV is not reset and everything else runs.
-    /// False: Pan Docs' hardware STOP (DIV reset, the counter stops, a joypad line wakes it).
-    pub stop_freezes: bool,
-    /// PCM12/PCM34 ($FF76/$FF77) show the channel outputs (CGB hardware, Pan Docs "Audio
-    /// Registers"). r717 does not implement them: they read the power-on IO dump ($00).
-    pub pcm_registers: bool,
 }
 
 impl PowerOn {
-    /// r717, Game Boy Player mode (the Pokémon Yellow Any% leaderboard setup).
-    pub fn default() -> PowerOn {
-        PowerOn {
-            model: Model::Cgb,
-            agb: true,
-            revision: 3,
-            counter: 8,
-            reset_stall_t: 6_619_136,
-            load_stall_t: 0,
-            keep_ram_on_reset: false,
-            cut_at_instruction: true,
-            ff50_any_value: true,
-            stop_freezes: true,
-            pcm_registers: false,
-        }
+    pub fn new(model: Model) -> PowerOn {
+        PowerOn { model, counter: 8 }
     }
 
-    /// A plain console of `model` with no stalls, cutting power at M-cycle granularity.
+    /// A CGB.
+    pub fn default() -> PowerOn {
+        PowerOn::new(Model::Cgb)
+    }
+
+    /// The same as `new` (kept for callers written before there was one behaviour).
     pub fn plain(model: Model) -> PowerOn {
-        let mut p = PowerOn::default();
-        p.model = model;
-        p.agb = false;
-        p.revision = match model {
-            Model::Dmg => 1,
-            Model::Cgb => 3,
-        };
-        p.reset_stall_t = 0;
-        p.cut_at_instruction = false;
-        p.pcm_registers = true;
-        p
+        PowerOn::new(model)
     }
 
     pub fn is_cgb(&self) -> bool {
         self.model == Model::Cgb
+    }
+
+    /// The silicon revision: CGB-C (3 on the scale 0..=5 for CGB-0, A, B, C, D, E) or DMG-B.
+    pub fn revision(&self) -> u8 {
+        match self.model {
+            Model::Cgb => 3,
+            Model::Dmg => 1,
+        }
     }
 }
 
@@ -139,11 +107,15 @@ pub struct Output {
     pub want_audio: bool,
     /// Bytes shifted out by the serial port (captured when an internal-clock transfer starts).
     pub serial: Vec<u8>,
+    /// Whether the picture is wanted. False ("headless") skips the pure output work of the frame
+    /// buffer; nothing the machine reads back depends on it (docs/design.md: output is never read
+    /// back), so every state stays bit-identical.
+    pub want_video: bool,
 }
 
 impl Output {
     pub fn new() -> Output {
-        Output { video: Video::new(), audio: Vec::new(), want_audio: false, serial: Vec::new() }
+        Output { video: Video::new(), audio: Vec::new(), want_audio: false, serial: Vec::new(), want_video: true }
     }
 }
 
@@ -232,6 +204,10 @@ pub struct Gb {
     /// The LCD was off at the last frame boundary (r717 `blanklcd_`; it decides only what the
     /// picture shows).
     pub blank_lcd: bool,
+    /// The PPU time (its `cc`, one per CPU T-cycle) of the last PPU interrupt request, and how
+    /// many M-cycles the CPU has been halted (for r717's DMG HALT wake rule, clock.rt).
+    pub irq_time: u64,
+    pub halt_cycles: u32,
 }
 
 impl Gb {
@@ -240,9 +216,7 @@ impl Gb {
     /// instead), `init` the power-on memory contents.
     pub fn power_on(cart: Cart, boot: Vec<u8>, init: InitData, config: PowerOn) -> Gb {
         let boot = power::prepare_boot(boot, &config);
-        let mut gb = power::fresh(cart, Arc::new(boot), Arc::new(init), config, Counters::zero());
-        gb.stall = clock::stall_cycles(config.load_stall_t);
-        gb
+        power::fresh(cart, Arc::new(boot), Arc::new(init), config, Counters::zero())
     }
 
     /// One CPU M-cycle. This is the step function: see `clock.rt` for the order of events.
@@ -291,6 +265,18 @@ impl Gb {
     /// the ROM, the boot ROM image and the power-on data. See key.rt.
     pub fn key(&self, out: &mut Vec<u8>) {
         key::key(self, out);
+    }
+
+    /// The whole machine as flat bytes appended to `out` (a save state). The ROM, the boot ROM
+    /// image and the power-on data are not in it: a state loads into a machine made from the
+    /// same files. state.rt.
+    pub fn save_state(&self, out: &mut Vec<u8>) {
+        state::save(self, out);
+    }
+
+    /// Loads a state written by `save_state`. On error the machine is unchanged.
+    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), state::StateError> {
+        state::load(self, bytes)
     }
 
     /// Battery RAM (.sav layout) and RTC (.rtc layout), for writing out.

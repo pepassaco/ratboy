@@ -1,0 +1,195 @@
+#![dialect(Rust)]
+//! The two pixel FIFOs and the pixel that leaves them each dot. Ported from SameBoy
+//! `Core/display.c` (MIT): `fifo_push_bg_row`, `fifo_overlay_object_row`,
+//! `render_pixel_if_possible`. Pan Docs "Pixel FIFO" (https://gbdev.io/pandocs/pixel_fifo.html).
+//! Pinned by dmg-acid2, cgb-acid2 and mealybug-tearoom (docs/semantics-ppu.md).
+
+use crate::{Ppu, Video};
+
+pub fn bg_clear(p: &mut Ppu) {
+    p.fifo.bg_read = 0;
+    p.fifo.bg_size = 0;
+}
+
+pub fn ob_clear(p: &mut Ppu) {
+    p.fifo.ob_read = 0;
+    p.fifo.ob_size = 0;
+}
+
+/// A background row into the (empty) background FIFO: slots 0-7, as SameBoy fills them.
+pub fn push_bg_row(p: &mut Ppu, lo: u8, hi: u8, pal: u8, pri: bool, flip: bool) {
+    p.fifo.bg_size = 8;
+    p.fifo.bg_read = 0;
+    let mut i: usize = 0;
+    while i < 8 {
+        let bit: u8 = if flip { i as u8 } else { 7 - (i as u8) };
+        p.fifo.bg_px[i] = ((lo >> bit) & 1) | (((hi >> bit) & 1) << 1);
+        p.fifo.bg_pal[i] = pal;
+        p.fifo.bg_pri[i] = pri;
+        i = i + 1;
+    }
+}
+
+/// The DMG window pixel-insertion glitch: one transparent pixel in front of the empty FIFO
+/// (SameBoy issue #278).
+pub fn insert_blank_bg(p: &mut Ppu) {
+    p.fifo.bg_read = (p.fifo.bg_read + 7) & 7;
+    let s = p.fifo.bg_read as usize;
+    p.fifo.bg_px[s] = 0;
+    p.fifo.bg_pal[s] = 0;
+    p.fifo.bg_pri[s] = false;
+    p.fifo.bg_size = 1;
+}
+
+/// Merges an object row into the object FIFO: pad to 8 transparent entries, then each opaque
+/// pixel replaces a transparent entry or one of lower priority (higher `order`; with X priority
+/// all orders are 0 and the object fetched first wins).
+pub fn overlay_object_row(p: &mut Ppu, lo: u8, hi: u8, pal: u8, pri: bool, order: u8, flip: bool) {
+    while p.fifo.ob_size < 8 {
+        let s = ((p.fifo.ob_read + p.fifo.ob_size) & 7) as usize;
+        p.fifo.ob_px[s] = 0;
+        p.fifo.ob_pal[s] = 0;
+        p.fifo.ob_pri[s] = false;
+        p.fifo.ob_order[s] = 0;
+        p.fifo.ob_size = p.fifo.ob_size + 1;
+    }
+    let mut i: u8 = 0;
+    while i < 8 {
+        let bit = 7 - i;
+        let px = ((lo >> bit) & 1) | (((hi >> bit) & 1) << 1);
+        let pos = if flip { 7 - i } else { i };
+        let s = ((p.fifo.ob_read + pos) & 7) as usize;
+        if px != 0 && (p.fifo.ob_px[s] == 0 || p.fifo.ob_order[s] > order) {
+            p.fifo.ob_px[s] = px;
+            p.fifo.ob_pal[s] = pal;
+            p.fifo.ob_pri[s] = pri;
+            p.fifo.ob_order[s] = order;
+        }
+        i = i + 1;
+    }
+}
+
+/// A colour of CGB palette RAM.
+fn ram_color(ram: &[u8; 64], pal: u8, px: u8) -> u16 {
+    let i = ((pal as usize) & 7) * 8 + (px as usize) * 2;
+    ((ram[i] as u16) | ((ram[i + 1] as u16) << 8)) & 0x7FFF
+}
+
+/// The background colour of FIFO entry (palette `pal`, colour number `px`).
+fn bg_color(p: &Ppu, pal: u8, px: u8) -> u16 {
+    if p.cgb && !p.cgb_dmg {
+        return ram_color(&p.bg_pal, pal, px);
+    }
+    let shade = (p.fifo.bgp >> (px << 1)) & 3;
+    if p.cgb { p.dmg_colors[shade as usize] } else { shade as u16 }
+}
+
+fn obj_color(p: &Ppu, pal: u8, px: u8) -> u16 {
+    if p.cgb && !p.cgb_dmg {
+        return ram_color(&p.obj_pal, pal, px);
+    }
+    let reg = if pal != 0 { p.fifo.obp1 } else { p.fifo.obp0 };
+    let shade = (reg >> (px << 1)) & 3;
+    if p.cgb {
+        p.dmg_colors[4 + ((pal as usize) & 1) * 4 + (shade as usize)]
+    } else {
+        shade as u16
+    }
+}
+
+/// The colour of the first pixel when the LCD repeats a line's start (DMG desync fill).
+pub fn bg_color0(p: &Ppu) -> u16 {
+    bg_color(p, 0, 0)
+}
+
+/// SameBoy `render_pixel_if_possible`: pops a pixel (or drops it for fine scrolling) and sends it
+/// to the LCD.
+pub fn render(p: &mut Ppu, video: &mut Video) {
+    // Nothing comes out while an object at X = 0 is pending.
+    let n = p.fifo.n_vis;
+    if n != 0 && (p.fifo.lcdc & 0x02 != 0 || p.cgb) && p.fifo.vis_x[(n - 1) as usize] == 0 {
+        return;
+    }
+    if p.fifo.bg_size == 0 {
+        return;
+    }
+    let mut bpx: u8 = 0;
+    let mut bpal: u8 = 0;
+    let mut bpri = false;
+    if p.fifo.insert_bg_pixel {
+        p.fifo.insert_bg_pixel = false;
+    } else {
+        let s = p.fifo.bg_read as usize;
+        bpx = p.fifo.bg_px[s];
+        bpal = p.fifo.bg_pal[s];
+        bpri = p.fifo.bg_pri[s];
+        p.fifo.bg_read = (p.fifo.bg_read + 1) & 7;
+        p.fifo.bg_size = p.fifo.bg_size - 1;
+    }
+    let mut draw_obj = false;
+    let mut opx: u8 = 0;
+    let mut opal: u8 = 0;
+    if p.fifo.ob_size != 0 {
+        let s = p.fifo.ob_read as usize;
+        p.fifo.ob_read = (p.fifo.ob_read + 1) & 7;
+        p.fifo.ob_size = p.fifo.ob_size - 1;
+        if p.fifo.ob_px[s] != 0 && p.fifo.lcdc & 0x02 != 0 {
+            draw_obj = true;
+            opx = p.fifo.ob_px[s];
+            opal = p.fifo.ob_pal[s];
+            bpri = bpri || p.fifo.ob_pri[s];
+        }
+    }
+    if !fine_scroll(p) {
+        return;
+    }
+    p.fifo.window_is_being_fetched = false;
+    if p.fifo.position_in_line >= 160 {
+        p.fifo.position_in_line = p.fifo.position_in_line.wrapping_add(1);
+        return;
+    }
+    let mut bg_enabled = true;
+    if p.fifo.lcdc & 0x01 == 0 {
+        if p.cgb && !p.cgb_dmg {
+            bpri = false;
+        } else {
+            bg_enabled = false;
+        }
+    }
+    let px = if bg_enabled { bpx } else { 0 };
+    if px != 0 && bpri {
+        draw_obj = false;
+    }
+    let mut color = bg_color(p, bpal, px);
+    if draw_obj {
+        color = obj_color(p, opal, opx);
+    }
+    let line = p.fifo.line as u32;
+    video.put(p.fifo.lcd_x as u32, line, color);
+    p.fifo.last_color = color;
+    p.fifo.position_in_line = p.fifo.position_in_line.wrapping_add(1);
+    p.fifo.lcd_x = p.fifo.lcd_x.wrapping_add(1);
+}
+
+/// The fine-scroll adjustment at the line's start (positions -16..-9). Returns false when the
+/// pixel is swallowed.
+fn fine_scroll(p: &mut Ppu) -> bool {
+    let pos = p.fifo.position_in_line;
+    if pos.wrapping_add(16) >= 8 {
+        return true;
+    }
+    let scx = p.fifo.scx & 7;
+    if pos == 0xEF {
+        p.fifo.position_in_line = 0xF0;
+    } else if pos & 7 == scx {
+        p.fifo.position_in_line = 0xF8;
+    } else if p.fifo.window_is_being_fetched && pos & 7 == 6 && scx == 7 {
+        p.fifo.position_in_line = 0xF8;
+    } else if pos == 0xF7 {
+        p.fifo.position_in_line = 0xF0;
+        return false;
+    } else {
+        p.fifo.line_has_fractional_scrolling = true;
+    }
+    true
+}

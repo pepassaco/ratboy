@@ -5,6 +5,8 @@
 use gb::Gb;
 
 pub struct Dumper {
+    /// No picture: the frame field is written as `-`.
+    pub headless: bool,
     pub every: u64,
     pub next_sample: u64,
     pub index: u64,
@@ -64,7 +66,7 @@ pub fn boundary(gb: &Gb) -> bool {
     if gb.hdma.copying {
         return gb.hdma.resume;
     }
-    gb.cpu.at_fetch() || gb.cpu.halted() || gb.cpu.stopped() || gb.stall > 0
+    gb::power::at_boundary(gb) && !gb.cpu.locked()
 }
 
 /// At a fetch with an interrupt about to be dispatched, or an HDMA/GDMA request about to be
@@ -86,7 +88,7 @@ pub fn regions(gb: &Gb, frame: &[u16]) -> Vec<Vec<u8>> {
     r.push(hram);
     r.push(gb.ppu.vram.clone());
     let mut oam: Vec<u8> = Vec::new();
-    oam.extend_from_slice(&gb.ppu.oam);
+    oam.extend_from_slice(&gb::dma::oam_at_boundary(gb));
     r.push(oam);
     let mut io: Vec<u8> = Vec::new();
     for a in 0xFF00u16..0xFF80u16 {
@@ -125,7 +127,7 @@ fn regs(gb: &Gb) -> String {
 
 impl Dumper {
     pub fn new(every: u64, at: Vec<(u64, u64)>, dir: String) -> Dumper {
-        Dumper { every, next_sample: every, index: 0, text: String::new(), at, dir }
+        Dumper { headless: false, every, next_sample: every, index: 0, text: String::new(), at, dir }
     }
 
     fn wanted(&self, k: u64) -> bool {
@@ -144,10 +146,16 @@ impl Dumper {
             self.index = self.index + 1;
             let r = regions(gb, frame);
             let c = &gb.cpu;
-            let ime = if c.ime { 1 } else { 0 };
+            // r717 sets IME at EI itself (its one-instruction delay is a separate minimum
+            // interrupt time), so an EI just executed shows as 1.
+            let ime = if c.ime || c.ime_scheduled { 1 } else { 0 };
             self.text.push_str(&format!("f {} t {} {} ime {}", self.index, gb.counters.ticks, regs(gb), ime));
             for i in 0..8 {
-                self.text.push_str(&format!(" {} {:016x}", NAMES[i], fnv(&r[i])));
+                if i == 7 && self.headless {
+                    self.text.push_str(" frame -");
+                } else {
+                    self.text.push_str(&format!(" {} {:016x}", NAMES[i], fnv(&r[i])));
+                }
             }
             self.text.push('\n');
             if self.wanted(self.index) {
@@ -173,9 +181,7 @@ impl Dumper {
 
     pub fn end(&mut self, gb: &Gb, frame: &[u16]) {
         let r = regions(gb, frame);
-        self.text.push_str(&format!(
-            "end t {} {} sram {:016x} frame {:016x}\n",
-            gb.counters.ticks, regs(gb), fnv(&r[5]), fnv(&r[7])
-        ));
+        let frame = if self.headless { String::from("-") } else { format!("{:016x}", fnv(&r[7])) };
+        self.text.push_str(&format!("end t {} {} sram {:016x} frame {}\n", gb.counters.ticks, regs(gb), fnv(&r[5]), frame));
     }
 }

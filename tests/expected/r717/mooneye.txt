@@ -154,4 +154,6 @@ mooneye-test-suite/emulator-only/mbc5/rom_64Mb.gb:dmg
 mooneye-test-suite/emulator-only/mbc5/rom_8Mb.gb:cgb
 mooneye-test-suite/emulator-only/mbc5/rom_8Mb.gb:dmg
 mooneye-test-suite/manual-only/sprite_priority.gb:dmg
+mooneye-test-suite/misc/boot_div-A.gb:cgb
+mooneye-test-suite/misc/boot_regs-A.gb:cgb
 mooneye-test-suite/misc/ppu/vblank_stat_intr-C.gb:cgb

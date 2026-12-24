@@ -1,0 +1,836 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/cpu.cpp (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
+//! Whole instructions at once: what `Cpu::pins` / `Cpu::clock` do M-cycle by M-cycle from one
+//! opcode fetch to the next, for an instruction whose every access is plain memory (ROM or the
+//! boot ROM as read, WRAM, HRAM, IE as read; writes to WRAM and HRAM only) and that does not
+//! dispatch an interrupt. The instruction is decoded once; its operands and addresses are read
+//! and checked before anything changes, so an instruction that would touch anything else is left
+//! untouched for the M-cycle path (`quick_cycle`, `behind_cycle`).
+//!
+//! The CPU is left exactly as crates/cpu leaves it after the instruction: registers, flags, IME
+//! and its delay, and the latches `opcode`, `cb_opcode`, `z`, `w`, then `regs::finish` (`next` =
+//! the fetch at PC, `idu_addr` = PC, `step` 0, phase Fetch). This mirrors crates/cpu (exec_*.rt,
+//! alu.rt, regs.rt) and must be kept in step with it; `selftest.rt` `block()` runs every opcode
+//! both ways from random states.
+#![dialect(Rust)]
+
+use cpu::{Access, Cpu, Phase};
+use gb::{bus, Gb};
+
+use crate::Quick;
+
+const FZ: u8 = 0x80;
+const FN: u8 = 0x40;
+const FH: u8 = 0x20;
+const FC: u8 = 0x10;
+
+/// A decoded instruction's effect on memory, applied after the checks.
+struct Plan {
+    /// M-cycles, the fetch included.
+    n: u64,
+    /// Up to two writes (address, value); `count` of them.
+    wa: [u16; 2],
+    wv: [u8; 2],
+    count: u8,
+}
+
+fn plan(n: u64) -> Plan {
+    Plan { n, wa: [0, 0], wv: [0, 0], count: 0 }
+}
+
+fn add_write(p: &mut Plan, a: u16, v: u8) {
+    let i = p.count as usize;
+    p.wa[i] = a;
+    p.wv[i] = v;
+    p.count = p.count + 1;
+}
+
+/// A plain read (no side effect anywhere), or None.
+#[inline(always)]
+pub fn rd(q: &Quick, gb: &Gb, a: u16) -> Option<u8> {
+    if a < 0x8000 {
+        if q.boot {
+            return Some(bus::read_other(gb, a));
+        }
+        let base = if a < 0x4000 { q.rom_lo } else { q.rom_hi };
+        return Some(gb.cart.rom[base + ((a & 0x3FFF) as usize)]);
+    }
+    if a >= 0xC000 && a < 0xFE00 {
+        return Some(gb.wram[crate::wram_at(q, a)]);
+    }
+    if a >= 0xFF80 {
+        if a == 0xFFFF {
+            return Some(gb.ie);
+        }
+        return Some(gb.hram[(a - 0xFF80) as usize]);
+    }
+    None
+}
+
+#[inline(always)]
+fn writable(a: u16) -> bool {
+    (a >= 0xC000 && a < 0xFE00) || (a >= 0xFF80 && a < 0xFFFF)
+}
+
+#[inline(always)]
+fn wr(q: &Quick, gb: &mut Gb, a: u16, v: u8) {
+    if a < 0xFE00 {
+        let i = crate::wram_at(q, a);
+        gb.wram[i] = v;
+    } else {
+        gb.hram[(a - 0xFF80) as usize] = v;
+    }
+}
+
+#[inline(always)]
+fn pair(hi: u8, lo: u8) -> u16 {
+    ((hi as u16) << 8) | (lo as u16)
+}
+
+fn get_rr(c: &Cpu, n: u8) -> u16 {
+    match n & 3 {
+        0 => pair(c.b, c.c),
+        1 => pair(c.d, c.e),
+        2 => pair(c.h, c.l),
+        _ => c.sp,
+    }
+}
+
+fn set_rr(c: &mut Cpu, n: u8, v: u16) {
+    let hi = (v >> 8) as u8;
+    let lo = v as u8;
+    match n & 3 {
+        0 => {
+            c.b = hi;
+            c.c = lo;
+        }
+        1 => {
+            c.d = hi;
+            c.e = lo;
+        }
+        2 => {
+            c.h = hi;
+            c.l = lo;
+        }
+        _ => c.sp = v,
+    }
+}
+
+fn get_r(c: &Cpu, n: u8) -> u8 {
+    match n & 7 {
+        0 => c.b,
+        1 => c.c,
+        2 => c.d,
+        3 => c.e,
+        4 => c.h,
+        5 => c.l,
+        _ => c.a,
+    }
+}
+
+fn set_r(c: &mut Cpu, n: u8, v: u8) {
+    match n & 7 {
+        0 => c.b = v,
+        1 => c.c = v,
+        2 => c.d = v,
+        3 => c.e = v,
+        4 => c.h = v,
+        5 => c.l = v,
+        _ => c.a = v,
+    }
+}
+
+fn cond(c: &Cpu, n: u8) -> bool {
+    match n & 3 {
+        0 => (c.f & FZ) == 0,
+        1 => (c.f & FZ) != 0,
+        2 => (c.f & FC) == 0,
+        _ => (c.f & FC) != 0,
+    }
+}
+
+fn flags(z: bool, n: bool, h: bool, cy: bool) -> u8 {
+    (if z { FZ } else { 0 }) | (if n { FN } else { 0 }) | (if h { FH } else { 0 }) | (if cy { FC } else { 0 })
+}
+
+fn signed(e: u8) -> u16 {
+    if e < 0x80 { e as u16 } else { 0xFF00 | (e as u16) }
+}
+
+/// alu.rt `arith`.
+fn arith(c: &mut Cpu, op: u8, v: u8) {
+    let with_carry = (op & 7) == 1 || (op & 7) == 3;
+    let carry: u8 = if (c.f & FC) != 0 && with_carry { 1 } else { 0 };
+    match op & 7 {
+        0 | 1 => {
+            let sum = (c.a as u16) + (v as u16) + (carry as u16);
+            let half = (c.a & 0x0F) + (v & 0x0F) + carry;
+            let res = sum as u8;
+            c.f = flags(res == 0, false, half > 0x0F, sum > 0xFF);
+            c.a = res;
+        }
+        2 | 3 | 7 => {
+            let res = c.a.wrapping_sub(v).wrapping_sub(carry);
+            let half = ((c.a & 0x0F) as u16) < ((v & 0x0F) as u16) + (carry as u16);
+            let full = (c.a as u16) < (v as u16) + (carry as u16);
+            c.f = flags(res == 0, true, half, full);
+            if op & 7 != 7 {
+                c.a = res;
+            }
+        }
+        4 => {
+            c.a = c.a & v;
+            c.f = flags(c.a == 0, false, true, false);
+        }
+        5 => {
+            c.a = c.a ^ v;
+            c.f = flags(c.a == 0, false, false, false);
+        }
+        _ => {
+            c.a = c.a | v;
+            c.f = flags(c.a == 0, false, false, false);
+        }
+    }
+}
+
+/// alu.rt `inc` / `dec`.
+fn inc_dec(c: &mut Cpu, v: u8, down: bool) -> u8 {
+    let cy = (c.f & FC) != 0;
+    if down {
+        let res = v.wrapping_sub(1);
+        c.f = flags(res == 0, true, (v & 0x0F) == 0, cy);
+        res
+    } else {
+        let res = v.wrapping_add(1);
+        c.f = flags(res == 0, false, (v & 0x0F) == 0x0F, cy);
+        res
+    }
+}
+
+/// alu.rt `shift`.
+fn shift(c: &mut Cpu, op: u8, v: u8) -> u8 {
+    let cin: u8 = if (c.f & FC) != 0 { 1 } else { 0 };
+    let top = (v & 0x80) != 0;
+    let bottom = (v & 0x01) != 0;
+    let (res, out) = match op & 7 {
+        0 => ((v << 1) | (v >> 7), top),
+        1 => ((v >> 1) | (v << 7), bottom),
+        2 => ((v << 1) | cin, top),
+        3 => ((v >> 1) | (cin << 7), bottom),
+        4 => (v << 1, top),
+        5 => ((v >> 1) | (v & 0x80), bottom),
+        6 => ((v << 4) | (v >> 4), false),
+        _ => (v >> 1, bottom),
+    };
+    c.f = flags(res == 0, false, false, out);
+    res
+}
+
+/// alu.rt `daa`.
+fn daa(c: &mut Cpu) {
+    let n = (c.f & FN) != 0;
+    let h = (c.f & FH) != 0;
+    let mut cy = (c.f & FC) != 0;
+    let mut a = c.a;
+    if n {
+        if cy {
+            a = a.wrapping_sub(0x60);
+        }
+        if h {
+            a = a.wrapping_sub(0x06);
+        }
+    } else {
+        if cy || c.a > 0x99 {
+            a = a.wrapping_add(0x60);
+            cy = true;
+        }
+        if h || (c.a & 0x0F) > 0x09 {
+            a = a.wrapping_add(0x06);
+        }
+    }
+    c.a = a;
+    c.f = flags(a == 0, n, false, cy);
+}
+
+/// alu.rt `sp_offset`.
+fn sp_offset(c: &mut Cpu, e: u8) -> u16 {
+    let lo = c.sp as u8;
+    let half = (lo & 0x0F) + (e & 0x0F) > 0x0F;
+    let full = (lo as u16) + (e as u16) > 0xFF;
+    c.f = flags(false, false, half, full);
+    c.sp.wrapping_add(signed(e))
+}
+
+/// Runs one instruction from its fetch if it is plain and its last M-cycle starts before
+/// `limit`; returns its M-cycles (0: nothing was done). `m` is the M-cycle length in ticks;
+/// `pending` is IE & IF.
+pub fn step(q: &Quick, gb: &mut Gb, m: u64, limit: u64, pending: u8) -> u64 {
+    run(q, gb, m, limit, 6, pending, true)
+}
+
+/// Runs plain instructions one after the other (`step` each), with the CPU and the counters
+/// kept local, until one is not plain, its last M-cycle would start at or after `limit`, more
+/// than `room` M-cycles would run, or an interrupt would be dispatched; `single`: one at most.
+/// Returns the M-cycles run.
+pub fn run(q: &Quick, gb: &mut Gb, m: u64, limit: u64, room: u64, pending: u8, single: bool) -> u64 {
+    let mut c = gb.cpu;
+    if c.phase != Phase::Fetch || c.halt_bug {
+        return 0;
+    }
+    let mut ticks = gb.counters.ticks;
+    let mut cycles: u64 = 0;
+    let mut count: u64 = 0;
+    let mut guard: u32 = 0;
+    while guard < 100_000 {
+        guard = guard + 1;
+        if (c.ime && pending != 0) || ticks >= limit || cycles + 6 > room {
+            break;
+        }
+        let op = match rd(q, gb, c.pc) {
+            Some(v) => v,
+            None => break,
+        };
+        let mut d = c;
+        if d.ime_scheduled {
+            d.ime = true;
+            d.ime_scheduled = false;
+        }
+        d.pc = d.pc.wrapping_add(1);
+        d.opcode = op;
+        let mut p = plan(0);
+        let ok = match op >> 6 {
+            0 => low(q, gb, &mut d, &mut p, op),
+            1 => load(q, gb, &mut d, &mut p, op),
+            2 => alu_r(q, gb, &mut d, &mut p, op),
+            _ => high(q, gb, &mut d, &mut p, op),
+        };
+        if !ok || p.n == 0 || ticks + (p.n - 1) * m >= limit {
+            break;
+        }
+        let mut i: usize = 0;
+        while i < (p.count as usize) {
+            wr(q, gb, p.wa[i], p.wv[i]);
+            i = i + 1;
+        }
+        d.next = Access::Read(d.pc);
+        d.idu_addr = Some(d.pc);
+        d.phase = Phase::Fetch;
+        d.step = 0;
+        c = d;
+        ticks = ticks + p.n * m;
+        cycles = cycles + p.n;
+        count = count + 1;
+        if single {
+            break;
+        }
+    }
+    if count > 0 {
+        gb.cpu = c;
+        gb.counters.cycles = gb.counters.cycles.wrapping_add(cycles);
+        gb.counters.instructions = gb.counters.instructions.wrapping_add(count);
+        gb.counters.ticks = ticks;
+    }
+    cycles
+}
+
+/// Reads the immediate byte at PC and advances PC.
+#[inline(always)]
+fn imm(q: &Quick, gb: &Gb, c: &mut Cpu) -> Option<u8> {
+    let v = rd(q, gb, c.pc);
+    c.pc = c.pc.wrapping_add(1);
+    v
+}
+
+/// $00-$3F.
+fn low(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+    match op & 7 {
+        0 => row0(q, gb, c, p, op),
+        1 => {
+            if op & 0x08 == 0 {
+                let lo = match imm(q, gb, c) { Some(v) => v, None => return false };
+                let hi = match imm(q, gb, c) { Some(v) => v, None => return false };
+                c.z = lo;
+                c.w = hi;
+                set_rr(c, op >> 4, pair(hi, lo));
+                p.n = 3;
+            } else {
+                add_hl(c, get_rr(c, op >> 4));
+                p.n = 2;
+            }
+            true
+        }
+        2 => indirect(q, gb, c, p, op),
+        3 => {
+            let n = (op >> 4) & 3;
+            let v = get_rr(c, n);
+            set_rr(c, n, if op & 0x08 == 0 { v.wrapping_add(1) } else { v.wrapping_sub(1) });
+            p.n = 2;
+            true
+        }
+        4 | 5 => inc_dec_op(q, gb, c, p, op),
+        6 => {
+            let v = match imm(q, gb, c) { Some(v) => v, None => return false };
+            let n = (op >> 3) & 7;
+            if n == 6 {
+                let hl = pair(c.h, c.l);
+                if !writable(hl) {
+                    return false;
+                }
+                add_write(p, hl, v);
+                p.n = 3;
+            } else {
+                set_r(c, n, v);
+                p.n = 2;
+            }
+            true
+        }
+        _ => {
+            accumulator(c, op);
+            p.n = 1;
+            true
+        }
+    }
+}
+
+/// alu.rt `add_hl`.
+fn add_hl(c: &mut Cpu, v: u16) {
+    let hl = pair(c.h, c.l);
+    let z = (c.f & FZ) != 0;
+    let half = (hl & 0x0FFF) + (v & 0x0FFF) > 0x0FFF;
+    let full = (hl as u32) + (v as u32) > 0xFFFF;
+    let res = hl.wrapping_add(v);
+    c.f = flags(z, false, half, full);
+    c.h = (res >> 8) as u8;
+    c.l = res as u8;
+}
+
+/// NOP, LD (nn),SP, JR (STOP is left to the M-cycle path).
+fn row0(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+    match op {
+        0x00 => {
+            p.n = 1;
+            true
+        }
+        0x10 => false,
+        0x08 => {
+            let lo = match imm(q, gb, c) { Some(v) => v, None => return false };
+            let hi = match imm(q, gb, c) { Some(v) => v, None => return false };
+            c.z = lo;
+            c.w = hi;
+            let a = pair(hi, lo);
+            let a1 = a.wrapping_add(1);
+            if !writable(a) || !writable(a1) {
+                return false;
+            }
+            add_write(p, a, c.sp as u8);
+            add_write(p, a1, (c.sp >> 8) as u8);
+            p.n = 5;
+            true
+        }
+        _ => {
+            let e = match imm(q, gb, c) { Some(v) => v, None => return false };
+            if op == 0x18 || cond(c, op >> 3) {
+                c.pc = c.pc.wrapping_add(signed(e));
+                p.n = 3;
+            } else {
+                p.n = 2;
+            }
+            true
+        }
+    }
+}
+
+/// LD (rr),A and LD A,(rr) for BC, DE, HL+ and HL-.
+fn indirect(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+    let n = (op >> 4) & 3;
+    let addr = if n < 2 { get_rr(c, n) } else { pair(c.h, c.l) };
+    if op & 0x08 != 0 {
+        c.a = match rd(q, gb, addr) { Some(v) => v, None => return false };
+    } else {
+        if !writable(addr) {
+            return false;
+        }
+        add_write(p, addr, c.a);
+    }
+    if n == 2 {
+        set_rr(c, 2, addr.wrapping_add(1));
+    }
+    if n == 3 {
+        set_rr(c, 2, addr.wrapping_sub(1));
+    }
+    p.n = 2;
+    true
+}
+
+/// INC r, DEC r and their (HL) forms.
+fn inc_dec_op(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+    let n = (op >> 3) & 7;
+    let down = op & 7 == 5;
+    if n != 6 {
+        let v = get_r(c, n);
+        let r = inc_dec(c, v, down);
+        set_r(c, n, r);
+        p.n = 1;
+        return true;
+    }
+    let hl = pair(c.h, c.l);
+    if !writable(hl) {
+        return false;
+    }
+    let v = match rd(q, gb, hl) { Some(v) => v, None => return false };
+    let r = inc_dec(c, v, down);
+    add_write(p, hl, r);
+    p.n = 3;
+    true
+}
+
+/// RLCA, RRCA, RLA, RRA, DAA, CPL, SCF, CCF.
+fn accumulator(c: &mut Cpu, op: u8) {
+    let n = (op >> 3) & 7;
+    match n {
+        4 => daa(c),
+        5 => {
+            c.a = !c.a;
+            c.f = c.f | FN | FH;
+        }
+        6 => c.f = (c.f & FZ) | FC,
+        7 => c.f = (c.f & (FZ | FC)) ^ FC,
+        _ => {
+            let a = c.a;
+            c.a = shift(c, n, a);
+            c.f = c.f & !FZ;
+        }
+    }
+}
+
+/// $40-$7F (HALT is left to the M-cycle path).
+fn load(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+    if op == 0x76 {
+        return false;
+    }
+    let dst = (op >> 3) & 7;
+    let src = op & 7;
+    if src == 6 {
+        let v = match rd(q, gb, pair(c.h, c.l)) { Some(v) => v, None => return false };
+        set_r(c, dst, v);
+        p.n = 2;
+    } else if dst == 6 {
+        let hl = pair(c.h, c.l);
+        if !writable(hl) {
+            return false;
+        }
+        add_write(p, hl, get_r(c, src));
+        p.n = 2;
+    } else {
+        let v = get_r(c, src);
+        set_r(c, dst, v);
+        p.n = 1;
+    }
+    true
+}
+
+/// $80-$BF.
+fn alu_r(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+    let src = op & 7;
+    if src == 6 {
+        let v = match rd(q, gb, pair(c.h, c.l)) { Some(v) => v, None => return false };
+        arith(c, op >> 3, v);
+        p.n = 2;
+    } else {
+        let v = get_r(c, src);
+        arith(c, op >> 3, v);
+        p.n = 1;
+    }
+    true
+}
+
+/// $C0-$FF.
+fn high(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+    match op & 7 {
+        0 => high0(q, gb, c, p, op),
+        1 => high1(q, gb, c, p, op),
+        2 => high2(q, gb, c, p, op),
+        3 => high3(q, gb, c, p, op),
+        4 => {
+            if op >= 0xE0 {
+                return false;
+            }
+            let t = cond(c, op >> 3);
+            call(q, gb, c, p, t)
+        }
+        5 => {
+            if op & 0x08 == 0 {
+                let n = (op >> 4) & 3;
+                let v = if n == 3 { pair(c.a, c.f) } else { get_rr(c, n) };
+                push2(c, p, v, 4)
+            } else if op == 0xCD {
+                call(q, gb, c, p, true)
+            } else {
+                false
+            }
+        }
+        6 => {
+            let v = match imm(q, gb, c) { Some(v) => v, None => return false };
+            arith(c, op >> 3, v);
+            p.n = 2;
+            true
+        }
+        _ => {
+            let pc = c.pc;
+            if !push2(c, p, pc, 4) {
+                return false;
+            }
+            c.pc = (op & 0x38) as u16;
+            true
+        }
+    }
+}
+
+/// Pushes `v` (high byte first) as PUSH, CALL and RST do; `n` M-cycles in all.
+fn push2(c: &mut Cpu, p: &mut Plan, v: u16, n: u64) -> bool {
+    let a1 = c.sp.wrapping_sub(1);
+    let a2 = c.sp.wrapping_sub(2);
+    if !writable(a1) || !writable(a2) {
+        return false;
+    }
+    add_write(p, a1, (v >> 8) as u8);
+    add_write(p, a2, v as u8);
+    c.sp = a2;
+    p.n = n;
+    true
+}
+
+/// Pops a word into `z` (low) and `w` (high).
+fn pop2(q: &Quick, gb: &Gb, c: &mut Cpu) -> bool {
+    let lo = match rd(q, gb, c.sp) { Some(v) => v, None => return false };
+    let hi = match rd(q, gb, c.sp.wrapping_add(1)) { Some(v) => v, None => return false };
+    c.z = lo;
+    c.w = hi;
+    c.sp = c.sp.wrapping_add(2);
+    true
+}
+
+/// CALL nn / CALL cc,nn.
+fn call(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, taken: bool) -> bool {
+    let lo = match imm(q, gb, c) { Some(v) => v, None => return false };
+    let hi = match imm(q, gb, c) { Some(v) => v, None => return false };
+    c.z = lo;
+    c.w = hi;
+    if !taken {
+        p.n = 3;
+        return true;
+    }
+    let pc = c.pc;
+    if !push2(c, p, pc, 6) {
+        return false;
+    }
+    c.pc = pair(hi, lo);
+    true
+}
+
+/// RET cc, LDH (n),A, LDH A,(n), ADD SP,e, LD HL,SP+e.
+fn high0(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+    match op {
+        0xE0 | 0xF0 => {
+            let n = match imm(q, gb, c) { Some(v) => v, None => return false };
+            let a = 0xFF00 | (n as u16);
+            if op == 0xF0 {
+                c.a = match rd(q, gb, a) { Some(v) => v, None => return false };
+            } else {
+                if !writable(a) {
+                    return false;
+                }
+                add_write(p, a, c.a);
+            }
+            p.n = 3;
+            true
+        }
+        0xE8 => {
+            let e = match imm(q, gb, c) { Some(v) => v, None => return false };
+            c.z = e;
+            c.sp = sp_offset(c, e);
+            p.n = 4;
+            true
+        }
+        0xF8 => {
+            let e = match imm(q, gb, c) { Some(v) => v, None => return false };
+            let v = sp_offset(c, e);
+            set_rr(c, 2, v);
+            p.n = 3;
+            true
+        }
+        _ => {
+            if !cond(c, op >> 3) {
+                p.n = 2;
+                return true;
+            }
+            if !pop2(q, gb, c) {
+                return false;
+            }
+            c.pc = pair(c.w, c.z);
+            p.n = 5;
+            true
+        }
+    }
+}
+
+/// POP rr, RET, RETI, JP HL, LD SP,HL.
+fn high1(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+    match op {
+        0xC9 | 0xD9 => {
+            if !pop2(q, gb, c) {
+                return false;
+            }
+            c.pc = pair(c.w, c.z);
+            if op == 0xD9 {
+                c.ime = true;
+                c.ime_scheduled = false;
+            }
+            p.n = 4;
+            true
+        }
+        0xE9 => {
+            c.pc = pair(c.h, c.l);
+            p.n = 1;
+            true
+        }
+        0xF9 => {
+            c.sp = pair(c.h, c.l);
+            p.n = 2;
+            true
+        }
+        _ => {
+            if !pop2(q, gb, c) {
+                return false;
+            }
+            let n = (op >> 4) & 3;
+            if n == 3 {
+                c.a = c.w;
+                c.f = c.z & 0xF0;
+            } else {
+                let v = pair(c.w, c.z);
+                set_rr(c, n, v);
+            }
+            p.n = 3;
+            true
+        }
+    }
+}
+
+/// JP cc,nn, LD (C),A, LD A,(C), LD (nn),A, LD A,(nn).
+fn high2(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+    match op {
+        0xE2 | 0xF2 => {
+            let a = 0xFF00 | (c.c as u16);
+            if op == 0xF2 {
+                c.a = match rd(q, gb, a) { Some(v) => v, None => return false };
+            } else {
+                if !writable(a) {
+                    return false;
+                }
+                add_write(p, a, c.a);
+            }
+            p.n = 2;
+            true
+        }
+        0xEA | 0xFA => {
+            let lo = match imm(q, gb, c) { Some(v) => v, None => return false };
+            let hi = match imm(q, gb, c) { Some(v) => v, None => return false };
+            c.z = lo;
+            c.w = hi;
+            let a = pair(hi, lo);
+            if op == 0xFA {
+                c.a = match rd(q, gb, a) { Some(v) => v, None => return false };
+            } else {
+                if !writable(a) {
+                    return false;
+                }
+                add_write(p, a, c.a);
+            }
+            p.n = 4;
+            true
+        }
+        _ => {
+            let t = cond(c, op >> 3);
+            jump(q, gb, c, p, t)
+        }
+    }
+}
+
+fn jump(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, taken: bool) -> bool {
+    let lo = match imm(q, gb, c) { Some(v) => v, None => return false };
+    let hi = match imm(q, gb, c) { Some(v) => v, None => return false };
+    c.z = lo;
+    c.w = hi;
+    if taken {
+        c.pc = pair(hi, lo);
+        p.n = 4;
+    } else {
+        p.n = 3;
+    }
+    true
+}
+
+/// JP nn, CB, DI, EI (the illegal opcodes are left to the M-cycle path).
+fn high3(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+    match op {
+        0xC3 => jump(q, gb, c, p, true),
+        0xCB => prefixed(q, gb, c, p),
+        0xF3 => {
+            c.ime = false;
+            c.ime_scheduled = false;
+            p.n = 1;
+            true
+        }
+        0xFB => {
+            if !c.ime {
+                c.ime_scheduled = true;
+            }
+            p.n = 1;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// exec_cb.rt `apply`.
+fn apply(c: &mut Cpu, cb: u8, v: u8) -> u8 {
+    let n = (cb >> 3) & 7;
+    match cb >> 6 {
+        0 => shift(c, n, v),
+        1 => {
+            let cy = (c.f & FC) != 0;
+            c.f = flags((v & (1u8 << n)) == 0, false, true, cy);
+            v
+        }
+        2 => v & !(1u8 << n),
+        _ => v | (1u8 << n),
+    }
+}
+
+/// The CB-prefixed opcodes.
+fn prefixed(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan) -> bool {
+    let cb = match imm(q, gb, c) { Some(v) => v, None => return false };
+    c.cb_opcode = cb;
+    let n = cb & 7;
+    if n != 6 {
+        let v = get_r(c, n);
+        let r = apply(c, cb, v);
+        set_r(c, n, r);
+        p.n = 2;
+        return true;
+    }
+    let hl = pair(c.h, c.l);
+    let v = match rd(q, gb, hl) { Some(v) => v, None => return false };
+    let r = apply(c, cb, v);
+    if (cb >> 6) == 1 {
+        p.n = 3;
+        return true;
+    }
+    if !writable(hl) {
+        return false;
+    }
+    add_write(p, hl, r);
+    p.n = 4;
+    true
+}

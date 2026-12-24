@@ -338,7 +338,10 @@ fn write_lcdc(p: &mut Ppu, data: u8, cc: u64) {
             }
         } else {
             p.io_stat = p.io_stat | (stat & 0x04);
-            p.off_cycles = 0;
+            // r717 (memory.cpp, LCDC write): the next blit event is 4 lines after the LCD turns
+            // off, then one per frame; `vblank_started` follows that schedule.
+            let frame = render::shl_ds(p, crate::FRAME_CYCLES);
+            p.off_cycles = frame - render::shl_ds(p, 4 * 456);
             if hdma_was {
                 p.hdma_request = true;
             }

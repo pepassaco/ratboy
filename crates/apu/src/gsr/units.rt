@@ -1,0 +1,147 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/sound/envelope_unit.cpp, length_counter.cpp
+// (GPL-2.0-only), Copyright (C) 2007 sinamas and contributors.
+//! The envelope and length units. `cd` is the distance to the unit's next
+//! event in APU steps, `OFF` when it has none.
+#![dialect(Rust)]
+
+/// No event pending.
+pub const OFF: i32 = 0x7FFF_FFFF;
+
+/// Counts a pending event one step down; true when it is due.
+pub fn due(cd: &mut i32) -> bool {
+    if *cd == OFF {
+        return false;
+    }
+    *cd = cd.wrapping_sub(1);
+    *cd <= 0
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Envelope {
+    pub cd: i32,
+    /// The NRx2 value the unit holds.
+    pub nr2: u8,
+    pub volume: u8,
+}
+
+impl Envelope {
+    pub fn power_on() -> Envelope {
+        Envelope { cd: OFF, nr2: 0, volume: 0 }
+    }
+
+    pub fn dac_on(&self) -> bool {
+        self.nr2 & 0xF8 != 0
+    }
+
+    /// r717 `EnvelopeUnit::event`.
+    pub fn step(&mut self) {
+        if !due(&mut self.cd) {
+            return;
+        }
+        let period = (self.nr2 & 7) as i32;
+        if period == 0 {
+            self.cd = self.cd.wrapping_add(8 << 15);
+            return;
+        }
+        let next = if self.nr2 & 8 != 0 {
+            self.volume.wrapping_add(1)
+        } else {
+            self.volume.wrapping_sub(1)
+        };
+        if next < 0x10 {
+            self.volume = next;
+            self.cd = self.cd.wrapping_add(period << 15);
+        } else {
+            self.cd = OFF;
+        }
+    }
+
+    /// NRx2 write ("zombie mode"), whether or not the channel is on. Returns
+    /// whether the DAC is now off.
+    pub fn write_nr2(&mut self, value: u8) -> bool {
+        if self.nr2 & 7 == 0 && self.cd != OFF {
+            self.volume = self.volume.wrapping_add(1);
+        } else if self.nr2 & 8 == 0 {
+            self.volume = self.volume.wrapping_add(2);
+        }
+        if (self.nr2 ^ value) & 8 != 0 {
+            self.volume = 0x10u8.wrapping_sub(self.volume);
+        }
+        self.volume &= 0x0F;
+        self.nr2 = value;
+        !self.dac_on()
+    }
+
+    /// Trigger at time `cc`. Returns whether the DAC is off.
+    pub fn trigger(&mut self, cc: u16) -> bool {
+        let mut period = (self.nr2 & 7) as i32;
+        if period == 0 {
+            period = 8;
+        }
+        if cc.wrapping_add(2) & 0x7000 == 0 {
+            period += 1;
+        }
+        let phase = ((cc as i32) - 0x1000) & 0x7FFF;
+        self.cd = period * 0x8000 - phase;
+        self.volume = self.nr2 >> 4;
+        !self.dac_on()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Length {
+    /// Distance to expiry, `OFF` while the counter is not enabled.
+    pub cd: i32,
+    /// The counter's value while not enabled.
+    pub count: u16,
+}
+
+impl Length {
+    pub fn power_on(count: u16) -> Length {
+        Length { cd: OFF, count }
+    }
+
+    /// Time until a counter holding `count` expires: it counts the
+    /// multiples of $2000 of `cc`.
+    fn until(count: u16, cc: u16) -> i32 {
+        ((count as i32) << 13) - ((cc & 0x1FFF) as i32)
+    }
+
+    /// True when the counter expires on this step.
+    pub fn step(&mut self) -> bool {
+        if !due(&mut self.cd) {
+            return false;
+        }
+        self.cd = OFF;
+        self.count = 0;
+        true
+    }
+
+    /// NRx1 write; `mask` is $3F, or $FF for the wave channel.
+    pub fn write_nr1(&mut self, value: u8, mask: u16, nr4: u8, cc: u16) {
+        self.count = (!(value as u16) & mask) + 1;
+        self.cd = if nr4 & 0x40 != 0 { Length::until(self.count, cc) } else { OFF };
+    }
+
+    /// NRx4 write. Returns whether the extra length clock turns the channel
+    /// off (r717 `LengthCounter::nr4Change`).
+    pub fn write_nr4(&mut self, old: u8, new: u8, mask: u16, cc: u16) -> bool {
+        if self.cd != OFF {
+            self.count = (self.cd.wrapping_add((cc & 0x1FFF) as i32) >> 13) as u16;
+        }
+        let mut dec = 0u16;
+        let mut expired = false;
+        if new & 0x40 != 0 {
+            dec = (!cc >> 12) & 1;
+            if old & 0x40 == 0 && self.count != 0 {
+                self.count = self.count.wrapping_sub(dec);
+                expired = self.count == 0;
+            }
+        }
+        if new & 0x80 != 0 && self.count == 0 {
+            self.count = mask + 1 - dec;
+        }
+        self.cd = if new & 0x40 != 0 && self.count != 0 { Length::until(self.count, cc) } else { OFF };
+        expired
+    }
+}

@@ -18,7 +18,7 @@ Case counts are ROM × console model, as the runners list them.
 | Suite (runner, `tests/expected/` name) | Cases | Covers | Verdict | DMG / CGB |
 | --- | ---: | --- | --- | --- |
 | blargg (`test_blargg.py`, `blargg`) | 80 | CPU instructions, instruction and memory access timing, interrupt timing, HALT bug, OAM bug, DMG and CGB sound | In order: `$A001-3` = `DE B0 61` with `$A000` ≠ `$80`, then `$A000` = 0 passes; else serial text `Passed`/`Failed`; else the screenshot. Runs the how-to's emulated time. | `dmg_sound`, `oam_bug` DMG only; `cgb_sound`, `interrupt_time` CGB only; the rest both |
-| mooneye (`test_mooneye.py`, `mooneye`) | 182 | CPU/timer/interrupt/DMA/PPU/serial timing, boot state, MBC1/2/5 | `LD B,B` with B,C,D,E,H,L = 3,5,8,13,21,34. `manual-only/sprite_priority`: screenshot | By name suffix: `-GS`, `-dmgABC*` DMG; `-C`, `-cgb*` CGB; none both. Other consoles (`-dmg0 -mgb -sgb* -S -A -cgb0`), `madness`, `utils` not run |
+| mooneye (`test_mooneye.py`, `mooneye`) | 184 | CPU/timer/interrupt/DMA/PPU/serial timing, boot state, MBC1/2/5 | `LD B,B` with B,C,D,E,H,L = 3,5,8,13,21,34. `manual-only/sprite_priority`: screenshot | By name suffix: `-GS`, `-dmgABC*` DMG; `-C`, `-cgb*` CGB; none both. Other consoles (`-dmg0 -mgb -sgb* -S -cgb0`, and `-A` in the `plain` profile), `madness`, `utils` not run |
 | SameSuite (`test_mooneye.py`, `samesuite`) | 75 | APU internals (via PCM12/34), HDMA/GDMA, PPU palette blocking | As mooneye | CGB. Several APU tests hold only on CGB-E; `-cgb0` and SGB tests not run |
 | Gambatte hwtests (`test_gambatte.py`, `gambatte`) | 5225 | The speedrun emulator's own hardware measurements: STAT/LY/mode timing, window, sprites, OAM DMA, HDMA, speed switch, timer, serial, sound | See below; 16 frames | Per file name (`dmg08`, `cgb04c` = CGB-C) |
 | acid2, cgb-acid-hell (`test_screens.py`, `acid2`) | 4 | PPU rendering rules | Screenshot at `LD B,B` | dmg-acid2 on both; cgb-acid2 CGB |
@@ -49,7 +49,7 @@ not copied.
 - `<name>_dmg08_cgb04c.png`, `<name>_cgb04c.png`, `<name>_dmg08.png`: the frame must equal it, CGB
   colours being `R=(13r+2g+b)/2, G=(3g+b)*2, B=(3r+2g+11b)/2`. The runner converts our picture.
 
-Gambatte runs 15 frames after the boot ROM; we run 16 from the post-boot state.
+Gambatte runs 15 frames after the boot ROM; so do we, or 16 from the post-boot state.
 
 ## Screenshot colours
 
@@ -57,22 +57,29 @@ Gambatte runs 15 frames after the boot ROM; we run 16 from the post-boot state.
 what the collection's references use. Comparison ignores the low 3 bits of each channel. A DMG ROM
 on a CGB must get the boot ROM's compatibility palettes.
 
-## The ratchet
+## Profiles and expected results
 
-`tests/expected/<suite>.txt` is the sorted list of case ids (`path:model[:png]`) that pass. Anything
-unlisted is expected to fail. A run fails if a listed case fails or disappears, and if an unlisted
-case passes, so progress gets recorded. No list exists until the emulator first runs: the first run
-reports everything that passes as new.
+`RATBOY_PROFILE` picks the machine the suites run on. Frame counts always start when the boot ROM
+hands over to the cartridge.
 
-Every run inside `tools/build.sh test` also writes what passed to `/work/results/<suite>.txt`
-(`~/rb/work/results/` in WSL), since the tree is read-only there. To record:
+| Profile | Machine | Expected results |
+| --- | --- | --- |
+| `r717` (default with boot ROMs) | `--preset r717`, boot ROM, r717's power-on data | `tests/expected/r717/`: what Gambatte-Speedrun r717 passes ([test-consistency.md](test-consistency.md)) |
+| `hw` | the same with `--apu hw --cart hw` (hardware sound and mappers) | `tests/expected/hw/` |
+| `plain` (default without boot ROMs) | the post-boot state | `tests/expected/plain/` |
 
-```
-wsl -e bash -c 'cp ~/rb/work/results/*.txt /mnt/d/PKM/ratboy/tests/expected/'
-```
+`RATBOY_GAMES` (default `/games`) names the directory with `cgb_boot.bin`, `dmg_boot.bin` and
+`poweron-r717-{cgb,dmg}.bin`. None of these is part of the repository.
 
-Check the diff: copying also drops lines for regressions. Outside the sandbox,
-`RATBOY_UPDATE=1` adds new passes in place and `RATBOY_UPDATE=force` rewrites the lists.
+In `r717`, a listed case that fails and an unlisted case that passes are both differences from the
+reference. These lists are never rewritten from our results.
+
+In `hw` and `plain` the lists are a ratchet: a run fails if a listed case fails or disappears, and
+if an unlisted case passes, so progress gets recorded. `RATBOY_UPDATE=1` adds the new passes and
+`RATBOY_UPDATE=force` rewrites the lists. No `hw` or `plain` list is recorded yet.
+
+Every run also writes what passed to `$RATBOY_RESULTS/<profile>/<suite>.txt` (default
+`/work/results` inside `tools/build.sh test`, which is `~/rb/work/results/` in WSL).
 
 ## Running
 

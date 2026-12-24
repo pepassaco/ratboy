@@ -153,6 +153,25 @@ pub fn step_during_hdma(gb: &mut Gb, src: u16, v: u8) {
     }
 }
 
+/// OAM as r717 shows it at an instruction boundary (its dump calls `updateOamDma(cc)`, which
+/// includes the byte due at `cc`): ratboy takes that step at the start of the next M-cycle, so the
+/// boundary view applies it to a copy. No state changes.
+pub fn oam_at_boundary(gb: &Gb) -> [u8; 160] {
+    let mut oam = gb.ppu.oam;
+    let halted = gb.cpu.halted();
+    if !gb.dma.running || (halted && gb.dma.halted_before) {
+        return oam;
+    }
+    let mut pos = gb.dma.pos.wrapping_add(1);
+    if pos == gb.dma.start_pos {
+        pos = 0;
+    }
+    if pos < OAM_SIZE {
+        oam[pos as usize] = source_byte(gb, pos);
+    }
+    oam
+}
+
 /// Byte `i` of the current source (r717 `oamDmaSrcPtr`): ROM as the CPU maps it, the current
 /// VRAM bank (no blocking), cartridge RAM as mapped ($FF when disabled; the RTC register for an
 /// RTC mapping), WRAM bank 0 for $C0-$CF and $E0-$EF, the switchable bank for $D0-$DF and

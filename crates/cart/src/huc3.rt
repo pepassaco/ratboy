@@ -24,10 +24,18 @@ pub struct Huc3 {
     pub high_read_only: bool,
     /// Ticks into the current minute.
     pub sub: u32,
+    /// Follow r717 (r717.rt), whose command set is another; it uses the next four fields.
+    pub r717: bool,
+    /// The value read back at $B/$C.
+    pub value: u8,
+    pub shift: u8,
+    /// 0 read, 1 write, 2 neither.
+    pub direction: u8,
+    pub writing: u32,
 }
 
 impl Huc3 {
-    pub fn new() -> Huc3 {
+    pub fn new(r717: bool) -> Huc3 {
         Huc3 {
             mode: 0,
             bank: 1,
@@ -37,6 +45,11 @@ impl Huc3 {
             mailbox: 0,
             high_read_only: true,
             sub: 0,
+            r717,
+            value: 1,
+            shift: 0,
+            direction: 2,
+            writing: 0,
         }
     }
 
@@ -47,9 +60,21 @@ impl Huc3 {
         self.index = 0;
         self.mailbox = 0;
         self.high_read_only = true;
+        self.value = 1;
+        self.shift = 0;
+        self.direction = 2;
+        self.writing = 0;
+    }
+
+    pub fn bank_high(&self, banks: usize) -> usize {
+        if self.r717 { self.bank_high_r717(banks) } else { self.bank as usize }
     }
 
     pub fn write(&mut self, addr: u16, v: u8) {
+        if self.r717 {
+            self.write_r717(addr, v);
+            return;
+        }
         match addr >> 13 {
             0 => self.mode = v & 0x0F,
             1 => self.bank = v & 0x7F,
@@ -59,6 +84,9 @@ impl Huc3 {
     }
 
     pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+        if self.r717 {
+            return self.window_r717(ram_len, addr);
+        }
         match self.mode {
             0x0 => match ram_window(ram_len, self.ram_bank as usize, addr) {
                 Window::Ram(i) => Window::RamRo(i),
@@ -72,6 +100,9 @@ impl Huc3 {
 
     /// Reads a mailbox register; D7 is not connected and reads 1.
     pub fn register(&self) -> u8 {
+        if self.r717 {
+            return self.register_r717();
+        }
         match self.mode {
             0xB | 0xC => 0x80 | self.mailbox,
             0xD => 0xFF,
@@ -80,6 +111,10 @@ impl Huc3 {
     }
 
     pub fn write_register(&mut self, v: u8) {
+        if self.r717 {
+            self.write_register_r717(v);
+            return;
+        }
         match self.mode {
             0xB => self.mailbox = v & 0x7F,
             0xD => {
@@ -127,13 +162,13 @@ impl Huc3 {
         self.mailbox = 0x61;
     }
 
-    fn field(&self, at: usize) -> u64 {
+    pub(crate) fn field(&self, at: usize) -> u64 {
         ((self.io[at] & 0x0F) as u64)
             | (((self.io[at + 1] & 0x0F) as u64) << 4)
             | (((self.io[at + 2] & 0x0F) as u64) << 8)
     }
 
-    fn set_field(&mut self, at: usize, v: u64) {
+    pub(crate) fn set_field(&mut self, at: usize, v: u64) {
         self.io[at] = (v & 0x0F) as u8;
         self.io[at + 1] = ((v >> 4) & 0x0F) as u8;
         self.io[at + 2] = ((v >> 8) & 0x0F) as u8;

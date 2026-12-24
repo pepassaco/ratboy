@@ -1,0 +1,159 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/sound/duty_unit.cpp, channel3.cpp,
+// channel4.cpp (GPL-2.0-only), Copyright (C) 2007 sinamas and contributors.
+//! `n` dots at once: what `n` calls of `Gsr::tick` do, with the steps in which
+//! only the generators move done in one go.
+//!
+//! Every unit is a countdown (`cd`) to its next event. Envelope, length and
+//! sweep events are rare (2^13 steps apart or more) and go through `tick`.
+//! Between two of them the duty units, the wave position and the noise
+//! generator only count down and reload with a constant period, so their state
+//! after `k` steps has a closed form; the noise register shifts once per event.
+//! This must be kept in step with `step`; `tests.rs::run_is_repeated_tick`
+//! compares the two.
+#![dialect(Rust)]
+
+use super::square::Square;
+use super::units::OFF;
+use super::{Gsr, WAVE_RAM};
+
+/// Steps until a countdown's event: the step that brings it to 0 or below.
+fn until(cd: i32) -> u64 {
+    if cd == OFF {
+        0xFFFF_FFFF
+    } else if cd < 1 {
+        1
+    } else {
+        cd as u64
+    }
+}
+
+fn down(cd: &mut i32, k: i32) {
+    if *cd != OFF {
+        *cd = cd.wrapping_sub(k);
+    }
+}
+
+/// A generator counting down from `cd` (>= 1) and reloading `period` (>= 1) at
+/// each event, over `k` steps: the number of events, the new countdown, and
+/// whether the last step had one.
+fn events(cd: i32, period: i32, k: u64) -> (u64, i32, bool) {
+    let c = cd as u64;
+    if k < c {
+        return (0, (c - k) as i32, false);
+    }
+    let p = period as u64;
+    let count = 1 + (k - c) / p;
+    let rest = c + count * p - k;
+    (count, rest as i32, (k - c) % p == 0)
+}
+
+fn skip_duty(s: &mut Square, k: u64) {
+    if s.cd == OFF {
+        return;
+    }
+    let (count, cd, _) = events(s.cd, s.period as i32, k);
+    s.cd = cd;
+    if count > 0 {
+        // All but the last position change only move `pos`; `advance` does
+        // the last and reads the waveform.
+        s.pos = ((s.pos as u64 + count - 1) & 7) as u8;
+        s.advance();
+    }
+}
+
+impl Gsr {
+    /// The same as `dots` calls of `tick`.
+    pub fn run(&mut self, dots: u64) {
+        let mut left = dots;
+        while left > 0 {
+            if left >= 4 && self.dot_phase && self.skip == 0 {
+                let k = self.quiet_steps(left / 2);
+                if k > 0 {
+                    self.skip_quiet(k);
+                    left -= 2 * k;
+                    continue;
+                }
+            }
+            self.tick();
+            left -= 1;
+        }
+    }
+
+    /// How many steps (at most `most`) can go by before a rare event; 0 if a
+    /// generator is in a state the closed form does not cover.
+    fn quiet_steps(&self, most: u64) -> u64 {
+        if (self.ch1.cd != OFF && self.ch1.cd < 1) || (self.ch2.cd != OFF && self.ch2.cd < 1) {
+            return 0;
+        }
+        if (self.ch3.cd != OFF && self.ch3.cd < 1) || self.ch4.cd < 1 {
+            return 0;
+        }
+        let rare: [i32; 8] = [
+            self.ch1.env.cd,
+            self.ch1.length.cd,
+            self.sweep.cd,
+            self.ch2.env.cd,
+            self.ch2.length.cd,
+            self.ch3.length.cd,
+            self.ch4.env.cd,
+            self.ch4.length.cd,
+        ];
+        let mut first = until(rare[0]);
+        for i in 1..8 {
+            let u = until(rare[i]);
+            if u < first {
+                first = u;
+            }
+        }
+        let quiet = first - 1;
+        if quiet < most {
+            quiet
+        } else {
+            most
+        }
+    }
+
+    /// `k` steps without a rare event.
+    fn skip_quiet(&mut self, k: u64) {
+        let by = (k & 0x7FFF_FFFF) as i32;
+        self.cc = ((self.cc as u64).wrapping_add(k) & 0x7FFF) as u16;
+        skip_duty(&mut self.ch1, k);
+        skip_duty(&mut self.ch2, k);
+        down(&mut self.ch1.env.cd, by);
+        down(&mut self.ch1.length.cd, by);
+        down(&mut self.sweep.cd, by);
+        down(&mut self.ch2.env.cd, by);
+        down(&mut self.ch2.length.cd, by);
+        down(&mut self.ch3.length.cd, by);
+        down(&mut self.ch4.env.cd, by);
+        down(&mut self.ch4.length.cd, by);
+        self.skip_wave(k);
+        self.skip_noise(k);
+    }
+
+    fn skip_wave(&mut self, k: u64) {
+        if self.ch3.cd == OFF {
+            self.ch3.just_read = false;
+            return;
+        }
+        let (count, cd, last) = events(self.ch3.cd, self.ch3.period(), k);
+        self.ch3.cd = cd;
+        if count > 0 {
+            self.ch3.pos = ((self.ch3.pos as u64 + count) & 0x1F) as u8;
+            self.ch3.buf = self.regs[WAVE_RAM + ((self.ch3.pos >> 1) as usize)];
+        }
+        self.ch3.just_read = last;
+    }
+
+    fn skip_noise(&mut self, k: u64) {
+        let (count, cd, _) = events(self.ch4.cd, self.ch4.period(), k);
+        self.ch4.cd = cd;
+        if self.ch4.master || self.ch4.live {
+            let mut i: u64 = 0;
+            while i < count {
+                self.ch4.shift();
+                i += 1;
+            }
+        }
+    }
+}

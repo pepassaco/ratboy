@@ -1,11 +1,19 @@
 # Are the test suites consistent with each other?
 
-No. The suites target different consoles and chip revisions, some tests contradict each other, and
-some contradict Gambatte-Speedrun r717, the reference emulator. This page fixes what "correct" means
-for the default profile: **do what r717 does**. The list of cases ratboy must pass is in
-[`tests/expected/r717/`](../tests/expected/r717/).
+> **Note: historical.** The matrix below was measured under the former policy, in which ratboy's
+> default profile was Gambatte-Speedrun r717's behaviour (`--preset r717`, with the Game Boy Player
+> boot patch). That preset and its flags are gone. ratboy now has one behaviour, the most
+> hardware-accurate one. Expectations are per hardware revision: a CGB is CPU CGB-C and a DMG is
+> DMG-B (docs/nondeterminism.md). Test ROMs written for other revisions are not applicable, so the
+> "e" class below is not a list of failures to fix. The tables are kept as a record of the earlier
+> measurements; rerun the suites to get current verdicts.
 
-## Method
+No. The suites target different consoles and chip revisions, some tests contradict each other, and
+some contradict Gambatte-Speedrun r717, the reference emulator. Under the former policy this page
+fixed what "correct" meant as **do what r717 does**; that is no longer ratboy's rule. The list of cases
+under that policy is in [`tests/expected/r717/`](../tests/expected/r717/) (historical).
+
+## Method (historical)
 
 **Default profile.** CPU CGB with the AGB boot-ROM patch (what `--preset r717` selects), started
 through the boot ROM with r717's power-on data. The DMG cases use the same core in DMG mode with the
@@ -43,7 +51,7 @@ a snapshot: rerun the suites for the current state.
 - GBMicrotest ROMs that never write a verdict to `$FF82` on r717 (testbenches and probes meant to be
   read by eye or on a logic analyser).
 
-## Summary
+## Summary (historical)
 
 | Suite | a | b | c | d | e | must pass (a+b) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

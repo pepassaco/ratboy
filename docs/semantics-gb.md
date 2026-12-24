@@ -24,15 +24,15 @@ hardware tests pin it; Pan Docs and gbctr explain. Timing inside an M-cycle: doc
 | $FF40-$FF4B (not $FF46), $FF4F, $FF68-$FF6C | PPU | PPU (at `write_timing`) |
 | $FF46 | last written | OAM DMA (`dma.rt`) |
 | $FF4C | the last value written while the boot ROM was mapped (power-on: the IO dump, $FF) — r717 | stored only while the boot ROM is mapped |
-| $FF4D | CGB mode: $7E \| speed<<7 \| armed; else $FF | armed bit |
+| $FF4D | CGB: $7E \| speed<<7 \| armed ($7E in DMG compatibility mode); DMG $FF | armed bit (CGB mode) |
 | $FF50 | $FF | unmap the boot ROM (r717: any value; `ff50_any_value`), latch DMG compatibility from KEY0 bit 2 |
-| $FF51-$FF55 | FF55 only (CGB mode) | HDMA (`hdma.rt`) |
-| $FF56 | CGB mode: (RP & $C1) \| $3E | RP |
-| $FF70 | CGB mode: $F8 \| SVBK | SVBK |
+| $FF51-$FF55 | FF55 only (CGB hardware, r717 also in compatibility mode) | HDMA (`hdma.rt`); FF51-54 always stored, FF55 on CGB |
+| $FF56 | CGB: (RP & $C1) \| $3E | RP (CGB) |
+| $FF70 | CGB: $F8 \| SVBK as stored | SVBK (CGB mode only) |
 | $FF72/$FF73 | CGB: as written | |
-| $FF74 | CGB mode: as written | |
+| $FF74 | CGB: as written (r717: also in compatibility mode) | |
 | $FF75 | CGB: $8F \| bits 4-6 | bits 4-6 |
-| $FF76/$FF77 | CGB: PCM12/PCM34 | — |
+| $FF76/$FF77 | r717: the power-on IO dump ($00); with `PowerOn::pcm_registers` (the `plain` preset) PCM12/PCM34 | — |
 | $FF80-$FFFE | HRAM | HRAM |
 | $FFFF | IE | IE |
 | other IO | $FF | ignored |
@@ -82,3 +82,19 @@ Power-on memory: `InitData` (crates/gb/src/init.rt), loaded from a file made by
 
 Without a boot ROM: Pan Docs post-boot CPU registers; GSE's post-boot counter and PPU position; the
 CGB compatibility palettes for a DMG cartridge.
+
+## HALT (with crates/cpu)
+
+`PowerOn::gambatte_halt` (default true) sets `Cpu::gambatte_halt`: r717's HALT (cpu.cpp case $76),
+whose second M-cycle reads the next opcode; with an interrupt pending that read is the next fetch
+(IME clear: the HALT bug; IME set: the fetch the dispatch discards, returning to the HALT). The CPU
+default (false) is the SingleStepTests model, one M-cycle longer in those two cases. Wake-up:
+r717 resumes 4 T-cycles after its first check at or after the interrupt; on DMG not when the
+interrupt came at least 2 T-cycles before that check (`clock::dmg_early_wake`, using the PPU's
+interrupt time). Pinned by Gambatte hwtests halt/* (158/158 with the boot ROMs).
+
+## Headless
+
+`Output::want_video = false` skips the console's frame painting and the PPU's pixel output
+(`Ppu::set_render`). Machine state is identical (checked against the r717 oracle over the target
+game's boot/save/reset movie: every sample equal but `frame`).

@@ -13,14 +13,23 @@ use std::process::ExitCode;
 
 use gb::{Gb, InitData, Input, Model, Output, PowerOn};
 
-const USAGE: &str = "usage: ratboy run ROM [--boot FILE] [--model dmg|cgb] [--revision N]
-                  [--preset plain|r717|gse] [--poweron FILE] [--sram FILE] [--rtc FILE]
+const USAGE: &str = "usage: ratboy run ROM [--boot FILE] [--model dmg|cgb] [--poweron FILE] [--sram FILE] [--rtc FILE]
                   [--movie FILE] [--cycles N | --frames N | --ticks N]
                   [--until-serial TEXT] [--until-pc HEX] [--mooneye] [--trace] [--serial-out]
                   [--png FILE] [--hash] [--state-hash] [--save-sram FILE] [--save-rtc FILE]
-                  [--peek HEX]... [--regs] [--audio-silence]
+                  [--peek HEX]... [--regs] [--audio-silence] [--headless]
+                  [--save-state FILE] [--load-state FILE]
+                  [--dump FILE [--dump-every TICKS] [--dump-at LIST --dump-dir DIR]]
        ratboy bench ROM [--frames N] [run options]
        ratboy selftest
+
+  One emulator, one behaviour: the most hardware-accurate ratboy can be. --model picks the
+  console (cgb = a CPU CGB-C, dmg = a DMG-B; default from the cartridge header). With --boot the
+  real boot ROM runs; without it the machine starts in the state a boot ROM leaves.
+  --poweron FILE: power-on memory contents (genuinely random on hardware; tools/extract-poweron.py
+           makes one); default: a documented pattern. docs/nondeterminism.md.
+  --headless: no picture work (also automatic without --png, --hash and --dump); --dump then
+           prints `frame -`. All machine state is identical either way.
 ";
 
 pub fn say(text: &str) {
@@ -101,6 +110,13 @@ struct Options {
     peek: Vec<u16>,
     regs: bool,
     audio_silence: bool,
+    quick: bool,
+    apu: String,
+    cart: String,
+    agb: String,
+    headless: bool,
+    save_state: String,
+    load_state: String,
     dump: String,
     dump_every: u64,
     dump_at: String,
@@ -135,6 +151,13 @@ impl Options {
             peek: Vec::new(),
             regs: false,
             audio_silence: false,
+            quick: true,
+            apu: String::new(),
+            cart: String::new(),
+            agb: String::new(),
+            headless: false,
+            save_state: String::new(),
+            load_state: String::new(),
             dump: String::new(),
             dump_every: 140448,
             dump_at: String::new(),
@@ -152,6 +175,11 @@ fn set_switch(o: &mut Options, arg: &str) -> bool {
         "--state-hash" => o.state_hash = true,
         "--regs" => o.regs = true,
         "--audio-silence" => o.audio_silence = true,
+        "--headless" => o.headless = true,
+        "--quick" => o.quick = true,
+        // Hidden: the reference engine, `Gb::cycle` M-cycle by M-cycle, which the quick engine
+        // must equal bit for bit (tests/test_quick.py, docs/quick.md).
+        "--reference" => o.quick = false,
         _ => return false,
     }
     true
@@ -162,7 +190,7 @@ fn set_path(o: &mut Options, arg: &str, value: &str) -> bool {
     match arg {
         "--boot" => o.boot = v,
         "--model" => o.model = v,
-        "--preset" => o.preset = v,
+        
         "--poweron" => o.poweron = v,
         "--sram" => o.sram = v,
         "--rtc" => o.rtc = v,
@@ -172,6 +200,8 @@ fn set_path(o: &mut Options, arg: &str, value: &str) -> bool {
         "--save-rtc" => o.save_rtc = v,
         "--until-serial" => o.until_serial = v,
         "--dump" => o.dump = v,
+        "--save-state" => o.save_state = v,
+        "--load-state" => o.load_state = v,
         "--dump-at" => o.dump_at = v,
         "--dump-dir" => o.dump_dir = v,
         _ => return false,
@@ -190,7 +220,6 @@ fn set_number(o: &mut Options, arg: &str, value: &str) -> bool {
         "--cycles" => o.cycles = Some(n),
         "--frames" => o.frames = Some(n),
         "--ticks" => o.ticks = Some(n),
-        "--revision" => o.revision = Some(n as u8),
         "--until-pc" => o.until_pc = Some(n as u16),
         "--peek" => o.peek.push(n as u16),
         "--dump-every" => {
@@ -300,31 +329,16 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     false
 }
 
-fn config_for(o: &Options, model: Model, has_boot: bool) -> Option<PowerOn> {
-    let mut c = if o.preset == "r717" || o.preset == "gse" {
-        PowerOn::default()
-    } else if o.preset.is_empty() || o.preset == "plain" {
-        PowerOn::plain(model)
-    } else {
-        return None;
-    };
-    if o.preset == "gse" {
-        c.keep_ram_on_reset = true;
-        c.load_stall_t = 971_616;
-        c.ff50_any_value = false;
+fn config_for(_o: &Options, model: Model, _has_boot: bool) -> Option<PowerOn> {
+    Some(PowerOn::new(model))
+}
+
+/// Seconds since the UNIX epoch (0 if the clock is unreadable).
+fn host_seconds() -> u64 {
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_secs(),
+        Err(_) => 0,
     }
-    c.model = model;
-    if model == Model::Dmg {
-        c.agb = false;
-        c.revision = 1;
-    }
-    if let Some(r) = o.revision {
-        c.revision = r;
-    }
-    if !has_boot {
-        c.load_stall_t = 0;
-    }
-    Some(c)
 }
 
 fn pick_model(o: &Options, cgb_flag: u8) -> Option<Model> {
@@ -381,6 +395,9 @@ fn build(o: &Options) -> Option<Gb> {
     if sram.len() > 0 {
         cart.load_sram(&sram);
     }
+    // Gambatte's .rtc files are stamped with the host clock: the host time goes into the
+    // cartridge as data before loading (crates/ never read the clock themselves).
+    cart.rtc_stamp = host_seconds();
     let rtc = optional_file(&o.rtc)?;
     if rtc.len() > 0 {
         cart.load_rtc(&rtc);
@@ -390,11 +407,19 @@ fn build(o: &Options) -> Option<Gb> {
     let config = match config_for(o, model, boot.len() > 0) {
         Some(c) => c,
         None => {
-            say("ratboy: --preset must be plain, r717 or gse\n");
+            say("ratboy: bad options\n");
             return None;
         }
     };
-    Some(Gb::power_on(cart, boot, init, config))
+    let mut gb = Gb::power_on(cart, boot, init, config);
+    if !o.load_state.is_empty() {
+        let bytes = read_file(&o.load_state)?;
+        if let Err(e) = gb.load_state(&bytes) {
+            say(&format!("ratboy: cannot load state {}: {:?}\n", o.load_state, e));
+            return None;
+        }
+    }
+    Some(gb)
 }
 
 fn load_movie(path: &str) -> Option<(Vec<movie::Event>, Option<u64>)> {
@@ -439,7 +464,7 @@ fn trace_line(gb: &Gb) -> String {
 }
 
 struct Audio {
-    last: Option<apu::Levels>,
+    last: Option<(i16, i16)>,
     changed: bool,
     frame_changed: bool,
     last_frame: u64,
@@ -541,7 +566,11 @@ fn run(o: &Options) -> ExitCode {
         None
     } else {
         match dump::parse_list(&o.dump_at) {
-            Some(at) => Some(dump::Dumper::new(o.dump_every, at, o.dump_dir.clone())),
+            Some(at) => {
+                let mut d = dump::Dumper::new(o.dump_every, at, o.dump_dir.clone());
+                d.headless = o.headless;
+                Some(d)
+            }
             None => {
                 say("ratboy: bad --dump-at list\n");
                 return ExitCode::from(2);
@@ -550,6 +579,9 @@ fn run(o: &Options) -> ExitCode {
     };
     let mut out = Output::new();
     out.want_audio = o.audio_silence;
+    // Headless (asked for, or nothing shows the picture): no frame-buffer work.
+    let headless = o.headless || (o.png.is_empty() && !o.hash && o.dump.is_empty());
+    out.want_video = !headless;
     let mut audio = Audio { last: None, changed: false, frame_changed: false, last_frame: 0 };
     let mut limits = Limits { frames: o.frames, ticks: o.ticks };
     if o.ticks.is_none() {
@@ -566,9 +598,7 @@ fn run(o: &Options) -> ExitCode {
     let mut ok = true;
     loop {
         let at_boundary = dump::boundary(&gb);
-        if at_boundary || !gb.powered {
-            apply_events(&events, &mut gb, &mut st);
-        }
+        // As the oracle: samples due at a boundary come first, then the events due there.
         if let Some(d) = dumper.as_mut() {
             if !gb.powered {
                 d.skip_to(gb.counters.ticks);
@@ -576,14 +606,19 @@ fn run(o: &Options) -> ExitCode {
                 ok = d.sample(&gb, &last_frame) && ok;
             }
         }
+        if at_boundary || !gb.powered {
+            apply_events(&events, &mut gb, &mut st);
+        }
         if let Some(e) = should_stop(o, &gb, &out, &mut st, &limits, at_boundary) {
             end = e;
             break;
         }
-        gb.cycle(st.input, &mut out);
+        advance(o, &mut gb, &mut out, &events, &st, &limits, &dumper);
         if gb.counters.frames != vblanks {
             vblanks = gb.counters.frames;
-            last_frame.copy_from_slice(&out.video.frame);
+            if !headless {
+                last_frame.copy_from_slice(&out.video.frame);
+            }
         }
         if o.audio_silence {
             track_audio(&mut audio, &mut out, gb.counters.frames);
@@ -599,7 +634,10 @@ fn run(o: &Options) -> ExitCode {
         say("ratboy: cannot write the dump\n");
         return ExitCode::from(2);
     }
-    report(o, &gb, &out, &audio, end)
+    // A run that ends on a tick count shows the last completed frame (as the oracle's --png and
+    // r717's frame buffer do); other runs show the picture as drawn so far.
+    let picture: &[u16] = if o.ticks.is_some() { &last_frame } else { &out.video.frame };
+    report(o, &gb, picture, &out, &audio, end)
 }
 
 fn track_audio(audio: &mut Audio, out: &mut Output, frames: u64) {
@@ -609,13 +647,15 @@ fn track_audio(audio: &mut Audio, out: &mut Output, frames: u64) {
         audio.changed = false;
     }
     for i in 0..out.audio.len() {
+        // r717's audio0/audio1: whether the mixed output (both sides) stays constant.
         let l = out.audio[i];
+        let mixed = (l.mix(false), l.mix(true));
         if let Some(p) = audio.last {
-            if p != l {
+            if p != mixed {
                 audio.changed = true;
             }
         }
-        audio.last = Some(l);
+        audio.last = Some(mixed);
     }
     out.audio.clear();
 }
@@ -631,7 +671,7 @@ fn write_out(path: &str, bytes: Vec<u8>) -> bool {
     true
 }
 
-fn report(o: &Options, gb: &Gb, out: &Output, audio: &Audio, end: End) -> ExitCode {
+fn report(o: &Options, gb: &Gb, picture: &[u16], out: &Output, audio: &Audio, end: End) -> ExitCode {
     let mut text = String::new();
     if o.serial_out {
         text.push_str(&format!("serial: {}\n", escape(&out.serial)));
@@ -644,7 +684,7 @@ fn report(o: &Options, gb: &Gb, out: &Output, audio: &Audio, end: End) -> ExitCo
         text.push_str(&format!("peek {:04x}: {:02x}\n", a, gb.peek(a)));
     }
     if o.hash {
-        text.push_str(&format!("frame-hash: {:016x}\n", frame_hash(&out.video.frame)));
+        text.push_str(&format!("frame-hash: {:016x}\n", frame_hash(picture)));
     }
     if o.state_hash {
         let mut key: Vec<u8> = Vec::new();
@@ -666,10 +706,17 @@ fn report(o: &Options, gb: &Gb, out: &Output, audio: &Audio, end: End) -> ExitCo
     print(&text);
     let mut ok = true;
     if !o.png.is_empty() {
-        ok = ok && write_out(&o.png, png::encode(&out.video.frame, gb.config.model == Model::Cgb));
+        ok = ok && write_out(&o.png, png::encode(picture, gb.config.model == Model::Cgb));
     }
     ok = ok && write_out(&o.save_sram, gb.sram());
-    ok = ok && write_out(&o.save_rtc, gb.rtc());
+    if !o.save_state.is_empty() {
+        let mut st: Vec<u8> = Vec::new();
+        gb.save_state(&mut st);
+        ok = ok && write_out(&o.save_state, st);
+    }
+    let mut stamped = gb.cart.clone();
+    stamped.rtc_stamp = host_seconds();
+    ok = ok && write_out(&o.save_rtc, stamped.rtc());
     if !ok {
         return ExitCode::from(2);
     }
@@ -679,30 +726,206 @@ fn report(o: &Options, gb: &Gb, out: &Output, audio: &Audio, end: End) -> ExitCo
     ExitCode::SUCCESS
 }
 
-/// `ratboy bench`: frames per second of `Gb::cycle` with no output requested.
+/// `ratboy bench`: frames per second of the emulator (the quick engine, crates/quick) and of the
+/// reference engine (`Gb::cycle`), each from power-on with no output requested, and whether both
+/// end in the same state.
 fn bench(o: &Options) -> ExitCode {
-    let mut gb = match build(o) {
-        Some(g) => g,
-        None => return ExitCode::from(2),
-    };
     let frames = match o.frames {
         Some(n) => n,
         None => 600,
     };
-    let mut out = Output::new();
+    let (mut slow, mut fast) = match (build(o), build(o)) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return ExitCode::from(2),
+    };
     let input = Input { buttons: 0, power: true };
+    let mut out = Output::new();
+    out.want_video = false;
     let start = std::time::Instant::now();
-    while gb.counters.frames < frames {
-        gb.cycle(input, &mut out);
+    while slow.counters.frames < frames {
+        slow.cycle(input, &mut out);
     }
-    let secs = start.elapsed().as_secs_f64();
+    let cycle_secs = start.elapsed().as_secs_f64();
+    let mut qout = Output::new();
+    qout.want_video = false;
+    let mut q = quick::Quick::new();
+    let start = std::time::Instant::now();
+    while fast.counters.frames < frames {
+        quick::run(&mut q, &mut fast, input, &mut qout, quick::Stop::frame());
+    }
+    let quick_secs = start.elapsed().as_secs_f64();
+    let mut a: Vec<u8> = Vec::new();
+    let mut b: Vec<u8> = Vec::new();
+    output_free(&slow).key(&mut a);
+    output_free(&fast).key(&mut b);
+    let same = a == b && slow.counters == fast.counters;
+    let start = std::time::Instant::now();
+    let mut copies: u64 = 0;
+    while copies < 10000 {
+        let copy = fast.clone();
+        fast.counters.cycles = copy.counters.cycles;
+        copies += 1;
+    }
+    let copy_us = start.elapsed().as_secs_f64() * 1e6 / (copies as f64);
+    let mut text = String::new();
+    text.push_str(&bench_line("ratboy", frames, quick_secs));
+    text.push_str(&bench_line("reference", frames, cycle_secs));
+    text.push_str(&format!("engine {:?}\n", q.stats));
+    text.push_str(&format!(
+        "cycles: {}\nsame state: {}\nsavestate copy: {:.2} us\n",
+        slow.counters.cycles,
+        if same { "yes" } else { "NO" },
+        copy_us
+    ));
+    if !same {
+        text.push_str(&key_difference(&a, &b));
+    }
+    print(&text);
+    ExitCode::SUCCESS
+}
+
+/// Where two state keys first differ, with some text around it (for `bench`).
+fn key_difference(a: &[u8], b: &[u8]) -> String {
+    let mut i: usize = 0;
+    while i < a.len() && i < b.len() && a[i] == b[i] {
+        i += 1;
+    }
+    let from = if i > 160 { i - 160 } else { 0 };
+    let to_a = if i + 60 < a.len() { i + 60 } else { a.len() };
+    let to_b = if i + 60 < b.len() { i + 60 } else { b.len() };
+    format!(
+        "key differs at byte {}:\n reference: {}\n ratboy: {}\n",
+        i,
+        String::from_utf8_lossy(&a[from..to_a]),
+        String::from_utf8_lossy(&b[from..to_b])
+    )
+}
+
+/// A copy without the PPU's pixel queue, which is output (it holds the last pixels handed out,
+/// and how many come at a time depends on how the PPU was stepped).
+fn output_free(gb: &Gb) -> Gb {
+    let mut g = gb.clone();
+    g.ppu.pend_px = [0u64; 32];
+    g.ppu.pend_n = 0;
+    g
+}
+
+fn bench_line(name: &str, frames: u64, secs: f64) -> String {
     let fps = if secs > 0.0 { (frames as f64) / secs } else { 0.0 };
     let realtime = fps * 4389.0 / 262144.0;
-    print(&format!(
-        "frames: {}\nseconds: {:.3}\nframes/s: {:.1}\nx realtime: {:.2}\ncycles: {}\n",
-        frames, secs, fps, realtime, gb.counters.cycles
-    ));
-    ExitCode::SUCCESS
+    format!("{}: frames {} seconds {:.3} frames/s {:.1} x realtime {:.2}\n", name, frames, secs, fps, realtime)
+}
+
+/// One step of the run loop: a run of the quick engine (crates/quick) up to the next point at which
+/// the loop has to look (a movie event, a dump sample, a limit, a frame boundary, a stop
+/// condition). With the hidden `--reference`, and with `--trace` or `--audio-silence`, which look
+/// at every M-cycle, it is one `Gb::cycle`.
+fn advance(o: &Options, gb: &mut Gb, out: &mut Output, events: &[movie::Event], st: &Run, limits: &Limits, dumper: &Option<dump::Dumper>) {
+    if !o.quick || o.trace || o.audio_silence {
+        gb.cycle(st.input, out);
+        return;
+    }
+    let mut stop = quick::Stop::frame();
+    if st.next_event < events.len() {
+        stop.ticks = events[st.next_event].tick;
+    }
+    if let Some(d) = dumper.as_ref() {
+        if d.next_sample < stop.ticks {
+            stop.ticks = d.next_sample;
+        }
+    }
+    if let Some(t) = limits.ticks {
+        if t < stop.ticks {
+            stop.ticks = t;
+        }
+    }
+    if let Some(n) = o.cycles {
+        stop.cycles = n;
+    }
+    stop.on_serial = !o.until_serial.is_empty();
+    if let Some(pc) = o.until_pc {
+        stop.pc = pc as u32;
+    }
+    if o.mooneye {
+        stop.opcode = 0x40;
+    }
+    let mut q = quick::Quick::new();
+    quick::run(&mut q, gb, st.input, out, stop);
+}
+
+/// A 32 KiB ROM-only image with a valid header area (zeros elsewhere), for self tests.
+fn synthetic_rom() -> Vec<u8> {
+    let mut rom: Vec<u8> = Vec::new();
+    rom.resize(0x8000, 0);
+    rom[0x143] = 0x80;
+    rom
+}
+
+/// A ROM that turns the LCD on and loops with a timer and a VBlank interrupt enabled, so that
+/// every chip has moving state.
+fn busy_rom() -> Vec<u8> {
+    let mut rom = synthetic_rom();
+    // $0040 (VBlank) and $0050 (timer): RETI.
+    rom[0x40] = 0xD9;
+    rom[0x50] = 0xD9;
+    let code: [u8; 22] = [
+        0x3E, 0x91, 0xE0, 0x40, // LD A,$91; LDH ($40),A    LCD on
+        0x3E, 0x05, 0xE0, 0x07, // LD A,$05; LDH ($07),A    timer on
+        0x3E, 0x05, 0xE0, 0xFF, // LD A,$05; LDH ($FF),A    IE = VBlank | timer
+        0x3E, 0x80, 0xE0, 0x26, // LD A,$80; LDH ($26),A    sound on
+        0xFB,                   // EI
+        0x3C, 0xE0, 0x80,       // loop: INC A; LDH ($80),A
+        0x18, 0xFB,             // JR loop
+    ];
+    for i in 0..code.len() {
+        rom[0x100 + i] = code[i];
+    }
+    rom
+}
+
+/// save -> load -> run on gives the same machine as running on; the key ignores host counters.
+fn state_roundtrip() -> u32 {
+    let make = || -> Option<Gb> {
+        let cart = cart::Cart::new(busy_rom()).ok()?;
+        Some(Gb::power_on(cart, Vec::new(), InitData::builtin(Model::Cgb), PowerOn::new(Model::Cgb)))
+    };
+    let mut a = match make() { Some(g) => g, None => return 1 };
+    let mut out = Output::new();
+    out.want_video = false;
+    let input = Input { buttons: 0, power: true };
+    for _ in 0..50_000 {
+        a.cycle(input, &mut out);
+    }
+    let mut saved: Vec<u8> = Vec::new();
+    a.save_state(&mut saved);
+    let mut b = match make() { Some(g) => g, None => return 2 };
+    if b.load_state(&saved).is_err() {
+        return 3;
+    }
+    if b != a {
+        return 4;
+    }
+    for _ in 0..70_000 {
+        a.cycle(input, &mut out);
+        b.cycle(input, &mut out);
+    }
+    if b != a {
+        return 5;
+    }
+    let mut ka: Vec<u8> = Vec::new();
+    let mut kb: Vec<u8> = Vec::new();
+    a.key(&mut ka);
+    b.counters = gb::Counters::zero();
+    b.key(&mut kb);
+    if ka != kb {
+        return 6;
+    }
+    let mut again: Vec<u8> = Vec::new();
+    b.save_state(&mut again);
+    if b.load_state(&saved[0..saved.len() - 1]).is_ok() {
+        return 7;
+    }
+    0
 }
 
 /// Every crate's built-in self test.
@@ -713,6 +936,32 @@ fn selftest() -> ExitCode {
         return ExitCode::FAILURE;
     }
     print("selftest cart: ok\n");
+    let rom = synthetic_rom();
+    if let Ok(cart) = cart::Cart::new(rom) {
+        let gb = Gb::power_on(cart, Vec::new(), InitData::builtin(Model::Cgb), PowerOn::plain(Model::Cgb));
+        let s = gb::state::selftest(&gb);
+        if s != 0 {
+            print(&format!("selftest gb state: fail {}\n", s));
+            return ExitCode::FAILURE;
+        }
+        print("selftest gb state: ok\n");
+    }
+    let r = state_roundtrip();
+    if r != 0 {
+        print(&format!("selftest save state: fail {}\n", r));
+        return ExitCode::FAILURE;
+    }
+    print("selftest save state: ok\n");
+    quick_selftest()
+}
+
+fn quick_selftest() -> ExitCode {
+    let q = quick::selftest::run();
+    if q != 0 {
+        print(&format!("selftest quick: fail {}\n", q));
+        return ExitCode::FAILURE;
+    }
+    print("selftest quick: ok\n");
     ExitCode::SUCCESS
 }
 

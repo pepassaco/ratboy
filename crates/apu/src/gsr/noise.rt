@@ -1,0 +1,150 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/sound/channel4.cpp, channel4.h
+// (GPL-2.0-only), Copyright (C) 2007 sinamas and contributors.
+//! Channel 4, noise.
+#![dialect(Rust)]
+
+use super::units::{Envelope, Length, OFF};
+use super::Gsr;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Noise {
+    pub env: Envelope,
+    pub length: Length,
+    pub nr3: u8,
+    /// 15 bits; the output is high while bit 0 is clear.
+    pub reg: u16,
+    /// Distance to the generator's next clock. It runs whether or not the
+    /// channel is on.
+    pub cd: i32,
+    /// r717's event counter is running: the register shifts even with the
+    /// channel off (after an NR43 write).
+    pub live: bool,
+    pub nr4: u8,
+    pub master: bool,
+}
+
+fn period(nr3: u8) -> i32 {
+    let mut shift = (nr3 >> 4) + 3;
+    let mut ratio = (nr3 & 7) as i32;
+    if ratio == 0 {
+        ratio = 1;
+        shift -= 1;
+    }
+    ratio << shift
+}
+
+impl Noise {
+    pub fn power_on() -> Noise {
+        Noise {
+            env: Envelope::power_on(),
+            length: Length::power_on(0),
+            nr3: 0,
+            reg: 0xFF,
+            cd: 4,
+            live: true,
+            nr4: 0,
+            master: false,
+        }
+    }
+
+    /// r717 `Lfsr::disableMaster`, with the channel flag.
+    fn stop(&mut self) {
+        self.master = false;
+        self.live = false;
+        self.reg = 0x7FFF;
+    }
+
+    /// At APU power-on.
+    pub fn reset(&mut self) {
+        self.nr3 = 0;
+        self.stop();
+        self.cd = period(0);
+        self.env.cd = OFF;
+    }
+
+    /// Steps between two clocks of the generator.
+    pub fn period(&self) -> i32 {
+        period(self.nr3)
+    }
+
+    pub fn shift(&mut self) {
+        if self.nr3 >= 0xE0 {
+            return;
+        }
+        let shifted = self.reg >> 1;
+        let feedback = (self.reg ^ shifted) & 1;
+        self.reg = shifted | (feedback << 14);
+        if self.nr3 & 8 != 0 {
+            self.reg = (self.reg & !0x40u16) | (feedback << 6);
+        }
+    }
+
+    pub fn output(&self) -> u8 {
+        if self.reg & 1 == 0 {
+            self.env.volume
+        } else {
+            0
+        }
+    }
+
+    fn quieten(&mut self) {
+        if !self.master {
+            self.live = false;
+        }
+    }
+}
+
+impl Gsr {
+    pub fn step_noise(&mut self) {
+        self.ch4.cd = self.ch4.cd.wrapping_sub(1);
+        if self.ch4.cd <= 0 {
+            self.ch4.cd = self.ch4.cd.wrapping_add(period(self.ch4.nr3));
+            if self.ch4.master || self.ch4.live {
+                self.ch4.shift();
+            }
+        }
+        self.ch4.env.step();
+        if self.ch4.length.step() {
+            self.ch4.stop();
+        }
+    }
+
+    fn write_nr44(&mut self, value: u8) {
+        if self.ch4.length.write_nr4(self.ch4.nr4, value, 0x3F, self.cc) {
+            self.ch4.stop();
+        }
+        self.ch4.nr4 = value & 0x7F;
+        if value & 0x80 == 0 {
+            return;
+        }
+        self.ch4.master = !self.ch4.env.trigger(self.cc);
+        if self.ch4.master {
+            self.ch4.reg = 0x7FFF;
+            self.ch4.cd = self.ch4.cd.wrapping_add(4);
+        }
+        self.ch4.quieten();
+    }
+
+    /// NR41-NR44, by register index.
+    pub fn write_noise(&mut self, reg: usize, value: u8) {
+        match reg {
+            0x10 => self.ch4.length.write_nr1(value, 0x3F, self.ch4.nr4, self.cc),
+            0x11 => {
+                if self.ch4.env.write_nr2(value) {
+                    self.ch4.stop();
+                } else {
+                    self.ch4.quieten();
+                }
+            }
+            // The generator clocks at once and restarts its period here
+            // (gambatte-speedrun's "Mickey" fix, PR 27).
+            0x12 => {
+                self.ch4.nr3 = value;
+                self.ch4.cd = 0;
+                self.ch4.live = true;
+            }
+            0x13 => self.write_nr44(value),
+            _ => {}
+        }
+    }
+}

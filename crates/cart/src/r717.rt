@@ -1,0 +1,252 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/mem/cartridge.cpp
+// (GPL-2.0-only), Copyright (C) 2007 sinamas and contributors.
+//! The mapper behaviour of Gambatte-Speedrun r717 where it differs from the hardware
+//! profile: how register writes decode and what the RAM window shows.
+#![dialect(Rust)]
+
+use super::huc1::Huc1;
+use super::huc3::Huc3;
+use super::mbc1::Mbc1;
+use super::mbc2::Mbc2;
+use super::mbc3::Mbc3;
+use super::mbc5::Mbc5;
+use super::window::{Window, ram_window};
+
+/// ROM with or without RAM. r717 wants $0A at $0000-$1FFF before the RAM answers; on a board
+/// with no mapper chip nothing could.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Plain {
+    pub gated: bool,
+    pub enable: bool,
+}
+
+impl Plain {
+    pub fn new(gated: bool) -> Plain {
+        Plain { gated, enable: false }
+    }
+
+    pub fn write(&mut self, addr: u16, v: u8) {
+        if self.gated && addr < 0x2000 {
+            self.enable = (v & 0x0F) == 0x0A;
+        }
+    }
+
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+        if self.gated && !self.enable {
+            Window::Open
+        } else {
+            ram_window(ram_len, 0, addr)
+        }
+    }
+}
+
+impl Mbc1 {
+    /// A bank write in mode 1 drops the upper ROM bits; BANK2 goes to the RAM bank or to the
+    /// ROM bank by the mode at the time of the write.
+    pub(crate) fn write_r717(&mut self, addr: u16, v: u8) {
+        match addr >> 13 {
+            0 => self.ram_enable = (v & 0x0F) == 0x0A,
+            1 => {
+                self.bank1 = v & 0x1F;
+                if self.mode {
+                    self.bank2 = 0;
+                }
+            }
+            2 => {
+                if self.mode {
+                    self.ram_bank = v & 0x03;
+                } else {
+                    self.bank2 = v & 0x03;
+                }
+            }
+            _ => self.mode = (v & 0x01) != 0,
+        }
+    }
+
+    pub(crate) fn bank_high_r717(&self) -> usize {
+        let low = if self.bank1 == 0 { 1 } else { self.bank1 as usize };
+        ((self.bank2 as usize) << 5) | low
+    }
+}
+
+impl Mbc2 {
+    /// Address bits 14, 13 and 8 are decoded: RAMG at $0000, ROMB at $2100. Bank 0 stays 0.
+    pub(crate) fn write_r717(&mut self, addr: u16, v: u8) {
+        let decoded = addr & 0x6100;
+        if decoded == 0x0000 {
+            self.ram_enable = (v & 0x0F) == 0x0A;
+        } else if decoded == 0x2100 {
+            self.bank = v & 0x0F;
+        }
+    }
+
+    /// The RAM is an ordinary 8 KiB bank of whole bytes.
+    pub(crate) fn window_r717(&self, ram_len: usize, addr: u16) -> Window {
+        if self.ram_enable {
+            ram_window(ram_len, 0, addr)
+        } else {
+            Window::Open
+        }
+    }
+}
+
+impl Mbc3 {
+    /// The bank is cut to the ROM's size first, and only then is 0 turned into 1.
+    pub(crate) fn bank_high_r717(&self, banks: usize) -> usize {
+        let b = ((self.bank & 0x7F) as usize) % banks;
+        if b == 0 { 1 } else { b }
+    }
+
+    /// RAM bank selects beyond the RAM mirror it.
+    pub(crate) fn window_r717(&self, ram_len: usize, addr: u16) -> Window {
+        if !self.ram_enable {
+            return Window::Open;
+        }
+        if self.has_rtc && self.select >= 8 && self.select <= 0x0C {
+            return Window::Rtc(self.select - 8);
+        }
+        ram_window(ram_len, self.select as usize, addr)
+    }
+}
+
+impl Mbc5 {
+    /// Only RAMG and RAMB differ: the low nibble enables, and RAMB keeps 4 bits even with a
+    /// rumble motor. Returns whether the write was one of those.
+    pub(crate) fn write_r717(&mut self, addr: u16, v: u8) -> bool {
+        match addr >> 13 {
+            0 => {
+                self.ram_enable = (v & 0x0F) == 0x0A;
+                true
+            }
+            2 => {
+                if self.has_rumble {
+                    self.motor = (v & 0x08) != 0;
+                }
+                self.ram_bank = v & 0x0F;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Huc1 {
+    pub(crate) fn write_r717(&mut self, addr: u16, v: u8) {
+        match addr >> 13 {
+            0 => self.ram_enable = (v & 0x0F) == 0x0A,
+            1 => self.bank = v & 0x3F,
+            2 => self.ram_bank = v & 0x03,
+            _ => self.mode = (v & 0x01) != 0,
+        }
+    }
+
+    pub(crate) fn bank_high_r717(&self) -> usize {
+        if self.mode {
+            self.bank as usize
+        } else {
+            ((self.ram_bank as usize) << 6) | (self.bank as usize)
+        }
+    }
+
+    /// The RAM is always readable; writes need $0A. There is no infrared port.
+    pub(crate) fn window_r717(&self, ram_len: usize, addr: u16) -> Window {
+        let bank = if self.mode { self.ram_bank as usize } else { 0 };
+        match ram_window(ram_len, bank, addr) {
+            Window::Ram(i) => if self.ram_enable { Window::Ram(i) } else { Window::RamRo(i) },
+            _ => Window::Open,
+        }
+    }
+}
+
+impl Huc3 {
+    pub(crate) fn write_r717(&mut self, addr: u16, v: u8) {
+        match addr >> 13 {
+            0 => self.mode = v,
+            1 => self.bank = v,
+            2 => self.ram_bank = v,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn bank_high_r717(&self, banks: usize) -> usize {
+        let b = (self.bank as usize) % banks;
+        if b == 0 { 1 } else { b }
+    }
+
+    pub(crate) fn window_r717(&self, ram_len: usize, addr: u16) -> Window {
+        if self.mode >= 0x0B && self.mode < 0x0F {
+            return Window::Huc3;
+        }
+        match ram_window(ram_len, self.ram_bank as usize, addr) {
+            Window::Ram(i) => {
+                if self.mode == 0x0A || self.mode > 0x0D { Window::Ram(i) } else { Window::RamRo(i) }
+            }
+            _ => Window::Open,
+        }
+    }
+
+    /// UNPINNED: r717 answers mode $E with a made-up infrared signal timed by the CPU clock;
+    /// here it is dark.
+    pub(crate) fn register_r717(&self) -> u8 {
+        match self.mode {
+            0x0D => 1,
+            0x0E => 0,
+            _ => self.value,
+        }
+    }
+
+    pub(crate) fn write_register_r717(&mut self, v: u8) {
+        if self.mode != 0x0B {
+            return;
+        }
+        match v >> 4 {
+            1 => self.read_nibble(),
+            3 => self.write_nibble(v & 0x0F),
+            4 => {
+                let arg = v & 0x0F;
+                if arg == 0 {
+                    self.shift = 0;
+                } else if arg == 3 {
+                    self.direction = 1;
+                    self.shift = 0;
+                } else if arg == 7 {
+                    self.direction = 0;
+                    self.shift = 0;
+                }
+            }
+            6 => self.direction = 0,
+            _ => {}
+        }
+    }
+
+    fn read_nibble(&mut self) {
+        if self.direction != 0 {
+            return;
+        }
+        let now = (self.field(0x13) << 12) | self.field(0x10);
+        self.value = ((now >> self.shift) & 0x0F) as u8;
+        self.shift = self.shift.wrapping_add(4);
+        if self.shift > 24 {
+            self.shift = 0;
+        }
+    }
+
+    fn write_nibble(&mut self, v: u8) {
+        if self.direction != 1 {
+            return;
+        }
+        if self.shift == 0 {
+            self.writing = 0;
+        }
+        if self.shift < 24 {
+            self.writing |= (v as u32) << self.shift;
+            self.shift += 4;
+            if self.shift == 24 {
+                self.set_field(0x10, ((self.writing & 0xFFF) % 1440) as u64);
+                self.set_field(0x13, ((self.writing >> 12) & 0xFFF) as u64);
+                self.sub = 0;
+                self.direction = 0;
+            }
+        }
+    }
+}

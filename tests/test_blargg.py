@@ -4,7 +4,7 @@ import os
 import unittest
 
 from harness import fields
-from suite import COLLECTION, Suite, make, same_picture, shot, walk
+from suite import COLLECTION, Suite, frame_args, make, same_picture, shot, walk
 
 # folder -> (models, emulated seconds), from the collection's how-to.
 TIMES = {
@@ -32,7 +32,7 @@ def reference(rel, model):
 def verdict(seconds, png):
     def run(case):
         peeks = [x for a in ("a000", "a001", "a002", "a003") for x in ("--peek", a)]
-        res, pixels = shot(case, "--frames", int(seconds * 59.73) + 1, "--serial-out", *peeks)
+        res, pixels = shot(case, *frame_args(case, int(seconds * 59.73) + 1), "--serial-out", *peeks)
         out = fields(res.stdout)
         a000 = [out.get("peek a00%d" % i) for i in range(4)]
         if a000[1:] == SIGNATURE and a000[0] != "80":

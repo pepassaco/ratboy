@@ -53,9 +53,8 @@ pub fn update(gb: &mut Gb) {
         gb.iflag = gb.iflag | 0x10;
     }
     gb.joypad.lines = now;
-    // r717's STOP ignores the buttons (cpu.cpp case 0x10); the Pan Docs chart applies only with
-    // the hardware STOP.
-    gb.cpu.set_joypad_held(now != 0x0F && !gb.config.stop_freezes);
+    // STOP's outcome depends on a selected button being held (Pan Docs chart).
+    gb.cpu.set_joypad_held(now != 0x0F);
 }
 
 pub fn write(gb: &mut Gb, v: u8) {

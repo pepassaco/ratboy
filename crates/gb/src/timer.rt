@@ -185,6 +185,27 @@ impl Timer {
         edges
     }
 
+    /// The speed switch's DIV reset (r717 `Memory::stop`: `Tima::speedChange` moves the timer's
+    /// phase 4 T-cycles back for TAC >= 5, then DIV is written, which ticks TIMA if the selected
+    /// bit is 1 — or, after that move, if the counter is 4 T-cycles short of the bit rising).
+    pub fn speed_switch_reset(&mut self, apu_mask: u16, serial_mask: u16) -> Edges {
+        let mut extra = false;
+        if (self.tac & 7) >= 5 {
+            let bit = tac_bit(self.tac);
+            let period = bit << 1;
+            extra = (self.counter & (period - 1)) == bit - 4;
+        }
+        let mut edges = Edges::none();
+        if extra && self.glitch_increment() {
+            edges.irq = true;
+        }
+        let e = self.write_div(apu_mask, serial_mask);
+        edges.irq = edges.irq || e.irq;
+        edges.apu_fall = e.apu_fall;
+        edges.serial_fall = e.serial_fall;
+        edges
+    }
+
     /// Sets the counter to 0 as a DIV write does (STOP, the speed switch: r717 `Memory::stop`
     /// writes DIV).
     pub fn reset_counter(&mut self, apu_mask: u16, serial_mask: u16) -> Edges {

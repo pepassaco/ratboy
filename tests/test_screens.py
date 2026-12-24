@@ -6,7 +6,7 @@ import re
 import unittest
 
 from harness import fields
-from suite import COLLECTION, Suite, emulate, make, mooneye, screenshot, walk
+from suite import COLLECTION, Suite, make, mooneye, run_frames, screenshot, walk
 
 
 def pngs_of(rel, pattern):
@@ -102,7 +102,7 @@ class Misc(Suite):
 def microtest(case):
     """$FF82 is 01 when GBMicrotest passed, FF when it failed."""
     frames = 30 if "is_if_set_during_ime0" in case.rom else 2
-    res = emulate(case, "--frames", frames, "--peek", "ff82")
+    res = run_frames(case, frames, "--peek", "ff82")
     return fields(res.stdout)["peek ff82"] == "01"
 
 

@@ -1,0 +1,239 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/sound.cpp, sound.h
+// (GPL-2.0-only), Copyright (C) 2007 sinamas and contributors.
+//! The default core: Gambatte-Speedrun r717's sound unit, restated one APU
+//! step (2^21 Hz) at a time.
+//!
+//! r717 keeps its own clock, `cc`, in APU steps, and every length, envelope
+//! and sweep event is a time on it; bits 12-14 of `cc` are the frame sequencer
+//! position. DIV resets and speed switches move `cc` (`div_reset`,
+//! `set_double_speed`). Here each pending event is a distance from `cc`, and
+//! only `cc` modulo $8000 is kept: nothing looks further.
+#![dialect(Rust)]
+
+pub mod boot;
+pub mod noise;
+pub mod regs;
+pub mod run;
+pub mod square;
+pub mod sweep;
+pub mod units;
+pub mod wave;
+
+use crate::Levels;
+use noise::Noise;
+use square::Square;
+use sweep::Sweep;
+use units::OFF;
+use wave::Wave;
+
+/// Index of NR50 and NR51 in `Gsr::regs`; a register's index is `addr - $FF10`.
+pub const NR50: usize = 0x14;
+pub const NR51: usize = 0x15;
+/// Index of wave RAM ($FF30).
+pub const WAVE_RAM: usize = 0x20;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Gsr {
+    pub cgb: bool,
+    pub double_speed: bool,
+    /// r717 `lastUpdate_ & 1`: the parity, in CPU cycles, of the cycle its
+    /// last step ended on. It shifts trigger and DIV-reset rounding in double
+    /// speed, and decides what the next speed switch does.
+    pub lu_odd: bool,
+    /// Dots seen, modulo 2.
+    pub dot_phase: bool,
+    /// Steps still to leave out after entering double speed.
+    pub skip: u8,
+    /// The APU's clock, modulo $8000.
+    pub cc: u16,
+    /// NR52 bit 7.
+    pub enabled: bool,
+    /// Registers $FF10-$FF3F as last written (before read masks).
+    pub regs: [u8; 0x30],
+    pub ch1: Square,
+    pub ch2: Square,
+    pub sweep: Sweep,
+    pub ch3: Wave,
+    pub ch4: Noise,
+}
+
+impl Gsr {
+    /// r717 `setInitState` with a boot ROM: APU off, registers clear, `cc` = 4
+    /// when the CPU's counter reads 8 (initstate.cpp:1175, 1302).
+    pub fn power_on(cgb: bool, wave_ram: [u8; 16]) -> Gsr {
+        let mut regs = [0u8; 0x30];
+        for i in 0..16 {
+            regs[WAVE_RAM + i] = wave_ram[i];
+        }
+        Gsr {
+            cgb,
+            double_speed: false,
+            lu_odd: true,
+            dot_phase: false,
+            skip: 0,
+            cc: 4,
+            enabled: false,
+            regs,
+            ch1: Square::power_on(),
+            ch2: Square::power_on(),
+            sweep: Sweep::power_on(),
+            ch3: Wave::power_on(),
+            ch4: Noise::power_on(),
+        }
+    }
+
+    /// r717's power-on wave RAM (initstate.cpp, the $FF30 rows of `ffxxDump`).
+    pub fn default_wave_ram(cgb: bool) -> [u8; 16] {
+        if cgb {
+            [
+                0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF,
+                0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF,
+            ]
+        } else {
+            [
+                0x71, 0x72, 0xD5, 0x91, 0x58, 0xBB, 0x2A, 0xFA,
+                0xCF, 0x3C, 0x54, 0x75, 0x48, 0xCF, 0x8F, 0xD9,
+            ]
+        }
+    }
+
+    /// Advances by one dot; the APU steps every second one.
+    pub fn tick(&mut self) {
+        self.dot_phase = !self.dot_phase;
+        if !self.dot_phase {
+            if self.skip != 0 {
+                self.skip -= 1;
+            } else {
+                self.step();
+            }
+        }
+    }
+
+    /// One APU step: `cc` advances and everything due there happens. Within
+    /// one channel the generator goes first, then sweep, envelope, length.
+    fn step(&mut self) {
+        self.cc = self.cc.wrapping_add(1) & 0x7FFF;
+        self.step_square1();
+        self.step_square2();
+        self.step_wave();
+        self.step_noise();
+    }
+
+    /// Lengths, envelopes and the sweep are times on `cc`: moving `cc` by
+    /// `delta` changes their distance. Generator phases move with `cc`.
+    fn move_clock(&mut self, delta: i32) {
+        self.cc = ((self.cc as i32).wrapping_add(delta) & 0x7FFF) as u16;
+        self.ch1.length.cd = shifted(self.ch1.length.cd, delta);
+        self.ch2.length.cd = shifted(self.ch2.length.cd, delta);
+        self.ch3.length.cd = shifted(self.ch3.length.cd, delta);
+        self.ch4.length.cd = shifted(self.ch4.length.cd, delta);
+        self.ch1.env.cd = shifted(self.ch1.env.cd, delta);
+        self.ch2.env.cd = shifted(self.ch2.env.cd, delta);
+        self.ch4.env.cd = shifted(self.ch4.env.cd, delta);
+        self.sweep.cd = shifted(self.sweep.cd, delta);
+    }
+
+    /// r717 `PSG::divReset`: `cc` goes to the next multiple of $1000 if bit 11
+    /// is set (the falling edge DIV's reset makes), else to the previous one.
+    pub fn div_reset(&mut self) {
+        let off: i32 = if self.double_speed && self.lu_odd { 1 } else { 0 };
+        let at = (self.cc as i32) + off;
+        let new = (at & !0xFFF) + 2 * (at & 0x800) - off;
+        self.move_clock(new - (self.cc as i32));
+    }
+
+    /// r717 `PSG::speedChange`. The console calls `div_reset` and then this
+    /// right after the access of STOP's second byte, before that M-cycle's
+    /// ticks: the `cc` memory.cpp `stop` works from.
+    /// - Entering double speed, `stop` passes `cc + 8`: 4 steps run at once,
+    ///   and `lastUpdate_` then lies 8 cycles ahead, so the next 2 steps (the
+    ///   STOP's M-cycle and the one after) are left out. The clock gives back
+    ///   half the steps since the last multiple of $1000, and `lastUpdate_ & 1`.
+    /// - Leaving it, `lastUpdate_` goes back one cycle. From an odd value that
+    ///   yields one more step.
+    pub fn set_double_speed(&mut self, double_speed: bool) {
+        if double_speed == self.double_speed {
+            return;
+        }
+        if double_speed {
+            for _ in 0..4 {
+                self.step();
+            }
+            self.skip = 2;
+            let since = (self.cc & 0xFFF) as i32;
+            let odd: i32 = if self.lu_odd { 1 } else { 0 };
+            self.move_clock(-(since / 2) - odd);
+        } else {
+            if self.lu_odd {
+                self.step();
+            }
+            self.lu_odd = !self.lu_odd;
+        }
+        self.double_speed = double_speed;
+    }
+
+    /// r717 `PSG::reset`, at NR52 power-on.
+    fn reset(&mut self) {
+        let off: u16 = if self.double_speed && self.lu_odd { 1 } else { 0 };
+        let at = self.cc.wrapping_add(off);
+        let slow: u16 = if self.double_speed { 0 } else { 1 };
+        self.cc = (at & 0xFFF) + 2 * (!at.wrapping_add(1 + slow) & 0x800);
+        // `lastUpdate_` rounds up to a multiple of 4, less 1 at normal speed.
+        self.lu_odd = !self.double_speed;
+        self.ch1.reset();
+        self.ch2.reset();
+        self.sweep.cd = OFF;
+        self.ch3.buf = 0;
+        self.ch4.reset();
+    }
+
+    fn channel_on(&self, i: usize) -> bool {
+        match i {
+            0 => self.ch1.master,
+            1 => self.ch2.master,
+            2 => self.ch3.master,
+            _ => self.ch4.master,
+        }
+    }
+
+    /// Digital output and DAC state of channel `i` (0-3).
+    fn output(&self, i: usize) -> (u8, bool) {
+        match i {
+            0 => (self.ch1.output(), self.ch1.env.dac_on()),
+            1 => (self.ch2.output(), self.ch2.env.dac_on()),
+            2 => (self.ch3.output(), self.ch3.dac),
+            _ => (self.ch4.output(), self.ch4.env.dac_on()),
+        }
+    }
+
+    pub fn levels(&self) -> Levels {
+        let mut ch = [0u8; 4];
+        let mut dacs = 0u8;
+        for i in 0..4 {
+            let (value, dac) = self.output(i);
+            if dac {
+                ch[i] = value;
+                dacs |= 1u8 << i;
+            }
+        }
+        Levels { ch, nr50: self.regs[NR50], nr51: self.regs[NR51], dacs }
+    }
+
+    /// Channel 1 in the low nibble, channel 2 in the high one. r717 has no
+    /// PCM registers; these are its generators' digital outputs.
+    pub fn pcm12(&self) -> u8 {
+        (self.ch2.output() << 4) | self.ch1.output()
+    }
+
+    pub fn pcm34(&self) -> u8 {
+        (self.ch4.output() << 4) | self.ch3.output()
+    }
+}
+
+fn shifted(cd: i32, delta: i32) -> i32 {
+    if cd == OFF {
+        OFF
+    } else {
+        cd.wrapping_sub(delta)
+    }
+}

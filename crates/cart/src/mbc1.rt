@@ -17,15 +17,39 @@ pub struct Mbc1 {
     pub mode: bool,
     /// Board wiring, not a register: BANK1 bit 4 is not connected and BANK2 sits above 4 bits.
     pub multicart: bool,
+    /// Follow r717 (r717.rt). Then `bank1` may be 0 and `bank2` holds only ROM bits.
+    pub r717: bool,
+    /// r717's own RAM bank register; unused on hardware.
+    pub ram_bank: u8,
 }
 
 impl Mbc1 {
     pub fn new(multicart: bool) -> Mbc1 {
-        Mbc1 { ram_enable: false, bank1: 1, bank2: 0, mode: false, multicart }
+        Mbc1 {
+            ram_enable: false,
+            bank1: 1,
+            bank2: 0,
+            mode: false,
+            multicart,
+            r717: false,
+            ram_bank: 0,
+        }
     }
 
     /// A write to $0000-$7FFF.
+    pub fn power_cycle(&mut self) {
+        self.ram_enable = false;
+        self.bank1 = 1;
+        self.bank2 = 0;
+        self.mode = false;
+        self.ram_bank = 0;
+    }
+
     pub fn write(&mut self, addr: u16, v: u8) {
+        if self.r717 {
+            self.write_r717(addr, v);
+            return;
+        }
         match addr >> 13 {
             0 => self.ram_enable = (v & 0x0F) == 0x0A,
             1 => {
@@ -48,11 +72,14 @@ impl Mbc1 {
 
     /// Unmasked bank at $0000-$3FFF.
     pub fn bank_low(&self) -> usize {
-        if self.mode { self.high() } else { 0 }
+        if self.mode && !self.r717 { self.high() } else { 0 }
     }
 
     /// Unmasked bank at $4000-$7FFF.
     pub fn bank_high(&self) -> usize {
+        if self.r717 {
+            return self.bank_high_r717();
+        }
         let mask: u8 = if self.multicart { 0x0F } else { 0x1F };
         self.high() | ((self.bank1 & mask) as usize)
     }
@@ -61,7 +88,13 @@ impl Mbc1 {
         if !self.ram_enable {
             return Window::Open;
         }
-        let bank = if self.mode { self.bank2 as usize } else { 0 };
+        let bank = if self.r717 {
+            self.ram_bank as usize
+        } else if self.mode {
+            self.bank2 as usize
+        } else {
+            0
+        };
         ram_window(ram_len, bank, addr)
     }
 }

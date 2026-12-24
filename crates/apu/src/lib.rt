@@ -1,46 +1,26 @@
 //! The DMG/CGB sound unit: two pulse channels (the first with sweep), the wave
-//! channel, the noise channel, the frame sequencer and NR52.
+//! channel, the noise channel and NR52.
 //!
-//! The model follows SameBoy's `Core/apu.c` (MIT, Copyright (c) Lior Halphon,
-//! https://github.com/LIJI32/SameBoy), restated as one explicit 2^21 Hz step,
-//! checked against Pan Docs (https://gbdev.io/pandocs/Audio.html,
-//! Audio_Registers.html, Audio_details.html) and the gbdev "Game Boy sound
-//! hardware" wiki. See docs/semantics-apu.md for what is pinned.
+//! One core: [`Apu::Gambatte`], derived from Gambatte-Speedrun r717's sound
+//! unit, which matches the CGB-C sound measurements (Gambatte's hwtests,
+//! 300/300). ratboy models a CGB-C and a DMG-B. See docs/semantics-apu.md.
 //!
 //! # How the console drives it (docs/interfaces.md)
-//! - [`Apu::tick`] once per dot (2^22 Hz), at both CPU speeds. The APU itself
-//!   works at half that rate.
-//! - [`Apu::frame_seq_step`] on each falling edge of the DIV-APU bit of the
-//!   system counter (bit 12 of the 16-bit counter, bit 13 in double speed).
-//! - [`Apu::set_div_apu_bit`] whenever the level of that bit changes; the
-//!   rising edge arms the envelopes, so it must not be skipped.
-//! - [`Apu::set_double_speed`] when KEY1 switches speed.
-//! - [`Apu::read`] for $FF10-$FF3F and $FF76/$FF77, [`Apu::write`] for
-//!   $FF10-$FF3F.
+//! - [`Apu::tick`] once per dot (2^22 Hz), at both CPU speeds.
+//! - [`Apu::div_reset`] whenever DIV is reset (a write to $FF04, or STOP).
+//! - [`Apu::set_double_speed`] when KEY1 switches speed, after `div_reset`.
+//! - [`Apu::read`] for $FF10-$FF3F, [`Apu::write`] for $FF10-$FF3F.
 #![dialect(Rust)]
 #![targets("x86_64-linux")]
 
-pub mod envelope;
-pub mod frame;
-pub mod noise;
-pub mod power;
-pub mod regs;
-pub mod square;
-pub mod sweep;
-pub mod tick;
-pub mod wave;
+pub mod gsr;
+pub mod state;
 
 #[cfg(test)]
 pub mod tests;
 
-use envelope::Envelope;
-use noise::Noise;
-use square::Square;
-use sweep::Sweep;
-use wave::Wave;
-
-/// Which APU silicon is modelled. CGB revisions differ in audible quirks; a
-/// CGB running a DMG cartridge still behaves as its CGB revision.
+/// Which APU silicon is modelled. The default core (r717) only tells a DMG
+/// from a CGB; the hardware core also tells the CGB revisions apart.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ApuModel {
     /// DMG and MGB.
@@ -96,157 +76,120 @@ impl ApuModel {
     }
 }
 
-/// What leaves the APU. Mixing, panning and the high-pass filter are analog,
-/// so they are the host's job.
+/// What leaves the APU. The high-pass filter and VIN are analog, so they are
+/// the host's job.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Levels {
     /// Digital input of each DAC, 0-15, channels 1 to 4; 0 with the DAC off.
-    /// A DAC that is on maps 0 to analog +1 and 15 to -1; one that is off
-    /// outputs analog 0 (Pan Docs, "DACs"; see `Apu::dac_mask`).
     pub ch: [u8; 4],
     /// Master volume and VIN (NR50).
     pub nr50: u8,
     /// Panning (NR51).
     pub nr51: u8,
+    /// Bit n set: the DAC of channel n+1 is on.
+    pub dacs: u8,
 }
 
-/// Index of NR10 ($FF10) in `Apu::regs`; a register's index is `addr - $FF10`.
-pub const NR10: usize = 0x00;
-pub const NR11: usize = 0x01;
-pub const NR12: usize = 0x02;
-pub const NR21: usize = 0x06;
-pub const NR22: usize = 0x07;
-pub const NR30: usize = 0x0A;
-pub const NR42: usize = 0x11;
-pub const NR43: usize = 0x12;
-pub const NR50: usize = 0x14;
-pub const NR51: usize = 0x15;
-/// Index of wave RAM ($FF30) in `Apu::regs`.
-pub const WAVE_RAM: usize = 0x20;
+impl Levels {
+    /// The mix of one output as r717 sums it: every routed channel whose DAC
+    /// is on adds (2 * level - 15) * (volume + 1). `left` picks SO2.
+    pub fn mix(&self, left: bool) -> i16 {
+        let shift: u8 = if left { 4 } else { 0 };
+        let volume = (((self.nr50 >> shift) & 7) as i16) + 1;
+        let route = self.nr51 >> shift;
+        let mut sum = 0i16;
+        for i in 0..4 {
+            if (self.dacs >> i) & (route >> i) & 1 != 0 {
+                sum += (2 * (self.ch[i] as i16) - 15) * volume;
+            }
+        }
+        sum
+    }
+}
 
-/// Every latch of the APU. Plain data.
+/// The sound unit (one core; an enum so a future revision-specific core can join). Plain data.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Apu {
-    pub model: ApuModel,
-    pub double_speed: bool,
-    /// Dots seen, modulo 4. Not reset by NR52.
-    pub dot_phase: u8,
-    /// Level of the DIV-APU bit, as last told by the two edge calls.
-    pub div_bit: bool,
-    /// NR52 bit 7.
-    pub enabled: bool,
-    /// Registers $FF10-$FF3F as last written (before read masks).
-    pub regs: [u8; 0x30],
-    /// Channel on flags, as NR52 bits 0-3.
-    pub active: [bool; 4],
-    /// Digital output of each generator, held while its DAC is off.
-    pub samples: [u8; 4],
-    /// Frame sequencer: number of DIV-APU events seen, only the low 3 bits matter.
-    pub div_divider: u8,
-    /// `SKIP_NONE`, `SKIP_NEXT` or `SKIP_DONE`.
-    pub skip_div_event: u8,
-    /// CGB D/E in double speed: envelope tick delayed to the next step.
-    pub pending_envelope_tick: bool,
-    /// Phase of the 1 MHz clock inside the 2 MHz step.
-    pub lf_div: u8,
-    /// CGB C and older: PCM read glitch mask, cleared every fourth dot.
-    pub pcm_mask: [u8; 2],
-    pub squares: [Square; 2],
-    pub sweep: Sweep,
-    pub wave: Wave,
-    pub noise: Noise,
+pub enum Apu {
+    Gambatte(gsr::Gsr),
 }
-
-pub const SKIP_NONE: u8 = 0;
-pub const SKIP_NEXT: u8 = 1;
-pub const SKIP_DONE: u8 = 2;
 
 impl Apu {
-    /// Writes the digital output of channel `i`. A generator whose DAC is off
-    /// keeps the last value.
-    pub fn set_sample(&mut self, i: usize, value: u8) {
-        if self.dac_on(i) {
-            self.samples[i] = value & 0x0F;
+    /// The default core before anything ran. `cgb` picks CGB revision E.
+    pub fn power_on(cgb: bool) -> Apu {
+        Apu::Gambatte(gsr::Gsr::power_on(cgb, gsr::Gsr::default_wave_ram(cgb)))
+    }
+
+    /// The default core with the given wave RAM (a property of the unit).
+    pub fn with_model(model: ApuModel, wave_ram: [u8; 16]) -> Apu {
+        Apu::Gambatte(gsr::Gsr::power_on(model.is_cgb(), wave_ram))
+    }
+
+    /// The default core as the boot ROM leaves it, for running without one.
+    pub fn post_boot(cgb: bool) -> Apu {
+        Apu::Gambatte(gsr::Gsr::post_boot(cgb))
+    }
+
+    pub fn tick(&mut self) {
+        match self {
+            Apu::Gambatte(a) => a.tick(),
         }
     }
 
-    /// Whether the DAC of channel `i` (0-3) is on.
-    /// Pan Docs, "DACs": NRx2 & $F8 != 0, or NR30 bit 7.
-    pub fn dac_on(&self, i: usize) -> bool {
-        match i {
-            0 => self.regs[NR12] & 0xF8 != 0,
-            1 => self.regs[NR22] & 0xF8 != 0,
-            2 => self.wave.dac,
-            _ => self.regs[NR42] & 0xF8 != 0,
+    /// The same as `dots` calls of `tick`; on the default core in time
+    /// proportional to the number of events.
+    pub fn run(&mut self, dots: u64) {
+        match self {
+            Apu::Gambatte(a) => a.run(dots),
+        }
+    }
+
+    pub fn div_reset(&mut self) {
+        match self {
+            Apu::Gambatte(a) => a.div_reset(),
         }
     }
 
     pub fn set_double_speed(&mut self, double_speed: bool) {
-        self.double_speed = double_speed;
+        match self {
+            Apu::Gambatte(a) => a.set_double_speed(double_speed),
+        }
     }
+
+    pub fn read(&self, addr: u16) -> u8 {
+        match self {
+            Apu::Gambatte(a) => a.read(addr),
+        }
+    }
+
+    pub fn write(&mut self, addr: u16, value: u8) {
+        match self {
+            Apu::Gambatte(a) => a.write(addr, value),
+        }
+    }
+
+    /// $FF76 on CGB hardware (r717 has no such register; the console decides).
+    pub fn pcm12(&self) -> u8 {
+        match self {
+            Apu::Gambatte(a) => a.pcm12(),
+        }
+    }
+
+    /// $FF77.
+    pub fn pcm34(&self) -> u8 {
+        match self {
+            Apu::Gambatte(a) => a.pcm34(),
+        }
+    }
+
+    /// Headless switch for the console. Neither core mixes or produces samples
+    /// (`levels` is computed only when asked for), and everything a tick
+    /// updates is machine state that registers or PCM12/34 can show, so there
+    /// is nothing to skip: behaviour and state are the same either way.
+    pub fn set_output(&mut self, _on: bool) {}
 
     pub fn levels(&self) -> Levels {
-        let mut ch = [0u8; 4];
-        for i in 0..4 {
-            if self.dac_on(i) {
-                ch[i] = self.samples[i];
-            }
-        }
-        Levels { ch, nr50: self.regs[NR50], nr51: self.regs[NR51] }
-    }
-
-    /// Bit n set: the DAC of channel n+1 is on.
-    pub fn dac_mask(&self) -> u8 {
-        let mut mask = 0u8;
-        for i in 0..4 {
-            if self.dac_on(i) {
-                mask |= 1u8 << i;
-            }
-        }
-        mask
-    }
-
-    fn pcm_digit(&self, i: usize) -> u8 {
-        if self.active[i] {
-            self.samples[i]
-        } else {
-            0
-        }
-    }
-
-    /// $FF76: channel 1 in the low nibble, channel 2 in the high one.
-    pub fn pcm12(&self) -> u8 {
-        let value = (self.pcm_digit(1) << 4) | self.pcm_digit(0);
-        if self.model.up_to_c() {
-            value & self.pcm_mask[0]
-        } else {
-            value
-        }
-    }
-
-    /// $FF77: channel 3 in the low nibble, channel 4 in the high one.
-    pub fn pcm34(&self) -> u8 {
-        let value = (self.pcm_digit(3) << 4) | self.pcm_digit(2);
-        if self.model.up_to_c() {
-            value & self.pcm_mask[1]
-        } else {
-            value
-        }
-    }
-
-    pub fn envelope_of(&self, i: usize) -> Envelope {
-        if i < 2 {
-            self.squares[i].env
-        } else {
-            self.noise.env
-        }
-    }
-
-    pub fn set_envelope(&mut self, i: usize, env: Envelope) {
-        if i < 2 {
-            self.squares[i].env = env;
-        } else {
-            self.noise.env = env;
+        match self {
+            Apu::Gambatte(a) => a.levels(),
         }
     }
 }

@@ -30,22 +30,22 @@ served at an opcode fetch: the fetch's read happens, its T-cycles become the fir
 then one empty M-cycle (r717 `cc += 4`), then a zero-length step at which the CPU completes the
 fetch — the instruction boundary (r717 `intevent_dma`: `prefetch`, `dma`).
 
-Verified bit-exact against the r717 oracle on Pokémon Yellow (boot, new game, save, hard reset,
-continue; 10535 frames, docs/oracle.md).
+Verified bit-exact against the r717 oracle on the target game (a commercial MBC5 game: boot, new
+game, save, hard reset, continue; 10535 frames, docs/oracle.md).
 
 ## Named constants
 
 | Constant | Value | Source | Status |
 |---|---|---|---|
 | `clock::M_T` | 4 | SM83 | — |
-| `clock::ACCESS_T` | 0 | r717 `cpu.cpp` READ/WRITE | as a whole: mooneye acceptance, blargg instr/mem timing, r717 oracle on Yellow |
+| `clock::ACCESS_T` | 0 | r717 `cpu.cpp` READ/WRITE | as a whole: mooneye acceptance, blargg instr/mem timing, r717 oracle on the target game |
 | `clock::IRQ_SAMPLE` | after the access | r717 `CPU::process` (interrupt events at `cc >= t` before a fetch), mooneye-gb | passes mooneye `intr_timing`, `ie_push`, `ei_sequence`, `ei_timing` |
 | `clock::FRAME_DOTS` | 70224 | Pan Docs | — |
 | `timer::RELOAD_T` | 4 | r717 `tmatime = lastUpdate + 3` (reload visible at the next access point) | mooneye `tima_reload`, `tima_write_reloading`, `tma_write_reloading` |
 | `timer::tac_bit` | bits 9, 3, 5, 7 | r717 `timaClock = {10,4,6,8}` | mooneye `tim00..tim11` |
 | `timer::apu_bit` | bit 12 (13 at double speed) | Pan Docs DIV-APU | blargg sound |
 | serial period | 512 T (16 fast), end aligned to counter & ~$FF (~7) | r717 `nontrivial_ff_write` $02 | mooneye `boot_sclk_align` (fails), Gambatte `serial/*` |
-| `speed::SWITCH_PAUSE_M` | 32769 M-cycles | r717 `Memory::stop` (`0x20000 + 4`); Pan Docs says 2050 M-cycles | UNPINNED (Gambatte `speedchange/*`) |
+| `speed::SWITCH_PAUSE_M` | 32768 M-cycles (fetch 0x20004 T after STOP's 2nd byte) | r717 `Memory::stop` (`0x20000 + 4`); Pan Docs says 2050 M-cycles | UNPINNED (Gambatte `speedchange/*`) |
 | `PowerOn::counter` | 8 | r717 `setInitState` | oracle tick 0 |
 | `PowerOn::reset_stall_t` | 6619136 | r717 `psrdata.h` | oracle `--reset-at` |
 | OAM DMA start | 2 steps after the write | r717 `oamDmaStartPos = pos + 2` | mooneye `oam_dma_start` |

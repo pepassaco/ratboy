@@ -34,7 +34,7 @@ pub fn prepare_boot(boot: Vec<u8>, config: &PowerOn) -> Vec<u8> {
     } else {
         b = boot;
     }
-    if config.is_cgb() && config.agb && b.len() >= 0x100 {
+    if false && b.len() >= 0x100 {
         let old = b.clone();
         b[0xF3] = old[0xF3] ^ 3;
         for i in 0xF5..0xFBusize {
@@ -48,7 +48,7 @@ pub fn prepare_boot(boot: Vec<u8>, config: &PowerOn) -> Vec<u8> {
 fn apu_model(config: &PowerOn) -> ApuModel {
     match config.model {
         Model::Dmg => ApuModel::Dmg,
-        Model::Cgb => match config.revision {
+        Model::Cgb => match config.revision() {
             0 | 1 | 2 => ApuModel::CgbB,
             3 => ApuModel::CgbC,
             4 => ApuModel::CgbD,
@@ -112,8 +112,11 @@ pub fn fresh(cart: Cart, boot: Arc<Vec<u8>>, init: Arc<InitData>, config: PowerO
         ppu_irq_hold: 0,
         ppu_irq_due: 0,
         blank_lcd: false,
+        irq_time: 0,
+        halt_cycles: 0,
     };
     gb.wram.resize(if cgb { 0x8000 } else { 0x2000 }, 0);
+    gb.cpu.gambatte_halt = true;
     copy_into(&mut gb.wram, &init.wram);
     copy_into(&mut gb.ppu.vram, &init.vram);
     copy_into(&mut gb.ppu.oam, &init.fe00[0..160]);
@@ -170,10 +173,11 @@ fn apply_io(gb: &mut Gb, init: &InitData) {
 /// $000000; OBJ $FFFFFF,$FF8484,$943939,$000000).
 fn post_boot(gb: &mut Gb) {
     let cgb = gb.config.is_cgb();
-    let agb = gb.config.agb;
+    let agb = false;
     let compat = cgb && (gb.cart.header_byte(0x0143) & 0x80) == 0;
     let regs = post_boot_regs(gb.config.model, agb, compat);
     gb.cpu = Cpu::with_regs(regs);
+    gb.cpu.gambatte_halt = true;
     gb.boot_mapped = false;
     gb.cgb_mode = cgb && !compat;
     gb.key0 = if compat { 0x04 } else { gb.cart.header_byte(0x0143) };
@@ -250,9 +254,6 @@ pub fn settle(gb: &mut Gb, power: bool) -> bool {
         if power {
             return true;
         }
-        if gb.config.cut_at_instruction && !at_boundary(gb) {
-            return true;
-        }
         gb.powered = false;
         gb.cart.power_cycle();
         gb.lcd_off_dots = 0;
@@ -273,25 +274,25 @@ pub fn hard_reset(gb: &mut Gb) {
 }
 
 /// Between instructions: about to fetch, or in HALT/STOP, locked, or not yet released.
+/// Not a boundary where r717 handles an interrupt before its run can return: a halted CPU with
+/// an enabled interrupt pending (the wake-up, and the dispatch with IME set), and an opcode fetch
+/// with IME set and an interrupt pending (the dispatch; the boundary is at the vector).
 pub fn at_boundary(gb: &Gb) -> bool {
+    let pending = gb.stall == 0 && (gb.ie & gb.iflag & 0x1F) != 0;
+    if pending && (gb.cpu.halted() || (gb.cpu.at_fetch() && gb.cpu.ime)) {
+        return false;
+    }
     gb.cpu.at_fetch() || gb.cpu.halted() || gb.cpu.stopped() || gb.cpu.locked() || gb.stall > 0
 }
 
 /// Power comes back: everything but the cartridge's RAM and RTC returns to its power-on value
 /// (r717 `GB::reset`: `setInitState` without `setInitStateCart`), then the CPU is held for
-/// `reset_stall_t`. GSE keeps WRAM and VRAM (`keep_ram_on_reset`).
+/// nothing more (a real console has no stall).
 fn power_up(gb: &mut Gb) {
     gb.cart.power_cycle();
-    let wram = gb.wram.clone();
-    let vram = gb.ppu.vram.clone();
     let mut counters = gb.counters;
     counters.resets = counters.resets.wrapping_add(1);
     let mut next = fresh(gb.cart.clone(), gb.boot.clone(), gb.init.clone(), gb.config, counters);
-    if gb.config.keep_ram_on_reset {
-        next.wram = wram;
-        next.ppu.vram = vram;
-    }
-    next.stall = clock::stall_cycles(gb.config.reset_stall_t);
     next.tick_phase = gb.tick_phase;
     next.blank_lcd = gb.blank_lcd;
     *gb = next;

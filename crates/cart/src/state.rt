@@ -1,0 +1,156 @@
+//! Save states of the cartridge (docs/interfaces.md "State encoding"): the bytes of `key`
+//! (every mapper register, the clock, the RAM) followed by `rtc_stamp`. The board's fixed parts
+//! (which chip, its wiring) come from the ROM, so a state loads into a cartridge made from the same
+//! ROM image.
+#![dialect(Rust)]
+
+use super::{Cart, Mbc};
+
+struct R<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl<'a> R<'a> {
+    fn u8(&mut self) -> Option<u8> {
+        if self.at >= self.b.len() {
+            return None;
+        }
+        let v = self.b[self.at];
+        self.at = self.at + 1;
+        Some(v)
+    }
+    fn flag(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+    fn word(&mut self) -> Option<u32> {
+        let mut v: u32 = 0;
+        for i in 0..4u32 {
+            v = v | ((self.u8()? as u32) << (i * 8));
+        }
+        Some(v)
+    }
+    fn wide(&mut self) -> Option<u64> {
+        let lo = self.word()? as u64;
+        let hi = self.word()? as u64;
+        Some(lo | (hi << 32))
+    }
+    fn fill(&mut self, dst: &mut [u8]) -> Option<()> {
+        for i in 0..dst.len() {
+            dst[i] = self.u8()?;
+        }
+        Some(())
+    }
+}
+
+fn clock(r: &mut R, c: &mut super::rtc::Rtc) -> Option<()> {
+    c.seconds = r.u8()?;
+    c.minutes = r.u8()?;
+    c.hours = r.u8()?;
+    c.days_low = r.u8()?;
+    c.days_high = r.u8()?;
+    c.sub = r.word()?;
+    r.fill(&mut c.latched)?;
+    c.total = r.wide()?;
+    c.halt_total = r.wide()?;
+    c.armed = r.flag()?;
+    Some(())
+}
+
+fn huc3(r: &mut R, m: &mut super::huc3::Huc3) -> Option<()> {
+    m.mode = r.u8()?;
+    m.bank = r.u8()?;
+    m.ram_bank = r.u8()?;
+    r.fill(&mut m.io)?;
+    m.index = r.u8()?;
+    m.mailbox = r.u8()?;
+    m.high_read_only = r.flag()?;
+    m.sub = r.word()?;
+    m.value = r.u8()?;
+    m.shift = r.u8()?;
+    m.direction = r.u8()?;
+    m.writing = r.word()?;
+    Some(())
+}
+
+/// The inverse of key.rt's `registers`, into the chip already there.
+fn registers(r: &mut R, mbc: &mut Mbc) -> Option<()> {
+    match mbc {
+        Mbc::Plain(m) => m.enable = r.flag()?,
+        Mbc::Mbc1(m) => {
+            m.ram_enable = r.flag()?;
+            m.bank1 = r.u8()?;
+            m.bank2 = r.u8()?;
+            m.mode = r.flag()?;
+            m.ram_bank = r.u8()?;
+        }
+        Mbc::Mbc2(m) => {
+            m.ram_enable = r.flag()?;
+            m.bank = r.u8()?;
+        }
+        Mbc::Mbc3(m) => {
+            m.ram_enable = r.flag()?;
+            m.bank = r.u8()?;
+            m.select = r.u8()?;
+            clock(r, &mut m.rtc)?;
+        }
+        Mbc::Mbc5(m) => {
+            m.ram_enable = r.flag()?;
+            m.bank_low = r.u8()?;
+            m.bank_top = r.u8()?;
+            m.ram_bank = r.u8()?;
+            m.motor = r.flag()?;
+        }
+        Mbc::Huc1(m) => {
+            m.ir_mode = r.flag()?;
+            m.bank = r.u8()?;
+            m.ram_bank = r.u8()?;
+            m.led = r.flag()?;
+            m.ram_enable = r.flag()?;
+            m.mode = r.flag()?;
+        }
+        Mbc::Huc3(m) => huc3(r, m)?,
+        Mbc::Mmm01(m) => {
+            m.r0 = r.u8()?;
+            m.r1 = r.u8()?;
+            m.r2 = r.u8()?;
+            m.r3 = r.u8()?;
+        }
+    }
+    Some(())
+}
+
+impl Cart {
+    /// Every changing part of the cartridge, flat (docs/interfaces.md "State encoding").
+    pub fn save_state(&self, out: &mut Vec<u8>) {
+        self.key(out);
+        let s = self.rtc_stamp;
+        for i in 0..8u32 {
+            out.push(((s >> (i * 8)) & 0xFF) as u8);
+        }
+    }
+
+    /// Reads what `save_state` wrote at `bytes[*at]` into this cartridge (made from the same
+    /// ROM). False, and the cartridge unchanged, on malformed input.
+    pub fn load_state(&mut self, bytes: &[u8], at: &mut usize) -> bool {
+        let mut r = R { b: bytes, at: *at };
+        let mut mbc = self.mbc.clone();
+        let mut ram = self.ram.clone();
+        if registers(&mut r, &mut mbc).is_none() || r.fill(&mut ram).is_none() {
+            return false;
+        }
+        let stamp = match r.wide() {
+            Some(s) => s,
+            None => return false,
+        };
+        self.mbc = mbc;
+        self.ram = ram;
+        self.rtc_stamp = stamp;
+        *at = r.at;
+        true
+    }
+}

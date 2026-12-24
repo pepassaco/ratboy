@@ -1,71 +1,53 @@
 # Everything unknown is a parameter
 
-Defaults make ratboy match Gambatte-Speedrun r717 in Game Boy Player mode (the leaderboard setup).
-Sources and tags as in [semantics-power.md](semantics-power.md).
+## One behaviour
 
-**Gambatte models no power-on randomness.** All memory starts from fixed data. The only random number
-in the reset path is the frontend's fade length.
+ratboy is one emulator with one behaviour: the most hardware-accurate it can be. There are no
+presets and no behaviour switches. What is left open is only:
 
-## `PowerOn` fields
+1. **Which console** (`PowerOn::model`, `--model dmg|cgb`): a CGB is a CPU CGB-C, a DMG is a
+   DMG-B. These are the revisions with the most hardware measurements: Gambatte's hardware tests
+   (`cgb04c`, `dmg08`), mealybug-tearoom (`cgb_c`, `dmg_b`), AGE (`cgbBC`). Test ROMs written for
+   other revisions do not apply. `PowerOn::revision()` returns the fixed revision.
+2. **The boot ROM file**, if one is given (the real boot ROM then runs; otherwise the machine starts
+   in the state a boot ROM leaves, from Pan Docs).
+3. **Genuine hardware nondeterminism**, as explicit inputs with one documented default (below).
 
-| Field | Default | Source |
+Where the hardware evidence for these revisions decides, ratboy follows it. Where nothing measured
+decides, Gambatte-Speedrun r717 (which passes Gambatte's 5225 hardware measurements) is the best
+available reference. Choices made on that basis:
+
+| Area | ratboy | Evidence |
 |---|---|---|
-| model | CGB in AGB/GBP mode (boot ROM AGB patch) | `psrdata.h:77` |
-| revision | CPU CGB C behaviour ¹ | hwtests names `cgb04c` |
-| boot ROM | user's CGB boot ROM, 0x900 bytes | `psrdata.h:36` |
-| WRAM (32 KiB) | r717 CGB pattern, below | `initstate.cpp:32-708` |
-| VRAM (16 KiB) | zero, plus logo tiles, below | `initstate.cpp:983-1029` |
-| OAM $FE00–$FE9F | all $00 | `initstate.cpp:1031-1084` |
-| $FEA0–$FEFF | fixed 96-byte dump ($FEA0–$FEBF, $FEC0–$FEDF, $FEE0–$FEFF blocks repeating every 8 bytes within each block) | same |
-| HRAM, IO bytes | fixed 256-byte dump for $FF00–$FFFF, then DIV = 0, LCDC = 0, LY = 0 | same, and `:1201-1203` |
-| wave RAM | bytes $FF30–$FF3F of that dump ($00,$FF alternating) | same |
-| CGB BG palettes | all $7FFF | `initstate.cpp:1153-` |
-| CGB OBJ palettes | fixed 64-byte dump | same (`cgbObjpDump`) |
-| CPU/DIV/PPU phase | system counter 8 at first fetch, PPU video cycle 0, LCD off | `initstate.cpp:1175-1276` |
-| cartridge RAM with no save file | all $FF | `initstate.cpp:1371` |
-| reset stall | 6 619 136 T (GBP) | `psrdata.h:81` |
-| reset fade | 1 234 567 + r samples, r ∈ [0, 35111] | `psrdata.h:41,80` |
+| Mappers (crates/cart) | hardware behaviour | mooneye MBC1/MBC2/MBC5 tests (all pass); Pan Docs, gbctr |
+| Sound unit (crates/apu) | r717-derived core | Gambatte's CGB-C sound measurements (300/300). SameSuite's APU tests target later revisions |
+| PCM12/PCM34 ($FF76/$FF77) | channel outputs | Pan Docs, SameSuite |
+| HALT | the second cycle reads the next opcode, which a pending interrupt uses as the fetch; DMG wakes early when the interrupt came ≥ 2 T-cycles before the check | Gambatte hwtests halt/* (158/158) |
+| STOP | DIV reset, the system counter stops, a selected joypad line wakes the CPU; with KEY1 armed the speed switch | Pan Docs "Reducing Power Consumption", "CGB Registers" |
+| Speed-switch pause | 0x8000 M-cycles, interrupts end it | r717 (no hardware measurement found); Pan Docs says 2050 M-cycles |
+| $FF50 | a write with bit 0 set unmaps the boot ROM | Pan Docs, mooneye boot tests |
+| Power off | takes effect at the next M-cycle; a write completes at its write point | design.md; no stall after power-on (a real console has none) |
+| Boot ROM | the CGB boot ROM as given (no Game Boy Player patch) | a plain CGB-C |
 
-¹ Gambatte has one CGB behaviour set, verified by its authors against `cgb04c` (CPU CGB C) hardware
-tests; its test names are the only source found for this. The AGB flag in r717 changes only the boot
-ROM. So "r717 GBP" is CGB-C behaviour plus B = 1, not real AGB behaviour.
+## Nondeterminism inputs
 
-r and the press time are **inputs**, not power-on state: the machine takes "power goes down at cycle
-T"; a movie or search chooses T. r is uniform, so a runner can aim T only to within about a frame.
+| Input | Default | Notes |
+|---|---|---|
+| WRAM, VRAM, OAM, $FEA0–$FEFF, HRAM, IO bytes, palettes at power-on (`InitData`, `--poweron FILE`) | the documented pattern of `InitData::builtin` (below) | random and model-dependent on hardware. `tools/extract-poweron.py` builds a file with r717's fixed dumps (for oracle comparisons); never stored in the repo |
+| System counter at the first access (`PowerOn::counter`) | 8 | the CPU/divider phase at power-on; hardware value unmeasured, 8 is r717's |
+| Cartridge RAM without a save file | all $FF | r717 and common practice |
+| RTC | advances only through `cycle` (32768 Hz) | `.rtc` files exchanged with Gambatte are stamped with the host clock by `src/` (`Cart::rtc_stamp`); nothing in `crates/` reads a clock |
+| When the power goes down and up | an input (`Input::power`, movie `p` events) | |
 
-## The data, and how to get it without copying it into the repo
+`InitData::builtin` (crates/gb/src/init.rt): CGB WRAM in 4 KiB banks, in bank 0 rows of 16 bytes
+are 8 × $FF then 8 × $00 in $000–$7FF and the reverse in $800–$FFF, with byte 2 of each row $FF and
+byte 10 $00 in $E00–$FFF; banks 1 and 3–7 copy bank 0, bank 2 is zero. DMG WRAM: 256-byte stripes of
+$00/$FF, inverted in the second 2 KiB, bank 1 a copy. VRAM, OAM, HRAM zero; BG palettes $7FFF; IO
+registers at their documented power-on values.
 
-The dumps are long tables inside GPL source. Do not paste them into ratboy. `PowerOn` should take
-them as byte arrays; a tool can extract them from the reference checkout into a file outside the repo
-(for example `F:\ratboy-ref\poweron-r717.bin`), or ratboy can be given a dump taken from r717.
+## Comparing with Gambatte-Speedrun r717
 
-WRAM pattern (CGB, r717), as an algorithm:
-1. Banks are 4 KiB. In $0000–$07FF of bank 0, each 16-byte row is 8 × $FF then 8 × $00.
-2. In $0800–$0FFF each row is 8 × $00 then 8 × $FF.
-3. In $0E00–$0FFF additionally byte 2 of each row = $FF and byte 10 = $00.
-4. Banks 1 and 3–7 are copies of bank 0; bank 2 is all $00.
-5. Then a list of several hundred single-byte overrides over the 32 KiB (`cgbWramDumpDiff`,
-   `initstate.cpp:33-683`) is applied. These cannot be derived; they must be extracted.
-
-VRAM: all $00; then bytes at even offsets from $8010 to $819E receive a 200-byte logo-tile table;
-odd offsets stay $00. DMG only: tile map bytes $9904–$9910 and $9924–$992F are also set. The CGB boot
-ROM rewrites VRAM, so this matters only before the boot ROM does.
-
-DMG WRAM (`initstate.cpp:711-981`): 256-byte stripes of $00/$FF, inverted in the second 2 KiB, bank 1
-a copy of bank 0, then overrides.
-
-Pokémon Yellow is expected to clear work RAM early in its start-up code (not checked here), and the
-boot ROM sets the IO it needs, so most of these bytes should not affect the route. Bit-exact
-differential tests and `Gb::key` comparisons against r717 do need them.
-
-## Other choices
-
-| Choice | r717 (default) | GSE | Hardware / SameBoy |
-|---|---|---|---|
-| RAM at power-on | fixed dumps | fixed dumps (AGB set in GBP) | random, model-dependent (SB `gb.c:1454-`) |
-| WRAM/VRAM across hard reset | reinitialised | kept | depends on whether power is lost; unverified |
-| Reset cut point | instruction boundary | instruction boundary (`cpu.cpp:535`) | unverified |
-| RTC base | host clock at load | cycle based in the core | real time |
-
-RTC is irrelevant for Yellow (MBC5, no RTC). For MBC3 games the RTC must be a parameter too, never
-the host clock inside `crates/`.
+The r717 oracle (docs/oracle.md) stays an outside comparison tool, used where r717 equals hardware.
+r717 differs from ratboy by design in: Game Boy Player mode (its boot ROM patch, B = 1, its timer
+quirk), its reset stall and frontend fade, power cuts at instruction boundaries, STOP freezing the
+CPU, mapper quirks (docs/semantics-cart.md), and $FF76/$FF77 reading a constant.

@@ -13,8 +13,10 @@ GNU General Public License version 2 (see `LICENSE`). Each derived file says so 
 
 
 `crates/ppu/src/oam_bug.rt` (from SameBoy's OAM
-corruption code) is ported from SameBoy (https://github.com/LIJI32/SameBoy),
-under the following license:
+corruption code) and the pixel pipeline `crates/ppu/src/fifo.rt`, `crates/ppu/src/fifo/*.rt`
+(from SameBoy's `Core/display.c` fetcher, pixel FIFOs and mode-3 loop, and the register access
+conflict table of `Core/sm83_cpu.c`, with ratboy's own timing adjustments) are ported from SameBoy
+(https://github.com/LIJI32/SameBoy), under the following license:
 
 ```
   All files and directories in this repository, except for the iOS and HexFiend

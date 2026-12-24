@@ -10,15 +10,21 @@ pub struct Mbc2 {
     pub ram_enable: bool,
     /// ROMB, 4 bits, never 0.
     pub bank: u8,
+    /// Follow r717 (r717.rt): other address decoding, bank 0 allowed, RAM is plain bytes.
+    pub r717: bool,
 }
 
 impl Mbc2 {
-    pub fn new() -> Mbc2 {
-        Mbc2 { ram_enable: false, bank: 1 }
+    pub fn new(r717: bool) -> Mbc2 {
+        Mbc2 { ram_enable: false, bank: 1, r717 }
     }
 
     /// Only $0000-$3FFF is decoded; address bit 8 selects the register.
     pub fn write(&mut self, addr: u16, v: u8) {
+        if self.r717 {
+            self.write_r717(addr, v);
+            return;
+        }
         if addr >= 0x4000 {
             return;
         }
@@ -31,7 +37,10 @@ impl Mbc2 {
     }
 
     /// Only A0-A8 reach the RAM, so it repeats across the window.
-    pub fn window(&self, addr: u16) -> Window {
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+        if self.r717 {
+            return self.window_r717(ram_len, addr);
+        }
         if self.ram_enable {
             Window::Nibble((addr & 0x01FF) as usize)
         } else {

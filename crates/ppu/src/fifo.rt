@@ -1,0 +1,261 @@
+#![dialect(Rust)]
+//! The pixel pipeline: dot-exact background/window and object fetchers and the two pixel FIFOs,
+//! which make every pixel of the picture.
+//!
+//! The timing core (`lcd.rt`, `render.rt`: modes, STAT, LY, interrupts, VRAM/OAM blocking, the
+//! mode-3 length the CPU sees) stays the r717-derived model, which passes Gambatte's hardware
+//! tests. This module only draws: nothing in it feeds back into the machine, so with
+//! `set_render(false)` it does not run at all.
+//!
+//! How it is aligned with the timing core:
+//! - Its line position comes from the LY counter (`ly`, `ly_time`): FIFO dot `d` of a line is the
+//!   timing core's line cycle `d - LINE_OFFSET` (`line.rt`).
+//! - It runs `LAG` clock units behind the console clock, so that a CPU write can reach it up to 2
+//!   T-cycles before the access point, as the hardware's register access conflicts do (Pan Docs
+//!   and SameBoy `sm83_cpu.c` conflict maps; `queue.rt`).
+//! - Register writes reach it through a small time-stamped queue (`queue.rt`), so the result does
+//!   not depend on how often `Ppu::dot` is called: the quick path may call it in strides.
+//!
+//! The pipeline itself (fetcher states, FIFO push/pop rules, object fetch penalties, window start
+//! rules and glitches) is ported from SameBoy `Core/display.c` (MIT, Copyright (c) 2015-2024
+//! Lior Halphon; THIRD_PARTY_NOTICES.md), whose PPU passes the mealybug-tearoom tests on CGB-C
+//! and DMG-B. Pan Docs "Pixel FIFO" (https://gbdev.io/pandocs/pixel_fifo.html) and Matt Currie's
+//! mealybug notes explain the behaviour. ratboy models CPU CGB C and DMG-B only.
+
+pub mod fetch;
+pub mod line;
+pub mod mode3;
+pub mod pixel;
+pub mod queue;
+
+use crate::{Ppu, Video};
+
+/// How far (in clock units, `Ppu::cc`) the pipeline runs behind the console clock. Must be at
+/// least 3: the earliest register write lands 2 T-cycles before the access point.
+pub const LAG: u64 = 4;
+/// FIFO dot 0 of a line is the timing core's line cycle `456 - LINE_OFFSET` of the line before.
+/// Chosen so that the FIFO's mode 3 (dots 84..256 + SCX & 7 with no objects) matches the timing
+/// core's STAT mode 3 (line cycles 77..249). Pinned by mealybug-tearoom (see semantics-ppu.md).
+pub const LINE_OFFSET: u32 = 8;
+/// The same on a CGB.
+pub const LINE_OFFSET_CGB: u32 = 8;
+/// Pending register writes.
+pub const QUEUE: usize = 16;
+
+/// The pipeline's state.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Fifo {
+    /// The clock (as `Ppu::cc`) the pipeline has run up to.
+    pub cc: u64,
+    /// The line and dot (0..455) of the last dot run, and whether they continue from the one
+    /// before (false: re-synchronise at the next dot).
+    pub line: u8,
+    pub dot: u16,
+    pub synced: bool,
+    /// Registers as the pipeline sees them (they change when their queued write comes due).
+    pub lcdc: u8,
+    pub scx: u8,
+    pub scy: u8,
+    pub bgp: u8,
+    pub obp0: u8,
+    pub obp1: u8,
+    pub wy: u8,
+    pub wx: u8,
+    /// The write queue, sorted by due time.
+    pub q_due: [u64; 16],
+    pub q_kind: [u8; 16],
+    pub q_val: [u8; 16],
+    pub q_n: u8,
+    /// LCDC before a DMG LCDC write's first step (its second step looks at it).
+    pub lcdc_conflict_old: u8,
+    /// Short-lived write effects: WX was just written (DMG), LCDC bit 4 went 1 -> 0 (CGB).
+    pub wx_just_changed: bool,
+    pub tile_sel_glitch: bool,
+    /// A write to WY or LCDC asks for a window-Y check.
+    pub wy_check_pending: bool,
+    pub wy_just_checked: bool,
+    /// The first line after the LCD was turned on (no OAM scan).
+    pub first_line: bool,
+
+    // ---- Window ----
+    pub wy_triggered: bool,
+    pub wx_triggered: bool,
+    pub window_y: u8,
+    pub window_tile_x: u8,
+    pub window_is_being_fetched: bool,
+    pub cgb_wx_glitch: bool,
+    pub disable_window_pixel_insertion_glitch: bool,
+    pub insert_bg_pixel: bool,
+
+    // ---- Objects of the line (sorted by X, descending; the next one is the last) ----
+    pub n_vis: u8,
+    pub vis_idx: [u8; 10],
+    pub vis_x: [u8; 10],
+    pub vis_y: [u8; 10],
+    pub obj_tile: u8,
+    pub obj_flags: u8,
+    pub obj_addr: u16,
+    pub obj_data: [u8; 2],
+    pub during_object_fetch: bool,
+    pub object_fetch_aborted: bool,
+
+    // ---- Background fetcher ----
+    pub fetcher_state: u8,
+    pub tile_index_addr: u16,
+    pub tile_data_addr: u16,
+    pub cur_tile: u8,
+    pub cur_attr: u8,
+    pub cur_data: [u8; 2],
+    pub last_tileset: bool,
+    pub data_for_sel_glitch: u8,
+
+    // ---- Pixel FIFOs (8-entry rings) ----
+    pub bg_px: [u8; 8],
+    pub bg_pal: [u8; 8],
+    pub bg_pri: [bool; 8],
+    pub bg_read: u8,
+    pub bg_size: u8,
+    pub ob_px: [u8; 8],
+    pub ob_pal: [u8; 8],
+    pub ob_pri: [bool; 8],
+    pub ob_order: [u8; 8],
+    pub ob_read: u8,
+    pub ob_size: u8,
+
+    // ---- Mode 3 ----
+    /// Mode 3 is under way; `step` resumes after `wait` more dots.
+    pub m3: bool,
+    pub step: u8,
+    pub wait: u16,
+    /// The PPU's x (wraps: 0xF0 = -16 at the start of mode 3) and the LCD's.
+    pub position_in_line: u8,
+    pub lcd_x: u8,
+    pub line_has_fractional_scrolling: bool,
+    pub last_color: u16,
+}
+
+impl Fifo {
+    pub fn new() -> Fifo {
+        Fifo {
+            cc: 0,
+            line: 0,
+            dot: 0,
+            synced: false,
+            lcdc: 0,
+            scx: 0,
+            scy: 0,
+            bgp: 0xFC,
+            obp0: 0,
+            obp1: 0,
+            wy: 0,
+            wx: 0,
+            q_due: [0u64; 16],
+            q_kind: [0u8; 16],
+            q_val: [0u8; 16],
+            q_n: 0,
+            lcdc_conflict_old: 0,
+            wx_just_changed: false,
+            tile_sel_glitch: false,
+            wy_check_pending: false,
+            wy_just_checked: false,
+            first_line: false,
+            wy_triggered: false,
+            wx_triggered: false,
+            window_y: 0xFF,
+            window_tile_x: 0,
+            window_is_being_fetched: false,
+            cgb_wx_glitch: false,
+            disable_window_pixel_insertion_glitch: false,
+            insert_bg_pixel: false,
+            n_vis: 0,
+            vis_idx: [0u8; 10],
+            vis_x: [0u8; 10],
+            vis_y: [0u8; 10],
+            obj_tile: 0,
+            obj_flags: 0,
+            obj_addr: 0,
+            obj_data: [0u8; 2],
+            during_object_fetch: false,
+            object_fetch_aborted: false,
+            fetcher_state: 0,
+            tile_index_addr: 0,
+            tile_data_addr: 0,
+            cur_tile: 0,
+            cur_attr: 0,
+            cur_data: [0u8; 2],
+            last_tileset: false,
+            data_for_sel_glitch: 0,
+            bg_px: [0u8; 8],
+            bg_pal: [0u8; 8],
+            bg_pri: [false; 8],
+            bg_read: 0,
+            bg_size: 0,
+            ob_px: [0u8; 8],
+            ob_pal: [0u8; 8],
+            ob_pri: [false; 8],
+            ob_order: [0u8; 8],
+            ob_read: 0,
+            ob_size: 0,
+            m3: false,
+            step: 0,
+            wait: 0,
+            position_in_line: 0xF0,
+            lcd_x: 0,
+            line_has_fractional_scrolling: false,
+            last_color: 0,
+        }
+    }
+}
+
+/// Copies the registers the pipeline uses from the timing core (power-on, start without a boot
+/// ROM) and forgets any pending write.
+pub fn load_registers(p: &mut Ppu) {
+    p.fifo.lcdc = p.io_lcdc;
+    p.fifo.scx = p.io_scx;
+    p.fifo.scy = p.io_scy;
+    p.fifo.bgp = p.io_bgp;
+    p.fifo.obp0 = p.io_obp0;
+    p.fifo.obp1 = p.io_obp1;
+    p.fifo.wy = p.io_wy;
+    p.fifo.wx = p.io_wx;
+    p.fifo.q_n = 0;
+    p.fifo.cc = p.cc;
+    p.fifo.synced = false;
+}
+
+/// Runs the pipeline up to `LAG` behind the clock. With rendering off it only follows the clock.
+pub fn run(p: &mut Ppu, video: &mut Video) {
+    let target = p.cc.saturating_sub(LAG);
+    if !p.render {
+        follow(p);
+        return;
+    }
+    let step: u64 = if p.ds { 2 } else { 1 };
+    if p.fifo.lcdc & 0x80 == 0 && p.fifo.q_n == 0 {
+        if p.fifo.cc < target {
+            p.fifo.cc = target;
+        }
+        p.fifo.synced = false;
+        return;
+    }
+    while p.fifo.cc + step <= target {
+        let start = p.fifo.cc;
+        if p.fifo.q_n != 0 {
+            queue::apply_due(p, start);
+        }
+        p.fifo.cc = start + step;
+        if p.fifo.lcdc & 0x80 != 0 {
+            line::dot(p, start, video);
+        } else {
+            p.fifo.synced = false;
+        }
+    }
+}
+
+/// Rendering is off (or the clock jumped): apply what is queued and stand at the clock.
+pub fn follow(p: &mut Ppu) {
+    queue::apply_all(p);
+    p.fifo.cc = p.cc;
+    p.fifo.synced = false;
+    p.fifo.m3 = false;
+}

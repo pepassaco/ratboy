@@ -16,12 +16,14 @@ pub struct Mbc3 {
     /// Board parts, not registers.
     pub mbc30: bool,
     pub has_rtc: bool,
+    /// Follow r717 (r717.rt).
+    pub r717: bool,
     pub rtc: Rtc,
 }
 
 impl Mbc3 {
     pub fn new(mbc30: bool, has_rtc: bool) -> Mbc3 {
-        Mbc3 { ram_enable: false, bank: 1, select: 0, mbc30, has_rtc, rtc: Rtc::new() }
+        Mbc3 { ram_enable: false, bank: 1, select: 0, mbc30, has_rtc, r717: false, rtc: Rtc::new() }
     }
 
     /// Power off and on: the mapper registers reset; the battery keeps the clock.
@@ -29,6 +31,9 @@ impl Mbc3 {
         self.ram_enable = false;
         self.bank = 1;
         self.select = 0;
+        if self.r717 {
+            self.rtc.reset_r717();
+        }
     }
 
     pub fn write(&mut self, addr: u16, v: u8) {
@@ -37,22 +42,33 @@ impl Mbc3 {
             1 => self.bank = if self.mbc30 { v } else { v & 0x7F },
             2 => self.select = v & 0x0F,
             _ => {
-                // Any write latches (Gambatte, SameBoy), not only the 0-then-1 sequence
-                // that Pan Docs describes. UNPINNED.
                 if self.has_rtc {
-                    self.rtc.latch();
+                    if self.r717 {
+                        self.rtc.latch_r717(v);
+                    } else {
+                        // Any write latches (SameBoy), not only the 0-then-1 sequence that
+                        // Pan Docs describes. UNPINNED.
+                        self.rtc.latch();
+                    }
                 }
             }
         }
     }
 
-    pub fn bank_high(&self) -> usize {
+    /// The bank at $4000 of a ROM of `banks` banks.
+    pub fn bank_high(&self, banks: usize) -> usize {
+        if self.r717 {
+            return self.bank_high_r717(banks);
+        }
         if self.bank == 0 { 1 } else { self.bank as usize }
     }
 
     pub fn window(&self, ram_len: usize, addr: u16) -> Window {
         if !self.ram_enable {
             return Window::Open;
+        }
+        if self.r717 {
+            return self.window_r717(ram_len, addr);
         }
         let banks = ram_len / 0x2000;
         if self.has_rtc && self.select >= 8 {

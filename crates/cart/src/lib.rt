@@ -9,14 +9,17 @@ pub mod header;
 pub mod huc1;
 pub mod huc3;
 mod key;
+pub mod r717;
 pub mod mbc1;
 pub mod mbc2;
 pub mod mbc3;
 pub mod mbc5;
 pub mod mmm01;
 pub mod rtc;
+mod rtc_r717;
 pub mod save;
 pub mod selftest;
+pub mod state;
 pub mod window;
 
 use std::sync::Arc;
@@ -40,8 +43,8 @@ pub enum CartError {
 /// The mapper chip. One variant per chip, never a trait object.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Mbc {
-    /// ROM only, possibly with RAM wired straight to the bus.
-    Plain,
+    /// ROM only, possibly with RAM.
+    Plain(r717::Plain),
     Mbc1(mbc1::Mbc1),
     Mbc2(mbc2::Mbc2),
     Mbc3(mbc3::Mbc3),
@@ -103,6 +106,36 @@ fn menu_to_end(rom: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Moves a clock into a freshly built chip of the other profile.
+fn carry_clock(old: &Mbc, new: &mut Mbc) {
+    match old {
+        Mbc::Mbc3(a) => {
+            if let Mbc::Mbc3(b) = new {
+                let mut rtc = a.rtc;
+                rtc.set_r717(b.r717);
+                b.rtc = rtc;
+            }
+        }
+        Mbc::Huc3(a) => {
+            if let Mbc::Huc3(b) = new {
+                b.io = a.io;
+                b.sub = a.sub;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// MBC2 RAM between its 512 cells and r717's `len` plain bytes.
+fn reshape_mbc2(ram: &[u8], len: usize) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for i in 0..len {
+        let cell = ram[i % 512] & 0x0F;
+        out.push(if len == 512 { cell } else { 0xF0 | cell });
+    }
+    out
+}
+
 /// A multicart wiring of MBC1 has a game, with its logo, at bank $10. The rule Gambatte uses;
 /// see also Gekkio, Complete Technical Reference, "Detecting multicarts".
 fn is_multicart(rom: &[u8]) -> bool {
@@ -119,24 +152,58 @@ fn battery_of(kind: u8) -> bool {
     }
 }
 
-fn mbc3_of(kind: u8, rom_len: usize, ram_banks: usize) -> Mbc {
+fn mbc3_of(kind: u8, rom_len: usize, ram_banks: usize, old: bool) -> Mbc {
     // Gambatte's rule for MBC30: more ROM or RAM than an MBC3 can address.
-    let mbc30 = rom_len > 128 * BANK || ram_banks > 4;
-    Mbc::Mbc3(mbc3::Mbc3::new(mbc30, kind == 0x0F || kind == 0x10))
+    // r717 has no MBC30.
+    let mbc30 = !old && (rom_len > 128 * BANK || ram_banks > 4);
+    let mut m = mbc3::Mbc3::new(mbc30, kind == 0x0F || kind == 0x10);
+    m.r717 = old;
+    m.rtc.r717 = old;
+    Mbc::Mbc3(m)
 }
 
+/// The boards as the hardware behaves (ratboy has one behaviour: docs/nondeterminism.md). The
+/// mappers still carry an `r717` flag for Gambatte-Speedrun r717's differences; it is always
+/// false here (left for the oracle comparisons documented in docs/semantics-cart.md).
 fn build(kind: u8, rom: &[u8], ram_banks: usize) -> Result<Mbc, CartError> {
+    let old = false;
     match kind {
-        0x00 | 0x08 | 0x09 => Ok(Mbc::Plain),
-        0x01 | 0x02 | 0x03 => Ok(Mbc::Mbc1(mbc1::Mbc1::new(is_multicart(rom)))),
-        0x05 | 0x06 => Ok(Mbc::Mbc2(mbc2::Mbc2::new())),
+        0x00 | 0x08 | 0x09 => Ok(Mbc::Plain(r717::Plain::new(old))),
+        0x01 | 0x02 | 0x03 => Ok(mbc1_of(rom, old)),
+        0x05 | 0x06 => Ok(Mbc::Mbc2(mbc2::Mbc2::new(old))),
         0x0B | 0x0C | 0x0D => Ok(Mbc::Mmm01(mmm01::Mmm01::new())),
-        0x0F | 0x10 | 0x11 | 0x12 | 0x13 => Ok(mbc3_of(kind, rom.len(), ram_banks)),
-        0x19 | 0x1A | 0x1B => Ok(Mbc::Mbc5(mbc5::Mbc5::new(false))),
-        0x1C | 0x1D | 0x1E => Ok(Mbc::Mbc5(mbc5::Mbc5::new(true))),
-        0xFE => Ok(Mbc::Huc3(huc3::Huc3::new())),
-        0xFF => Ok(Mbc::Huc1(huc1::Huc1::new())),
+        0x0F | 0x10 | 0x11 | 0x12 | 0x13 => Ok(mbc3_of(kind, rom.len(), ram_banks, old)),
+        0x19 | 0x1A | 0x1B => Ok(Mbc::Mbc5(mbc5::Mbc5::new(false, old))),
+        0x1C | 0x1D | 0x1E => Ok(Mbc::Mbc5(mbc5::Mbc5::new(true, old))),
+        0xFE => Ok(Mbc::Huc3(huc3::Huc3::new(old))),
+        0xFF => Ok(Mbc::Huc1(huc1::Huc1::new(old))),
         other => Err(CartError::UnknownMbc(other)),
+    }
+}
+
+/// r717 wires every MBC1 the ordinary way unless its frontend asks otherwise, and no
+/// frontend of the reference setup does.
+fn mbc1_of(rom: &[u8], old: bool) -> Mbc {
+    let multicart = !old && is_multicart(rom);
+    let mut m = mbc1::Mbc1::new(multicart);
+    m.r717 = old;
+    Mbc::Mbc1(m)
+}
+
+/// Bytes of RAM the board has, and what a byte of it holds with no save data.
+fn ram_shape(header: &Header, mbc: &Mbc) -> (usize, u8) {
+    let banks = header::ram_banks(header.ram_size_code);
+    match mbc {
+        Mbc::Mbc2(m) => {
+            if m.r717 {
+                // r717 gives MBC2 ordinary 8 KiB banks.
+                let n = if banks == 0 { 1 } else { banks };
+                (n * 0x2000, 0xFF)
+            } else {
+                (512, 0x0F)
+            }
+        }
+        _ => (banks * 0x2000, 0xFF),
     }
 }
 
@@ -160,14 +227,7 @@ impl Cart {
         let header = header::parse_at(&rom, base);
         let banks = header::ram_banks(header.ram_size_code);
         let mbc = build(header.cart_type, &rom, banks)?;
-        let ram_len = match mbc {
-            Mbc::Mbc2(_) => 512,
-            _ => banks * 0x2000,
-        };
-        let fill: u8 = match mbc {
-            Mbc::Mbc2(_) => 0x0F,
-            _ => 0xFF,
-        };
+        let (ram_len, fill) = ram_shape(&header, &mbc);
         let battery = battery_of(header.cart_type);
         Ok(Cart { rom: Arc::new(rom), header, mbc, ram: vec![fill; ram_len], battery, rtc_stamp: 0 })
     }
@@ -182,13 +242,13 @@ impl Cart {
 
     fn rom_bank_high(&self) -> usize {
         match &self.mbc {
-            Mbc::Plain => 1,
+            Mbc::Plain(_) => 1,
             Mbc::Mbc1(m) => m.bank_high(),
             Mbc::Mbc2(m) => m.bank as usize,
-            Mbc::Mbc3(m) => m.bank_high(),
+            Mbc::Mbc3(m) => m.bank_high(self.rom.len() / BANK),
             Mbc::Mbc5(m) => m.bank_high(),
-            Mbc::Huc1(m) => m.bank as usize,
-            Mbc::Huc3(m) => m.bank as usize,
+            Mbc::Huc1(m) => m.bank_high(),
+            Mbc::Huc3(m) => m.bank_high(self.rom.len() / BANK),
             Mbc::Mmm01(m) => m.bank_high(),
         }
     }
@@ -205,9 +265,9 @@ impl Cart {
     pub fn window(&self, addr: u16) -> Window {
         let len = self.ram.len();
         match &self.mbc {
-            Mbc::Plain => window::ram_window(len, 0, addr),
+            Mbc::Plain(m) => m.window(len, addr),
             Mbc::Mbc1(m) => m.window(len, addr),
-            Mbc::Mbc2(m) => m.window(addr),
+            Mbc::Mbc2(m) => m.window(len, addr),
             Mbc::Mbc3(m) => m.window(len, addr),
             Mbc::Mbc5(m) => m.window(len, addr),
             Mbc::Huc1(m) => m.window(len, addr),
@@ -270,7 +330,7 @@ impl Cart {
 
     fn write_register(&mut self, addr: u16, v: u8) {
         match &mut self.mbc {
-            Mbc::Plain => {}
+            Mbc::Plain(m) => m.write(addr, v),
             Mbc::Mbc1(m) => m.write(addr, v),
             Mbc::Mbc2(m) => m.write(addr, v),
             Mbc::Mbc3(m) => m.write(addr, v),
@@ -336,27 +396,27 @@ impl Cart {
     /// is disabled. RAM and the clock stay. Call once when the power line goes down (or comes
     /// up); calling it again changes nothing.
     ///
-    /// RAM of a board with no battery loses its contents: it is refilled with the power-on
-    /// value, as Gambatte-Speedrun's reset does.
+    /// RAM of a board with no battery loses its contents: it is refilled with $FF.
     pub fn power_cycle(&mut self) {
-        match &mut self.mbc {
-            Mbc::Plain => {}
-            Mbc::Mbc1(m) => *m = mbc1::Mbc1::new(m.multicart),
-            Mbc::Mbc2(m) => *m = mbc2::Mbc2::new(),
-            Mbc::Mbc3(m) => m.power_cycle(),
-            Mbc::Mbc5(m) => *m = mbc5::Mbc5::new(m.has_rumble),
-            Mbc::Huc1(m) => *m = huc1::Huc1::new(),
-            Mbc::Huc3(m) => m.power_cycle(),
-            Mbc::Mmm01(m) => *m = mmm01::Mmm01::new(),
-        }
+        self.reset_registers();
         if !self.battery {
-            let fill: u8 = match self.mbc {
-                Mbc::Mbc2(_) => 0x0F,
-                _ => 0xFF,
-            };
+            let (_, fill) = ram_shape(&self.header, &self.mbc);
             for i in 0..self.ram.len() {
                 self.ram[i] = fill;
             }
+        }
+    }
+
+    fn reset_registers(&mut self) {
+        match &mut self.mbc {
+            Mbc::Plain(m) => m.enable = false,
+            Mbc::Mbc1(m) => m.power_cycle(),
+            Mbc::Mbc2(m) => *m = mbc2::Mbc2::new(m.r717),
+            Mbc::Mbc3(m) => m.power_cycle(),
+            Mbc::Mbc5(m) => *m = mbc5::Mbc5::new(m.has_rumble, m.r717),
+            Mbc::Huc1(m) => *m = huc1::Huc1::new(m.r717),
+            Mbc::Huc3(m) => m.power_cycle(),
+            Mbc::Mmm01(m) => *m = mmm01::Mmm01::new(),
         }
     }
 

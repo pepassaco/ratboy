@@ -4,7 +4,7 @@
 //!
 //! The behaviour is Gambatte-Speedrun r717's LCD (`libgambatte/src/video.cpp`, `video/ppu.cpp`,
 //! `video/sprite_mapper.cpp`, `video/ly_counter.cpp`, `video/lyc_irq.cpp`, `video/mstat_irq.h`,
-//! and the PPU register paths of `memory.cpp`), the reference the speedrun leaderboard allows
+//! and the PPU register paths of `memory.cpp`), ratboy's reference emulator
 //! (AGENTS.md "Reference order"). Gambatte is GPL: this is our own code, written from reading it.
 //! It keeps Gambatte's model so that every timing comes out the same:
 //! - a machine clock `cc` in Gambatte's units (CPU T-cycles: 1 per dot at normal speed, 2 per dot
@@ -26,6 +26,7 @@
 #![dialect(Rust)]
 #![targets("x86_64-linux")]
 
+pub mod fifo;
 pub mod irqs;
 pub mod lcd;
 pub mod lycnt;
@@ -34,6 +35,7 @@ pub mod palette;
 pub mod predict;
 pub mod render;
 pub mod sprites;
+pub mod state;
 
 /// Width and height of the picture in pixels.
 pub const WIDTH: usize = 160;
@@ -140,6 +142,11 @@ pub struct Ppu {
     /// OAM DMA owns OAM: the CPU reads 0xFF, its writes are lost, and the PPU reads Gambatte's
     /// 0xFF page instead of OAM (`Memory::startOamDma`: `lcd_.oamChange(rdisabledRam)`).
     pub oam_dma: bool,
+    /// Draw pixels (false: headless, every timing and state change is kept, no colours are made).
+    pub render: bool,
+    /// The r717-derived tile renderer draws too (development comparison only; default false: the
+    /// pixel FIFO, `fifo.rt`, makes the picture).
+    pub r717_pixels: bool,
     /// Hardware option (not in r717): the DMG OAM corruption bug. Default off, as r717.
     pub oam_bug_enabled: bool,
     /// The OAM row the corruption applies to (set by `oam_bug`).
@@ -190,6 +197,8 @@ pub struct Ppu {
     /// Due times of the memory events (index `EV_*`), and of `event_ly`.
     pub ev: [u64; 8],
     pub ev_ly: u64,
+    /// The earliest of `ev` and `ev_ly` (a cache: `dot` skips the event scan before it).
+    pub ev_next: u64,
     /// `NextM0Time`: the predicted time of the next mode 0 (0 = to be recomputed).
     pub next_m0_time: u64,
     /// `MStatIrqEvent`.
@@ -272,6 +281,9 @@ pub struct Ppu {
     /// Pixels drawn since the last `dot` handed them out (x | y << 8 | colour << 16); output only.
     pub pend_px: [u64; 32],
     pub pend_n: u8,
+
+    // ---- The pixel pipeline (makes the picture; feeds nothing back) ----
+    pub fifo: fifo::Fifo,
 }
 
 /// Where a CPU write lands (kept for the console's interface). With Gambatte's model the PPU
@@ -301,6 +313,8 @@ impl Ppu {
             cgb_dmg: false,
             cpu_halted: false,
             oam_dma: false,
+            render: true,
+            r717_pixels: false,
             oam_bug_enabled: false,
             accessed_oam_row: 0xFF,
             cc: 0,
@@ -331,6 +345,7 @@ impl Ppu {
             stat_reg: 0,
             ev: [DISABLED; 8],
             ev_ly: DISABLED,
+            ev_next: 0,
             next_m0_time: 0,
             ms_lyc: 0,
             ms_stat: 0,
@@ -387,6 +402,7 @@ impl Ppu {
             off_cycles: 0,
             pend_px: [0u64; 32],
             pend_n: 0,
+            fifo: fifo::Fifo::new(),
         };
         palette::power_on_palettes(&mut p);
         p
@@ -398,6 +414,8 @@ impl Ppu {
     pub fn post_boot(cgb: bool, compat: bool, ly: u8, dot: u16) -> Ppu {
         let mut p = Ppu::power_on(cgb);
         lcd::post_boot(&mut p, compat, (ly as u64) * LINE_CYCLES + (dot as u64));
+        p.refresh_ev_next();
+        fifo::load_registers(&mut p);
         p
     }
 
@@ -414,11 +432,70 @@ impl Ppu {
                 self.off_cycles = 0;
                 self.vblank_edge = true;
             }
+        } else {
+            let cc = self.cc;
+            if cc < self.ev_next {
+                render::update(self, cc);
+            } else {
+                lcd::update(self, cc);
+                self.refresh_ev_next();
+            }
+            self.flush(video);
+        }
+        if self.render {
+            fifo::run(self, video);
+        }
+    }
+
+    /// The same as `dots` calls of `dot`, for `dots` up to the distance to `next_event_cc`
+    /// (a longer stride is still exact for the machine state, but the edges `irq_lines`,
+    /// `vblank_started` and `hblank_started` of several events then come out together).
+    pub fn catch_up(&mut self, dots: u64, video: &mut Video) {
+        if dots == 0 {
             return;
         }
-        let cc = self.cc;
-        lcd::update(self, cc);
-        self.flush(video);
+        let step: u64 = if self.ds { 2 } else { 1 };
+        let skip = step * (dots - 1);
+        self.cc = self.cc + skip;
+        if self.lcdc & 0x80 == 0 {
+            self.off_cycles = self.off_cycles + skip;
+        }
+        self.dot(video);
+    }
+
+    /// The earliest clock at which a `dot` may change something the console reads between dots
+    /// (an interrupt request, an HBlank-DMA request, a frame boundary). Never late; may be early.
+    pub fn next_event_cc(&self) -> u64 {
+        let step: u64 = if self.ds { 2 } else { 1 };
+        if self.irq != 0 {
+            return self.cc + step;
+        }
+        if self.lcdc & 0x80 == 0 {
+            let frame = if self.ds { FRAME_CYCLES * 2 } else { FRAME_CYCLES };
+            return self.cc + frame.saturating_sub(self.off_cycles);
+        }
+        let mut best = DISABLED;
+        let mut i: usize = 0;
+        while i < NUM_EVENTS {
+            if self.ev[i] < best {
+                best = self.ev[i];
+            }
+            i = i + 1;
+        }
+        best
+    }
+
+    /// Recomputes `ev_next` after anything that may have moved an event.
+    pub fn refresh_ev_next(&mut self) {
+        let mut m = self.ev_ly;
+        let mut i: usize = 0;
+        while i < NUM_EVENTS {
+            if self.ev[i] < m {
+                m = self.ev[i];
+            }
+            i = i + 1;
+        }
+        self.ev_next = m;
     }
 
     /// Queues a pixel for the next `flush`.
@@ -436,6 +513,7 @@ impl Ppu {
         while i < (self.pend_n as usize) {
             let v = self.pend_px[i];
             video.put((v & 0xFF) as u32, ((v >> 8) & 0xFF) as u32, ((v >> 16) & 0xFFFF) as u16);
+            self.pend_px[i] = 0;
             i = i + 1;
         }
         self.pend_n = 0;
@@ -446,6 +524,7 @@ impl Ppu {
     pub fn sync_ahead(&mut self, ahead: u8, video: &mut Video) {
         let cc = self.cc + (ahead as u64);
         lcd::update(self, cc);
+        self.refresh_ev_next();
         self.flush(video);
     }
 
@@ -517,6 +596,7 @@ impl Ppu {
         if self.lcdc & 0x80 != 0 {
             self.ev[EV_SPRITEMAP] = sprites::schedule(self, cc);
         }
+        self.refresh_ev_next();
     }
 
     /// HDMA/GDMA writes a byte to VRAM in the bank VBK selects, ignoring blocking.
@@ -542,8 +622,23 @@ impl Ppu {
         if on == self.ds {
             return;
         }
-        let at = if self.ds { self.cc } else { self.cc + 8 };
+        // r717 `Memory::stop(cc)` gets the cycle of STOP's second byte read, and calls
+        // `lcd_.speedChange(cc + 8 * !ds)`. The console calls this after that M-cycle, 4 cycles
+        // later (docs/interfaces.md).
+        let stop_cc = self.cc.wrapping_sub(4);
+        let at = if self.ds { stop_cc } else { stop_cc + 8 };
         lcd::speed_change(self, at);
+        self.refresh_ev_next();
+        // The pipeline re-synchronises (it may lose the few dots it was behind: UNPINNED).
+        fifo::follow(self);
+    }
+
+    /// Headless mode off/on: with `false` the PPU makes no pixels but keeps all timing state.
+    pub fn set_render(&mut self, on: bool) {
+        if on && !self.render {
+            fifo::follow(self);
+        }
+        self.render = on;
     }
 
     pub fn set_halted(&mut self, on: bool) {
@@ -559,11 +654,13 @@ impl Ppu {
     /// HBlank DMA enabled by a write to FF55 (Gambatte `LCD::enableHdma`).
     pub fn enable_hdma(&mut self) {
         lcd::enable_hdma(self);
+        self.refresh_ev_next();
     }
 
     /// HBlank DMA disabled (Gambatte `LCD::disableHdma`).
     pub fn disable_hdma(&mut self) {
         self.ev[EV_HDMA] = DISABLED;
+        self.refresh_ev_next();
     }
 
     pub fn hdma_enabled(&self) -> bool {
@@ -576,13 +673,16 @@ impl Ppu {
     pub fn oam_bug(&mut self, addr: u16, kind: u8) {
         if self.oam_bug_enabled {
             oam_bug::trigger(self, addr, kind);
+            self.refresh_ev_next();
         }
     }
 
     /// A CPU read at the clock, with Gambatte's side effects (its reads may refresh the mode-0
     /// prediction and sort a line's sprites).
     pub fn read(&mut self, addr: u16) -> u8 {
-        lcd::cpu_read(self, addr)
+        let v = lcd::cpu_read(self, addr);
+        self.refresh_ev_next();
+        v
     }
 
     /// A side-effect-free read (debugger / `Gb::peek`).
@@ -594,6 +694,10 @@ impl Ppu {
     /// A CPU write at the clock.
     pub fn write(&mut self, addr: u16, v: u8) {
         lcd::cpu_write(self, addr, v);
+        self.refresh_ev_next();
+        if addr >= 0xFF40 && addr <= 0xFF4B {
+            fifo::queue::cpu_write(self, addr, v);
+        }
     }
 
     /// Kept for the console: every PPU write lands at the access point (Gambatte's per-register
@@ -608,26 +712,34 @@ impl Ppu {
     /// Gambatte `LCD::isHdmaPeriod` at the clock.
     pub fn hdma_period(&mut self) -> bool {
         let cc = self.cc;
-        lcd::is_hdma_period(self, cc)
+        let r = lcd::is_hdma_period(self, cc);
+        self.refresh_ev_next();
+        r
     }
 
     /// STAT's mode bits as the CPU would read them now.
     pub fn stat_mode(&mut self) -> u8 {
         let cc = self.cc;
         let lyc = self.io_lyc;
-        lcd::get_stat(self, lyc, cc) & 3
+        let r = lcd::get_stat(self, lyc, cc) & 3;
+        self.refresh_ev_next();
+        r
     }
 
     /// The CPU cannot read OAM now (Gambatte `!oamReadable`).
     pub fn oam_read_blocked(&mut self) -> bool {
         let cc = self.cc;
-        !lcd::oam_readable(self, cc)
+        let r = !lcd::oam_readable(self, cc);
+        self.refresh_ev_next();
+        r
     }
 
     /// The CPU cannot write OAM now (Gambatte `!oamWritable`).
     pub fn oam_write_blocked(&mut self) -> bool {
         let cc = self.cc;
-        !lcd::oam_writable(self, cc)
+        let r = !lcd::oam_writable(self, cc);
+        self.refresh_ev_next();
+        r
     }
 
     /// Loads CGB palette RAM (a start without the boot ROM, or `PowerOn` contents) and refreshes
@@ -644,6 +756,37 @@ impl Ppu {
             i = i + 1;
         }
         palette::refresh_palettes(self);
+    }
+
+    /// Every field as flat little-endian bytes (docs/interfaces.md "state encoding").
+    pub fn save_state(&self, out: &mut Vec<u8>) {
+        let mut copy = self.clone();
+        let mut s = state::St { out: Vec::new(), inp: &[], at: 0, reading: false, key: false, ok: true, base: 0 };
+        state::visit(&mut copy, &mut s);
+        out.extend_from_slice(&s.out);
+    }
+
+    /// Reads what `save_state` wrote, from `bytes[*at]`; advances `*at`. False (and `self`
+    /// unchanged) on malformed input.
+    pub fn load_state(&mut self, bytes: &[u8], at: &mut usize) -> bool {
+        let mut copy = self.clone();
+        let mut s = state::St { out: Vec::new(), inp: bytes, at: *at, reading: true, key: false, ok: true, base: 0 };
+        state::visit(&mut copy, &mut s);
+        if !s.ok {
+            return false;
+        }
+        *at = s.at;
+        *self = copy;
+        true
+    }
+
+    /// The bytes that decide future behaviour: `save_state` without pure output, absolute times
+    /// relative to `cc`.
+    pub fn key(&self, out: &mut Vec<u8>) {
+        let mut copy = self.clone();
+        let mut s = state::St { out: Vec::new(), inp: &[], at: 0, reading: false, key: true, ok: true, base: self.cc };
+        state::visit(&mut copy, &mut s);
+        out.extend_from_slice(&s.out);
     }
 
     /// Loads FEA0-FEFF (`PowerOn`).

@@ -14,6 +14,7 @@ def models(rel):
     """By the name suffix (mooneye README "Test naming"). Targets: DMG-ABC and CGB."""
     stem = os.path.basename(rel).rsplit(".", 1)[0]
     suffix = stem.rsplit("-", 1)[1] if "-" in stem else ""
+    # ratboy is a CGB-C and a DMG-B: tests for other consoles (AGB included) do not apply.
     if suffix in ("dmg0", "mgb", "sgb", "sgb2", "S", "A", "cgb0"):
         return ()
     if suffix in ("dmgABC", "dmgABCmgb", "GS", "G"):

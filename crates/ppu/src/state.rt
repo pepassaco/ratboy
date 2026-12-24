@@ -1,0 +1,431 @@
+#![dialect(Rust)]
+//! Flat state encoding of the PPU (docs/interfaces.md "state encoding"): every field,
+//! little-endian, in a fixed order. One walk over the fields (`visit`) serves `save_state`,
+//! `load_state` and `key`:
+//! - save: every field as it is (absolute times included);
+//! - load: reads exactly what save wrote;
+//! - key: what decides future behaviour, with absolute times as offsets from `cc` (and the
+//!   markers "disabled" and "zero" kept apart), without pure output: the pending pixels, the render
+//!   switches and the pixel pipeline (`fifo.rt`, which feeds nothing back).
+
+use crate::fifo::Fifo;
+use crate::{Chip, PState, Ppu, DISABLED};
+
+/// The walker: writes `out` (save, key) or reads `inp` (load).
+pub struct St<'a> {
+    pub out: Vec<u8>,
+    pub inp: &'a [u8],
+    pub at: usize,
+    pub reading: bool,
+    pub key: bool,
+    pub ok: bool,
+    pub base: u64,
+}
+
+impl<'a> St<'a> {
+    fn get(&mut self) -> u8 {
+        if self.at >= self.inp.len() {
+            self.ok = false;
+            return 0;
+        }
+        let v = self.inp[self.at];
+        self.at = self.at + 1;
+        v
+    }
+
+    pub fn u8(&mut self, v: &mut u8) {
+        if self.reading {
+            *v = self.get();
+        } else {
+            self.out.push(*v);
+        }
+    }
+
+    pub fn b(&mut self, v: &mut bool) {
+        let mut x: u8 = if *v { 1 } else { 0 };
+        self.u8(&mut x);
+        if self.reading {
+            if x > 1 {
+                self.ok = false;
+            }
+            *v = x == 1;
+        }
+    }
+
+    pub fn u64n(&mut self, v: &mut u64, n: u32) {
+        if self.reading {
+            let mut x: u64 = 0;
+            let mut i: u32 = 0;
+            while i < n {
+                x = x | ((self.get() as u64) << (8 * i));
+                i = i + 1;
+            }
+            *v = x;
+        } else {
+            let mut i: u32 = 0;
+            while i < n {
+                self.out.push((*v >> (8 * i)) as u8);
+                i = i + 1;
+            }
+        }
+    }
+
+    pub fn u16(&mut self, v: &mut u16) {
+        let mut x = *v as u64;
+        self.u64n(&mut x, 2);
+        *v = x as u16;
+    }
+
+    pub fn u32(&mut self, v: &mut u32) {
+        let mut x = *v as u64;
+        self.u64n(&mut x, 4);
+        *v = x as u32;
+    }
+
+    pub fn u64(&mut self, v: &mut u64) {
+        self.u64n(v, 8);
+    }
+
+    pub fn i64(&mut self, v: &mut i64) {
+        let mut x = *v as u64;
+        self.u64n(&mut x, 8);
+        *v = x as i64;
+    }
+
+    /// An absolute time. In a key: a marker byte (0 disabled, 1 zero, 2 relative) and the offset
+    /// from `base`.
+    pub fn time(&mut self, v: &mut u64) {
+        if !self.key {
+            self.u64(v);
+            return;
+        }
+        if *v == DISABLED {
+            self.out.push(0);
+        } else if *v == 0 {
+            self.out.push(1);
+        } else {
+            self.out.push(2);
+            let mut d = v.wrapping_sub(self.base);
+            self.u64(&mut d);
+        }
+    }
+
+    pub fn bytes(&mut self, v: &mut [u8]) {
+        let mut i: usize = 0;
+        while i < v.len() {
+            self.u8(&mut v[i]);
+            i = i + 1;
+        }
+    }
+
+    pub fn bools(&mut self, v: &mut [bool]) {
+        let mut i: usize = 0;
+        while i < v.len() {
+            self.b(&mut v[i]);
+            i = i + 1;
+        }
+    }
+
+    pub fn u16s(&mut self, v: &mut [u16]) {
+        let mut i: usize = 0;
+        while i < v.len() {
+            self.u16(&mut v[i]);
+            i = i + 1;
+        }
+    }
+
+    pub fn u32s(&mut self, v: &mut [u32]) {
+        let mut i: usize = 0;
+        while i < v.len() {
+            self.u32(&mut v[i]);
+            i = i + 1;
+        }
+    }
+
+    pub fn times(&mut self, v: &mut [u64]) {
+        let mut i: usize = 0;
+        while i < v.len() {
+            self.time(&mut v[i]);
+            i = i + 1;
+        }
+    }
+}
+
+pub fn chip_code(c: Chip) -> u8 {
+    match c {
+        Chip::DmgB => 0,
+        Chip::CgbC => 1,
+        Chip::CgbD => 2,
+        Chip::CgbE => 3,
+    }
+}
+
+pub fn chip_of(v: u8) -> Option<Chip> {
+    match v {
+        0 => Some(Chip::DmgB),
+        1 => Some(Chip::CgbC),
+        2 => Some(Chip::CgbD),
+        3 => Some(Chip::CgbE),
+        _ => None,
+    }
+}
+
+const PSTATES: [PState; 23] = [
+    PState::M2Ly0, PState::M2LyNon0F0, PState::M2LyNon0F1, PState::M3StartF0, PState::M3StartF1,
+    PState::Tile0, PState::Tile1, PState::Tile2, PState::Tile3, PState::Tile4, PState::Tile5,
+    PState::Load0, PState::Load1, PState::Load2, PState::Load3, PState::Load4, PState::Load5,
+    PState::Win0, PState::Win1, PState::Win2, PState::Win3, PState::Win4, PState::Win5,
+];
+
+fn pstate_code(s: PState) -> u8 {
+    let mut i: usize = 0;
+    while i < 23 {
+        if PSTATES[i] == s {
+            return i as u8;
+        }
+        i = i + 1;
+    }
+    0
+}
+
+/// Walks every field of the PPU.
+pub fn visit(p: &mut Ppu, s: &mut St) {
+    let mut chip = chip_code(p.chip);
+    s.u8(&mut chip);
+    if s.reading {
+        match chip_of(chip) {
+            Some(c) => p.chip = c,
+            None => s.ok = false,
+        }
+    }
+    s.b(&mut p.cgb);
+    s.b(&mut p.cgb_dmg);
+    s.b(&mut p.cpu_halted);
+    s.b(&mut p.oam_dma);
+    if !s.key {
+        s.b(&mut p.render);
+        s.b(&mut p.r717_pixels);
+        s.u64(&mut p.cc);
+    }
+    s.b(&mut p.oam_bug_enabled);
+    s.u8(&mut p.accessed_oam_row);
+    memories(p, s);
+    registers(p, s);
+    lcd(p, s);
+    render_state(p, s);
+    sprite_state(p, s);
+    s.u8(&mut p.irq);
+    s.time(&mut p.irq_time);
+    s.b(&mut p.hdma_request);
+    s.b(&mut p.hblank_edge);
+    s.b(&mut p.vblank_edge);
+    s.u64(&mut p.off_cycles);
+    if !s.key {
+        let mut i: usize = 0;
+        while i < 32 {
+            s.u64(&mut p.pend_px[i]);
+            i = i + 1;
+        }
+        s.u8(&mut p.pend_n);
+        visit_fifo(&mut p.fifo, s);
+    }
+}
+
+fn memories(p: &mut Ppu, s: &mut St) {
+    let mut n = p.vram.len() as u32;
+    s.u32(&mut n);
+    if s.reading {
+        if n != 0x2000 && n != 0x4000 {
+            s.ok = false;
+            return;
+        }
+        p.vram = vec![0u8; n as usize];
+    }
+    s.bytes(&mut p.vram);
+    s.bytes(&mut p.oam);
+    s.bytes(&mut p.extra_oam);
+    s.bytes(&mut p.bg_pal);
+    s.bytes(&mut p.obj_pal);
+    s.u16s(&mut p.dmg_colors);
+    s.u16s(&mut p.bg_palette);
+    s.u16s(&mut p.sp_palette);
+}
+
+fn registers(p: &mut Ppu, s: &mut St) {
+    s.u8(&mut p.io_lcdc);
+    s.u8(&mut p.io_stat);
+    s.u8(&mut p.io_scy);
+    s.u8(&mut p.io_scx);
+    s.u8(&mut p.io_lyc);
+    s.u8(&mut p.io_dma);
+    s.u8(&mut p.io_bgp);
+    s.u8(&mut p.io_obp0);
+    s.u8(&mut p.io_obp1);
+    s.u8(&mut p.io_wy);
+    s.u8(&mut p.io_wx);
+    s.u8(&mut p.io_vbk);
+    s.u8(&mut p.io_bcps);
+    s.u8(&mut p.io_ocps);
+    s.u8(&mut p.io_opri);
+    s.u8(&mut p.vram_bank);
+}
+
+fn lcd(p: &mut Ppu, s: &mut St) {
+    s.u8(&mut p.stat_reg);
+    s.times(&mut p.ev);
+    s.time(&mut p.ev_ly);
+    s.time(&mut p.ev_next);
+    s.time(&mut p.next_m0_time);
+    s.u8(&mut p.ms_lyc);
+    s.u8(&mut p.ms_stat);
+    s.time(&mut p.lyc_time);
+    s.u8(&mut p.lyc_src);
+    s.u8(&mut p.lyc_stat_src);
+    s.u8(&mut p.lyc_cur);
+    s.u8(&mut p.lyc_stat_cur);
+    s.u8(&mut p.ly);
+    s.time(&mut p.ly_time);
+    s.b(&mut p.ds);
+}
+
+fn render_state(p: &mut Ppu, s: &mut St) {
+    let mut st = pstate_code(p.state);
+    s.u8(&mut st);
+    if s.reading {
+        if (st as usize) < 23 {
+            p.state = PSTATES[st as usize];
+        } else {
+            s.ok = false;
+        }
+    }
+    s.time(&mut p.now);
+    s.time(&mut p.last_m0_time);
+    s.i64(&mut p.cycles);
+    s.u32(&mut p.tileword);
+    s.u32(&mut p.ntileword);
+    s.u8(&mut p.lcdc);
+    s.u8(&mut p.scy);
+    s.u8(&mut p.scx);
+    s.u8(&mut p.wy);
+    s.u8(&mut p.wy2);
+    s.u8(&mut p.wx);
+    s.u8(&mut p.win_draw_state);
+    s.u8(&mut p.wscx);
+    s.u8(&mut p.win_ypos);
+    s.u8(&mut p.reg0);
+    s.u8(&mut p.reg1);
+    s.u8(&mut p.attrib);
+    s.u8(&mut p.nattrib);
+    s.u8(&mut p.xpos);
+    s.u8(&mut p.endx);
+    s.b(&mut p.we_master);
+}
+
+fn sprite_state(p: &mut Ppu, s: &mut St) {
+    s.bytes(&mut p.sp_x);
+    s.bytes(&mut p.sp_oampos);
+    s.bytes(&mut p.sp_line);
+    s.bytes(&mut p.sp_attrib);
+    s.u32s(&mut p.sp_word);
+    s.u8(&mut p.next_sprite);
+    s.u8(&mut p.current_sprite);
+    s.u8(&mut p.fb_line);
+    s.bytes(&mut p.oam_buf);
+    s.bools(&mut p.oam_lsbuf);
+    s.time(&mut p.oam_lu);
+    s.u8(&mut p.oam_last_change);
+    s.b(&mut p.large_sprites_src);
+    s.bytes(&mut p.sprite_map);
+    s.bytes(&mut p.sprite_num);
+}
+
+/// The pixel pipeline (saved, not part of the key).
+fn visit_fifo(f: &mut Fifo, s: &mut St) {
+    s.u64(&mut f.cc);
+    s.u8(&mut f.line);
+    s.u16(&mut f.dot);
+    s.b(&mut f.synced);
+    s.u8(&mut f.lcdc);
+    s.u8(&mut f.scx);
+    s.u8(&mut f.scy);
+    s.u8(&mut f.bgp);
+    s.u8(&mut f.obp0);
+    s.u8(&mut f.obp1);
+    s.u8(&mut f.wy);
+    s.u8(&mut f.wx);
+    let mut i: usize = 0;
+    while i < 16 {
+        s.u64(&mut f.q_due[i]);
+        i = i + 1;
+    }
+    s.bytes(&mut f.q_kind);
+    s.bytes(&mut f.q_val);
+    s.u8(&mut f.q_n);
+    if s.reading && f.q_n > 16 {
+        s.ok = false;
+    }
+    s.u8(&mut f.lcdc_conflict_old);
+    s.b(&mut f.wx_just_changed);
+    s.b(&mut f.tile_sel_glitch);
+    s.b(&mut f.wy_check_pending);
+    s.b(&mut f.wy_just_checked);
+    s.b(&mut f.first_line);
+    fifo_window_objects(f, s);
+    fifo_pipeline(f, s);
+}
+
+fn fifo_window_objects(f: &mut Fifo, s: &mut St) {
+    s.b(&mut f.wy_triggered);
+    s.b(&mut f.wx_triggered);
+    s.u8(&mut f.window_y);
+    s.u8(&mut f.window_tile_x);
+    s.b(&mut f.window_is_being_fetched);
+    s.b(&mut f.cgb_wx_glitch);
+    s.b(&mut f.disable_window_pixel_insertion_glitch);
+    s.b(&mut f.insert_bg_pixel);
+    s.u8(&mut f.n_vis);
+    if s.reading && f.n_vis > 10 {
+        s.ok = false;
+    }
+    s.bytes(&mut f.vis_idx);
+    s.bytes(&mut f.vis_x);
+    s.bytes(&mut f.vis_y);
+    s.u8(&mut f.obj_tile);
+    s.u8(&mut f.obj_flags);
+    s.u16(&mut f.obj_addr);
+    s.bytes(&mut f.obj_data);
+    s.b(&mut f.during_object_fetch);
+    s.b(&mut f.object_fetch_aborted);
+}
+
+fn fifo_pipeline(f: &mut Fifo, s: &mut St) {
+    s.u8(&mut f.fetcher_state);
+    s.u16(&mut f.tile_index_addr);
+    s.u16(&mut f.tile_data_addr);
+    s.u8(&mut f.cur_tile);
+    s.u8(&mut f.cur_attr);
+    s.bytes(&mut f.cur_data);
+    s.b(&mut f.last_tileset);
+    s.u8(&mut f.data_for_sel_glitch);
+    s.bytes(&mut f.bg_px);
+    s.bytes(&mut f.bg_pal);
+    s.bools(&mut f.bg_pri);
+    s.u8(&mut f.bg_read);
+    s.u8(&mut f.bg_size);
+    s.bytes(&mut f.ob_px);
+    s.bytes(&mut f.ob_pal);
+    s.bools(&mut f.ob_pri);
+    s.bytes(&mut f.ob_order);
+    s.u8(&mut f.ob_read);
+    s.u8(&mut f.ob_size);
+    s.b(&mut f.m3);
+    s.u8(&mut f.step);
+    s.u16(&mut f.wait);
+    s.u8(&mut f.position_in_line);
+    s.u8(&mut f.lcd_x);
+    s.b(&mut f.line_has_fractional_scrolling);
+    s.u16(&mut f.last_color);
+    if s.reading && (f.bg_read > 7 || f.bg_size > 8 || f.ob_read > 7 || f.ob_size > 8) {
+        s.ok = false;
+    }
+}

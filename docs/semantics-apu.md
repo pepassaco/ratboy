@@ -1,60 +1,56 @@
 # APU semantics
 
-Code: `crates/apu`. One `Apu::tick` is a dot (2^22 Hz); the model steps at 2^21 Hz. Console
-interface: docs/interfaces.md.
+Code: `crates/apu`. Two cores behind `apu::Apu`:
 
-## Sources
-
-- Pan Docs: https://gbdev.io/pandocs/Audio.html, /Audio_Registers.html, /Audio_details.html
-- gbdev wiki, "Game Boy sound hardware": https://gbdev.gg8.se/wiki/articles/Gameboy_sound_hardware
-- SameBoy `Core/apu.c`, `Core/timing.c`, `Core/memory.c` (MIT, Copyright (c) Lior Halphon):
-  https://github.com/LIJI32/SameBoy. The sub-instruction timing (countdowns, delays, sweep adder,
-  noise counter) is ported from it.
-- Test ROMs: blargg `dmg_sound`, `cgb_sound`; SameSuite `apu/`.
-
-## Behaviours and the unit test that pins each (`crates/apu/src/tests.rt`)
-
-| Behaviour | Source | Unit test | Test ROM |
+| Core | Where | Follows | Licence of origin |
 |---|---|---|---|
-| Read masks, $FF27-$FF2F = $FF | wiki "Register Reading" | `read_masks` | dmg_sound 01 |
-| Power off clears NR10-NR51, keeps wave RAM, ignores writes | Pan Docs NR52 | `power_off_clears_and_ignores_writes` | dmg_sound 11 |
-| DMG keeps and can load length counters while off; CGB clears | wiki "Differences" | `dmg_keeps_length_counters_over_power_cgb_does_not` | dmg_sound 08 |
-| Length expiry | Pan Docs | `length_counter_turns_channel_off` | dmg_sound 02 |
-| Extra length clock; trigger with length 0 gives 63/255 | wiki "Obscure Behavior" | `extra_length_clock_and_trigger_with_zero_length` | dmg_sound 03, 07 |
-| DAC off disables | Pan Docs "DACs" | `dac_off_disables_and_blocks_trigger` | |
-| Sweep overflow on trigger | Pan Docs "Sweep" | `sweep_overflow_on_trigger_turns_channel_off` | dmg_sound 06 |
-| Clearing negate after use disables | wiki | `clearing_negate_after_use_turns_channel_off` | dmg_sound 05 |
-| Wave RAM access while playing (DMG window, CGB redirect) | wiki | `wave_ram_while_playing` | dmg_sound 09, cgb_sound 09 |
-| Zombie mode ($08 writes) | wiki, SameBoy | `zombie_mode_increments_volume` | |
-| Envelope at 64 Hz | Pan Docs "DIV-APU" | `envelope_decays` | |
-| Noise shifts 14/15 stop the LFSR | Pan Docs | `noise_shift_14_never_clocks` | |
-| PCM12 | Pan Docs "PCM registers" | `pcm12_follows_the_duty_wave` | SameSuite apu/channel_1 |
-| Power on with DIV bit high skips an event | SameBoy `GB_apu_init` | `power_on_with_div_bit_high_skips_an_event` | SameSuite apu/div_* |
-| Post-boot registers | Pan Docs "Power Up Sequence" | `post_boot_registers` | |
+| `Apu::Gambatte` (default) | `src/gsr*` | Gambatte-Speedrun r717 `libgambatte/src/sound*` | GPL-2.0-only |
+| `Apu::Hardware` | `src/hw*` | SameBoy `Core/apu.c`; passes more of SameSuite | MIT |
 
-## Implemented, not pinned by a test here (all from SameBoy unless noted)
+r717 is the reference emulator, so it is the default. The hardware core exists because
+SameSuite (measured on real CGBs) shows behaviour r717 does not have. It is selected with
+`Apu::hardware(model, wave_ram)` / `Apu::hardware_post_boot(cgb)`; the console has no `PowerOn`
+field for it yet (docs/interfaces.md, Requests).
 
-- Square start-up delays, first duty step silent, low timer bits kept on retrigger, CGB D/E phantom
-  duty step (SameSuite channel_1/channel_2).
-- Sweep adder delays, restart hold, NR10 write glitches. `NR10_CORRUPTION` is instance specific:
-  UNPINNED.
-- DMG wave RAM corruption on retrigger (dmg_sound 10). The plain block copy of the wiki is used;
-  SameBoy reports that some units also alter the source byte.
-- Wave start delay (3 steps), sample buffer not refilled on trigger, late buffer reads of a stopped
-  channel (dmg_sound 12).
-- Envelope arming on the DIV bit's rising edge, delayed tick on CGB D/E in double speed, zombie mode
-  beyond the $08 writes (the revision differences are non-deterministic on hardware: UNPINNED).
-- Noise counter alignment at start, DMG delayed start and feedback latch, NR43 write steps
-  (SameSuite channel_4).
-- CGB C and older PCM read glitch mask.
+## The default core
+
+- One step per 2 dots (2^21 Hz). The APU keeps its own clock `cc` modulo $8000; length, envelope
+  and sweep events are times on it (r717 `PSG::accumulateChannels`, the units' `counter_`).
+- There is no frame sequencer stepped by DIV: `div_reset` moves `cc` (r717 `PSG::divReset`).
+- Speed switches follow `PSG::speedChange` and memory.cpp `stop` step for step (`set_double_speed`),
+  including the parity of `lastUpdate_` (`lu_odd`). The console must call `div_reset` and then
+  `set_double_speed` right after the access of STOP's second byte, before that M-cycle's ticks.
+- `Apu::run(dots)` (`gsr/run.rt`) equals `dots` calls of `tick`.
+- NR52 off writes 0 to NR10-NR51, so length counters end at their maximum, on the DMG too.
+  NR52 on resets `cc`'s upper bits and the generators (`PSG::reset`).
+- NR43 writes clock the noise generator at once (r717's "Mickey fix", PR 27). After such a write the
+  register shifts even while the channel is off.
+- Revisions are not modelled: only DMG and CGB differ.
+- PCM12/PCM34 do not exist in r717; `pcm12`/`pcm34` give the generators' digital outputs.
+- `Levels::mix` sums as r717 does: each routed channel with its DAC on adds (2d - 15)(volume + 1).
+
+### Post-boot state
+
+r717 requires a boot ROM. `post_boot` replays the boot ROM's sound writes on a power-on APU; the
+generators' phase and `cc` after the real boot are not reproduced (UNPINNED).
+
+## Tests
+
+Unit tests: `src/tests.rt` (default core), `src/hw/tests.rt` (hardware core). The pinned Rattle
+build does not run them; they were run by compiling a copy with `rustc --test` with the dialect
+attributes removed.
+
+Hardware: Gambatte hwtests `sound/` and `speedchange/`, blargg `dmg_sound` / `cgb_sound`,
+SameSuite `apu/`.
 
 ## Unpinned or not modelled
 
-- Wave RAM byte picked by the CPU address bus / PC: CGB late reads of a stopped channel keep the
-  buffer; the PC-dependent case of turning the DAC off at a read is omitted.
-- Revision-specific NR43 glitch patterns beyond one extra shift (SameBoy's tables for CGB D/E).
-- The extra sweep timing SameBoy applies to DIV writes (`during_div_write`).
-- Phase of the generators in `post_boot` (not the result of running the boot chime).
-- Default DMG wave RAM is one unit's pattern (wiki "Power Control").
-- DAC fade, high-pass filter, VIN: analog, not part of the machine.
-- MGB's wave corruption differences; AGB.
+- Where two of a channel's events fall on the same step as a CPU access, r717 handles only one before
+  the access; here both happen. These event times cannot coincide in normal running.
+- DAC fade, high-pass filter, VIN: analog.
+
+## Hardware core
+
+Ported from SameBoy before the reference policy changed. Its unit tests name their sources.
+Unpinned there: the wave RAM byte picked by the CPU address bus or PC in two CGB cases,
+revision-specific NR43 glitch patterns, `NR10_CORRUPTION` (instance specific).

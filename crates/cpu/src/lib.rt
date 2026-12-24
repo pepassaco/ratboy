@@ -111,6 +111,8 @@ pub struct Cpu {
     /// The value on the 16-bit increment/decrement unit this cycle, if any (the
     /// source of the DMG OAM bug).
     pub idu_addr: Option<u16>,
+    /// HALT as Gambatte-Speedrun r717 does it (exec_alu.rt `halt`); set by the console.
+    pub gambatte_halt: bool,
 }
 
 impl Cpu {
@@ -141,6 +143,7 @@ impl Cpu {
             irq_ack: None,
             joypad_held: false,
             idu_addr: None,
+            gambatte_halt: false,
         }
     }
 
@@ -250,7 +253,7 @@ impl Cpu {
 
 /// Ends an opcode fetch: takes an interrupt instead of the fetched byte, or
 /// starts the instruction.
-fn fetch_done(cpu: &mut Cpu, data: u8, irq: Irq) {
+pub(crate) fn fetch_done(cpu: &mut Cpu, data: u8, irq: Irq) {
     if cpu.ime && (irq.pending & 0x1F) != 0 {
         interrupt::begin(cpu);
         return;

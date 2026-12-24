@@ -1,0 +1,308 @@
+#![dialect(Rust)]
+//! Mode 3, one dot at a time: window start, object fetches (with their penalties), one pixel and
+//! one fetcher step per dot. Ported from SameBoy `GB_display_run` (`Core/display.c`, MIT), the
+//! loop after `mode_3_start`; each `GB_SLEEP` there is a `sleep` here. Pan Docs "Rendering"
+//! (mode 3 length), "Pixel FIFO". Pinned by mealybug-tearoom `m3_*`, dmg-acid2, cgb-acid2.
+
+use crate::fifo::{fetch, pixel};
+use crate::{Ppu, Video};
+
+/// Where mode 3 resumes.
+pub const S_LOOP: u8 = 0;
+pub const S_WINDOW: u8 = 1;
+pub const S_OBJ_WAIT: u8 = 2;
+pub const S_OBJ_A: u8 = 3;
+pub const S_OBJ_B: u8 = 4;
+pub const S_OBJ_C: u8 = 5;
+pub const S_OBJ_D: u8 = 6;
+
+fn sleep(p: &mut Ppu, next: u8, dots: u16) {
+    p.fifo.step = next;
+    p.fifo.wait = dots;
+}
+
+pub fn stop(p: &mut Ppu) {
+    p.fifo.m3 = false;
+    p.fifo.wait = 0;
+    p.fifo.during_object_fetch = false;
+    p.fifo.object_fetch_aborted = false;
+}
+
+/// Dot 89 (SameBoy `mode_3_start`): both FIFOs empty but for 8 junk background pixels, which
+/// are dropped with the SCX & 7 fine-scroll pixels.
+pub fn start(p: &mut Ppu, video: &mut Video) {
+    p.fifo.disable_window_pixel_insertion_glitch = false;
+    pixel::bg_clear(p);
+    pixel::ob_clear(p);
+    pixel::push_bg_row(p, 0, 0, 0, false, false);
+    p.fifo.lcd_x = 0;
+    p.fifo.fetcher_state = fetch::GET_TILE_T1;
+    if p.fifo.first_line {
+        p.fifo.wx_triggered = false;
+    }
+    p.fifo.m3 = true;
+    top(p, video);
+}
+
+/// A dot of mode 3.
+pub fn tick(p: &mut Ppu, video: &mut Video) {
+    if p.fifo.wait > 1 {
+        p.fifo.wait = p.fifo.wait - 1;
+        return;
+    }
+    p.fifo.wait = 0;
+    match p.fifo.step {
+        S_LOOP => top(p, video),
+        S_WINDOW => {
+            window_tail(p);
+            after_window(p, video);
+        }
+        S_OBJ_WAIT => {
+            if p.fifo.object_fetch_aborted {
+                finish(p, video);
+            } else {
+                obj_wait(p);
+            }
+        }
+        S_OBJ_A => obj_a(p, video),
+        S_OBJ_B => obj_b(p, video),
+        S_OBJ_C => obj_c(p, video),
+        _ => obj_d(p, video),
+    }
+}
+
+/// The top of a mode-3 dot: the window may start here.
+fn top(p: &mut Ppu, video: &mut Video) {
+    if p.fifo.wy_just_checked {
+        p.fifo.wy_just_checked = false;
+    } else if !p.fifo.wx_triggered && p.fifo.wy_triggered && p.fifo.lcdc & 0x20 != 0 {
+        if window_should_start(p) {
+            p.fifo.window_y = p.fifo.window_y.wrapping_add(1);
+            p.fifo.window_tile_x = 0;
+            pixel::bg_clear(p);
+            if p.fifo.wx == 0 && p.fifo.scx & 7 != 0 && !p.cgb {
+                sleep(p, S_WINDOW, 1);
+                return;
+            }
+            window_tail(p);
+        } else if !p.cgb && p.fifo.wx == 166 && p.fifo.wx == p.fifo.position_in_line.wrapping_add(7) {
+            p.fifo.window_y = p.fifo.window_y.wrapping_add(1);
+        }
+    }
+    after_window(p, video);
+}
+
+/// Whether the window starts in this dot: WX = 0 has its own rules; otherwise WX = x + 7, and on
+/// DMG also x + 6 unless WX was just written (the LCD then shifts one pixel left). WX >= 166
+/// (167 on CGB) never starts it. Pan Docs "Scrolling" (WX 0 and 166); mealybug `m3_wx_*`,
+/// `m3_window_timing*`.
+fn window_should_start(p: &mut Ppu) -> bool {
+    let pos = p.fifo.position_in_line;
+    let wx = p.fifo.wx;
+    if wx == 0 {
+        if pos == 0xF9 {
+            return true;
+        }
+        if pos == 0xF0 && p.fifo.scx & 7 != 0 {
+            return true;
+        }
+        return pos >= 0xF1 && pos <= 0xF8;
+    }
+    let limit: u8 = if p.cgb { 167 } else { 166 };
+    if wx >= limit {
+        return false;
+    }
+    if wx == pos.wrapping_add(7) {
+        return true;
+    }
+    if !p.cgb && wx == pos.wrapping_add(6) && !p.fifo.wx_just_changed {
+        if p.fifo.lcd_x > 0 {
+            p.fifo.lcd_x = p.fifo.lcd_x - 1;
+        }
+        return true;
+    }
+    false
+}
+
+fn window_tail(p: &mut Ppu) {
+    p.fifo.wx_triggered = true;
+    p.fifo.fetcher_state = fetch::GET_TILE_T1;
+    p.fifo.window_is_being_fetched = true;
+}
+
+/// SameBoy `x_for_object_match`.
+fn x_match(p: &Ppu) -> u8 {
+    let x = p.fifo.position_in_line.wrapping_add(8);
+    if x > 0xF0 { 0 } else { x }
+}
+
+fn after_window(p: &mut Ppu, video: &mut Video) {
+    let insert = {
+        let f = &p.fifo;
+        f.wx == f.position_in_line.wrapping_add(7)
+            && (!p.cgb || f.wx == 0)
+            && f.wx_triggered
+            && !f.window_is_being_fetched
+            && f.fetcher_state == fetch::GET_TILE_T1
+            && f.bg_size == 8
+    };
+    if insert {
+        p.fifo.insert_bg_pixel = true;
+    }
+    // Objects left of this x that were never fetched are dropped.
+    let x = x_match(p);
+    while p.fifo.n_vis != 0 && p.fifo.vis_x[(p.fifo.n_vis - 1) as usize] < x {
+        p.fifo.n_vis = p.fifo.n_vis - 1;
+    }
+    p.fifo.during_object_fetch = true;
+    obj_check(p, video);
+}
+
+/// Whether the next object is fetched now. With LCDC bit 1 clear the DMG skips objects; the CGB
+/// fetches them and drops the pixels later.
+fn object_due(p: &Ppu) -> bool {
+    let n = p.fifo.n_vis;
+    if n == 0 {
+        return false;
+    }
+    if p.fifo.lcdc & 0x02 == 0 && !p.cgb {
+        return false;
+    }
+    p.fifo.vis_x[(n - 1) as usize] == x_match(p)
+}
+
+fn obj_check(p: &mut Ppu, video: &mut Video) {
+    if object_due(p) {
+        obj_wait(p);
+    } else {
+        finish(p, video);
+    }
+}
+
+/// The background fetcher runs on until it has read the high byte and its FIFO is not empty;
+/// then one more fetcher dot, then the object fetch.
+fn obj_wait(p: &mut Ppu) {
+    if p.fifo.fetcher_state < fetch::HIGH_T2 || p.fifo.bg_size == 0 {
+        fetch::advance(p);
+        sleep(p, S_OBJ_WAIT, 1);
+        return;
+    }
+    fetch::advance(p);
+    sleep(p, S_OBJ_A, 1);
+}
+
+/// Object fetch: the tile number and flags from OAM.
+fn obj_a(p: &mut Ppu, video: &mut Video) {
+    if p.fifo.object_fetch_aborted {
+        finish(p, video);
+        return;
+    }
+    fetch::advance(p);
+    let i = p.fifo.vis_idx[(p.fifo.n_vis - 1) as usize] as usize;
+    p.fifo.obj_tile = crate::render::oam_at(p, i * 4 + 2);
+    p.fifo.obj_flags = crate::render::oam_at(p, i * 4 + 3);
+    sleep(p, S_OBJ_B, 2);
+}
+
+/// Object fetch: the low byte.
+fn obj_b(p: &mut Ppu, video: &mut Video) {
+    if p.fifo.object_fetch_aborted {
+        finish(p, video);
+        return;
+    }
+    let y = p.fifo.vis_y[(p.fifo.n_vis - 1) as usize];
+    let a = fetch::object_line_address(p, y, p.fifo.obj_tile, p.fifo.obj_flags);
+    p.fifo.obj_addr = a;
+    p.fifo.obj_data[0] = fetch::vram_byte(p, a);
+    sleep(p, S_OBJ_C, 2);
+}
+
+/// Object fetch: the high byte (the address is formed again: LCDC bit 2 may have changed).
+fn obj_c(p: &mut Ppu, video: &mut Video) {
+    if p.fifo.object_fetch_aborted {
+        finish(p, video);
+        return;
+    }
+    p.fifo.during_object_fetch = false;
+    let y = p.fifo.vis_y[(p.fifo.n_vis - 1) as usize];
+    let a = fetch::object_line_address(p, y, p.fifo.obj_tile, p.fifo.obj_flags);
+    p.fifo.obj_addr = a;
+    p.fifo.obj_data[1] = fetch::vram_byte(p, a.wrapping_add(1));
+    sleep(p, S_OBJ_D, 1);
+}
+
+/// The row goes into the object FIFO; another object may be due at the same x.
+fn obj_d(p: &mut Ppu, video: &mut Video) {
+    let last = (p.fifo.n_vis - 1) as usize;
+    let flags = p.fifo.obj_flags;
+    let pal: u8 = if p.cgb && !p.cgb_dmg { flags & 7 } else if flags & 0x10 != 0 { 1 } else { 0 };
+    let order = if priority_by_x(p) { 0 } else { p.fifo.vis_idx[last] };
+    let lo = p.fifo.obj_data[0];
+    let hi = p.fifo.obj_data[1];
+    pixel::overlay_object_row(p, lo, hi, pal, flags & 0x80 != 0, order, flags & 0x20 != 0);
+    let a = p.fifo.obj_addr.wrapping_add(1);
+    p.fifo.data_for_sel_glitch = fetch::vram_byte(p, a);
+    p.fifo.n_vis = p.fifo.n_vis - 1;
+    obj_check(p, video);
+}
+
+/// Objects are ordered by X (DMG, and a CGB in DMG compatibility mode, which the boot ROM sets
+/// through OPRI bit 0) or by OAM index (CGB mode). Pan Docs "Drawing priority"; mooneye
+/// `manual-only/sprite_priority`.
+fn priority_by_x(p: &Ppu) -> bool {
+    !p.cgb || p.cgb_dmg || p.io_opri & 1 != 0
+}
+
+/// The end of a mode-3 dot: a pixel, a fetcher step, and the end of mode 3 after pixel 159.
+fn finish(p: &mut Ppu, video: &mut Video) {
+    p.fifo.object_fetch_aborted = false;
+    p.fifo.during_object_fetch = false;
+    pixel::render(p, video);
+    fetch::advance(p);
+    if p.fifo.position_in_line == 160 {
+        end(p, video);
+        return;
+    }
+    sleep(p, S_LOOP, 1);
+}
+
+/// Mode 3 is over (SameBoy `skip_slow_mode_3`).
+fn end(p: &mut Ppu, video: &mut Video) {
+    p.fifo.position_in_line = 0xF0;
+    p.fifo.line_has_fractional_scrolling = false;
+    if p.fifo.fetcher_state == fetch::HIGH_T1 || p.fifo.fetcher_state == fetch::HIGH_T2 {
+        p.fifo.cur_data[1] = p.fifo.cur_data[0];
+    }
+    // The PPU and the LCD fell out of step (DMG WX quirk): the LCD repeats the last colour.
+    let line = p.fifo.line as u32;
+    while p.fifo.lcd_x < 160 {
+        let c = if p.fifo.lcd_x == 0 { pixel::bg_color0(p) } else { p.fifo.last_color };
+        video.put(p.fifo.lcd_x as u32, line, c);
+        p.fifo.last_color = c;
+        p.fifo.lcd_x = p.fifo.lcd_x + 1;
+    }
+    if p.fifo.line == 143 {
+        p.fifo.window_y = 0xFF;
+    }
+    if !p.cgb && p.fifo.wy_triggered && p.fifo.lcdc & 0x20 != 0 && p.fifo.wx == 166 {
+        p.fifo.wx_triggered = true;
+        p.fifo.window_tile_x = 1;
+        p.fifo.window_y = p.fifo.window_y.wrapping_add(1);
+    } else {
+        p.fifo.wx_triggered = false;
+    }
+    stop(p);
+}
+
+/// Mode 3 ran into the next line: the rest of `line` is white (UNPINNED; SameBoy "display9").
+pub fn abort_line(p: &mut Ppu, line: u8, video: &mut Video) {
+    let white: u16 = if p.cgb { 0x7FFF } else { 0 };
+    while p.fifo.lcd_x < 160 {
+        video.put(p.fifo.lcd_x as u32, line as u32, white);
+        p.fifo.lcd_x = p.fifo.lcd_x + 1;
+    }
+    p.fifo.position_in_line = 0xF0;
+    p.fifo.line_has_fractional_scrolling = false;
+    p.fifo.wx_triggered = false;
+    stop(p);
+}

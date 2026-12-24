@@ -55,7 +55,7 @@ jobs:
               --library-crates core,os,access,heap,global,alloc,std \
               --crate-name "$name" --output "$out" $LIB "$@"
           }
-          rb_build "$B/ratboy" ratboy $(all_specs) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie"
+          rb_build "$B/ratboy" ratboy $(all_specs) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie,quick"
           rb_build "$B/cpucheck" cpucheck $(cpu_spec) "cpucheck=tools/cpucheck/src/main.rt,core,std,cpu"
           "$B/ratboy" --help > /dev/null 2>&1 || true
       - name: Package

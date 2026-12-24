@@ -30,10 +30,13 @@ one X add 65; checked, matching r717's formulas).
 | `bgPalette`/`spPalette`, `dmgColorsBgr15` | `bg_palette`, `sp_palette`, `dmg_colors` | palette.rt |
 
 - r717 updates the LCD lazily, up to the cycle of each access; ratboy calls the same `update(cc)`
-  every dot (`Ppu::dot`). The PPU state machine is designed to give the same result however the
-  updates are split (r717 itself updates at arbitrary access points). The one speed path that
-  depends on the split, `doFullTilesUnrolled`, only acts when 8 or more cycles are pending; with
-  per-dot updates it never acts, so it is omitted.
+  every dot (`Ppu::dot`; the quick path calls it with larger strides). The PPU state machine is
+  designed to give the same result however the updates are split (r717 itself updates at
+  arbitrary access points). In place of r717's `doFullTilesUnrolled`, `render::whole_tile` runs
+  `Tile::f0..f5` back to back when the budget covers a whole tile with no sprite, window start or
+  line end in it; nothing outside the PPU can change inside one update, so its result equals the
+  per-cycle states'. `dot` skips the event scan while the clock is before `ev_next` (the earliest
+  event; refreshed after every call that can move an event).
 - Events due at the same time run in r717's MinKeeper order: `event_ly` first, then the memory
   event with the highest index (m0irq, m2irq, hdma, spritemap, lycirq, m1irq, updatewy2,
   oneshot_statirq).
@@ -108,9 +111,19 @@ one X add 65; checked, matching r717's formulas).
   LY < 144, at least 3 (+3 ds) cycles before the next LY, after this line's mode 0). GHW
   `dma/*` (hdma tests), `halt/*`.
 - **Speed switch** (`PPU::speedChange`): video cycle kept, `now` decremented by 1 when leaving
-  double speed, everything rescheduled; applied at `cc + 8` from normal speed. GHW `speedchange/*`.
+  double speed, everything rescheduled; applied at `stop_cc + 8` from normal speed and at
+  `stop_cc` from double speed, where `stop_cc` is the access cycle of STOP's second byte. The
+  console reports the switch 4 cycles after that, so leaving double speed is applied in the past:
+  the PPU rewinds its budget (signed, rounding down) so the cycles since then count at normal
+  speed, as in r717. GHW `speedchange/*`, `lcd_offset/*`, every `*_lcdoffset*` test (101/103 of
+  the 103 pass after this fix).
 - **Post-boot without a boot ROM** (`post_boot`): positioned like r717's `PPU::loadState` for a
   state outside mode 3 at the given video cycle. UNPINNED (r717 needs a boot ROM).
+
+## Headless mode
+
+`set_render(false)` skips colour lookup and pixel output only; the sprite-word shifts, window
+start checks and every timing path still run, so the machine state's timing is identical.
 
 ## Hardware options (not r717)
 
@@ -121,7 +134,8 @@ one X add 65; checked, matching r717's formulas).
 
 ## Not modelled / unfinished
 
-- r717's screen blanking on LCD-off and its first-frame handling are output-level (`--png` /
-  frame pacing): the console's `run_frame` should use `vblank_started` / `next_mode1_irq_time`.
+- LCD off: `vblank_started` fires 4 lines after the LCDC write and then once per frame, as r717's
+  blit event (memory.cpp, LCDC write: `cc + (456*4 << ds)`); the console paints the blank frame
+  on the second one, as r717 does (oracle campaign repro 3: white at +144096 ticks).
 - `Gb::key` should treat the PPU's absolute times (`cc`, `now`, `ly_time`, `ev`, `lyc_time`,
   `oam_lu`, `last_m0_time`, `next_m0_time`) relative to `cc`.

@@ -5,26 +5,42 @@ import unittest
 from gambatte import GLYPHS, expectations, shows, to_gambatte
 from harness import fields, need
 from pngread import read_png
-from suite import COLLECTION, Suite, emulate, make, shot, walk
+from suite import COLLECTION, GAMES, PROFILE, Suite, emulate, make, shot, walk
 
 # Gambatte runs 15 frames after the boot ROM; one more because our first
 # run_frame after the post-boot state may be a partial one.
 FRAMES = 16
 
+# With the boot ROMs (RATBOY_GAMES, default /games: cgb_boot.bin, dmg_boot.bin, and r717's
+# power-on data poweron-r717-{cgb,dmg}.bin), run as r717's testrunner / the oracle's hwtest do:
+# (186 + 15) frames' worth of time on CGB, (334 + 15) on DMG, then the last completed frame.
+FRAME_TICKS = 140448
+
+
+def run_args(model):
+    boot = os.path.join(GAMES, model + "_boot.bin")
+    if not os.path.exists(boot):
+        return ["--frames", FRAMES]
+    args = ["--boot", boot, "--ticks", ((186 if model == "cgb" else 334) + 15) * FRAME_TICKS]
+    poweron = os.path.join(GAMES, "poweron-r717-%s.bin" % model)
+    if os.path.exists(poweron):
+        args += ["--poweron", poweron]
+    return args
+
 
 def text_case(expected):
     def run(case):
         if expected.startswith("audio"):
-            res = emulate(case, "--frames", FRAMES, "--audio-silence")
+            res = emulate(case, *run_args(case.model), "--audio-silence")
             heard = fields(res.stdout)["audio"]
             return heard == ("constant" if expected == "audio0" else "varying")
-        return shows(shot(case, "--frames", FRAMES)[1], expected)
+        return shows(shot(case, *run_args(case.model))[1], expected)
     return run
 
 
 def png_case(png):
     def run(case):
-        pixels = shot(case, "--frames", FRAMES)[1]
+        pixels = shot(case, *run_args(case.model))[1]
         if case.model == "cgb":
             pixels = to_gambatte(pixels)
         want = read_png(png)[2]

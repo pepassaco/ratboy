@@ -12,14 +12,34 @@ pub struct Huc1 {
     pub ram_bank: u8,
     /// Infrared transmitter.
     pub led: bool,
+    /// Follow r717 (r717.rt), which treats HuC1 much like MBC1 and uses the next two fields.
+    pub r717: bool,
+    pub ram_enable: bool,
+    pub mode: bool,
 }
 
 impl Huc1 {
-    pub fn new() -> Huc1 {
-        Huc1 { ir_mode: false, bank: 1, ram_bank: 0, led: false }
+    pub fn new(r717: bool) -> Huc1 {
+        Huc1 {
+            ir_mode: false,
+            bank: 1,
+            ram_bank: 0,
+            led: false,
+            r717,
+            ram_enable: false,
+            mode: false,
+        }
+    }
+
+    pub fn bank_high(&self) -> usize {
+        if self.r717 { self.bank_high_r717() } else { self.bank as usize }
     }
 
     pub fn write(&mut self, addr: u16, v: u8) {
+        if self.r717 {
+            self.write_r717(addr, v);
+            return;
+        }
         match addr >> 13 {
             0 => self.ir_mode = (v & 0x0F) == 0x0E,
             1 => self.bank = v & 0x3F,
@@ -29,6 +49,9 @@ impl Huc1 {
     }
 
     pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+        if self.r717 {
+            return self.window_r717(ram_len, addr);
+        }
         if self.ir_mode {
             Window::Ir
         } else {

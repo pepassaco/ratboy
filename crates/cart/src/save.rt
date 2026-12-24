@@ -6,7 +6,6 @@
 //! `Cart::advance`, and overwrites the stamp (bytes 0..8) of a file meant for Gambatte.
 #![dialect(Rust)]
 
-use super::rtc::Rtc;
 use super::{Cart, Mbc};
 
 /// MBC2's `.sav` is one whole 8 KiB bank in Gambatte.
@@ -48,7 +47,11 @@ impl Cart {
             return out;
         }
         match &self.mbc {
-            Mbc::Mbc2(_) => {
+            Mbc::Mbc2(m) => {
+                if m.r717 {
+                    out.extend_from_slice(&self.ram);
+                    return out;
+                }
                 // Repeated as the hardware mirrors it, high nibble set.
                 for i in 0..MBC2_SAV {
                     out.push(0xF0 | self.ram[i % 512]);
@@ -65,7 +68,7 @@ impl Cart {
             return;
         }
         let nibbles = match self.mbc {
-            Mbc::Mbc2(_) => true,
+            Mbc::Mbc2(m) => !m.r717,
             _ => false,
         };
         for i in 0..self.ram.len() {
@@ -75,14 +78,21 @@ impl Cart {
         }
     }
 
-    /// The `.rtc` file, stamped with `rtc_stamp`. Empty without a clock.
+    /// The `.rtc` file: current gambatte-core's lossless form (r717's 8-byte form is `rtc_r717`).
+    /// Empty without a clock.
     pub fn rtc(&self) -> Vec<u8> {
+        self.rtc_full()
+    }
+
+    /// Current gambatte-core's `.rtc`: the stamp and every clock register.
+    pub fn rtc_full(&self) -> Vec<u8> {
         let now = self.rtc_stamp;
         let mut out: Vec<u8> = Vec::new();
         match &self.mbc {
             Mbc::Mbc3(m) => {
                 if m.has_rtc {
-                    let r = &m.rtc;
+                    let mut r = m.rtc;
+                    r.set_r717(false);
                     push_be(&mut out, now, 8);
                     out.push(r.days_high & 0xC1);
                     out.push(r.days_low);
@@ -108,69 +118,80 @@ impl Cart {
         out
     }
 
-    /// The `.rtc` file of Gambatte-Speedrun r717 for an MBC3 clock: the UNIX time at which
-    /// the clock read zero, 4 bytes of seconds and 4 of microseconds (written as 0). `now`
-    /// is the host's time. r717 libgambatte/src/mem/cartridge.cpp and time.cpp.
-    pub fn rtc_r717(&self, now: u64) -> Vec<u8> {
-        let mut out: Vec<u8> = Vec::new();
+    /// The clock as seconds and crystal periods into the next one.
+    fn clock_time(&self) -> Option<(u64, u32)> {
         match &self.mbc {
             Mbc::Mbc3(m) => {
-                if m.has_rtc {
-                    let r = &m.rtc;
-                    let days = (((r.days_high & 0x01) as u64) << 8) | (r.days_low as u64);
-                    let total = days * 86400
-                        + (r.hours as u64) * 3600
-                        + (r.minutes as u64) * 60
-                        + (r.seconds as u64);
-                    let base: u64 = if now > total { now - total } else { 0 };
-                    push_be(&mut out, base, 4);
-                    push_be(&mut out, 0, 4);
-                }
+                if m.has_rtc { Some((m.rtc.seconds_counted(), m.rtc.sub)) } else { None }
             }
-            _ => {}
+            Mbc::Huc3(m) => {
+                let secs = m.field(0x13) * 86400 + m.field(0x10) * 60 + ((m.sub / 32768) as u64);
+                Some((secs, m.sub % 32768))
+            }
+            _ => None,
+        }
+    }
+
+    /// Gambatte-Speedrun r717's `.rtc`: the UNIX time at which the clock read zero, as 4
+    /// bytes of seconds and 4 of microseconds. `now` is the host's time (whole seconds); the
+    /// arithmetic is modulo 2^32, so loading with the same `now` gives the same clock.
+    /// r717 libgambatte/src/mem/cartridge.cpp and time.cpp (file layout).
+    pub fn rtc_r717(&self, now: u64) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        if let Some((secs, sub)) = self.clock_time() {
+            let part: u64 = (sub as u64) * 1000000 / 32768;
+            let borrow: u64 = if part > 0 { 1 } else { 0 };
+            let base = now.wrapping_sub(secs).wrapping_sub(borrow);
+            push_be(&mut out, base & 0xFFFFFFFF, 4);
+            push_be(&mut out, if part > 0 { 1000000 - part } else { 0 }, 4);
         }
         out
     }
 
-    /// Sets an MBC3 clock from an r717 `.rtc` file, given the host's time `now`.
+    /// Sets the clock from an r717 `.rtc` file (4 or 8 bytes), given the host's time `now`.
     pub fn load_rtc_r717(&mut self, data: &[u8], now: u64) {
         if data.len() < 4 {
             return;
         }
         let base = be(data, 0, 4);
-        let elapsed: u64 = if now > base { now - base } else { 0 };
+        let usec: u64 = if data.len() >= 8 { be(data, 4, 4) % 1000000 } else { 0 };
+        let borrow: u64 = if usec > 0 { 1 } else { 0 };
+        let secs = now.wrapping_sub(base).wrapping_sub(borrow) & 0xFFFFFFFF;
+        let part: u64 = if usec > 0 { 1000000 - usec } else { 0 };
+        let sub = ((part * 32768 + 999999) / 1000000) as u32 % 32768;
         match &mut self.mbc {
             Mbc::Mbc3(m) => {
                 if m.has_rtc {
-                    m.rtc = Rtc::new();
-                    m.rtc.advance_seconds(elapsed);
+                    m.rtc.set_counted(secs, sub);
                 }
+            }
+            Mbc::Huc3(m) => {
+                m.set_field(0x10, (secs / 60) % 1440);
+                m.set_field(0x13, secs / 86400);
+                m.sub = ((secs % 60) as u32) * 32768 + sub;
             }
             _ => {}
         }
     }
 
-    /// Loads a `.rtc` file (ignored without a clock). A 22-byte (or HuC3) file of current
-    /// gambatte-core restores the clock exactly, with no time added for the time away. An
-    /// MBC3 file of 4 or 8 bytes is r717's, read with `rtc_stamp` as the time now.
+    /// Loads a `.rtc` file of either kind (ignored without a clock). No time is added for the
+    /// time away with current gambatte-core's form; r717's form is read with `rtc_stamp` as
+    /// the time now, so a host loading a file from Gambatte sets `rtc_stamp` first.
     pub fn load_rtc(&mut self, data: &[u8]) {
         if data.len() < 4 || !self.has_clock() {
             return;
         }
-        let huc3 = match self.mbc {
-            Mbc::Huc3(_) => true,
-            _ => false,
-        };
-        if !huc3 && data.len() <= 8 {
+        if data.len() <= 8 {
             let now = self.rtc_stamp;
             self.load_rtc_r717(data, now);
             return;
         }
-        self.rtc_stamp = if data.len() < 8 { be(data, 0, 4) } else { be(data, 0, 8) };
+        self.rtc_stamp = be(data, 0, 8);
         match &mut self.mbc {
             Mbc::Mbc3(m) => {
                 if data.len() >= 22 {
-                    let r = &mut m.rtc;
+                    let mut r = m.rtc;
+                    r.set_r717(false);
                     r.days_high = byte(data, 8) & 0xC1;
                     r.days_low = byte(data, 9);
                     r.hours = byte(data, 10) & 0x1F;
@@ -184,6 +205,8 @@ impl Cart {
                         byte(data, 18),
                         byte(data, 17) & 0xC1,
                     ];
+                    r.set_r717(m.r717);
+                    m.rtc = r;
                 }
             }
             Mbc::Huc3(m) => {

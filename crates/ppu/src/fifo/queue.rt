@@ -1,0 +1,256 @@
+#![dialect(Rust)]
+//! When a CPU register write reaches the pixel pipeline.
+//!
+//! The console delivers every PPU write at the M-cycle's access point `A` (`Ppu::cc` at the
+//! write). The pipeline sees most registers change at `A`, but some interact with the LCD and land
+//! earlier or later, some in two steps. The table is SameBoy's `cycle_write` conflict maps
+//! (`Core/sm83_cpu.c`, MIT; ported), for CPU CGB C and DMG-B:
+//!
+//! | Register | DMG | CGB normal speed | CGB double speed |
+//! |---|---|---|---|
+//! | LCDC | `A-2`: old \| (new & BG_EN) (OBJ_EN cleared at once in two cases); `A-1`: new | `A`; a 1 -> 0 change of bit 4 makes the tile-select glitch for 1 T-cycle | `A-2`: new except BG_EN and ENABLE, tile-select glitch if bit 4 changes; `A`: new |
+//! | SCY | `A-1` | `A` | `A` |
+//! | SCX | `A-2` | `A` | `A-2` |
+//! | BGP, OBP0, OBP1 | `A-2`: old \| new; `A-1`: new | `A-1` | `A` |
+//! | WY | `A` | `A` | `A` |
+//! | WX | `A`, and "just changed" for 1 T-cycle | `A+1` | `A` |
+//!
+//! Offsets are T-cycles, which are `Ppu::cc` units at both speeds. Pinned by mealybug-tearoom
+//! (`m3_lcdc_*`, `m3_scx_*`, `m3_scy_change`, `m3_bgp_change*`, `m3_obp0_change`, `m3_wx_*`),
+//! see docs/semantics-ppu.md for which pass.
+
+use crate::fifo::{mode3, QUEUE};
+use crate::Ppu;
+
+pub const K_LCDC: u8 = 0;
+pub const K_SCX: u8 = 1;
+pub const K_SCY: u8 = 2;
+pub const K_BGP: u8 = 3;
+pub const K_OBP0: u8 = 4;
+pub const K_OBP1: u8 = 5;
+pub const K_WY: u8 = 6;
+pub const K_WX: u8 = 7;
+pub const K_OR_BGP: u8 = 8;
+pub const K_OR_OBP0: u8 = 9;
+pub const K_OR_OBP1: u8 = 10;
+pub const K_LCDC_DMG1: u8 = 11;
+pub const K_LCDC_DMG2: u8 = 12;
+pub const K_WX_DMG: u8 = 13;
+pub const K_WX_DMG_END: u8 = 14;
+pub const K_LCDC_CGB: u8 = 15;
+pub const K_TSG_END: u8 = 16;
+pub const K_LCDC_CGBDS1: u8 = 17;
+pub const K_LCDC_CGBDS2: u8 = 18;
+pub const K_TSG_START: u8 = 19;
+
+/// A CPU write to a PPU register at the clock (the access point): queues its effects.
+pub fn cpu_write(p: &mut Ppu, addr: u16, v: u8) {
+    let a = p.cc;
+    let dmg = !p.cgb;
+    let ds = p.ds;
+    match addr {
+        0xFF40 => {
+            if dmg {
+                push(p, a.saturating_sub(2), K_LCDC_DMG1, v);
+                push(p, a.saturating_sub(1), K_LCDC_DMG2, v);
+            } else if !ds {
+                push(p, a, K_TSG_START, v);
+                push(p, a, K_LCDC_CGB, v);
+                push(p, a + 1, K_TSG_END, 0);
+            } else {
+                push(p, a.saturating_sub(2), K_LCDC_CGBDS1, v);
+                push(p, a, K_LCDC_CGBDS2, v);
+            }
+        }
+        0xFF42 => {
+            let at = if dmg { a.saturating_sub(2) } else if ds { a } else { a };
+            push(p, at, K_SCY, v);
+        }
+        0xFF43 => {
+            let at = if dmg || ds { a.saturating_sub(2) } else { a };
+            push(p, at, K_SCX, v);
+        }
+        0xFF47 => palette(p, a, K_BGP, K_OR_BGP, v),
+        0xFF48 => palette(p, a, K_OBP0, K_OR_OBP0, v),
+        0xFF49 => palette(p, a, K_OBP1, K_OR_OBP1, v),
+        0xFF4A => push(p, a, K_WY, v),
+        0xFF4B => {
+            if dmg {
+                push(p, a, K_WX_DMG, v);
+                push(p, a + 1, K_WX_DMG_END, 0);
+            } else if !ds {
+                push(p, a + 1, K_WX, v);
+            } else {
+                push(p, a, K_WX, v);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn palette(p: &mut Ppu, a: u64, set: u8, or: u8, v: u8) {
+    if !p.cgb {
+        push(p, a.saturating_sub(2), or, v);
+        push(p, a.saturating_sub(1), set, v);
+    } else if !p.ds {
+        push(p, a.saturating_sub(1), set, v);
+    } else {
+        push(p, a, set, v);
+    }
+}
+
+/// Queues one effect, in due-time order (stable). With rendering off, or a full queue, effects
+/// are applied at once (the oldest first).
+fn push(p: &mut Ppu, due: u64, kind: u8, v: u8) {
+    if !p.render {
+        apply(p, kind, v);
+        return;
+    }
+    if (p.fifo.q_n as usize) == QUEUE {
+        pop_front(p);
+    }
+    let n = p.fifo.q_n as usize;
+    let mut i = n;
+    while i > 0 && p.fifo.q_due[i - 1] > due {
+        p.fifo.q_due[i] = p.fifo.q_due[i - 1];
+        p.fifo.q_kind[i] = p.fifo.q_kind[i - 1];
+        p.fifo.q_val[i] = p.fifo.q_val[i - 1];
+        i = i - 1;
+    }
+    p.fifo.q_due[i] = due;
+    p.fifo.q_kind[i] = kind;
+    p.fifo.q_val[i] = v;
+    p.fifo.q_n = (n + 1) as u8;
+}
+
+/// Applies the oldest queued effect.
+fn pop_front(p: &mut Ppu) {
+    let n = p.fifo.q_n as usize;
+    if n == 0 {
+        return;
+    }
+    let kind = p.fifo.q_kind[0];
+    let v = p.fifo.q_val[0];
+    let mut i: usize = 1;
+    while i < n {
+        p.fifo.q_due[i - 1] = p.fifo.q_due[i];
+        p.fifo.q_kind[i - 1] = p.fifo.q_kind[i];
+        p.fifo.q_val[i - 1] = p.fifo.q_val[i];
+        i = i + 1;
+    }
+    p.fifo.q_n = (n - 1) as u8;
+    apply(p, kind, v);
+}
+
+/// Applies every effect due at or before `t` (the start of the dot about to run).
+pub fn apply_due(p: &mut Ppu, t: u64) {
+    while p.fifo.q_n != 0 && p.fifo.q_due[0] <= t {
+        pop_front(p);
+    }
+}
+
+/// Applies everything queued.
+pub fn apply_all(p: &mut Ppu) {
+    while p.fifo.q_n != 0 {
+        pop_front(p);
+    }
+}
+
+fn apply(p: &mut Ppu, kind: u8, v: u8) {
+    match kind {
+        K_LCDC => set_lcdc(p, v),
+        K_SCX => p.fifo.scx = v,
+        K_SCY => p.fifo.scy = v,
+        K_BGP => p.fifo.bgp = v,
+        K_OBP0 => p.fifo.obp0 = v,
+        K_OBP1 => p.fifo.obp1 = v,
+        K_OR_BGP => p.fifo.bgp = p.fifo.bgp | v,
+        K_OR_OBP0 => p.fifo.obp0 = p.fifo.obp0 | v,
+        K_OR_OBP1 => p.fifo.obp1 = p.fifo.obp1 | v,
+        K_WY => {
+            p.fifo.wy = v;
+            p.fifo.wy_check_pending = true;
+        }
+        K_WX => {
+            p.fifo.wx = v;
+            crate::fifo::fetch::update_wx_glitch(p);
+        }
+        K_WX_DMG => {
+            p.fifo.wx = v;
+            p.fifo.wx_just_changed = true;
+        }
+        K_WX_DMG_END => p.fifo.wx_just_changed = false,
+        _ => apply_lcdc_kind(p, kind, v),
+    }
+}
+
+/// The LCDC steps (SameBoy `GB_CONFLICT_DMG_LCDC`, `GB_CONFLICT_LCDC_CGB`,
+/// `GB_CONFLICT_LCDC_CGB_DOUBLE`).
+fn apply_lcdc_kind(p: &mut Ppu, kind: u8, v: u8) {
+    let old = p.fifo.lcdc;
+    match kind {
+        K_LCDC_DMG1 => {
+            p.fifo.lcdc_conflict_old = old;
+            let mut o = (old & 0xA3) | (v & 0x5C);
+            if v & 0x02 == 0 && (p.fifo.position_in_line == 0 || p.fifo.during_object_fetch) {
+                o = o & !0x02;
+            }
+            set_lcdc(p, o | (v & 0x01));
+        }
+        K_LCDC_DMG2 => {
+            set_lcdc(p, v);
+            let was = p.fifo.lcdc_conflict_old;
+            if was & 0x20 != 0 && v & 0x20 == 0 && p.fifo.window_is_being_fetched {
+                p.fifo.disable_window_pixel_insertion_glitch = true;
+            }
+        }
+        K_LCDC_CGB => set_lcdc(p, v),
+        K_TSG_END => p.fifo.tile_sel_glitch = false,
+        K_TSG_START => {
+            if !v & old & 0x10 != 0 {
+                p.fifo.tile_sel_glitch = true;
+            }
+        }
+        K_LCDC_CGBDS1 => {
+            p.fifo.tile_sel_glitch = (v ^ old) & 0x10 != 0;
+            set_lcdc(p, (v & !0x81) | (old & 0x81));
+        }
+        _ => {
+            // K_LCDC_CGBDS2
+            p.fifo.tile_sel_glitch = false;
+            set_lcdc(p, v);
+        }
+    }
+}
+
+/// LCDC as the pipeline sees it changes (SameBoy `GB_write_memory` case `GB_IO_LCDC`): turning
+/// the LCD on starts the first line; on DMG, clearing OBJ_EN during an object fetch aborts it.
+fn set_lcdc(p: &mut Ppu, v: u8) {
+    let old = p.fifo.lcdc;
+    if v & 0x80 != 0 && old & 0x80 == 0 {
+        lcd_on(p);
+    } else if v & 0x80 == 0 && old & 0x80 != 0 {
+        p.fifo.m3 = false;
+        p.fifo.wy_triggered = false;
+        p.fifo.synced = false;
+    }
+    if !p.cgb && old & 0x02 != 0 && v & 0x02 == 0 && p.fifo.during_object_fetch {
+        p.fifo.object_fetch_aborted = true;
+    }
+    p.fifo.lcdc = v;
+    p.fifo.wy_check_pending = true;
+}
+
+/// The LCD is turned on: line 0 has no OAM scan (so no objects), the window starts over.
+/// SameBoy `GB_display_run` state 0.
+fn lcd_on(p: &mut Ppu) {
+    p.fifo.first_line = true;
+    p.fifo.window_y = 0xFF;
+    p.fifo.wy_triggered = false;
+    p.fifo.wx_triggered = false;
+    p.fifo.n_vis = 0;
+    p.fifo.position_in_line = 0xF0;
+    p.fifo.line_has_fractional_scrolling = false;
+    mode3::stop(p);
+    p.fifo.synced = false;
+}

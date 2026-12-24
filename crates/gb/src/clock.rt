@@ -58,19 +58,66 @@ pub fn stall_cycles(t: u32) -> u32 {
 
 /// One CPU M-cycle with the power on. See the module comment for the order.
 pub fn m_cycle(gb: &mut Gb, out: &mut Output) {
+    if m_cycle_body(gb, out) {
+        run_t(gb, M_T, out);
+    } else {
+        m_cycle_hdma(gb, out);
+    }
+    m_cycle_tail(gb, out);
+}
+
+/// Everything of one M-cycle up to its four T-cycles (for `m_cycle` and crates/quick): the
+/// prologue (counters, render switch, joypad, STOP wake, HBlank-DMA/HALT bookkeeping), then for a
+/// stall M-cycle the OAM DMA step, for a CPU M-cycle the OAM DMA step, the access and the CPU's
+/// completion. Returns false — after the prologue only — when the M-cycle belongs to an HDMA/GDMA
+/// service (one running, or an opcode fetch that starts one), whose byte windows interleave with
+/// the T-cycles: the caller then calls `m_cycle_hdma` instead of running the T-cycles. Either way
+/// `m_cycle_tail` ends the M-cycle.
+pub fn m_cycle_body(gb: &mut Gb, out: &mut Output) -> bool {
     gb.counters.cycles = gb.counters.cycles.wrapping_add(1);
+    if gb.ppu.render != out.want_video {
+        gb.ppu.set_render(out.want_video);
+    }
     joypad::update(gb);
     speed::stop_wake(gb);
     hdma::track_halt(gb);
     if gb.hdma.copying {
-        hdma_cycle(gb, out);
-    } else if gb.stall > 0 {
+        return false;
+    }
+    if gb.stall > 0 {
         dma::begin(gb);
         gb.stall = gb.stall - 1;
-        run_t(gb, M_T, out);
-    } else {
-        cpu_cycle(gb, out);
+        return true;
     }
+    dmg_early_wake(gb);
+    if gb.cpu.at_fetch() && gb.hdma.request != hdma::Request::None {
+        return false;
+    }
+    cpu_access(gb, out);
+    true
+}
+
+/// An M-cycle of an HDMA/GDMA service, T-cycles included (after `m_cycle_body` returned false).
+pub fn m_cycle_hdma(gb: &mut Gb, out: &mut Output) {
+    if gb.hdma.copying {
+        hdma_cycle(gb, out);
+        return;
+    }
+    // An opcode fetch that starts a service: the fetch's read, then the first byte window.
+    gb.counters.instructions = gb.counters.instructions.wrapping_add(1);
+    dma::begin(gb);
+    let mut data: u8 = 0xFF;
+    if let Access::Read(addr) = gb.cpu.pins() {
+        data = bus::cpu_read(gb, addr);
+    }
+    hdma::start(gb, data);
+    if hdma::copy_cycle(gb, out) {
+        bytes_done(gb);
+    }
+}
+
+/// The end of every M-cycle: the PPU learns whether the CPU is halted; audio levels if wanted.
+pub fn m_cycle_tail(gb: &mut Gb, out: &mut Output) {
     gb.ppu.set_halted(gb.cpu.halted());
     if out.want_audio {
         out.audio.push(gb.apu.levels());
@@ -94,17 +141,22 @@ fn hdma_cycle(gb: &mut Gb, out: &mut Output) {
         gb.hdma.copying = true;
         gb.hdma.resume = true;
     } else if hdma::copy_cycle(gb, out) {
-        gb.hdma.tail = true;
+        bytes_done(gb);
     }
 }
 
-/// An M-cycle in which the CPU makes its access: OAM DMA step, the access, the CPU completes the
-/// M-cycle, then its four T-cycles run. At an opcode fetch with an HDMA/GDMA request the
-/// service starts instead, and this M-cycle's T-cycles are its first byte window.
-fn cpu_cycle(gb: &mut Gb, out: &mut Output) {
+/// The last byte window is over: the extra M-cycle follows (r717 `dma`'s `cc += 4`).
+/// UNPINNED: r717 makes the boundary 4 T-cycles sooner after a request that waited through a
+/// HALT (`hdma_requested`, `cc -= 4`); modelling that made Gambatte dma/* worse, so not done.
+fn bytes_done(gb: &mut Gb) {
+    gb.hdma.tail = true;
+}
+
+/// The CPU's part of an M-cycle without an HDMA/GDMA start: OAM DMA step, the access, the CPU
+/// completes the M-cycle (its four T-cycles follow in `m_cycle`).
+fn cpu_access(gb: &mut Gb, out: &mut Output) {
     let access = gb.cpu.pins();
-    let fetch = gb.cpu.at_fetch();
-    if fetch {
+    if gb.cpu.at_fetch() {
         gb.counters.instructions = gb.counters.instructions.wrapping_add(1);
     }
     dma::begin(gb);
@@ -117,20 +169,48 @@ fn cpu_cycle(gb: &mut Gb, out: &mut Output) {
     if gb.config.model == crate::Model::Dmg {
         oam_bug(gb, access);
     }
-    if fetch && gb.hdma.request != hdma::Request::None {
-        hdma::start(gb, data);
-        if hdma::copy_cycle(gb, out) {
-            gb.hdma.tail = true;
-        }
+    complete_cpu(gb, data, out);
+}
+
+/// r717's HALT wake on DMG (`Memory::event`, `intevent_interrupts`: `cc += 4 * (isCgb() ||
+/// cc - eventTime < 2)`): the CPU resumes 4 T-cycles after the first wake check at or after the
+/// interrupt, except on DMG when the interrupt came at least 2 T-cycles before that check — then
+/// it resumes at the check itself. In M-cycle terms: a DMG CPU that has been halted for more than
+/// one M-cycle (r717's first check is 12 T-cycles after the HALT fetch on DMG) fetches in this
+/// very M-cycle when an interrupt became pending in the previous one's first half. Only PPU
+/// interrupts can fall there (timer and serial requests land on the access grid or 1 T before).
+fn dmg_early_wake(gb: &mut Gb) {
+    let halted = gb.cpu.halted();
+    if !halted {
+        gb.halt_cycles = 0;
         return;
     }
-    complete_cpu(gb, data, out);
-    run_t(gb, M_T, out);
+    gb.halt_cycles = gb.halt_cycles.saturating_add(1);
+    if gb.config.is_cgb() || gb.halt_cycles < 2 {
+        return;
+    }
+    let pending = gb.ie & gb.iflag & 0x1F;
+    if pending == 0 {
+        return;
+    }
+    let now = gb.ppu.cc();
+    let age = now.wrapping_sub(gb.irq_time);
+    if age >= 2 && age < (M_T as u64) {
+        gb.cpu.clock(0xFF, Irq { pending });
+    }
 }
 
 /// The CPU completes its M-cycle with `IE & IF` as it stands (`IRQ_SAMPLE`).
 fn complete_cpu(gb: &mut Gb, data: u8, out: &mut Output) {
-    let irq = Irq { pending: gb.ie & gb.iflag & 0x1F };
+    let mut lines = gb.iflag;
+    // HALT's check (its second cycle) is r717's `pendingIrqs(cc)` (cpu.cpp case $76), which sees
+    // the PPU's requests as soon as they are flagged, even those whose dispatch waits for their
+    // due time (`irq_cc`, held in `ppu_irq_hold`).
+    if gb.cpu.phase == cpu::Phase::Exec && gb.cpu.opcode == 0x76 && gb.cpu.step == 1 {
+        lines = lines | gb.ppu_irq_hold;
+        hdma::halt_check(gb);
+    }
+    let irq = Irq { pending: gb.ie & lines & 0x1F };
     gb.cpu.clock(data, irq);
     if let Some(mask) = gb.cpu.ack() {
         ack_irq(gb, mask, out);
@@ -198,7 +278,7 @@ pub fn run_t(gb: &mut Gb, n: u8, out: &mut Output) {
 
 /// One CPU T-cycle: the system counter, then the ticks of absolute time it spans.
 fn t_cycle(gb: &mut Gb, out: &mut Output) {
-    if !(gb.stop_mode && !gb.config.stop_freezes) {
+    if !gb.stop_mode {
         let apu_mask = crate::timer::apu_bit(gb.double_speed);
         let edges = gb.timer.tick(apu_mask, 0);
         apply_edges(gb, edges, out);
@@ -216,12 +296,6 @@ fn t_cycle(gb: &mut Gb, out: &mut Output) {
 pub fn apply_edges(gb: &mut Gb, edges: crate::timer::Edges, out: &mut Output) {
     if edges.irq {
         gb.iflag = gb.iflag | 0x04;
-    }
-    if edges.apu_fall {
-        gb.apu.frame_seq_step();
-    }
-    if edges.apu_rise {
-        gb.apu.set_div_apu_bit(true);
     }
     let _ = out;
 }
@@ -241,20 +315,23 @@ fn tick(gb: &mut Gb, out: &mut Output) {
 
 /// The PPU's interrupt requests. One that r717 flags ahead of its time (`flagIrq(bit, cc)` with a
 /// later `cc`, e.g. after `sync_ahead`) waits until the PPU's clock reaches it (`irq_cc`).
-fn take_ppu_irqs(gb: &mut Gb) {
+pub fn take_ppu_irqs(gb: &mut Gb) {
     let due = gb.ppu.irq_cc();
     let bits = gb.ppu.irq_lines() & 0x03;
     if bits != 0 {
-        if due != 0 && due != u64::MAX && due > gb.ppu.cc() {
+        let now = gb.ppu.cc();
+        if due != 0 && due != u64::MAX && due > now {
             gb.ppu_irq_hold = gb.ppu_irq_hold | bits;
             gb.ppu_irq_due = due;
         } else {
             gb.iflag = gb.iflag | bits;
+            gb.irq_time = if due != 0 && due != u64::MAX { due } else { now };
         }
     }
     if gb.ppu_irq_hold != 0 && gb.ppu.cc() >= gb.ppu_irq_due {
         gb.iflag = gb.iflag | gb.ppu_irq_hold;
         gb.ppu_irq_hold = 0;
+        gb.irq_time = gb.ppu_irq_due;
     }
 }
 
@@ -262,9 +339,9 @@ fn take_ppu_irqs(gb: &mut Gb) {
 /// while the CPU is held by the reset stall or a speed-switch pause the frame is black; a frame
 /// that starts with the LCD off after one that ended with it off is white (CGB $7FFF, DMG shade
 /// 0). Output only.
-fn blit(gb: &mut Gb, out: &mut Output) {
+pub fn blit(gb: &mut Gb, out: &mut Output) {
     let lcden = gb.ppu.lcd_on();
-    if lcden || gb.blank_lcd {
+    if out.want_video && (lcden || gb.blank_lcd) {
         let held = gb.stall > 0 || gb.switch_pause > 0;
         if held || gb.blank_lcd {
             let colour: u16 = if held { if gb.config.is_cgb() { 0x0000 } else { 3 } } else if gb.config.is_cgb() { 0x7FFF } else { 0 };

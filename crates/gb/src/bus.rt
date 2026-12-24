@@ -119,7 +119,7 @@ fn read_unusable(gb: &Gb, addr: u16) -> u8 {
     match gb.config.model {
         Model::Dmg => 0x00,
         Model::Cgb => {
-            if gb.config.revision >= 5 {
+            if gb.config.revision() >= 5 {
                 let n = (addr as u8) & 0xF0;
                 n | (n >> 4)
             } else {
@@ -130,7 +130,7 @@ fn read_unusable(gb: &Gb, addr: u16) -> u8 {
 }
 
 fn write_unusable(gb: &mut Gb, addr: u16, v: u8) {
-    if gb.config.model == Model::Cgb && gb.config.revision < 5 && !gb.ppu.oam_write_blocked() {
+    if gb.config.model == Model::Cgb && gb.config.revision() < 5 && !gb.ppu.oam_write_blocked() {
         gb.fea0[(addr - 0xFEA0) as usize] = v;
     }
 }
@@ -165,8 +165,8 @@ fn read_high(gb: &Gb, addr: u16) -> u8 {
         0xFF73 => if cgb_hw { gb.ff73 } else { 0xFF },
         0xFF74 => if cgb_hw { gb.ff74 } else { 0xFF },
         0xFF75 => if cgb_hw { 0x8F | gb.ff75 } else { 0xFF },
-        0xFF76 => if cgb_hw && gb.config.pcm_registers { gb.apu.pcm12() } else { gb.init.io[0x76] },
-        0xFF77 => if cgb_hw && gb.config.pcm_registers { gb.apu.pcm34() } else { gb.init.io[0x77] },
+        0xFF76 => if cgb_hw { gb.apu.pcm12() } else { 0xFF },
+        0xFF77 => if cgb_hw { gb.apu.pcm34() } else { 0xFF },
         _ => 0xFF,
     }
 }
@@ -214,7 +214,7 @@ fn write_io(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
         0xFF05 => gb.timer.write_tima(v),
         0xFF06 => gb.timer.write_tma(v),
         0xFF07 => {
-            let agb = gb.config.agb && cgb_hw;
+            let agb = false;
             if gb.timer.write_tac(v, agb) {
                 gb.iflag = gb.iflag | 0x04;
             }
@@ -280,9 +280,7 @@ fn write_div(gb: &mut Gb) {
     if edges.irq {
         gb.iflag = gb.iflag | 0x04;
     }
-    if edges.apu_fall {
-        gb.apu.frame_seq_step();
-    }
+    gb.apu.div_reset();
     gb.serial.div_reset();
 }
 
@@ -293,7 +291,7 @@ fn write_ff50(gb: &mut Gb, v: u8) {
     if !gb.boot_mapped {
         return;
     }
-    if !gb.config.ff50_any_value && (v & 1) == 0 {
+    if (v & 1) == 0 {
         return;
     }
     gb.boot_mapped = false;

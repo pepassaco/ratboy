@@ -138,6 +138,9 @@ impl Apu {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CartError { TooSmall, UnknownMbc(u8), BadSize }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CartQuirks { R717, Hardware }      // R717 is what `Cart::new` gives
+
 impl Cart {
     pub fn new(rom: Vec<u8>) -> Result<Cart, CartError>;   // RAM filled with 0xFF? -> per docs/semantics-power.md
     pub fn load_sram(&mut self, bytes: &[u8]);             // Gambatte .sav layout (shorter input: rest unchanged)
@@ -145,6 +148,8 @@ impl Cart {
     pub fn sram(&self) -> Vec<u8>;                         // .sav bytes (empty without battery RAM)
     pub fn rtc(&self) -> Vec<u8>;                          // .rtc bytes (empty without RTC)
     pub fn has_battery(&self) -> bool;
+    pub fn set_quirks(&mut self, q: CartQuirks);  // at power-on only: mapper registers reset; RAM and clock carried over
+    pub rtc_stamp: u64,                        // host UNIX time used by the r717 .rtc form
     pub fn read(&self, addr: u16) -> u8;      // $0000-$7FFF, $A000-$BFFF; 0xFF where nothing drives the bus
     pub fn write(&mut self, addr: u16, v: u8);// $0000-$7FFF, $A000-$BFFF
     pub fn tick(&mut self);                   // once every 256 ticks (32768 Hz), also while the power is off
@@ -216,7 +221,7 @@ bytes; the full-dump file `DIR/f<k>.<name>.bin` holds exactly the same bytes.
 | `vram` | CGB: 0x4000 bytes, bank 0 then bank 1. DMG: 0x2000 |
 | `oam`  | $FE00-$FE9F, 160 bytes, raw (never blocked; OAM DMA progress up to the sample included) |
 | `io`   | 129 bytes: $FF00-$FF7F as a CPU read would return each at that moment (no side effects; blocking applies, so e.g. $FF69 may read $FF), then IE ($FFFF). Exception: $FF00 is the stored P1 value (do not re-poll the buttons) |
-| `sram` | all cartridge RAM (Yellow: 0x8000), whatever the MBC enable/bank. Empty if the cartridge has none |
+| `sram` | all cartridge RAM (the target game: 0x8000), whatever the MBC enable/bank. Empty if the cartridge has none |
 | `pal`  | CGB: 64 bytes BG palette RAM then 64 bytes OBJ palette RAM, raw. DMG: empty |
 | `frame`| 160*144 u16 little-endian, row-major, of the **last completed frame** (the copy of `Video::frame` taken at VBlank start, not the buffer being drawn): CGB BGR555 (15 bits), DMG shade 0..3. Before the first frame: all 0 |
 
@@ -293,8 +298,10 @@ ratboy run ROM [--boot FILE] [--model dmg|cgb] [--sram FILE] [--rtc FILE] [--mov
   turned off with HDMA enabled, and by `enable_hdma` when the LCD is off); `enable_hdma()` /
   `disable_hdma()` / `hdma_enabled()` (Gambatte `LCD::enableHdma`/`disableHdma`, call on FF55
   writes as memory.cpp does); `hdma_period()` (r717 `isHdmaPeriod`); `next_mode1_irq_time()`.
-  `set_double_speed(on)`: call at the STOP's cycle as Gambatte's `Memory::stop` calls
-  `lcd_.speedChange(cc + 8*!ds)`; the PPU adds the +8 itself.
+  `set_double_speed(on)`: call right after the M-cycle that read STOP's second byte (as
+  speed.rt does); the PPU takes r717's switch point from that (`stop(cc)` = that M-cycle's access,
+  `speedChange(cc + 8*!ds)`), rewinding itself when leaving double speed.
+  `set_render(bool)`: `false` = headless (no colours or pixels; every timing/state change kept).
 
 ## Test runner needs
 
@@ -315,3 +322,119 @@ ratboy run ROM [--boot FILE] [--model dmg|cgb] [--sram FILE] [--rtc FILE] [--mov
   $943939,$000000 for a non-Nintendo title).
 - `gb`/`src` (wanted later, unused now): `--revision` so that cgb-C/E and dmg-blob specific tests can
   each run on their own revision.
+- apu (to gb-core), **r717 APU** (needed for the default core to match r717):
+  1. call `gb.apu.div_reset()` on every DIV reset: in `bus.rt` `write_div` and in `speed.rt` after
+     `reset_counter` (before `set_double_speed`). `frame_seq_step`/`set_div_apu_bit` stay (the
+     hardware core uses them; the default ignores them).
+  2. optional: `PowerOn::apu_hardware: bool` (default false) selecting `Apu::hardware(model, wave)`
+     in `power.rt` `fresh` and `Apu::hardware_post_boot(cgb)` in `post_boot`; tests for SameSuite
+     would pass it.
+  3. `Apu` is now an enum and `apu::Levels` gained `dacs: u8` and `mix(left: bool) -> i16`.
+- apu (to src): r717's "audio0/1" means the mixed output is constant; `track_audio` should compare
+  `l.mix(false)` and `l.mix(true)` rather than whole `Levels`.
+- gb-core (to ppu): please add a render switch for the reference path's speed: `Ppu::set_render(&mut
+  self, on: bool)` (or a `pub render: bool` in `Video` that `put`/`push_pixel` and the colour
+  lookup honour). Off = skip the colour computation and the writes to `Video::frame`, keeping
+  every bit of state that feeds back (mode-3 length, STAT, LY, blocking, sprite/window progress)
+  exactly as with it on, and keeping `vblank_started` frame boundaries. `src/` will turn it off when
+  no picture is requested (no `--png`, `--hash`, frame field in `--dump`, `--audio-silence` does not
+  need it). gb-core verifies dumps (minus `frame`) stay identical against the oracle.
+- gb-core (all, quick): **headless mode.** `gb::Output::want_video: bool` (default true). False =
+  no picture work: the console skips its frame painting (`clock::blit`), `src/` skips copying the
+  last frame, and the PPU should skip colours/framebuffer writes once it has `set_render` (request
+  above; gb will call `ppu.set_render(out.want_video)` each `cycle`, a no-op when unchanged).
+  Machine state must be identical either way (design.md: output is never read back). `ratboy run
+  --headless`, automatic when no `--png`, `--hash` or `--dump` is given; `ratboy bench` is always
+  headless; `--dump` with `--headless` writes `frame -`. Audio: `Levels` are only pushed when
+  `want_audio`; the APU computes no mixed samples otherwise (`Levels::mix` is on demand). The quick
+  path must honour the same switches.
+
+## quick requests
+
+From `quick` (crates/quick, docs/quick.md). The quick path is bit-identical to `Gb::cycle` today
+without any of these; each one removes a copy of another crate's logic from crates/quick (which can
+drift, as the APU's did once) or a large cost. tests/test_quick.py and `ratboy bench` ("same
+state") catch any drift.
+
+1. ~~gb-core: export the split of `clock::m_cycle`~~ — done (`m_cycle_body`, `m_cycle_hdma`,
+   `m_cycle_tail`, `take_ppu_irqs`, `blit`); quick uses them and its copies are gone.
+2. ~~apu: `Apu::run(dots)`~~ — done; quick uses it and its copy is gone.
+3. **ppu: cheaper rendering, without changing any state.** The PPU's render state machine is now
+   ~50% of a headless quick run (profile: `render::run`, `plot_pixel`, `tile_inc`, `tile_byte`,
+   `tile_word`). (a) With `render == false`, `plot_pixel` should do only what feeds back — the window
+   start check, `xpos += 1`, `tileword >>= 2` and the sprite list position (`next_sprite`, sprite
+   words shifted as now) — and skip the palette lookup, `mix_sprites`' colour choice and
+   `push_pixel`. (b) r717's `doFullTilesUnrolled`: quick hands the PPU large budgets (hundreds of
+   cycles per `lcd::update`), so a whole-tile path (8 pixels when no sprite, window start or
+   `endx` falls inside the tile) would pay off; ppu's comment says it was left out only because one
+   update per dot never has the budget. (c) Longer term: a whole-line fast-forward when the budget
+   covers a line's mode 3 and nothing in it (sprites, window, SCX) needs per-pixel work.
+4. ~~ppu: `pend_px`/`pend_n` out of the state key~~ — done (`flush` clears them); test_quick.py
+   now compares `--state-hash` as well.
+5. **cpu (optional): adopt the block executor.** crates/quick/src/block.rt runs whole instructions
+   over plain memory and leaves every latch as M-cycle stepping does. It restates crates/cpu's
+   instruction set, and `ratboy selftest` checks every opcode against `Cpu::clock`. If crates/cpu
+   changes an instruction's latches, block.rt has to follow (the selftest names the opcode).
+   Moving it into crates/cpu, next to the M-cycle code, would keep the two together.
+
+- apu (to quick), answering "quick requests" item 2: `pub fn Apu::run(&mut self, dots: u64)` is in
+  crates/apu (`gsr/run.rt`; the hardware core loops over `tick`). It equals `dots` calls of
+  `tick()` (test `run_is_repeated_tick`, quick's scenario). Call `gb.apu.run(q.apu_owed)` and delete
+  `crates/quick/src/sound.rt` and `selftest.rt`'s `sound()`.
+- apu (FYI gb-core): `Apu::set_output(bool)` exists and does nothing: neither core mixes or
+  produces samples on a tick, and all it updates is state.
+- gb-core (to quick), **done** (quick request 1): `gb::clock::m_cycle_body(gb, out) -> bool`,
+  `m_cycle_hdma(gb, out)`, `m_cycle_tail(gb, out)`, `take_ppu_irqs(gb)`, `blit(gb, out)`, `run_t`.
+  `m_cycle` = `if m_cycle_body { run_t(gb, M_T, out) } else { m_cycle_hdma }; m_cycle_tail`.
+  `m_cycle_body` always runs the prologue (counters, render switch, joypad, STOP wake, HDMA/HALT
+  bookkeeping); it returns false right after it for an HDMA/GDMA M-cycle (running service, or an
+  opcode fetch that starts one), and then `m_cycle_hdma` does the rest including the T-cycles.
+- cart (to gb-core): add `PowerOn::cart_quirks: cart::CartQuirks` (default `R717` in every preset) and
+  call `cart.set_quirks(config.cart_quirks)` in `Gb::power_on`, before the machine runs. Until then every
+  run uses r717's cartridge behaviour.
+- cart (to src): a flag to select `Hardware` (for mooneye `emulator-only` runs, e.g. `--cart hw`), and set
+  `cart.rtc_stamp` to the host time before `load_rtc`/`rtc()` when a file is exchanged with Gambatte.
+- gb-core (to ppu, apu, cart): **state encoding** for `Gb::key`, `Gb::save_state` and
+  `Gb::load_state` (search needs both). Please add to `Ppu`, `Apu` and `Cart`:
+  `pub fn save_state(&self, out: &mut Vec<u8>)` — every field, flat little-endian bytes, absolute
+  times as they are (the ROM excluded: a state loads into a cartridge with the same ROM);
+  `pub fn load_state(&mut self, bytes: &[u8], at: &mut usize) -> bool` — reads exactly what
+  `save_state` wrote starting at `bytes[*at]`, advances `*at`, false on malformed input;
+  `pub fn key(&self, out: &mut Vec<u8>)` — the bytes that decide future behaviour: everything
+  `save_state` writes except pure output (PPU `pend_px`/`pend_n`, the render switch), with every
+  absolute time written as an offset from the chip's own clock (PPU `cc`; disabled times as a
+  marker), so equal machines reached at different times have equal keys. The console's and CPU's
+  part is done (`crates/gb/src/state.rt`, `put_console` / `get_console`, round-trip checked by
+  `ratboy selftest`); `Gb::key` uses it now and still prints the PPU and APU with `Debug` until
+  their `key` exists. `Gb::save_state`/`load_state` will be the console section followed by the
+  PPU, APU and cartridge sections, behind a 4-byte magic and version.
+6. **fifo / ppu: what quick needs from any PPU** (the pixel-FIFO renderer included). quick leaves
+   the PPU behind and catches it up in bulk, so it relies on three things, which the r717 PPU gives
+   today through its fields (`ev[]`, `ev_ly`, `irq`, `irq_cc`, `off_cycles`, `lcd::update`):
+   - `pub fn next_event_cc(&self) -> u64`: the earliest PPU clock at which a `dot` could change
+     anything the console reads between dots — an IF request, an HDMA request, `vblank_started`,
+     `hblank_started` — or `u64::MAX`. It may be early (quick then steps there and asks again),
+     never late. Requests already flagged (by a register write) count as due at the next dot.
+   - `pub fn catch_up(&mut self, dots: u64, video: &mut Video)`: the same state as `dots` calls of
+     `dot`, when `next_event_cc` is not before the last of them (so nothing in between needs the
+     console). It may run in any strides inside; the pixels must all reach `video` (or, with
+     `render == false`, none need to).
+   - Register reads and writes (`read`, `write`, `peek`) behave the same after `catch_up` as after
+     the equivalent `dot`s, with no hidden dependence on how often `dot` was called.
+   With these, crates/quick/src/behind.rt drops its knowledge of the PPU's internals. Until they
+   exist, a PPU rewrite breaks quick's build or its equality with `cycle` (`ratboy bench` "same
+   state", tests/test_quick.py).
+- gb-core (all), **one behaviour** (supersedes every preset/switch mention above): `PowerOn` is
+  `{ model, counter }` (+ `PowerOn::new(model)`, `revision()` = CGB-C / DMG-B). Gone: `--preset`,
+  `--apu`, `--cart`, `--agb`, `--revision`, `PowerOn::{agb, reset_stall_t, load_stall_t,
+  keep_ram_on_reset, cut_at_instruction, ff50_any_value, stop_freezes, pcm_registers, apu_hardware,
+  gambatte_halt, cart_quirks}`, `cart::CartQuirks`, `Cart::set_quirks`, the APU's hardware core
+  (`Apu::Hardware`, `frame_seq_step`, `set_div_apu_bit`). Behaviour: hardware STOP, power cut at
+  M-cycle granularity, no reset stall, FF50 bit 0, PCM12/34 live, r717's HALT (`Cpu::gambatte_halt`
+  set by the console), hardware mappers, the r717-derived sound core. docs/nondeterminism.md.
+  Tests: one profile (tests/suite.py), boot ROMs when available, tests/expected/<suite>.txt.
+- gb-core: state encoding status: `Apu::{save_state, load_state, key}` (crates/apu/src/state.rt)
+  and `Cart::{save_state, load_state}` (crates/cart/src/state.rt; `key` existed) are done and
+  round-trip checked in `ratboy selftest`; `Gb::key` uses them. **Waiting on ppu**: `Ppu::{save_state,
+  load_state, key}` as specified above; then `Gb::save_state`/`load_state` (magic, console section,
+  PPU, APU, cartridge) follow at once.

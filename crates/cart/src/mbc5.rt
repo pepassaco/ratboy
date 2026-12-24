@@ -7,7 +7,8 @@ use super::window::{Window, ram_window};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Mbc5 {
-    /// RAMG is 8 bits wide: only the value $0A enables, unlike MBC1 to MBC3.
+    /// RAMG. On hardware it is 8 bits wide: only the value $0A enables, unlike MBC1 to
+    /// MBC3. r717 looks at the low nibble only.
     pub ram_enable: bool,
     /// ROMB0.
     pub bank_low: u8,
@@ -19,10 +20,12 @@ pub struct Mbc5 {
     pub has_rumble: bool,
     /// The motor line: bit 3 of the last RAMB write on a rumble board.
     pub motor: bool,
+    /// Follow r717 (r717.rt).
+    pub r717: bool,
 }
 
 impl Mbc5 {
-    pub fn new(has_rumble: bool) -> Mbc5 {
+    pub fn new(has_rumble: bool, r717: bool) -> Mbc5 {
         Mbc5 {
             ram_enable: false,
             bank_low: 1,
@@ -30,10 +33,14 @@ impl Mbc5 {
             ram_bank: 0,
             has_rumble,
             motor: false,
+            r717,
         }
     }
 
     pub fn write(&mut self, addr: u16, v: u8) {
+        if self.r717 && self.write_r717(addr, v) {
+            return;
+        }
         match addr >> 12 {
             0 | 1 => self.ram_enable = v == 0x0A,
             2 => self.bank_low = v,

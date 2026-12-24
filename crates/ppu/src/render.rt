@@ -45,9 +45,11 @@ pub fn next_call(p: &mut Ppu, cycles: i64, s: PState) {
 
 /// Gambatte `PPU::update(cc)`: give the PPU the cycles up to `cc` and run it.
 pub fn update(p: &mut Ppu, cc: u64) {
-    let diff = cc.wrapping_sub(p.now);
-    let shifted = if p.ds { diff >> 1 } else { diff };
-    let cycles = shifted as i64;
+    // Gambatte computes this unsigned; it never updates to an earlier time at double speed, but
+    // ratboy can (a speed switch applied in the past), so the difference is signed and halved
+    // rounding down, which keeps the budget consistent.
+    let diff = (cc.wrapping_sub(p.now)) as i64;
+    let cycles = if p.ds { diff >> 1 } else { diff };
     p.now = p.now.wrapping_add(shl_ds(p, cycles as u64));
     p.cycles = p.cycles.wrapping_add(cycles);
     if p.cycles >= 0 {
@@ -288,13 +290,18 @@ pub fn plot_pixel(p: &mut Ppu) {
     }
     let mask: u32 = if p.lcdc & 1 != 0 || p.cgb { 3 } else { 0 };
     let twdata = tileword & mask;
-    let mut pixel = p.bg_palette[(twdata as usize) + ((p.attrib & 7) as usize) * 4];
     let i = (p.next_sprite as i32) - 1;
-    if i >= 0 && (p.sp_x[i as usize] as i32) > xpos - 8 {
-        pixel = mix_sprites(p, i, xpos, twdata, pixel);
-    }
-    if xpos >= 8 {
-        p.push_pixel((xpos - 8) as u32, p.fb_line as u32, pixel);
+    if !p.r717_pixels {
+        // Headless: the sprite words still shift (they are state), no colour is looked up.
+        shift_sprites(p, i, xpos);
+    } else {
+        let mut pixel = p.bg_palette[(twdata as usize) + ((p.attrib & 7) as usize) * 4];
+        if i >= 0 && (p.sp_x[i as usize] as i32) > xpos - 8 {
+            pixel = mix_sprites(p, i, xpos, twdata, pixel);
+        }
+        if xpos >= 8 {
+            p.push_pixel((xpos - 8) as u32, p.fb_line as u32, pixel);
+        }
     }
     p.xpos = p.xpos + 1;
     p.tileword = tileword >> 2;
@@ -338,6 +345,16 @@ fn mix_sprites(p: &mut Ppu, first: i32, xpos: i32, twdata: u32, bg: u16) -> u16 
         return p.sp_palette[base + (spdata as usize)];
     }
     bg
+}
+
+/// The sprite-word shifts of `plotPixel` without the mixing (headless mode).
+fn shift_sprites(p: &mut Ppu, first: i32, xpos: i32) {
+    let mut i = first;
+    while i >= 0 && (p.sp_x[i as usize] as i32) > xpos - 8 {
+        let k = i as usize;
+        p.sp_word[k] = p.sp_word[k] >> 2;
+        i = i - 1;
+    }
 }
 
 /// `plotPixelIfNoSprite`: a sprite due at this x stops the pixel unless sprites are off (DMG).
@@ -436,6 +453,9 @@ fn tile_f0(p: &mut Ppu) {
     if check_win(p) {
         return;
     }
+    if whole_tile(p) {
+        return;
+    }
     p.tileword = p.ntileword;
     p.attrib = p.nattrib;
     p.endx = core::cmp::min(XPOS_END, (p.xpos as u32) + 8) as u8;
@@ -450,6 +470,82 @@ fn tile_f0(p: &mut Ppu) {
         fetch_map(p, a);
     }
     tile_inc(p, PState::Tile1);
+}
+
+/// A whole tile at once (the role of r717's `doFullTilesUnrolled`): `Tile::f0` to `Tile::f5` run
+/// back to back when the budget covers all 8 cycles and no sprite, window start or line end falls
+/// inside the tile. Within one update nothing outside the PPU changes, so doing the tile's three
+/// fetches together and then its 8 pixels gives exactly the per-cycle result. Returns false (and
+/// changes nothing) when the conditions do not hold.
+fn whole_tile(p: &mut Ppu) -> bool {
+    let x = p.xpos as u32;
+    if p.cycles < 7 || x + 8 >= XPOS_END {
+        return false;
+    }
+    if (p.sp_x[p.next_sprite as usize] as u32) < x + 8 {
+        return false;
+    }
+    let wx = p.wx as u32;
+    let wy_hit = p.we_master || (p.wy2 == p.ly && win_en(p));
+    if wy_hit && wx >= x && wx < x + 8 && wx < 167 {
+        return false;
+    }
+    // Tile::f0
+    p.tileword = p.ntileword;
+    p.attrib = p.nattrib;
+    p.endx = (x + 8) as u8;
+    if p.win_draw_state & WIN_DRAW_STARTED != 0 {
+        let col = ((x as usize + (p.wscx as usize)) / 8) % 32;
+        let a = win_map_row(p) + col;
+        fetch_map(p, a);
+    } else {
+        let lag: usize = if p.cgb { 1 } else { 0 };
+        let col = (((p.scx as usize) + (x as usize) + 1 - lag) / 8) & 0x1F;
+        let a = bg_map_row(p) + col;
+        fetch_map(p, a);
+    }
+    // Tile::f2 and Tile::f4
+    p.reg0 = tile_byte(p, false);
+    let r1 = tile_byte(p, true);
+    let next_word = tile_word(p.reg0, r1, p.nattrib);
+    if p.r717_pixels {
+        let mut k: u32 = 0;
+        while k < 8 {
+            plot_pixel(p);
+            k = k + 1;
+        }
+    } else {
+        skip_pixels(p, 8);
+    }
+    p.ntileword = next_word;
+    p.cycles = p.cycles - 8;
+    p.state = PState::Tile0;
+    true
+}
+
+/// `n` pixels without drawing (headless): what `plot_pixel` would leave behind when no window
+/// start falls in them. Sprite `i` shifts once per pixel at which it and every later list entry
+/// still overlap (the per-pixel loop stops at the first entry that does not).
+fn skip_pixels(p: &mut Ppu, n: u32) {
+    let x0 = p.xpos as i32;
+    let mut i = (p.next_sprite as i32) - 1;
+    let mut min_x: i32 = 1000;
+    while i >= 0 {
+        let k = i as usize;
+        let sx = p.sp_x[k] as i32;
+        if sx < min_x {
+            min_x = sx;
+        }
+        let count = min_x + 8 - x0;
+        if count <= 0 {
+            break;
+        }
+        let c = if count as u32 > n { n } else { count as u32 };
+        p.sp_word[k] = if 2 * c >= 32 { 0 } else { p.sp_word[k] >> (2 * c) };
+        i = i - 1;
+    }
+    p.xpos = p.xpos + (n as u8);
+    p.tileword = if 2 * n >= 32 { 0 } else { p.tileword >> (2 * n) };
 }
 
 fn tile_simple(p: &mut Ppu, next: PState) {

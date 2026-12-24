@@ -71,7 +71,7 @@ jobs:
           for c in $(crate_names); do
             rb_build "$B/check-$c" check $(deps_of "$c") "check=tools/check/src/main.rt,core,std,$c"
           done
-          rb_build "$B/ratboy" ratboy $(all_specs) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie"
+          rb_build "$B/ratboy" ratboy $(all_specs) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie,quick"
           rb_build "$B/cpucheck" cpucheck $(deps_of cpu) "cpucheck=tools/cpucheck/src/main.rt,core,std,cpu"
           test -x "$B/ratboy" && test -x "$B/cpucheck"
       # Public suites only (c-sp/game-boy-test-roms, SingleStepTests). Cached by the
@@ -111,7 +111,9 @@ jobs:
             cp -r "$RUNNER_TEMP/results" "$out/results"
           fi
           if [ -d "$RUNNER_TEMP/results" ]; then
-            diff -ruN tests/expected "$RUNNER_TEMP/results" > "$out/results-vs-expected.diff" || true
+            # CI has no boot ROMs, so the runners use the plain profile (tests/expected/plain).
+            mkdir -p tests/expected/plain "$RUNNER_TEMP/results/plain"
+            diff -ruN tests/expected/plain "$RUNNER_TEMP/results/plain" > "$out/results-vs-expected.diff" || true
           else
             echo "no results were written" > "$out/results-vs-expected.diff"
           fi

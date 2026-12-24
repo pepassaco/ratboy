@@ -121,7 +121,50 @@ fn mode3_len(chip: Chip, scx: u8, objs: u8, x: u8) -> u32 {
     len
 }
 
+/// save_state / load_state round trip mid-frame, and keys of equal machines at different times.
+fn state_roundtrip(chip: Chip) {
+    let mut p = Ppu::with_chip(chip);
+    p.write(0xFF47, 0xE4);
+    p.write(0xFF40, 0x93);
+    let mut v = Video::new();
+    let mut n: u32 = 0;
+    while n < 70224 + 300 {
+        p.dot(&mut v);
+        n = n + 1;
+    }
+    p.write(0xFF43, 3);
+    let mut a = Vec::new();
+    p.save_state(&mut a);
+    let mut q = Ppu::with_chip(Chip::DmgB);
+    let mut at: usize = 0;
+    let ok = q.load_state(&a, &mut at);
+    let mut b = Vec::new();
+    q.save_state(&mut b);
+    let mut ka = Vec::new();
+    let mut kb = Vec::new();
+    p.key(&mut ka);
+    q.key(&mut kb);
+    // Both run on: they must stay equal.
+    let mut i: u32 = 0;
+    while i < 1000 {
+        p.dot(&mut v);
+        q.dot(&mut v);
+        i = i + 1;
+    }
+    let mut c = Vec::new();
+    let mut d = Vec::new();
+    p.save_state(&mut c);
+    q.save_state(&mut d);
+    let bad = Vec::new();
+    let mut at2: usize = 0;
+    let rejects = !q.load_state(&bad, &mut at2);
+    print!("state {:?}: {} bytes, key {} bytes, load {} consumed {} same {} key-same {} run-same {} rejects-empty {}\n",
+        chip, a.len(), ka.len(), ok, at == a.len(), a == b, ka == kb, c == d, rejects);
+}
+
 fn main() {
+    state_roundtrip(Chip::CgbC);
+    state_roundtrip(Chip::DmgB);
     trace(Chip::CgbC, 0x91, 0, 154);
     trace(Chip::DmgB, 0x91, 0, 154);
     render(Chip::CgbC);

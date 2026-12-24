@@ -1,0 +1,87 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/sound/channel1.cpp (SweepUnit)
+// (GPL-2.0-only), Copyright (C) 2007 sinamas and contributors.
+//! Channel 1's frequency sweep.
+#![dialect(Rust)]
+
+use super::units::{due, OFF};
+use super::Gsr;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Sweep {
+    pub cd: i32,
+    pub shadow: u16,
+    pub nr0: u8,
+    /// A subtraction was computed since the last trigger.
+    pub neg: bool,
+}
+
+impl Sweep {
+    pub fn power_on() -> Sweep {
+        Sweep { cd: OFF, shadow: 0, nr0: 0, neg: false }
+    }
+}
+
+impl Gsr {
+    /// The next frequency; an overflow (bit 11) turns the channel off.
+    fn sweep_frequency(&mut self) -> u16 {
+        let shadow = self.sweep.shadow;
+        let delta = shadow >> (self.sweep.nr0 & 7);
+        let freq = if self.sweep.nr0 & 8 != 0 {
+            self.sweep.neg = true;
+            shadow.wrapping_sub(delta)
+        } else {
+            shadow.wrapping_add(delta)
+        };
+        if freq & 2048 != 0 {
+            self.ch1.master = false;
+        }
+        freq
+    }
+
+    pub fn step_sweep(&mut self) {
+        if !due(&mut self.sweep.cd) {
+            return;
+        }
+        let period = ((self.sweep.nr0 >> 4) & 7) as i32;
+        if period == 0 {
+            self.sweep.cd = self.sweep.cd.wrapping_add(8 << 14);
+            return;
+        }
+        let freq = self.sweep_frequency();
+        if freq & 2048 == 0 && self.sweep.nr0 & 7 != 0 {
+            self.sweep.shadow = freq;
+            self.ch1.set_freq(freq);
+            let _ = self.sweep_frequency();
+        }
+        self.sweep.cd = self.sweep.cd.wrapping_add(period << 14);
+    }
+
+    pub fn write_nr10(&mut self, value: u8) {
+        if self.sweep.neg && value & 8 == 0 {
+            self.ch1.master = false;
+        }
+        self.sweep.nr0 = value;
+    }
+
+    /// The sweep part of a channel 1 trigger.
+    pub fn trigger_sweep(&mut self) {
+        self.sweep.neg = false;
+        self.sweep.shadow = self.ch1.freq();
+        let mut period = ((self.sweep.nr0 >> 4) & 7) as i32;
+        let shift = self.sweep.nr0 & 7;
+        if period != 0 || shift != 0 {
+            if period == 0 {
+                period = 8;
+            }
+            let cc = self.cc as i32;
+            let late: i32 = if self.cgb { 2 } else { 0 };
+            let at = ((((cc + 2 + late) >> 14) + period) << 14) + 2;
+            self.sweep.cd = at - cc;
+        } else {
+            self.sweep.cd = OFF;
+        }
+        if shift != 0 {
+            let _ = self.sweep_frequency();
+        }
+    }
+}

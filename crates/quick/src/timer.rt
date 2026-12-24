@@ -1,0 +1,65 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/tima.cpp (GPL-2.0-only),
+// Copyright (C) 2007 sinamas and contributors. See LICENSE and THIRD_PARTY_NOTICES.md.
+//! The timer, many T-cycles at once: what `n` calls of `gb::timer::Timer::tick` do, without the
+//! calls in between. TIMA counts the falling edges of one counter bit, and those come once per
+//! period of that bit, so they can be counted; only the overflow sequence (cycle A, cycle B) is
+//! stepped one T-cycle at a time, with `tick` itself.
+#![dialect(Rust)]
+
+use gb::timer::{tac_bit, Reload, Timer};
+
+/// `n` T-cycles of `Timer::tick`. Returns whether the timer requested its interrupt.
+pub fn run(t: &mut Timer, n: u64) -> bool {
+    let mut irq = false;
+    let mut left = n;
+    let mut guard: u32 = 0;
+    while left > 0 && guard < 100_000 {
+        guard = guard + 1;
+        if t.reload != Reload::Idle {
+            let e = t.tick(0, 0);
+            irq = irq || e.irq;
+            left = left - 1;
+            continue;
+        }
+        if t.tac & 4 == 0 {
+            t.counter = t.counter.wrapping_add((left & 0xFFFF) as u16);
+            return irq;
+        }
+        let period = (tac_bit(t.tac) as u64) << 1;
+        let c = t.counter as u64;
+        // An edge comes at the step i (1-based) at which (c + i) is a multiple of the period.
+        let first = period - (c % period);
+        if left < first {
+            t.counter = t.counter.wrapping_add((left & 0xFFFF) as u16);
+            return irq;
+        }
+        let edges = 1 + (left - first) / period;
+        let need = 256 - (t.tima as u64);
+        if edges < need {
+            t.tima = t.tima.wrapping_add(edges as u8);
+            t.counter = t.counter.wrapping_add((left & 0xFFFF) as u16);
+            return irq;
+        }
+        // Up to the step before the overflowing edge, then that step with `tick`.
+        let s = first + (need - 1) * period - 1;
+        t.tima = t.tima.wrapping_add((need - 1) as u8);
+        t.counter = t.counter.wrapping_add((s & 0xFFFF) as u16);
+        left = left - s;
+        let e = t.tick(0, 0);
+        irq = irq || e.irq;
+        left = left - 1;
+    }
+    irq
+}
+
+/// T-cycles from now until the step at which TIMA next overflows, if the timer runs and no
+/// overflow sequence is under way (`None` otherwise: never, or soon).
+pub fn until_overflow(t: &Timer) -> Option<u64> {
+    if t.tac & 4 == 0 || t.reload != Reload::Idle {
+        return None;
+    }
+    let period = (tac_bit(t.tac) as u64) << 1;
+    let first = period - ((t.counter as u64) % period);
+    let need = 256 - (t.tima as u64);
+    Some(first + (need - 1) * period)
+}

@@ -1,0 +1,134 @@
+// Derived from Gambatte-Speedrun r717 libgambatte/src/mem/rtc.cpp, rtc.h and time.cpp
+// (GPL-2.0-only), Copyright (C) 2007 sinamas and contributors.
+//! r717's clock: one count of seconds that never stops, a frozen copy while halted, and
+//! registers worked out from it at each latch. Writes made while halted are lost when the
+//! halt ends, as in r717.
+#![dialect(Rust)]
+
+use super::rtc::Rtc;
+
+const DAY: u64 = 86400;
+
+impl Rtc {
+    pub(crate) fn advance_r717(&mut self, ticks: u64) {
+        let total = (self.sub as u64) + (ticks % 32768);
+        self.sub = (total % 32768) as u32;
+        self.total = self.total.wrapping_add(ticks / 32768 + total / 32768);
+    }
+
+    fn shown(&self) -> u64 {
+        if (self.latched[4] & 0x40) != 0 { self.halt_total } else { self.total }
+    }
+
+    /// A write to $6000-$7FFF: latches when 1 follows 0.
+    pub(crate) fn latch_r717(&mut self, v: u8) {
+        if !self.armed && v == 1 {
+            self.take();
+        }
+        self.armed = v != 0;
+    }
+
+    fn take(&mut self) {
+        let mut t = self.shown();
+        if t >= 512 * DAY {
+            t %= 512 * DAY;
+            self.total = t;
+            self.latched[4] |= 0x80;
+        }
+        let days = t / DAY;
+        self.latched[3] = (days & 0xFF) as u8;
+        self.latched[4] = (self.latched[4] & 0xFE) | (((days >> 8) & 0x01) as u8);
+        let rest = t % DAY;
+        self.latched[2] = (rest / 3600) as u8;
+        self.latched[1] = ((rest % 3600) / 60) as u8;
+        self.latched[0] = (rest % 60) as u8;
+    }
+
+    /// A register write moves the count, and the whole byte shows in the register.
+    pub(crate) fn write_r717(&mut self, reg: u8, v: u8) {
+        let t = self.shown();
+        let n = v as u64;
+        match reg {
+            0 => {
+                self.total = t - t % 60 + n;
+                self.sub = 0;
+            }
+            1 => self.total = t - ((t / 60) % 60) * 60 + n * 60,
+            2 => self.total = t - ((t / 3600) % 24) * 3600 + n * 3600,
+            3 => self.total = t - ((t / DAY) & 0xFF) * DAY + n * DAY,
+            _ => self.write_high_r717(t, v),
+        }
+        self.latched[(reg as usize) % 5] = v;
+    }
+
+    fn write_high_r717(&mut self, t: u64, v: u8) {
+        let without = t - ((t / DAY) & 0x100) * DAY;
+        let seconds = without + ((v & 0x01) as u64) * 256 * DAY;
+        self.total = seconds;
+        if ((self.latched[4] ^ v) & 0x40) != 0 {
+            if (v & 0x40) != 0 {
+                self.halt_total = seconds;
+            } else {
+                self.total = self.halt_total;
+            }
+        }
+    }
+
+    /// r717's hard reset keeps the count and clears the registers, the halt bit with them.
+    pub(crate) fn reset_r717(&mut self) {
+        self.latched = [0; 5];
+        self.halt_total = self.total;
+        self.armed = false;
+    }
+
+    /// The time the clock stands at, in seconds.
+    pub fn seconds_counted(&self) -> u64 {
+        if self.r717 {
+            return self.shown();
+        }
+        let days = (((self.days_high & 0x01) as u64) << 8) | (self.days_low as u64);
+        days * DAY
+            + (self.hours as u64) * 3600
+            + (self.minutes as u64) * 60
+            + (self.seconds as u64)
+    }
+
+    /// Sets the running time, as loading an r717 file does.
+    pub(crate) fn set_counted(&mut self, secs: u64, sub: u32) {
+        if self.r717 {
+            self.total = secs;
+            self.halt_total = secs;
+        } else {
+            self.seconds = 0;
+            self.minutes = 0;
+            self.hours = 0;
+            self.days_low = 0;
+            self.days_high &= 0x40;
+            self.advance_seconds(secs);
+        }
+        self.sub = sub;
+    }
+
+    /// Changes profile, keeping the time.
+    pub(crate) fn set_r717(&mut self, on: bool) {
+        if on == self.r717 {
+            return;
+        }
+        if on {
+            self.total = self.seconds_counted();
+            self.halt_total = self.total;
+            self.latched[4] |= self.days_high & 0x40;
+            self.r717 = true;
+            self.armed = false;
+        } else {
+            let t = self.shown();
+            self.r717 = false;
+            self.seconds = 0;
+            self.minutes = 0;
+            self.hours = 0;
+            self.days_low = 0;
+            self.days_high = self.latched[4] & 0xC0;
+            self.advance_seconds(t);
+        }
+    }
+}
