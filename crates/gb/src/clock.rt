@@ -56,6 +56,11 @@ pub fn stall_cycles(t: u32) -> u32 {
     t / (M_T as u32)
 }
 
+/// r717 `intreq_.halted()`: HALT, or the CPU held by a speed switch's pause.
+pub fn held(gb: &Gb) -> bool {
+    gb.cpu.halted() || (gb.cpu.stopped() && gb.switch_pause > 0)
+}
+
 /// One CPU M-cycle with the power on. See the module comment for the order.
 pub fn m_cycle(gb: &mut Gb, out: &mut Output) {
     if m_cycle_body(gb, out) {
@@ -90,7 +95,7 @@ pub fn m_cycle_body(gb: &mut Gb, out: &mut Output) -> bool {
         return true;
     }
     dmg_early_wake(gb);
-    if gb.hdma.request != hdma::Request::None && (gb.cpu.at_fetch() || halt_prefetch(gb)) {
+    if gb.hdma.request != hdma::Request::None && (gb.cpu.at_fetch() || halt_prefetch(gb) || (gb.cpu.stopped() && gb.switch_pause > 0)) {
         return false;
     }
     cpu_access(gb, out);
@@ -120,7 +125,8 @@ pub fn m_cycle_hdma(gb: &mut Gb, out: &mut Output) {
     }
     dma::begin(gb);
     let mut data: u8 = 0xFF;
-    if gb.hdma.short {
+    if gb.hdma.short || (gb.hdma.prefetched && gb.cpu.at_fetch()) {
+        gb.hdma.prefetched = false;
         // The opcode was prefetched at the HALT (r717 keeps `opcode_`; `Interrupter::prefetch`
         // reads nothing).
         data = gb.hdma.halt_opcode;
@@ -135,7 +141,7 @@ pub fn m_cycle_hdma(gb: &mut Gb, out: &mut Output) {
 
 /// The end of every M-cycle: the PPU learns whether the CPU is halted; audio levels if wanted.
 pub fn m_cycle_tail(gb: &mut Gb, out: &mut Output) {
-    gb.ppu.set_halted(gb.cpu.halted());
+    gb.ppu.set_halted(held(gb));
     if out.want_audio {
         out.audio.push(gb.apu.levels());
     }
@@ -153,9 +159,14 @@ fn hdma_cycle(gb: &mut Gb, out: &mut Output) {
         if !gb.hdma.no_irq {
             dma::begin(gb);
         }
-        let opcode = gb.hdma.fetched;
-        complete_cpu(gb, opcode, out);
-        run_t(gb, M_T, out);
+        if gb.cpu.stopped() {
+            // A transfer made inside a speed switch's pause: the CPU stays paused.
+            run_t(gb, M_T, out);
+        } else {
+            let opcode = gb.hdma.fetched;
+            complete_cpu(gb, opcode, out);
+            run_t(gb, M_T, out);
+        }
     } else if gb.hdma.tail {
         run_t(gb, M_T, out);
         hdma::finish(gb);
@@ -169,6 +180,11 @@ fn hdma_cycle(gb: &mut Gb, out: &mut Output) {
 /// The last byte window is over: the extra M-cycle follows (r717 `dma`'s `cc += 4`), except
 /// for a request that waited through a HALT (`Hdma::short`: r717 `hdma_requested`, `cc -= 4`).
 fn bytes_done(gb: &mut Gb) {
+    // A transfer inside a speed switch's pause counts toward the pause (16 bytes at the old,
+    // single speed and the extra M-cycle: 17 M-cycles).
+    if gb.cpu.stopped() && gb.switch_pause > 17 {
+        gb.switch_pause = gb.switch_pause - 17;
+    }
     if gb.hdma.short {
         // r717 also sets the minimum interrupt time to the unshortened end
         // (`setMinIntTime(cc)`): no interrupt is taken at this boundary, so the opcode prefetched
@@ -191,7 +207,12 @@ fn cpu_access(gb: &mut Gb, out: &mut Output) {
     }
     dma::begin(gb);
     let mut data: u8 = 0xFF;
+    let prefetched = gb.hdma.prefetched && gb.cpu.at_fetch();
+    if prefetched {
+        gb.hdma.prefetched = false;
+    }
     match access {
+        Access::Read(_) if prefetched => data = gb.hdma.halt_opcode,
         Access::Read(addr) => data = bus::cpu_read(gb, addr),
         Access::Write(addr, v) => bus::cpu_write(gb, addr, v, out),
         Access::Idle => {}

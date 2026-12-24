@@ -286,6 +286,9 @@ pub fn run(q: &Quick, gb: &mut Gb, m: u64, limit: u64, room: u64, pending: u8, s
         if (c.ime && pending != 0) || ticks >= limit || cycles + 6 > room {
             break;
         }
+        if !gb.config.is_cgb() && may_hit_oam(&c) {
+            break;
+        }
         let op = match rd(q, gb, c.pc) {
             Some(v) => v,
             None => break,
@@ -331,6 +334,14 @@ pub fn run(q: &Quick, gb: &mut Gb, m: u64, limit: u64, room: u64, pending: u8, s
         gb.counters.ticks = ticks;
     }
     cycles
+}
+
+/// Whether this instruction might put an address in $FE00-$FEFF on the increment/decrement unit
+/// (DMG OAM corruption bug): PC or a register pair is there or next to it.
+#[inline(always)]
+fn may_hit_oam(c: &Cpu) -> bool {
+    let near = crate::near_oam;
+    near(c.pc) || near(c.sp) || near(pair(c.b, c.c)) || near(pair(c.d, c.e)) || near(pair(c.h, c.l))
 }
 
 /// Reads the immediate byte at PC and advances PC.

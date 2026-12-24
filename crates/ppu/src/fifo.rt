@@ -86,6 +86,10 @@ pub struct Fifo {
     pub cgb_wx_glitch: bool,
     pub disable_window_pixel_insertion_glitch: bool,
     pub insert_bg_pixel: bool,
+    /// DMG: a window start waits for LCDC.5 (1: WX matched while the window was disabled; 2: WX =
+    /// 166 was reached at the end of the line), and a start requested by LCDC.5 going on.
+    pub win_pending: u8,
+    pub win_start_req: bool,
 
     // ---- Objects of the line (sorted by X, descending; the next one is the last) ----
     pub n_vis: u8,
@@ -132,6 +136,8 @@ pub struct Fifo {
     pub lcd_x: u8,
     pub line_has_fractional_scrolling: bool,
     pub last_color: u16,
+    /// The dot the last mode 3 ended at (for comparing with the timing core).
+    pub m3_end: u16,
 }
 
 impl Fifo {
@@ -167,6 +173,8 @@ impl Fifo {
             cgb_wx_glitch: false,
             disable_window_pixel_insertion_glitch: false,
             insert_bg_pixel: false,
+            win_pending: 0,
+            win_start_req: false,
             n_vis: 0,
             vis_idx: [0u8; 10],
             vis_x: [0u8; 10],
@@ -203,6 +211,7 @@ impl Fifo {
             lcd_x: 0,
             line_has_fractional_scrolling: false,
             last_color: 0,
+            m3_end: 0,
         }
     }
 }
@@ -239,6 +248,15 @@ pub fn run(p: &mut Ppu, video: &mut Video) {
         return;
     }
     while p.fifo.cc + step <= target {
+        if p.fifo.q_n == 0 && p.fifo.lcdc & 0x80 != 0 {
+            let idle = line::idle_dots(p) as u64;
+            let room = (target - p.fifo.cc) / step - 1;
+            let k = if idle < room { idle } else { room };
+            if k > 0 {
+                p.fifo.cc = p.fifo.cc + k * step;
+                line::skip(p, k as u16);
+            }
+        }
         let start = p.fifo.cc;
         if p.fifo.q_n != 0 {
             queue::apply_due(p, start);

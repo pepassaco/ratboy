@@ -95,7 +95,7 @@ pub fn in_conflict_area(src: DmaSrc, cgb: bool, addr: u16) -> bool {
 
 /// The DMA's step of an M-cycle, just before the CPU's access.
 pub fn begin(gb: &mut Gb) {
-    let halted = gb.cpu.halted();
+    let halted = crate::clock::held(gb);
     // Steps stop from the second halted M-cycle on (r717 `Memory::halt` updates OAM DMA up to
     // the M-cycle after the HALT), and the wake-up's own M-cycle still counts as halted time (r717
     // updates OAM DMA to the wake-up time before unhalting).
@@ -130,7 +130,7 @@ fn step(gb: &mut Gb) {
 /// An OAM DMA step taken during an HDMA transfer: the byte on the bus is the HDMA's, and it lands
 /// at OAM[source & $FF] (r717 `Memory::dma`). Not while halted.
 pub fn step_during_hdma(gb: &mut Gb, src: u16, v: u8) {
-    if !gb.dma.running || gb.cpu.halted() {
+    if !gb.dma.running || crate::clock::held(gb) {
         return;
     }
     gb.dma.pos = gb.dma.pos.wrapping_add(1);

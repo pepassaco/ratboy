@@ -322,6 +322,7 @@ fn put_hdma(out: &mut Vec<u8>, h: &Hdma) {
     put_bool(out, h.short);
     put_bool(out, h.no_irq);
     out.push(h.halt_opcode);
+    put_bool(out, h.prefetched);
 }
 
 fn get_hdma(r: &mut Reader, h: &mut Hdma) -> Option<()> {
@@ -346,6 +347,7 @@ fn get_hdma(r: &mut Reader, h: &mut Hdma) -> Option<()> {
     h.short = r.bool()?;
     h.no_irq = r.bool()?;
     h.halt_opcode = r.u8()?;
+    h.prefetched = r.bool()?;
     Some(())
 }
 

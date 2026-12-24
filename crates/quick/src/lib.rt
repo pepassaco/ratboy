@@ -115,10 +115,17 @@ impl Quick {
     }
 }
 
-/// Whether the quick path can run this machine at all: no DMG OAM-bug option (`Ppu::oam_bug`
-/// acts on accesses quick does not report), no per-M-cycle audio.
-pub fn supported(gb: &Gb, out: &Output) -> bool {
-    !gb.ppu.oam_bug_enabled && !out.want_audio
+/// Whether the quick path can run this machine at all: no per-M-cycle audio.
+pub fn supported(_gb: &Gb, out: &Output) -> bool {
+    !out.want_audio
+}
+
+/// DMG OAM corruption bug: a 16-bit value in or next to $FE00-$FEFF that the increment/decrement
+/// unit could drive there within one instruction. Such instructions go M-cycle by M-cycle through
+/// `Gb::cycle`'s body, which applies the bug (clock.rt `oam_bug`).
+#[inline(always)]
+pub fn near_oam(v: u16) -> bool {
+    v.wrapping_sub(0xFDFD) < 0x105
 }
 
 /// Runs `Gb::cycle(input, out)` until `stop` (see `Stop`), the quick way.
@@ -451,6 +458,12 @@ fn quick_cycle(q: &mut Quick, gb: &mut Gb, m: u64) -> bool {
     let pending = gb.ie & gb.iflag & 0x1F;
     if (fetch && gb.cpu.ime && pending != 0) || (!fetch && gb.cpu.opcode == 0x10) {
         return false;
+    }
+    // The DMG OAM corruption bug: an IDU address in $FE00-$FEFF acts on the PPU.
+    if let Some(a) = gb.cpu.oam_bug_addr() {
+        if !gb.config.is_cgb() && a >= 0xFE00 && a <= 0xFEFF {
+            return false;
+        }
     }
     let mut data: u8 = 0xFF;
     match gb.cpu.next {

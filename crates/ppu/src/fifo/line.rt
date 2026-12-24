@@ -43,13 +43,14 @@ pub fn position(p: &Ppu, t: u64) -> (u8, u16) {
 
 /// One dot of the pipeline, the dot starting at `t`.
 pub fn dot(p: &mut Ppu, t: u64, video: &mut Video) {
-    let (ln, d) = position(p, t);
-    let follows = if p.fifo.dot == 455 {
-        d == 0 && ln == (if p.fifo.line == 153 { 0 } else { p.fifo.line + 1 })
+    // Within a line the position just counts on; it is checked against the LY counter at each
+    // line start and after anything that may make it jump (which clears `synced`).
+    let (ln, d) = if p.fifo.synced && p.fifo.dot != 455 {
+        (p.fifo.line, p.fifo.dot + 1)
     } else {
-        d == p.fifo.dot + 1 && ln == p.fifo.line
+        position(p, t)
     };
-    if !p.fifo.synced || !follows {
+    if !p.fifo.synced || (d == 0 && ln != next_line(p.fifo.line)) || (d != 0 && p.fifo.dot == 455) {
         resync(p, d);
     }
     p.fifo.line = ln;
@@ -70,9 +71,57 @@ pub fn dot(p: &mut Ppu, t: u64, video: &mut Video) {
     if d >= 4 && d <= 84 && d & 1 == 0 {
         scan_dot(p, d);
     }
-    if d == MODE3_START {
+    if d == mode3_start_dot(p) {
         mode3::start(p, video);
     }
+}
+
+/// The dot mode 3 starts at. On the line the LCD was turned on, SameBoy starts it 83 dots after
+/// the write on a CGB, 84 on a DMG (state 0 of `GB_display_run`); the write lands at FIFO dot
+/// `LINE_OFFSET(_CGB)`. UNPINNED (no passing test depends on the first line's timing); dot 89 on
+/// other lines is pinned by mealybug-tearoom.
+fn mode3_start_dot(p: &Ppu) -> u16 {
+    if !p.fifo.first_line {
+        return MODE3_START;
+    }
+    if p.cgb {
+        (crate::fifo::LINE_OFFSET_CGB as u16) + 83
+    } else {
+        (crate::fifo::LINE_OFFSET as u16) + 84
+    }
+}
+
+fn next_line(l: u8) -> u8 {
+    if l >= 153 { 0 } else { l + 1 }
+}
+
+/// How many of the coming dots have nothing to do (no line start, scan, mode 3 or pending
+/// check), so that `run` may step over them.
+pub fn idle_dots(p: &Ppu) -> u16 {
+    let f = &p.fifo;
+    if !f.synced || f.m3 || f.wy_check_pending || f.dot >= 455 {
+        return 0;
+    }
+    let nd = f.dot + 1;
+    if f.line >= 144 {
+        return 456 - nd;
+    }
+    let m3 = mode3_start_dot(p);
+    if nd < 4 {
+        return 4 - nd;
+    }
+    if nd > 84 && nd < m3 {
+        return m3 - nd;
+    }
+    if nd > m3 {
+        return 456 - nd;
+    }
+    0
+}
+
+/// Steps over `k` idle dots.
+pub fn skip(p: &mut Ppu, k: u16) {
+    p.fifo.dot = p.fifo.dot + k;
 }
 
 /// The position jumped (LCD turned on, rendering switched on, a speed switch): no mode 3 or

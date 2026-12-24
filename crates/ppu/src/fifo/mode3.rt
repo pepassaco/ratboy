@@ -40,6 +40,12 @@ pub fn start(p: &mut Ppu, video: &mut Video) {
     if p.fifo.first_line {
         p.fifo.wx_triggered = false;
     }
+    p.fifo.win_start_req = false;
+    if p.fifo.win_pending != 0 && p.fifo.lcdc & 0x20 != 0 {
+        p.fifo.win_pending = 0;
+        p.fifo.wx_triggered = true;
+        p.fifo.window_tile_x = 1;
+    }
     p.fifo.m3 = true;
     top(p, video);
 }
@@ -75,6 +81,14 @@ pub fn tick(p: &mut Ppu, video: &mut Video) {
 fn top(p: &mut Ppu, video: &mut Video) {
     if p.fifo.wy_just_checked {
         p.fifo.wy_just_checked = false;
+    } else if p.fifo.win_start_req {
+        p.fifo.win_start_req = false;
+        if !p.fifo.wx_triggered && p.fifo.lcdc & 0x20 != 0 {
+            p.fifo.window_y = p.fifo.window_y.wrapping_add(1);
+            p.fifo.window_tile_x = 0;
+            pixel::bg_clear(p);
+            window_tail(p);
+        }
     } else if !p.fifo.wx_triggered && p.fifo.wy_triggered && p.fifo.lcdc & 0x20 != 0 {
         if window_should_start(p) {
             p.fifo.window_y = p.fifo.window_y.wrapping_add(1);
@@ -88,6 +102,12 @@ fn top(p: &mut Ppu, video: &mut Video) {
         } else if !p.cgb && p.fifo.wx == 166 && p.fifo.wx == p.fifo.position_in_line.wrapping_add(7) {
             p.fifo.window_y = p.fifo.window_y.wrapping_add(1);
         }
+    } else if !p.fifo.wx_triggered && p.fifo.wy_triggered && !p.cgb && p.fifo.wx == 166
+        && p.fifo.position_in_line == 159
+    {
+        // DMG, WX = 166 with the window disabled: the window line still counts (Gambatte
+        // `window/on_screen/wxA6_late_we_reenable_*`, dmg08).
+        p.fifo.window_y = p.fifo.window_y.wrapping_add(1);
     }
     after_window(p, video);
 }
@@ -268,6 +288,7 @@ fn finish(p: &mut Ppu, video: &mut Video) {
 
 /// Mode 3 is over (SameBoy `skip_slow_mode_3`).
 fn end(p: &mut Ppu, video: &mut Video) {
+    p.fifo.m3_end = p.fifo.dot;
     p.fifo.position_in_line = 0xF0;
     p.fifo.line_has_fractional_scrolling = false;
     if p.fifo.fetcher_state == fetch::HIGH_T1 || p.fifo.fetcher_state == fetch::HIGH_T2 {
@@ -284,12 +305,18 @@ fn end(p: &mut Ppu, video: &mut Video) {
     if p.fifo.line == 143 {
         p.fifo.window_y = 0xFF;
     }
-    if !p.cgb && p.fifo.wy_triggered && p.fifo.lcdc & 0x20 != 0 && p.fifo.wx == 166 {
-        p.fifo.wx_triggered = true;
-        p.fifo.window_tile_x = 1;
+    // DMG, WX = 166: the window start is latched whatever LCDC.5 says and takes effect at the next
+    // line's start if the window is enabled then (r717's window model, pinned by Gambatte
+    // `window/on_screen/wxA6_*`, dmg08; SameBoy checks LCDC.5 here instead).
+    p.fifo.wx_triggered = false;
+    if !p.cgb && p.fifo.wy_triggered && p.fifo.wx == 166 {
         p.fifo.window_y = p.fifo.window_y.wrapping_add(1);
-    } else {
-        p.fifo.wx_triggered = false;
+        if p.fifo.lcdc & 0x20 != 0 {
+            p.fifo.wx_triggered = true;
+            p.fifo.window_tile_x = 1;
+        } else {
+            p.fifo.win_pending = 2;
+        }
     }
     stop(p);
 }

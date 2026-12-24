@@ -111,13 +111,18 @@ fn mode3_len(chip: Chip, scx: u8, objs: u8, x: u8) -> u32 {
     let mut v = Video::new();
     let mut n: u32 = 0;
     let mut len: u32 = 0;
+    let mut fifo_len: u32 = 0;
     while n < 2 * 456 + 456 {
         p.dot(&mut v);
         n = n + 1;
         if p.read(0xFF44) == 1 && p.read(0xFF41) & 3 == 3 {
             len = len + 1;
         }
+        if p.fifo.line == 1 && p.fifo.dot == 400 {
+            fifo_len = (p.fifo.m3_end as u32) + 1 - 84;
+        }
     }
+    print!("  (fifo mode 3 on line 1: {} dots)\n", fifo_len);
     len
 }
 
@@ -162,6 +167,42 @@ fn state_roundtrip(chip: Chip) {
         chip, a.len(), ka.len(), ok, at == a.len(), a == b, ka == kb, c == d, rejects);
 }
 
+/// Mode 3 length on line 1 as STAT shows it and as the pixel pipeline runs it, for objects at
+/// `xs` (all on line 1), SCX `scx` and the window at `wx` (0xFF: off).
+fn m3cmp(chip: Chip, scx: u8, xs: &[u8], wx: u8) -> String {
+    let mut p = Ppu::with_chip(chip);
+    let mut i: usize = 0;
+    while i < xs.len() {
+        p.write(0xFE00 + (i as u16) * 4, 16);
+        p.write(0xFE01 + (i as u16) * 4, xs[i]);
+        i = i + 1;
+    }
+    p.write(0xFF43, scx);
+    let mut lcdc: u8 = 0x93;
+    if wx != 0xFF {
+        p.write(0xFF4A, 0);
+        p.write(0xFF4B, wx);
+        lcdc = 0xB3;
+    }
+    p.write(0xFF40, lcdc);
+    let mut v = Video::new();
+    let mut n: u32 = 0;
+    let mut len: u32 = 0;
+    let mut fl: u32 = 0;
+    while n < 3 * 456 {
+        p.dot(&mut v);
+        n = n + 1;
+        if p.read(0xFF44) == 1 && p.read(0xFF41) & 3 == 3 {
+            len = len + 1;
+        }
+        if p.fifo.line == 1 && p.fifo.dot == 450 {
+            fl = (p.fifo.m3_end as u32) + 1 - 84;
+        }
+    }
+    let mark = if fl == len + 1 { "" } else { "  <<" };
+    format!("{:?} scx={} wx={} xs={:?}: stat {} fifo-1 {}{}\n", chip, scx, wx, xs, len, fl - 1, mark)
+}
+
 fn main() {
     state_roundtrip(Chip::CgbC);
     state_roundtrip(Chip::DmgB);
@@ -182,5 +223,20 @@ fn main() {
     }
     out.push_str(&format!("DMG 10 obj x=8 len={}\n", mode3_len(Chip::DmgB, 0, 10, 8)));
     out.push_str(&format!("DMG 10 obj x=0 len={}\n", mode3_len(Chip::DmgB, 0, 10, 0)));
+    let chips: [Chip; 2] = [Chip::DmgB, Chip::CgbC];
+    for c in chips {
+        let sc: [u8; 3] = [0, 3, 7];
+        for scx in sc {
+            out.push_str(&m3cmp(c, scx, &[0, 8, 16, 24, 32, 40, 48, 56, 64, 72], 0xFF));
+            out.push_str(&m3cmp(c, scx, &[1, 2, 3, 4, 5, 6, 7], 0xFF));
+            out.push_str(&m3cmp(c, scx, &[10, 30, 50, 100, 101, 102, 160, 161, 166, 167], 0xFF));
+            out.push_str(&m3cmp(c, scx, &[], 7));
+            out.push_str(&m3cmp(c, scx, &[], 50));
+            out.push_str(&m3cmp(c, scx, &[], 0));
+            out.push_str(&m3cmp(c, scx, &[], 166));
+            out.push_str(&m3cmp(c, scx, &[8, 20, 56, 57], 50));
+            out.push_str(&m3cmp(c, scx, &[50, 51, 52, 53, 54, 55, 56, 57], 52));
+        }
+    }
     print!("{}", out);
 }

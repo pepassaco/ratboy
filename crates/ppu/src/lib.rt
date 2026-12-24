@@ -14,6 +14,8 @@
 //!   runs lazily up to the time of each access and which ratboy runs every dot;
 //! - predictions of when mode 3 ends (`predict.rt`), which Gambatte uses for STAT, the mode-0
 //!   interrupt and HBlank DMA.
+//! The pixels come from the pixel pipeline (`fifo.rt`: dot-exact fetchers and pixel FIFOs, ported
+//! from SameBoy, MIT), which feeds nothing back into the timing above.
 //! See docs/semantics-ppu.md for every rule, its source and the tests that pin it.
 //!
 //! # How the console drives it (docs/interfaces.md)
@@ -147,8 +149,6 @@ pub struct Ppu {
     /// The r717-derived tile renderer draws too (development comparison only; default false: the
     /// pixel FIFO, `fifo.rt`, makes the picture).
     pub r717_pixels: bool,
-    /// Hardware option (not in r717): the DMG OAM corruption bug. Default off, as r717.
-    pub oam_bug_enabled: bool,
     /// The OAM row the corruption applies to (set by `oam_bug`).
     pub accessed_oam_row: u8,
 
@@ -315,7 +315,6 @@ impl Ppu {
             oam_dma: false,
             render: true,
             r717_pixels: false,
-            oam_bug_enabled: false,
             accessed_oam_row: 0xFF,
             cc: 0,
             vram: vec![0u8; vram_len],
@@ -669,12 +668,10 @@ impl Ppu {
 
     /// Gambatte `LCD::isHdmaPeriod(cc)` at the clock.
 
-    /// The DMG OAM corruption bug (hardware option, off by default as in r717).
+    /// The DMG OAM corruption bug (nothing happens on CGB).
     pub fn oam_bug(&mut self, addr: u16, kind: u8) {
-        if self.oam_bug_enabled {
-            oam_bug::trigger(self, addr, kind);
-            self.refresh_ev_next();
-        }
+        oam_bug::trigger(self, addr, kind);
+        self.refresh_ev_next();
     }
 
     /// A CPU read at the clock, with Gambatte's side effects (its reads may refresh the mode-0

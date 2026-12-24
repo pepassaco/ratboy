@@ -8,14 +8,25 @@
 //!
 //! | Register | DMG | CGB normal speed | CGB double speed |
 //! |---|---|---|---|
-//! | LCDC | `A-2`: old \| (new & BG_EN) (OBJ_EN cleared at once in two cases); `A-1`: new | `A`; a 1 -> 0 change of bit 4 makes the tile-select glitch for 1 T-cycle | `A-2`: new except BG_EN and ENABLE, tile-select glitch if bit 4 changes; `A`: new |
-//! | SCY | `A-1` | `A` | `A` |
-//! | SCX | `A-2` | `A` | `A-2` |
-//! | BGP, OBP0, OBP1 | `A-2`: old \| new; `A-1`: new | `A-1` | `A` |
+//! | LCDC | `A-2`: bits 2-4, 6 new, BG_EN old \| new (OBJ_EN cleared at once in two cases); `A-1`: new | `A`; a 1 -> 0 change of bit 4 makes the tile-select glitch for 1 T-cycle | `A-2`: new except BG_EN and ENABLE, tile-select glitch if bit 4 changes; `A`: new |
+//! | SCY | `A-2` | `A` | `A-2` |
+//! | SCX | `A-1` | `A` | `A-2` |
+//! | BGP, OBP0, OBP1 | `A-2` | `A-1` | `A` |
 //! | WY | `A` | `A` | `A` |
 //! | WX | `A`, and "just changed" for 1 T-cycle | `A+1` | `A` |
 //!
-//! Offsets are T-cycles, which are `Ppu::cc` units at both speeds. Pinned by mealybug-tearoom
+//! Offsets are T-cycles, which are `Ppu::cc` units at both speeds. Where ratboy differs from
+//! SameBoy's table, a hardware test decided:
+//! - DMG LCDC: SameBoy's two steps are at `A-2`/`A-1`, but the tile map/data/size bits change one
+//!   T-cycle earlier and OBJ_EN one later (mealybug `m3_lcdc_*_change`, DMG).
+//! - DMG SCY: SameBoy `A-1`; `A-2` (mealybug `m3_scy_change`, DMG). CGB double speed SCY: SameBoy
+//!   `A`; `A-2` (Gambatte `scy/scy_during_m3_*_ds_*`, cgb04c).
+//! - DMG palettes: SameBoy writes old | new at `A-2` and new at `A-1`, which matches mealybug's
+//!   DMG-blob pictures. On DMG-B (Gambatte `dmgpalette_during_m3/*`, dmg08, 17/17) the new value
+//!   simply lands at `A-2`; ratboy models DMG-B, so mealybug `m3_bgp_change*` (blob pictures only)
+//!   fail on DMG.
+//! - DMG SCX: SameBoy `A-2` (matches mealybug's DMG-blob `m3_scx_high_5_bits`); DMG-B lands it at
+//!   `A-1` (Gambatte `scx_during_m3/*`, dmg08). Pinned by mealybug-tearoom
 //! (`m3_lcdc_*`, `m3_scx_*`, `m3_scy_change`, `m3_bgp_change*`, `m3_obp0_change`, `m3_wx_*`),
 //! see docs/semantics-ppu.md for which pass.
 
@@ -30,9 +41,6 @@ pub const K_OBP0: u8 = 4;
 pub const K_OBP1: u8 = 5;
 pub const K_WY: u8 = 6;
 pub const K_WX: u8 = 7;
-pub const K_OR_BGP: u8 = 8;
-pub const K_OR_OBP0: u8 = 9;
-pub const K_OR_OBP1: u8 = 10;
 pub const K_LCDC_DMG1: u8 = 11;
 pub const K_LCDC_DMG2: u8 = 12;
 pub const K_WX_DMG: u8 = 13;
@@ -63,16 +71,16 @@ pub fn cpu_write(p: &mut Ppu, addr: u16, v: u8) {
             }
         }
         0xFF42 => {
-            let at = if dmg { a.saturating_sub(2) } else if ds { a } else { a };
+            let at = if dmg || ds { a.saturating_sub(2) } else { a };
             push(p, at, K_SCY, v);
         }
         0xFF43 => {
-            let at = if dmg || ds { a.saturating_sub(2) } else { a };
+            let at = if dmg { a.saturating_sub(1) } else if ds { a.saturating_sub(2) } else { a };
             push(p, at, K_SCX, v);
         }
-        0xFF47 => palette(p, a, K_BGP, K_OR_BGP, v),
-        0xFF48 => palette(p, a, K_OBP0, K_OR_OBP0, v),
-        0xFF49 => palette(p, a, K_OBP1, K_OR_OBP1, v),
+        0xFF47 => palette(p, a, K_BGP, v),
+        0xFF48 => palette(p, a, K_OBP0, v),
+        0xFF49 => palette(p, a, K_OBP1, v),
         0xFF4A => push(p, a, K_WY, v),
         0xFF4B => {
             if dmg {
@@ -88,10 +96,9 @@ pub fn cpu_write(p: &mut Ppu, addr: u16, v: u8) {
     }
 }
 
-fn palette(p: &mut Ppu, a: u64, set: u8, or: u8, v: u8) {
+fn palette(p: &mut Ppu, a: u64, set: u8, v: u8) {
     if !p.cgb {
-        push(p, a.saturating_sub(2), or, v);
-        push(p, a.saturating_sub(1), set, v);
+        push(p, a.saturating_sub(2), set, v);
     } else if !p.ds {
         push(p, a.saturating_sub(1), set, v);
     } else {
@@ -164,9 +171,6 @@ fn apply(p: &mut Ppu, kind: u8, v: u8) {
         K_BGP => p.fifo.bgp = v,
         K_OBP0 => p.fifo.obp0 = v,
         K_OBP1 => p.fifo.obp1 = v,
-        K_OR_BGP => p.fifo.bgp = p.fifo.bgp | v,
-        K_OR_OBP0 => p.fifo.obp0 = p.fifo.obp0 | v,
-        K_OR_OBP1 => p.fifo.obp1 = p.fifo.obp1 | v,
         K_WY => {
             p.fifo.wy = v;
             p.fifo.wy_check_pending = true;
@@ -233,6 +237,12 @@ fn set_lcdc(p: &mut Ppu, v: u8) {
         p.fifo.m3 = false;
         p.fifo.wy_triggered = false;
         p.fifo.synced = false;
+    }
+    // DMG: a window start latched while LCDC.5 was off happens when it goes on (r717's model;
+    // Gambatte `window/on_screen/wxA6_late_we_reenable_*`, dmg08).
+    if !p.cgb && v & 0x20 != 0 && old & 0x20 == 0 && p.fifo.m3 && p.fifo.win_pending != 0 {
+        p.fifo.win_pending = 0;
+        p.fifo.win_start_req = true;
     }
     if !p.cgb && old & 0x02 != 0 && v & 0x02 == 0 && p.fifo.during_object_fetch {
         p.fifo.object_fetch_aborted = true;

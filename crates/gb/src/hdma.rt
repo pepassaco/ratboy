@@ -68,6 +68,9 @@ pub struct Hdma {
     pub no_irq: bool,
     /// The opcode HALT read as its prefetch when it halted with a request waiting.
     pub halt_opcode: u8,
+    /// The next opcode fetch takes `halt_opcode` instead of reading the bus (r717 `prefetched_`
+    /// after a speed switch with a request waiting: STOP's second byte, read at the STOP).
+    pub prefetched: bool,
 }
 
 impl Hdma {
@@ -89,6 +92,7 @@ impl Hdma {
             short: false,
             no_irq: false,
             halt_opcode: 0,
+            prefetched: false,
         }
     }
 
@@ -139,7 +143,9 @@ fn write5(gb: &mut Gb, v: u8) {
 pub fn poll(gb: &mut Gb) {
     // r717 `LCD::flagHdmaReq` drops the request while the CPU is halted; the wake-up path asks
     // the PPU again (`isHdmaPeriod`).
-    if gb.ppu.take_hdma_request() && !gb.cpu.halted() {
+    // A request flagged during the last held M-cycle is dropped as well: the wake-up path alone
+    // decides (track_halt).
+    if gb.ppu.take_hdma_request() && !crate::clock::held(gb) && !gb.hdma.was_halted {
         gb.hdma.request = Request::Hblank;
     }
 }
@@ -149,7 +155,7 @@ pub fn poll(gb: &mut Gb) {
 /// Called once per M-cycle.
 pub fn track_halt(gb: &mut Gb) {
     poll(gb);
-    let halted = gb.cpu.halted();
+    let halted = crate::clock::held(gb);
     if halted && !gb.hdma.was_halted {
         // Noted at HALT's check (`halt_check`), as r717's `Memory::halt(cc)`; a request raised
         // since then counts as one waiting.
@@ -178,6 +184,28 @@ pub fn halt_check(gb: &mut Gb) {
     } else {
         0
     };
+}
+
+/// r717 `Memory::stop` for a speed switch, before the speed flips: the pause counts as HALT for
+/// HBlank DMA. A waiting request makes STOP's second byte run as an opcode after the pause
+/// (`prefetched_ = skip`); at the old single speed the request stays and is served inside the
+/// pause, otherwise it is dropped.
+pub fn speed_switch(gb: &mut Gb) {
+    poll(gb);
+    let skip = gb.hdma.request == Request::Hblank;
+    let high = gb.ppu.hdma_enabled() && hdma_period(gb);
+    let ds = gb.double_speed;
+    gb.hdma.halt_state = if skip && ds { 2 } else if high { 1 } else { 0 };
+    gb.hdma.was_halted = true;
+    if skip {
+        gb.cpu.pc = gb.cpu.pc.wrapping_sub(1);
+        let pc = gb.cpu.pc;
+        gb.hdma.halt_opcode = crate::bus::read_plain(gb, pc);
+        gb.hdma.prefetched = true;
+    }
+    if !(skip && !ds) && gb.hdma.request == Request::Hblank {
+        gb.hdma.request = Request::None;
+    }
 }
 
 /// At an opcode fetch M-cycle with a request waiting: the fetch's read has just been made
@@ -247,8 +275,14 @@ pub fn finish(gb: &mut Gb) {
     // dropped.
     let _ = gb.ppu.take_hdma_request();
     gb.ppu.set_hdma_in_progress(false);
+    let old = gb.hdma.ff55;
     let blocks = (gb.hdma.after_len / 16) as u8;
     gb.hdma.ff55 = (blocks.wrapping_sub(1)) | (gb.hdma.ff55 & 0x80);
+    // r717 `dma`: a transfer made while the CPU is halted (a speed switch's pause) keeps the
+    // length and sets bit 7.
+    if crate::clock::held(gb) {
+        gb.hdma.ff55 = old | 0x80;
+    }
     if (gb.hdma.ff55 & 0x80) != 0 && gb.ppu.hdma_enabled() {
         gb.ppu.disable_hdma();
     }

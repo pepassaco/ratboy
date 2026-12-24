@@ -64,6 +64,7 @@ pub fn after_clock(gb: &mut Gb) {
         gb.serial.div_reset();
     }
     if switching {
+        crate::hdma::speed_switch(gb);
         gb.speed_armed = false;
         gb.double_speed = !gb.double_speed;
         gb.apu.set_double_speed(gb.double_speed);

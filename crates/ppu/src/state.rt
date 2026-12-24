@@ -207,7 +207,6 @@ pub fn visit(p: &mut Ppu, s: &mut St) {
         s.b(&mut p.r717_pixels);
         s.u64(&mut p.cc);
     }
-    s.b(&mut p.oam_bug_enabled);
     s.u8(&mut p.accessed_oam_row);
     memories(p, s);
     registers(p, s);
@@ -383,6 +382,8 @@ fn fifo_window_objects(f: &mut Fifo, s: &mut St) {
     s.b(&mut f.cgb_wx_glitch);
     s.b(&mut f.disable_window_pixel_insertion_glitch);
     s.b(&mut f.insert_bg_pixel);
+    s.u8(&mut f.win_pending);
+    s.b(&mut f.win_start_req);
     s.u8(&mut f.n_vis);
     if s.reading && f.n_vis > 10 {
         s.ok = false;
@@ -425,6 +426,7 @@ fn fifo_pipeline(f: &mut Fifo, s: &mut St) {
     s.u8(&mut f.lcd_x);
     s.b(&mut f.line_has_fractional_scrolling);
     s.u16(&mut f.last_color);
+    s.u16(&mut f.m3_end);
     if s.reading && (f.bg_read > 7 || f.bg_size > 8 || f.ob_read > 7 || f.ob_size > 8) {
         s.ok = false;
     }
