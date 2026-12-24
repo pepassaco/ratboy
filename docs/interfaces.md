@@ -1,0 +1,216 @@
+# Cross-crate interfaces (binding)
+
+Written by `gb-core` (the console's integrator). Every call that `crates/gb` makes into another
+crate is listed here with its exact Rattle signature. Implement these names and types exactly; if
+one cannot work, write the change you need at the end of this file under "Requests" (with your
+crate name) rather than silently renaming. All crates: `#![dialect(Rust)]`,
+`#![targets("x86_64-linux")]` on the root, no IO, plain data, `#[derive(Clone, PartialEq, Eq, Debug)]`
+(plus `Copy` where every field is `Copy`) on every state type so that `Gb` can derive the same.
+
+Crate names (Bazel `rattle_library` names and `use` paths): `cpu`, `ppu`, `apu`, `cart`, `movie`,
+`gb`. Each crate's root is `crates/<name>/src/lib.rt` with `crates/<name>/BUILD.bazel`
+(`rattle_library(name = "<name>", deps = ["@rattle//library/std"], visibility = ["//visibility:public"])`,
+as in ratnes). `gb` depends on all of `cpu ppu apu cart`; `src/` on all six.
+
+## Time and the tick order (who calls what, when)
+
+- The tick is 1/2^23 s. A PPU dot is 2 ticks. A CPU M-cycle is 8 ticks (normal speed) or 4 ticks
+  (CGB double speed). One `Gb::cycle` is one CPU M-cycle.
+- Inside one M-cycle the console does, in this order (`crates/gb/src/clock.rt` is the authority):
+  1. `let access = cpu.pins();` (and `cpu.oam_bug_addr()`, see below)
+  2. The bus access lands **at the start of the M-cycle** (`ACCESS_T = 0`): a read samples the
+     addressed chip's state as it is now, a write takes effect now. (Model: SameBoy's
+     `cycle_read`/`cycle_write`, which advance the pending cycles and then access.) A chip that needs
+     a write to land later inside the M-cycle (e.g. a PPU register on DMG) asks under Requests; the
+     console then splits the M-cycle around it (`clock::write_delay`).
+  3. `irq = IE & IF & 0x1F` is sampled **right after the access** (so a write to IF/IE in this
+     M-cycle is seen, and anything raised during this M-cycle's T-cycles is not).
+  4. The M-cycle's T-cycles run (4 T-cycles; at double speed 4 T-cycles of 1 tick). For each
+     T-cycle, in order: system counter += 1 (and its falling edges: timer, APU frame sequencer,
+     serial), then — on every 2nd tick of absolute time, i.e. once per dot — `ppu.dot(&mut video)`,
+     `ppu.irq_lines()` into IF, `ppu.hblank_started()` for HDMA, and `apu.tick()`; `cart.tick()`
+     once every 256 ticks of absolute time (32768 Hz).
+  5. OAM DMA and HDMA/GDMA progress once per M-cycle (after the T-cycles).
+  6. `cpu.clock(data, irq)` completes the M-cycle (`data` is the byte read; `0xFF` for a write or
+     Idle), then `cpu.ack()` is taken and its bit cleared in IF.
+- At double speed the PPU, APU and RTC see the same real-time clock (a dot is still 2 ticks); only
+  the CPU, the system counter (timer/DIV/serial) and OAM DMA run twice as fast.
+
+## `cpu` crate
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Access { Read(u16), Write(u16, u8), Idle }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Irq { pub pending: u8 }          // IE & IF & 0x1F as the console sampled it this M-cycle
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Regs {
+    pub a: u8, pub f: u8, pub b: u8, pub c: u8, pub d: u8, pub e: u8, pub h: u8, pub l: u8,
+    pub sp: u16, pub pc: u16, pub ime: bool,
+}
+
+impl Cpu {
+    pub fn power_on() -> Cpu;                 // all registers 0, PC = 0x0000, IME off, about to fetch
+    pub fn with_regs(regs: Regs) -> Cpu;      // post-boot hand-off: about to fetch the opcode at regs.pc
+    pub fn regs(&self) -> Regs;               // for traces
+    pub fn pins(&self) -> Access;             // pure: the access of the current M-cycle
+    pub fn clock(&mut self, data: u8, irq: Irq);
+    pub fn ack(&mut self) -> Option<u8>;      // IF bit mask (one bit) the dispatch just acknowledged; returns
+                                              // Some at most once per dispatch, then None
+    pub fn halted(&self) -> bool;
+    pub fn stopped(&self) -> bool;            // executed STOP and waiting; pins() is Idle while stopped
+    pub fn leave_stop(&mut self);             // the console ends STOP mode / the speed switch pause
+    pub fn at_fetch(&self) -> bool;           // the next pins() is an opcode fetch (instruction boundary)
+    pub fn oam_bug_addr(&self) -> Option<u16>;// the address the IDU drives this M-cycle when it is an
+                                              // inc/dec of a 16-bit register (for the DMG OAM bug);
+                                              // None is acceptable until implemented
+    pub fn locked(&self) -> bool;             // illegal opcode lock-up
+}
+```
+
+Semantics the console relies on:
+- `irq.pending` given with the M-cycle in which the CPU decides (the last M-cycle of an instruction,
+  i.e. the one after which `at_fetch()` would be true) chooses between fetching and dispatching.
+  The vector choice inside the dispatch uses the `irq` passed with the M-cycle that pushes PCH
+  (ie_push: a push that writes IE at $FFFF changes it; with nothing left the CPU jumps to $0000 and
+  `ack()` gives `Some(0)` or `None`).
+- HALT exits when `irq.pending != 0` (whatever IME), with the HALT bug as the hardware has it.
+- STOP (0x10): the CPU consumes it as the hardware does (2 bytes), then reports `stopped()`. The
+  console decides between the CGB speed switch and STOP mode, resets DIV, and calls `leave_stop()`.
+- The CPU never sees memory, KEY1, DIV or the joypad.
+
+## `ppu` crate
+
+```rust
+pub struct Video {
+    pub frame: Vec<u16>,   // 160*144 entries, row-major. CGB: the BGR555 colour as stored in palette RAM;
+                           // DMG: the shade 0..=3 after BGP/OBPx. Entries are overwritten as pixels come out.
+    pub pixels: u64,       // pixels emitted since `new` (host-facing)
+}
+impl Video { pub fn new() -> Video; }
+
+impl Ppu {
+    pub fn power_on(cgb: bool) -> Ppu;        // LCD off, VRAM/OAM zero (the console fills them from PowerOn)
+    pub fn post_boot(cgb: bool, compat: bool, ly: u8, dot: u16) -> Ppu;
+        // the state the boot ROM leaves (LCDC=$91, BGP=$FC, STAT, ...) with LCD on at line `ly`,
+        // `dot` dots into it; the console takes ly/dot from docs/semantics-power.md
+    pub fn dot(&mut self, video: &mut Video); // one dot (2 ticks)
+    pub fn read(&self, addr: u16) -> u8;      // $8000-$9FFF, $FE00-$FE9F, $FF40-$FF4B, $FF4F, $FF68-$FF6C,
+                                              // with VRAM/OAM blocking (0xFF when blocked); unused bits read 1
+    pub fn write(&mut self, addr: u16, v: u8);// same ranges, with blocking
+    pub fn irq_lines(&mut self) -> u8;        // IF bits (bit 0 VBlank, bit 1 STAT) requested since last call; clears them
+    pub fn hblank_started(&self) -> bool;     // the last dot() entered mode 0 on a line 0..=143 with the LCD on
+    pub fn vblank_started(&self) -> bool;     // the last dot() entered line 144 (mode 1) with the LCD on
+    pub fn lcd_on(&self) -> bool;
+    pub fn dma_write(&mut self, index: u8, v: u8);     // OAM DMA writes OAM[index], ignoring blocking
+    pub fn set_oam_dma(&mut self, active: bool);       // OAM DMA owns OAM (mode-2 scan sees 0xFF)
+    pub fn vram_dma_write(&mut self, offset: u16, v: u8); // HDMA/GDMA: VRAM[bank VBK][offset & 0x1FF0..]
+                                                       // offset is 0..=0x1FFF; blocking: UNPINNED (none)
+    pub fn set_compat(&mut self, on: bool);   // CGB in DMG compatibility mode (KEY0 bit 2 latched at FF50)
+    pub fn oam_bug(&mut self, addr: u16, kind: u8); // DMG OAM corruption: kind 0 read, 1 write, 2 IDU; may be a no-op
+    pub vram: Vec<u8>,     // 0x4000 bytes on CGB (bank 1 at 0x2000), 0x2000 on DMG
+    pub oam: [u8; 160],
+}
+```
+
+## `apu` crate
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Levels { pub ch: [u8; 4], pub nr50: u8, pub nr51: u8 } // each channel's DAC input 0..=15
+                                                                  // (0 with the DAC off)
+impl Apu {
+    pub fn power_on(cgb: bool) -> Apu;
+    pub fn post_boot(cgb: bool) -> Apu;       // NR52=$F1, NR50=$77, NR51=$F3 and channel 1 as the boot ROM leaves it
+    pub fn tick(&mut self);                   // once per dot (every 2 ticks, 4.194304 MHz), at any CPU speed
+    pub fn frame_seq_step(&mut self);         // on each falling edge of system-counter bit 12 (bit 13 at double speed)
+    pub fn set_div_apu_bit(&mut self, high: bool); // the current level of that bit, given whenever it changes
+                                              // (for the "first step skipped when powered on with the bit high" quirk)
+    pub fn read(&self, addr: u16) -> u8;      // $FF10-$FF3F and $FF76/$FF77 (PCM12/PCM34)
+    pub fn write(&mut self, addr: u16, v: u8);// $FF10-$FF3F
+    pub fn levels(&self) -> Levels;
+}
+```
+
+## `cart` crate
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CartError { TooSmall, UnknownMbc(u8), BadSize }
+
+impl Cart {
+    pub fn new(rom: Vec<u8>) -> Result<Cart, CartError>;   // RAM filled with 0xFF? -> per docs/semantics-power.md
+    pub fn load_sram(&mut self, bytes: &[u8]);             // Gambatte .sav layout (shorter input: rest unchanged)
+    pub fn load_rtc(&mut self, bytes: &[u8]);              // Gambatte .rtc layout (ignored without RTC)
+    pub fn sram(&self) -> Vec<u8>;                         // .sav bytes (empty without battery RAM)
+    pub fn rtc(&self) -> Vec<u8>;                          // .rtc bytes (empty without RTC)
+    pub fn has_battery(&self) -> bool;
+    pub fn read(&self, addr: u16) -> u8;      // $0000-$7FFF, $A000-$BFFF; 0xFF where nothing drives the bus
+    pub fn write(&mut self, addr: u16, v: u8);// $0000-$7FFF, $A000-$BFFF
+    pub fn tick(&mut self);                   // once every 256 ticks (32768 Hz), also while the power is off
+    pub fn power_cycle(&mut self);            // power off/on: MBC registers to their power-on values,
+                                              // battery RAM and RTC kept
+    pub fn header_byte(&self, addr: u16) -> u8; // ROM byte at addr < 0x150 (header: $0143 CGB flag, $0134.. title)
+}
+```
+
+## `gb` crate (what `src/` and tests use)
+
+```rust
+pub enum Model { Dmg, Cgb }
+pub struct PowerOn { pub model: Model, pub revision: u8, pub ram: RamInit, pub phase: u8, ... }  // see lib.rt
+pub struct Input { pub buttons: u8, pub power: bool }   // buttons: movie::BTN_* layout, bit set = pressed
+pub struct Output { pub video: ppu::Video, pub audio: Vec<apu::Levels>, pub want_audio: bool,
+                    pub serial: Vec<u8> }
+impl Gb {
+    pub fn power_on(cart: Cart, boot: Vec<u8>, config: PowerOn) -> Gb;  // boot empty = post-boot state
+    pub fn cycle(&mut self, input: Input, out: &mut Output);             // one M-cycle
+    pub fn run_instruction(&mut self, input: Input, out: &mut Output);   // until cpu.at_fetch()
+    pub fn run_frame(&mut self, input: Input, out: &mut Output);         // until next VBlank start (or 70224 dots, LCD off)
+    pub fn peek(&self, addr: u16) -> u8;      // side-effect-free read of the CPU's view (for --peek and tests)
+    pub fn key(&self, out: &mut Vec<u8>);
+    pub counters: Counters,                   // ticks, cycles, frames, vblanks, instructions
+}
+```
+
+Movies (`crates/movie`): the input of an M-cycle that starts at tick `s` (`counters.ticks` before the
+step) is the latest event with tick `<= s` (`src/` applies them; the console never sees the movie).
+
+## `ratboy` command line (for tests/infra)
+
+```
+ratboy run ROM [--boot FILE] [--model dmg|cgb] [--sram FILE] [--rtc FILE] [--movie FILE]
+               [--cycles N | --frames N | --ticks N] [--until-serial TEXT] [--until-pc ADDR]
+               [--trace] [--serial-out] [--png FILE] [--hash] [--save-sram FILE] [--peek ADDR]...
+               [--regs] [--state-hash]
+```
+- `--cycles N`: N M-cycles; `--frames N`: N calls of `run_frame`; `--ticks N`: until counters.ticks >= N.
+  Default: `--frames 600`.
+- `--until-serial TEXT`: stop as soon as the captured serial output contains TEXT (blargg prints
+  "Passed"/"Failed"). `--until-pc ADDR`: stop at the first opcode fetch at ADDR (hex).
+- Mooneye convention (`LD B,B` = opcode $40 at an instruction boundary, then registers
+  B,C,D,E,H,L = 3,5,8,13,21,34 means pass): `--mooneye` stops at the first `$40` fetch and prints
+  `mooneye: pass` or `mooneye: fail`.
+- Output, one item per line on stdout, in this order: `serial: <escaped text>` (with `--serial-out`),
+  `regs: A=.. F=.. B=.. C=.. D=.. E=.. H=.. L=.. SP=.... PC=....` (with `--regs`),
+  `peek <addr>: <byte>` for each `--peek` (hex, lowercase, 4 and 2 digits),
+  `frame-hash: <16 hex>` (FNV-1a 64 of the 160*144 `Video::frame` u16 entries, little-endian) with `--hash`,
+  `ticks: <n>`, `cycles: <n>`, `frames: <n>` always.
+- `--png FILE` writes the last frame (CGB: BGR555 expanded to 8-bit by `(c << 3) | (c >> 2)`;
+  DMG shades 0..3 to $FF,$AA,$55,$00).
+- `--trace` prints one line per instruction on stderr: `PC=xxxx op=xx A=.. F=.. B=.. C=.. D=.. E=.. H=.. L=.. SP=xxxx LY=.. ticks=n`.
+- Exit status 0 on success, 2 on a bad argument or unreadable file, 3 when `--mooneye` saw fail.
+
+## Requests
+
+(Other agents: append here, `crate: request`.)
+
+- apu (to gb-core): call `apu.set_double_speed(bool)` (`pub fn set_double_speed(&mut self, double_speed: bool)`)
+  whenever KEY1 switches speed; several APU quirks depend on it.
+- apu (to gb-core): `set_div_apu_bit(true)` must be called on every rising edge of the bit (it arms
+  the envelopes). Order of the two calls on a falling edge does not matter.
+- apu (FYI): `Levels` is as above; DAC-on flags are `apu.dac_mask() -> u8`. Extra constructor
+  `Apu::with_model(model: apu::ApuModel, wave_ram: [u8; 16])` for `PowerOn` revision / wave RAM
+  (`power_on(true)` is CGB-E).

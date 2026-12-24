@@ -1,0 +1,75 @@
+//! Opcodes $40-$BF: register loads, HALT and the accumulator operations.
+#![dialect(Rust)]
+
+use crate::alu;
+use crate::regs;
+use crate::{Cpu, Irq, Phase};
+
+/// $40-$7F: LD r,r', LD r,(HL), LD (HL),r and HALT.
+pub fn exec_load(cpu: &mut Cpu, data: u8, irq: Irq) {
+    let dst = (cpu.opcode >> 3) & 7;
+    let src = cpu.opcode & 7;
+    if cpu.opcode == 0x76 {
+        halt(cpu, irq);
+    } else if src == 6 {
+        if cpu.step == 0 {
+            let hl = regs::hl(cpu);
+            regs::read(cpu, hl);
+        } else {
+            regs::set_r(cpu, dst, data);
+            regs::finish(cpu);
+        }
+    } else if dst == 6 {
+        if cpu.step == 0 {
+            let hl = regs::hl(cpu);
+            let v = regs::get_r(cpu, src);
+            regs::write(cpu, hl, v);
+        } else {
+            regs::finish(cpu);
+        }
+    } else {
+        let v = regs::get_r(cpu, src);
+        regs::set_r(cpu, dst, v);
+        regs::finish(cpu);
+    }
+}
+
+/// HALT spends one internal cycle, then looks at the pending interrupts
+/// (https://gbdev.io/pandocs/halt.html; mooneye halt_ime0_ei, halt_ime0_nointr_timing,
+/// halt_ime1_timing):
+/// - none: the CPU halts;
+/// - some with IME set (EI just before HALT): the interrupt is taken and
+///   returns to the HALT itself;
+/// - some with IME clear: no halt, and the next fetch leaves PC behind.
+fn halt(cpu: &mut Cpu, irq: Irq) {
+    if cpu.step == 0 {
+        regs::idle(cpu);
+    } else if (irq.pending & 0x1F) == 0 {
+        regs::idle(cpu);
+        cpu.phase = Phase::Halted;
+    } else {
+        if cpu.ime {
+            cpu.pc = cpu.pc.wrapping_sub(1);
+        } else {
+            cpu.halt_bug = true;
+        }
+        regs::finish(cpu);
+    }
+}
+
+/// $80-$BF: ALU A,r and ALU A,(HL).
+pub fn exec_arith(cpu: &mut Cpu, data: u8) {
+    let op = (cpu.opcode >> 3) & 7;
+    let src = cpu.opcode & 7;
+    if src != 6 {
+        let v = regs::get_r(cpu, src);
+        alu::arith(cpu, op, v);
+        regs::finish(cpu);
+    } else if cpu.step == 0 {
+        let hl = regs::hl(cpu);
+        regs::read(cpu, hl);
+    } else {
+        alu::arith(cpu, op, data);
+        regs::finish(cpu);
+    }
+}

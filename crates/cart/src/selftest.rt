@@ -1,0 +1,132 @@
+//! Checks of the mappers on synthetic images. `run` returns 0 if all pass, or the number of
+//! the first that fails. Plain values, no asserts, so it needs no proofs and any caller can
+//! run it.
+#![dialect(Rust)]
+
+use super::Cart;
+
+/// An image of `banks` 16 KiB banks whose byte 0 and 1 of each bank hold the bank number.
+fn image(kind: u8, banks: usize, ram_code: u8) -> Vec<u8> {
+    let mut rom = vec![0u8; banks * 0x4000];
+    for b in 0..banks {
+        rom[b * 0x4000] = (b & 0xFF) as u8;
+        rom[b * 0x4000 + 1] = (b >> 8) as u8;
+    }
+    rom[0x147] = kind;
+    rom[0x149] = ram_code;
+    rom
+}
+
+fn bank_at(c: &Cart, addr: u16) -> usize {
+    let lo = match c.read(addr) { Some(v) => v as usize, None => 0x999 };
+    let hi = match c.read(addr.wrapping_add(1)) { Some(v) => v as usize, None => 0x999 };
+    lo | (hi << 8)
+}
+
+fn is(c: &Cart, addr: u16, v: u8) -> bool {
+    match c.read(addr) { Some(x) => x == v, None => false }
+}
+
+fn open(c: &Cart, addr: u16) -> bool {
+    match c.read(addr) { Some(_) => false, None => true }
+}
+
+fn mbc5() -> u32 {
+    let mut c = match Cart::new(image(0x1B, 64, 3)) { Ok(c) => c, Err(_) => return 1 };
+    if bank_at(&c, 0x4000) != 1 || !open(&c, 0xA000) { return 2; }
+    c.write(0x2000, 0);
+    if bank_at(&c, 0x4000) != 0 { return 3; }
+    c.write(0x2000, 0x3F);
+    c.write(0x3000, 1);
+    if bank_at(&c, 0x4000) != 0x3F { return 4; }
+    c.write(0x0000, 0x1A);
+    if !open(&c, 0xA000) { return 5; }
+    c.write(0x0000, 0x0A);
+    c.write(0x4000, 2);
+    c.write(0xA123, 0x5C);
+    c.write(0x4000, 0);
+    if !is(&c, 0xA123, 0xFF) { return 6; }
+    c.write(0x4000, 2);
+    if !is(&c, 0xA123, 0x5C) { return 7; }
+    c.power_cycle();
+    if !open(&c, 0xA123) || bank_at(&c, 0x4000) != 1 { return 8; }
+    let sav = c.sram();
+    if sav.len() != 0x8000 || sav[0x4123] != 0x5C { return 9; }
+    0
+}
+
+fn mbc1() -> u32 {
+    let mut c = match Cart::new(image(0x03, 128, 3)) { Ok(c) => c, Err(_) => return 20 };
+    c.write(0x2000, 0);
+    c.write(0x4000, 1);
+    if bank_at(&c, 0x4000) != 0x21 || bank_at(&c, 0x0000) != 0 { return 21; }
+    c.write(0x6000, 1);
+    if bank_at(&c, 0x0000) != 0x20 { return 22; }
+    c.write(0x0000, 0xFA);
+    c.write(0xA000, 7);
+    c.write(0x6000, 0);
+    if !is(&c, 0xA000, 0xFF) { return 23; }
+    let mut small = match Cart::new(image(0x01, 16, 0)) { Ok(c) => c, Err(_) => return 24 };
+    small.write(0x2000, 0x10);
+    if bank_at(&small, 0x4000) != 0 { return 25; }
+    0
+}
+
+fn mbc2() -> u32 {
+    let mut c = match Cart::new(image(0x06, 16, 0)) { Ok(c) => c, Err(_) => return 30 };
+    c.write(0x2100, 5);
+    if bank_at(&c, 0x4000) != 5 { return 31; }
+    c.write(0x2000, 0x0A);
+    if bank_at(&c, 0x4000) != 5 { return 32; }
+    c.write(0xA000, 0x23);
+    if !is(&c, 0xA200, 0xF3) || !is(&c, 0xBE00, 0xF3) { return 33; }
+    0
+}
+
+fn clock() -> u32 {
+    let mut c = match Cart::new(image(0x10, 128, 3)) { Ok(c) => c, Err(_) => return 40 };
+    c.write(0x0000, 0x0A);
+    c.write(0x4000, 8);
+    c.write(0xA000, 59);
+    c.advance(8388607);
+    c.write(0x6000, 0);
+    if !is(&c, 0xA000, 59) { return 41; }
+    c.tick();
+    if !is(&c, 0xA000, 59) { return 42; }
+    c.write(0x6000, 1);
+    if !is(&c, 0xA000, 0) { return 43; }
+    c.write(0x4000, 9);
+    if !is(&c, 0xA000, 1) { return 44; }
+    c.write(0x4000, 0x0C);
+    c.write(0xA000, 0x41);
+    c.advance(8388608 * 100);
+    c.write(0x4000, 0x0B);
+    c.write(0xA000, 0xFF);
+    c.write(0x4000, 0x0A);
+    c.write(0xA000, 23);
+    c.write(0x4000, 9);
+    c.write(0xA000, 59);
+    c.write(0x4000, 8);
+    c.write(0xA000, 59);
+    c.write(0x4000, 0x0C);
+    c.write(0xA000, 0x01);
+    c.advance(8388608);
+    c.write(0x6000, 1);
+    if !is(&c, 0xA000, 0x80) { return 45; }
+    let file = c.rtc_file(1000);
+    if file.len() != 22 { return 46; }
+    let mut d = match Cart::new(image(0x10, 128, 3)) { Ok(c) => c, Err(_) => return 47 };
+    d.load_rtc(&file, 1000);
+    if d.rtc_file(1000) != file { return 48; }
+    0
+}
+
+pub fn run() -> u32 {
+    let a = mbc5();
+    if a != 0 { return a; }
+    let b = mbc1();
+    if b != 0 { return b; }
+    let c = mbc2();
+    if c != 0 { return c; }
+    clock()
+}

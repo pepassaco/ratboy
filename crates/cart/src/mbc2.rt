@@ -1,0 +1,41 @@
+//! MBC2: 16 ROM banks and 512 x 4 bits of RAM in the mapper.
+//! Gekkio, Game Boy: Complete Technical Reference, "MBC2 mapper chip";
+//! https://gbdev.io/pandocs/MBC2.html; mooneye-test-suite emulator-only/mbc2.
+#![dialect(Rust)]
+
+use super::window::Window;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mbc2 {
+    pub ram_enable: bool,
+    /// ROMB, 4 bits, never 0.
+    pub bank: u8,
+}
+
+impl Mbc2 {
+    pub fn new() -> Mbc2 {
+        Mbc2 { ram_enable: false, bank: 1 }
+    }
+
+    /// Only $0000-$3FFF is decoded; address bit 8 selects the register.
+    pub fn write(&mut self, addr: u16, v: u8) {
+        if addr >= 0x4000 {
+            return;
+        }
+        if (addr & 0x0100) == 0 {
+            self.ram_enable = (v & 0x0F) == 0x0A;
+        } else {
+            let b = v & 0x0F;
+            self.bank = if b == 0 { 1 } else { b };
+        }
+    }
+
+    /// Only A0-A8 reach the RAM, so it repeats across the window.
+    pub fn window(&self, addr: u16) -> Window {
+        if self.ram_enable {
+            Window::Nibble((addr & 0x01FF) as usize)
+        } else {
+            Window::Open
+        }
+    }
+}

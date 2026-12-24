@@ -1,0 +1,377 @@
+//! Opcodes $C0-$FF: returns, jumps, calls, the stack and the high-page loads.
+#![dialect(Rust)]
+
+use crate::alu;
+use crate::exec_cb;
+use crate::regs;
+use crate::{Cpu, Phase};
+
+pub fn exec(cpu: &mut Cpu, data: u8) {
+    match cpu.opcode & 7 {
+        0 => row0(cpu, data),
+        1 => row1(cpu, data),
+        2 => row2(cpu, data),
+        3 => row3(cpu, data),
+        4 => call_cond(cpu, data),
+        5 => row5(cpu, data),
+        6 => alu_imm(cpu, data),
+        _ => rst(cpu),
+    }
+}
+
+fn row0(cpu: &mut Cpu, data: u8) {
+    match cpu.opcode {
+        0xE0 => high_imm(cpu, data, false),
+        0xF0 => high_imm(cpu, data, true),
+        0xE8 => add_sp(cpu, data),
+        0xF8 => load_hl_sp(cpu, data),
+        _ => ret_cond(cpu, data),
+    }
+}
+
+/// RET cc: the condition takes a cycle of its own.
+fn ret_cond(cpu: &mut Cpu, data: u8) {
+    match cpu.step {
+        0 => regs::idle(cpu),
+        1 => {
+            if regs::condition(cpu, cpu.opcode >> 3) {
+                regs::pop(cpu);
+            } else {
+                regs::finish(cpu);
+            }
+        }
+        2 => {
+            cpu.z = data;
+            regs::pop(cpu);
+        }
+        3 => {
+            cpu.w = data;
+            cpu.pc = regs::wz(cpu);
+            regs::idle(cpu);
+        }
+        _ => regs::finish(cpu),
+    }
+}
+
+/// LDH (n),A and LDH A,(n).
+fn high_imm(cpu: &mut Cpu, data: u8, load: bool) {
+    match cpu.step {
+        0 => regs::read_imm(cpu),
+        1 => {
+            let addr = 0xFF00 | (data as u16);
+            if load {
+                regs::read(cpu, addr);
+            } else {
+                let a = cpu.a;
+                regs::write(cpu, addr, a);
+            }
+        }
+        _ => {
+            if load {
+                cpu.a = data;
+            }
+            regs::finish(cpu);
+        }
+    }
+}
+
+/// ADD SP,e: two internal cycles after the operand.
+fn add_sp(cpu: &mut Cpu, data: u8) {
+    match cpu.step {
+        0 => regs::read_imm(cpu),
+        1 => {
+            cpu.z = data;
+            regs::idle(cpu);
+        }
+        2 => {
+            let e = cpu.z;
+            let v = alu::sp_offset(cpu, e);
+            cpu.sp = v;
+            regs::idle(cpu);
+        }
+        _ => regs::finish(cpu),
+    }
+}
+
+/// LD HL,SP+e: one internal cycle after the operand.
+fn load_hl_sp(cpu: &mut Cpu, data: u8) {
+    match cpu.step {
+        0 => regs::read_imm(cpu),
+        1 => {
+            let v = alu::sp_offset(cpu, data);
+            regs::set_rr(cpu, 2, v);
+            regs::idle(cpu);
+        }
+        _ => regs::finish(cpu),
+    }
+}
+
+/// POP rr, RET, RETI, JP HL and LD SP,HL.
+fn row1(cpu: &mut Cpu, data: u8) {
+    match cpu.opcode {
+        0xC9 => ret(cpu, data, false),
+        0xD9 => ret(cpu, data, true),
+        0xE9 => {
+            cpu.pc = regs::hl(cpu);
+            regs::finish(cpu);
+        }
+        0xF9 => {
+            if cpu.step == 0 {
+                cpu.sp = regs::hl(cpu);
+                regs::idle(cpu);
+                cpu.idu_addr = Some(cpu.sp);
+            } else {
+                regs::finish(cpu);
+            }
+        }
+        _ => pop_rr(cpu, data),
+    }
+}
+
+/// RET and RETI. RETI raises IME with no delay (mooneye reti_intr_timing).
+fn ret(cpu: &mut Cpu, data: u8, enable: bool) {
+    match cpu.step {
+        0 => regs::pop(cpu),
+        1 => {
+            cpu.z = data;
+            regs::pop(cpu);
+        }
+        2 => {
+            cpu.w = data;
+            cpu.pc = regs::wz(cpu);
+            regs::idle(cpu);
+        }
+        _ => {
+            if enable {
+                cpu.ime = true;
+                cpu.ime_scheduled = false;
+            }
+            regs::finish(cpu);
+        }
+    }
+}
+
+/// POP rr. The pair 3 is AF, and F's low nibble stays zero.
+fn pop_rr(cpu: &mut Cpu, data: u8) {
+    match cpu.step {
+        0 => regs::pop(cpu),
+        1 => {
+            cpu.z = data;
+            regs::pop(cpu);
+        }
+        _ => {
+            cpu.w = data;
+            let n = (cpu.opcode >> 4) & 3;
+            if n == 3 {
+                cpu.a = cpu.w;
+                cpu.f = cpu.z & 0xF0;
+            } else {
+                let v = regs::wz(cpu);
+                regs::set_rr(cpu, n, v);
+            }
+            regs::finish(cpu);
+        }
+    }
+}
+
+/// JP cc,nn and the loads at $E2, $EA, $F2 and $FA.
+fn row2(cpu: &mut Cpu, data: u8) {
+    match cpu.opcode {
+        0xE2 => high_c(cpu, data, false),
+        0xF2 => high_c(cpu, data, true),
+        0xEA => absolute(cpu, data, false),
+        0xFA => absolute(cpu, data, true),
+        _ => {
+            let taken = regs::condition(cpu, cpu.opcode >> 3);
+            jump(cpu, data, taken);
+        }
+    }
+}
+
+/// LD (C),A and LD A,(C).
+fn high_c(cpu: &mut Cpu, data: u8, load: bool) {
+    if cpu.step == 0 {
+        let addr = 0xFF00 | (cpu.c as u16);
+        if load {
+            regs::read(cpu, addr);
+        } else {
+            let a = cpu.a;
+            regs::write(cpu, addr, a);
+        }
+    } else {
+        if load {
+            cpu.a = data;
+        }
+        regs::finish(cpu);
+    }
+}
+
+/// LD (nn),A and LD A,(nn).
+fn absolute(cpu: &mut Cpu, data: u8, load: bool) {
+    match cpu.step {
+        0 => regs::read_imm(cpu),
+        1 => {
+            cpu.z = data;
+            regs::read_imm(cpu);
+        }
+        2 => {
+            cpu.w = data;
+            let addr = regs::wz(cpu);
+            if load {
+                regs::read(cpu, addr);
+            } else {
+                let a = cpu.a;
+                regs::write(cpu, addr, a);
+            }
+        }
+        _ => {
+            if load {
+                cpu.a = data;
+            }
+            regs::finish(cpu);
+        }
+    }
+}
+
+/// JP nn and JP cc,nn: a taken jump has one internal cycle.
+fn jump(cpu: &mut Cpu, data: u8, taken: bool) {
+    match cpu.step {
+        0 => regs::read_imm(cpu),
+        1 => {
+            cpu.z = data;
+            regs::read_imm(cpu);
+        }
+        2 => {
+            cpu.w = data;
+            if taken {
+                cpu.pc = regs::wz(cpu);
+                regs::idle(cpu);
+            } else {
+                regs::finish(cpu);
+            }
+        }
+        _ => regs::finish(cpu),
+    }
+}
+
+/// JP nn, the CB prefix, DI, EI and four illegal opcodes.
+fn row3(cpu: &mut Cpu, data: u8) {
+    match cpu.opcode {
+        0xC3 => jump(cpu, data, true),
+        0xCB => exec_cb::exec(cpu, data),
+        0xF3 => {
+            cpu.ime = false;
+            cpu.ime_scheduled = false;
+            regs::finish(cpu);
+        }
+        0xFB => {
+            if !cpu.ime {
+                cpu.ime_scheduled = true;
+            }
+            regs::finish(cpu);
+        }
+        _ => lock(cpu),
+    }
+}
+
+/// $D3 $DB $DD $E3 $E4 $EB $EC $ED $F4 $FC $FD hang the CPU
+/// (https://gbdev.io/pandocs/CPU_Instruction_Set.html).
+fn lock(cpu: &mut Cpu) {
+    regs::idle(cpu);
+    cpu.phase = Phase::Locked;
+}
+
+/// CALL cc,nn. $E4 $EC $F4 $FC are illegal.
+fn call_cond(cpu: &mut Cpu, data: u8) {
+    if cpu.opcode >= 0xE0 {
+        lock(cpu);
+    } else {
+        let taken = regs::condition(cpu, cpu.opcode >> 3);
+        call(cpu, data, taken);
+    }
+}
+
+/// CALL: operand, one internal cycle, then PC high and PC low pushed.
+fn call(cpu: &mut Cpu, data: u8, taken: bool) {
+    match cpu.step {
+        0 => regs::read_imm(cpu),
+        1 => {
+            cpu.z = data;
+            regs::read_imm(cpu);
+        }
+        2 => {
+            cpu.w = data;
+            if taken {
+                regs::idle(cpu);
+                cpu.idu_addr = Some(cpu.sp);
+            } else {
+                regs::finish(cpu);
+            }
+        }
+        3 => {
+            let hi = (cpu.pc >> 8) as u8;
+            regs::push(cpu, hi);
+        }
+        4 => {
+            let lo = cpu.pc as u8;
+            regs::push(cpu, lo);
+            cpu.pc = regs::wz(cpu);
+        }
+        _ => regs::finish(cpu),
+    }
+}
+
+/// PUSH rr and CALL nn. $DD $ED $FD are illegal.
+fn row5(cpu: &mut Cpu, data: u8) {
+    if (cpu.opcode & 0x08) == 0 {
+        push_rr(cpu);
+    } else if cpu.opcode == 0xCD {
+        call(cpu, data, true);
+    } else {
+        lock(cpu);
+    }
+}
+
+fn push_rr(cpu: &mut Cpu) {
+    let n = (cpu.opcode >> 4) & 3;
+    let v = if n == 3 { regs::pair(cpu.a, cpu.f) } else { regs::get_rr(cpu, n) };
+    match cpu.step {
+        0 => {
+            regs::idle(cpu);
+            cpu.idu_addr = Some(cpu.sp);
+        }
+        1 => regs::push(cpu, (v >> 8) as u8),
+        2 => regs::push(cpu, v as u8),
+        _ => regs::finish(cpu),
+    }
+}
+
+/// ALU A,n.
+fn alu_imm(cpu: &mut Cpu, data: u8) {
+    if cpu.step == 0 {
+        regs::read_imm(cpu);
+    } else {
+        let op = cpu.opcode >> 3;
+        alu::arith(cpu, op, data);
+        regs::finish(cpu);
+    }
+}
+
+fn rst(cpu: &mut Cpu) {
+    match cpu.step {
+        0 => {
+            regs::idle(cpu);
+            cpu.idu_addr = Some(cpu.sp);
+        }
+        1 => {
+            let hi = (cpu.pc >> 8) as u8;
+            regs::push(cpu, hi);
+        }
+        2 => {
+            let lo = cpu.pc as u8;
+            regs::push(cpu, lo);
+            cpu.pc = (cpu.opcode & 0x38) as u16;
+        }
+        _ => regs::finish(cpu),
+    }
+}

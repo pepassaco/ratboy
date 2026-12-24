@@ -1,0 +1,5 @@
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+// An empty program: `tools/build.sh check CRATE` links it against one crate so that
+// the crate's code is compiled and type-checked on its own.
+fn main() {}

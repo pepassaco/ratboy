@@ -1,0 +1,137 @@
+//! Register access and the scheduling of the next M-cycle.
+//!
+//! Each `clock` ends by calling exactly one of `read`, `write`, `idle` (the
+//! instruction goes on) or `finish` (the next cycle is an opcode fetch).
+#![dialect(Rust)]
+
+use crate::{Access, Cpu, Phase};
+
+pub fn read(cpu: &mut Cpu, addr: u16) {
+    cpu.next = Access::Read(addr);
+    cpu.idu_addr = None;
+    cpu.step = cpu.step.wrapping_add(1);
+}
+
+pub fn write(cpu: &mut Cpu, addr: u16, data: u8) {
+    cpu.next = Access::Write(addr, data);
+    cpu.idu_addr = None;
+    cpu.step = cpu.step.wrapping_add(1);
+}
+
+pub fn idle(cpu: &mut Cpu) {
+    cpu.next = Access::Idle;
+    cpu.idu_addr = None;
+    cpu.step = cpu.step.wrapping_add(1);
+}
+
+/// The next cycle fetches the opcode at PC.
+pub fn finish(cpu: &mut Cpu) {
+    cpu.next = Access::Read(cpu.pc);
+    cpu.idu_addr = Some(cpu.pc);
+    cpu.phase = Phase::Fetch;
+    cpu.step = 0;
+}
+
+/// Reads the byte at PC and advances PC.
+pub fn read_imm(cpu: &mut Cpu) {
+    let addr = cpu.pc;
+    cpu.pc = cpu.pc.wrapping_add(1);
+    read(cpu, addr);
+    cpu.idu_addr = Some(addr);
+}
+
+/// Reads the byte at SP and advances SP.
+pub fn pop(cpu: &mut Cpu) {
+    let addr = cpu.sp;
+    cpu.sp = cpu.sp.wrapping_add(1);
+    read(cpu, addr);
+    cpu.idu_addr = Some(addr);
+}
+
+/// Decrements SP and writes there.
+pub fn push(cpu: &mut Cpu, data: u8) {
+    let old = cpu.sp;
+    cpu.sp = old.wrapping_sub(1);
+    let addr = cpu.sp;
+    write(cpu, addr, data);
+    cpu.idu_addr = Some(old);
+}
+
+pub fn pair(hi: u8, lo: u8) -> u16 {
+    ((hi as u16) << 8) | (lo as u16)
+}
+
+/// The operand latches as a word.
+pub fn wz(cpu: &Cpu) -> u16 {
+    pair(cpu.w, cpu.z)
+}
+
+pub fn hl(cpu: &Cpu) -> u16 {
+    pair(cpu.h, cpu.l)
+}
+
+/// Register pair `n`: BC, DE, HL, SP.
+pub fn get_rr(cpu: &Cpu, n: u8) -> u16 {
+    match n & 3 {
+        0 => pair(cpu.b, cpu.c),
+        1 => pair(cpu.d, cpu.e),
+        2 => pair(cpu.h, cpu.l),
+        _ => cpu.sp,
+    }
+}
+
+pub fn set_rr(cpu: &mut Cpu, n: u8, v: u16) {
+    let hi = (v >> 8) as u8;
+    let lo = v as u8;
+    match n & 3 {
+        0 => {
+            cpu.b = hi;
+            cpu.c = lo;
+        }
+        1 => {
+            cpu.d = hi;
+            cpu.e = lo;
+        }
+        2 => {
+            cpu.h = hi;
+            cpu.l = lo;
+        }
+        _ => cpu.sp = v,
+    }
+}
+
+/// The 3-bit register field: B, C, D, E, H, L, (HL), A. 6 is memory and never
+/// reaches here.
+pub fn get_r(cpu: &Cpu, n: u8) -> u8 {
+    match n & 7 {
+        0 => cpu.b,
+        1 => cpu.c,
+        2 => cpu.d,
+        3 => cpu.e,
+        4 => cpu.h,
+        5 => cpu.l,
+        _ => cpu.a,
+    }
+}
+
+pub fn set_r(cpu: &mut Cpu, n: u8, v: u8) {
+    match n & 7 {
+        0 => cpu.b = v,
+        1 => cpu.c = v,
+        2 => cpu.d = v,
+        3 => cpu.e = v,
+        4 => cpu.h = v,
+        5 => cpu.l = v,
+        _ => cpu.a = v,
+    }
+}
+
+/// The 2-bit condition field: NZ, Z, NC, C.
+pub fn condition(cpu: &Cpu, n: u8) -> bool {
+    match n & 3 {
+        0 => (cpu.f & 0x80) == 0,
+        1 => (cpu.f & 0x80) != 0,
+        2 => (cpu.f & 0x10) == 0,
+        _ => (cpu.f & 0x10) != 0,
+    }
+}

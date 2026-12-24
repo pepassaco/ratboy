@@ -1,0 +1,64 @@
+//! MBC5, with or without rumble.
+//! Gekkio, Complete Technical Reference, "MBC5 mapper chip";
+//! https://gbdev.io/pandocs/MBC5.html; mooneye-test-suite emulator-only/mbc5.
+#![dialect(Rust)]
+
+use super::window::{Window, ram_window};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mbc5 {
+    /// RAMG is 8 bits wide: only the value $0A enables, unlike MBC1 to MBC3.
+    pub ram_enable: bool,
+    /// ROMB0.
+    pub bank_low: u8,
+    /// ROMB1, 1 bit.
+    pub bank_top: u8,
+    /// RAMB, 4 bits (3 on rumble boards).
+    pub ram_bank: u8,
+    /// Board part, not a register.
+    pub has_rumble: bool,
+    /// The motor line: bit 3 of the last RAMB write on a rumble board.
+    pub motor: bool,
+}
+
+impl Mbc5 {
+    pub fn new(has_rumble: bool) -> Mbc5 {
+        Mbc5 {
+            ram_enable: false,
+            bank_low: 1,
+            bank_top: 0,
+            ram_bank: 0,
+            has_rumble,
+            motor: false,
+        }
+    }
+
+    pub fn write(&mut self, addr: u16, v: u8) {
+        match addr >> 12 {
+            0 | 1 => self.ram_enable = v == 0x0A,
+            2 => self.bank_low = v,
+            3 => self.bank_top = v & 0x01,
+            4 | 5 => {
+                if self.has_rumble {
+                    self.motor = (v & 0x08) != 0;
+                    self.ram_bank = v & 0x07;
+                } else {
+                    self.ram_bank = v & 0x0F;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Bank 0 is a real choice on MBC5.
+    pub fn bank_high(&self) -> usize {
+        ((self.bank_top as usize) << 8) | (self.bank_low as usize)
+    }
+
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+        if !self.ram_enable {
+            return Window::Open;
+        }
+        ram_window(ram_len, self.ram_bank as usize, addr)
+    }
+}

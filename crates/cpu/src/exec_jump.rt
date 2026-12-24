@@ -1,0 +1,93 @@
+//! The $00-$38 row ending in 0 or 8: NOP, LD (nn),SP, STOP and JR.
+#![dialect(Rust)]
+
+use crate::alu;
+use crate::regs;
+use crate::{Cpu, Irq, Phase, StopEvent};
+
+pub fn row0(cpu: &mut Cpu, data: u8, irq: Irq) {
+    match cpu.opcode {
+        0x00 => regs::finish(cpu),
+        0x08 => store_sp(cpu, data),
+        0x10 => stop(cpu, irq),
+        _ => jr(cpu, data),
+    }
+}
+
+/// LD (nn),SP: low byte first.
+fn store_sp(cpu: &mut Cpu, data: u8) {
+    match cpu.step {
+        0 => regs::read_imm(cpu),
+        1 => {
+            cpu.z = data;
+            regs::read_imm(cpu);
+        }
+        2 => {
+            cpu.w = data;
+            let addr = regs::wz(cpu);
+            let lo = cpu.sp as u8;
+            regs::write(cpu, addr, lo);
+        }
+        3 => {
+            let addr = regs::wz(cpu).wrapping_add(1);
+            let hi = (cpu.sp >> 8) as u8;
+            regs::write(cpu, addr, hi);
+        }
+        _ => regs::finish(cpu),
+    }
+}
+
+/// JR e and JR cc,e.
+fn jr(cpu: &mut Cpu, data: u8) {
+    match cpu.step {
+        0 => regs::read_imm(cpu),
+        1 => {
+            let always = cpu.opcode == 0x18;
+            if always || regs::condition(cpu, cpu.opcode >> 3) {
+                cpu.pc = cpu.pc.wrapping_add(alu::signed(data));
+                regs::idle(cpu);
+            } else {
+                regs::finish(cpu);
+            }
+        }
+        _ => regs::finish(cpu),
+    }
+}
+
+/// STOP: one internal cycle, then what the Pan Docs chart says.
+/// https://gbdev.io/pandocs/Reducing_Power_Consumption.html#using-the-stop-instruction
+fn stop(cpu: &mut Cpu, irq: Irq) {
+    if cpu.step == 0 {
+        regs::idle(cpu);
+        return;
+    }
+    let pending = (irq.pending & 0x1F) != 0;
+    if !pending {
+        cpu.pc = cpu.pc.wrapping_add(1);
+    }
+    if cpu.button_held {
+        if pending {
+            cpu.stop_result = StopEvent::Nop;
+            regs::finish(cpu);
+        } else {
+            cpu.stop_result = StopEvent::Halt;
+            wait(cpu, Phase::Halted);
+        }
+    } else if !cpu.switch_armed {
+        cpu.stop_result = StopEvent::Stop;
+        wait(cpu, Phase::Stopped);
+    } else if pending {
+        // With IME set the hardware glitches non-deterministically; ratboy
+        // takes the IME=0 path and then dispatches.
+        cpu.stop_result = StopEvent::SwitchNow;
+        regs::finish(cpu);
+    } else {
+        cpu.stop_result = StopEvent::SwitchPause;
+        wait(cpu, Phase::Halted);
+    }
+}
+
+fn wait(cpu: &mut Cpu, phase: Phase) {
+    regs::idle(cpu);
+    cpu.phase = phase;
+}

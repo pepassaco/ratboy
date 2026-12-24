@@ -1,0 +1,268 @@
+//! The SM83 core of the Game Boy, one M-cycle at a time.
+//!
+//! The CPU never sees memory. Each M-cycle it names one access with `pins`, the
+//! console performs it, and `clock` finishes the cycle with the byte that was
+//! on the data bus and the pending interrupts. See docs/semantics-cpu.md.
+//!
+//! The opcode fetch is its own M-cycle and execution follows it. Hardware
+//! overlaps the fetch with the last execute cycle; on the bus the two are the
+//! same (https://gekkio.fi/files/gb-docs/gbctr.pdf, "fetch/execute overlap").
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+mod alu;
+mod exec_alu;
+mod exec_cb;
+mod exec_ctl;
+mod exec_jump;
+mod exec_low;
+mod interrupt;
+mod regs;
+
+/// What the CPU wants from the bus this M-cycle.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Access {
+    Read(u16),
+    Write(u16, u8),
+    /// An internal cycle: no bus access.
+    Idle,
+}
+
+/// The interrupt lines: `IE & IF & 0x1F`, as sampled by the console during the
+/// M-cycle being finished, after that cycle's write (if any) took effect.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Irq {
+    pub pending: u8,
+}
+
+/// What the CPU is doing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    /// The current cycle reads the next opcode.
+    Fetch,
+    /// Executing the instruction in `opcode`.
+    Exec,
+    /// Dispatching an interrupt.
+    Interrupt,
+    /// In HALT, until an interrupt is pending (or `resume`).
+    Halted,
+    /// In STOP mode, until `resume`.
+    Stopped,
+    /// An illegal opcode was executed: nothing but power-off leaves this.
+    Locked,
+}
+
+/// What a STOP instruction turned out to do, for the console to act on. See the
+/// chart in https://gbdev.io/pandocs/Reducing_Power_Consumption.html.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StopEvent {
+    None,
+    /// A selected button was held and an interrupt was pending: nothing happens.
+    Nop,
+    /// A selected button was held: HALT mode is entered, DIV is not reset.
+    Halt,
+    /// STOP mode is entered; reset DIV. Call `resume` when a selected joypad
+    /// line goes low.
+    Stop,
+    /// Speed switch with the CPU paused (HALT mode): reset DIV, change speed,
+    /// and call `resume` after the pause unless an interrupt woke the CPU.
+    SwitchPause,
+    /// Speed switch with an interrupt already pending: reset DIV, change speed,
+    /// no pause.
+    SwitchNow,
+}
+
+/// Every register and latch of the SM83. All plain data: equal values behave
+/// identically.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Cpu {
+    pub a: u8,
+    /// Flags, in bits 7..4 (Z N H C). The low nibble is always zero.
+    pub f: u8,
+    pub b: u8,
+    pub c: u8,
+    pub d: u8,
+    pub e: u8,
+    pub h: u8,
+    pub l: u8,
+    pub sp: u16,
+    pub pc: u16,
+    /// Interrupt master enable.
+    pub ime: bool,
+    /// EI was executed: IME rises after the next opcode fetch's interrupt check.
+    pub ime_scheduled: bool,
+    /// The next opcode fetch does not increment PC.
+    pub halt_bug: bool,
+
+    pub phase: Phase,
+    /// The access of the current M-cycle.
+    pub next: Access,
+    pub opcode: u8,
+    /// The CB opcode, once read.
+    pub cb_opcode: u8,
+    /// M-cycles of the current instruction or dispatch already finished, not
+    /// counting the fetch.
+    pub step: u8,
+    /// Operand latches: low and high byte.
+    pub z: u8,
+    pub w: u8,
+    /// `IE & IF` after the high-byte push of an interrupt dispatch.
+    pub irq_latch: u8,
+    /// The IF bit (0..4) acknowledged by the last `clock`.
+    pub irq_ack: Option<u8>,
+    /// Console state that STOP depends on, set with `set_stop_inputs`.
+    pub button_held: bool,
+    pub switch_armed: bool,
+    pub stop_result: StopEvent,
+    /// The value on the 16-bit increment/decrement unit this cycle, if any (the
+    /// source of the DMG OAM bug).
+    pub idu_addr: Option<u16>,
+}
+
+impl Cpu {
+    /// All registers zero, about to fetch from $0000 (where a boot ROM starts).
+    /// A console without a boot ROM sets the registers and calls `jump`.
+    pub fn new() -> Cpu {
+        Cpu {
+            a: 0,
+            f: 0,
+            b: 0,
+            c: 0,
+            d: 0,
+            e: 0,
+            h: 0,
+            l: 0,
+            sp: 0,
+            pc: 0,
+            ime: false,
+            ime_scheduled: false,
+            halt_bug: false,
+            phase: Phase::Fetch,
+            next: Access::Read(0),
+            opcode: 0,
+            cb_opcode: 0,
+            step: 0,
+            z: 0,
+            w: 0,
+            irq_latch: 0,
+            irq_ack: None,
+            button_held: false,
+            switch_armed: false,
+            stop_result: StopEvent::None,
+            idu_addr: None,
+        }
+    }
+
+    /// The access of the current M-cycle.
+    pub fn pins(&self) -> Access {
+        self.next
+    }
+
+    /// Finishes the current M-cycle. `data` is the byte read (ignored for
+    /// writes and internal cycles).
+    pub fn clock(&mut self, data: u8, irq: Irq) {
+        self.irq_ack = None;
+        self.stop_result = StopEvent::None;
+        match self.phase {
+            Phase::Fetch => fetch_done(self, data, irq),
+            Phase::Exec => exec(self, data, irq),
+            Phase::Interrupt => interrupt::step(self, irq),
+            Phase::Halted => halted_done(self, irq),
+            Phase::Stopped => {}
+            Phase::Locked => {}
+        }
+    }
+
+    /// Restarts at `pc` with the next cycle an opcode fetch.
+    pub fn jump(&mut self, pc: u16) {
+        self.pc = pc;
+        regs::finish(self);
+    }
+
+    /// The IF bit number (0..4) the last `clock` acknowledged: clear it in IF.
+    pub fn ack(&self) -> Option<u8> {
+        self.irq_ack
+    }
+
+    pub fn halted(&self) -> bool {
+        self.phase == Phase::Halted
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.phase == Phase::Stopped
+    }
+
+    pub fn locked(&self) -> bool {
+        self.phase == Phase::Locked
+    }
+
+    /// True while the current M-cycle is an opcode fetch: an instruction
+    /// boundary.
+    pub fn fetching(&self) -> bool {
+        self.phase == Phase::Fetch
+    }
+
+    /// What the console knows and STOP needs: whether a button selected in JOYP
+    /// is held, and whether KEY1 bit 0 is set. Keep them current whenever a STOP
+    /// may be executing.
+    pub fn set_stop_inputs(&mut self, button_held: bool, switch_armed: bool) {
+        self.button_held = button_held;
+        self.switch_armed = switch_armed;
+    }
+
+    /// What the last `clock` found a STOP instruction to do.
+    pub fn stop_event(&self) -> StopEvent {
+        self.stop_result
+    }
+
+    /// Ends STOP mode, or a speed switch's pause.
+    pub fn resume(&mut self) {
+        if self.phase == Phase::Stopped || self.phase == Phase::Halted {
+            regs::finish(self);
+        }
+    }
+
+    /// The address on the increment/decrement unit in the current cycle.
+    pub fn idu(&self) -> Option<u16> {
+        self.idu_addr
+    }
+}
+
+/// Ends an opcode fetch: takes an interrupt instead of the fetched byte, or
+/// starts the instruction.
+fn fetch_done(cpu: &mut Cpu, data: u8, irq: Irq) {
+    if cpu.ime && (irq.pending & 0x1F) != 0 {
+        interrupt::begin(cpu);
+        return;
+    }
+    if cpu.ime_scheduled {
+        cpu.ime = true;
+        cpu.ime_scheduled = false;
+    }
+    if cpu.halt_bug {
+        cpu.halt_bug = false;
+    } else {
+        cpu.pc = cpu.pc.wrapping_add(1);
+    }
+    cpu.opcode = data;
+    cpu.step = 0;
+    cpu.phase = Phase::Exec;
+    exec(cpu, data, irq);
+}
+
+/// Runs one step of the current instruction. Step 0 runs at the end of the
+/// fetch cycle; step n at the end of the n-th cycle after it.
+fn exec(cpu: &mut Cpu, data: u8, irq: Irq) {
+    match cpu.opcode >> 6 {
+        0 => exec_low::exec(cpu, data, irq),
+        1 => exec_alu::exec_load(cpu, data, irq),
+        2 => exec_alu::exec_arith(cpu, data),
+        _ => exec_ctl::exec(cpu, data),
+    }
+}
+
+fn halted_done(cpu: &mut Cpu, irq: Irq) {
+    if (irq.pending & 0x1F) != 0 {
+        regs::finish(cpu);
+    }
+}

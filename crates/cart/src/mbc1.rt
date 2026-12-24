@@ -1,0 +1,67 @@
+//! MBC1, and its multicart wiring "MBC1M".
+//! Gekkio, Game Boy: Complete Technical Reference, "MBC1 mapper chip";
+//! https://gbdev.io/pandocs/MBC1.html; mooneye-test-suite emulator-only/mbc1.
+#![dialect(Rust)]
+
+use super::window::{Window, ram_window};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mbc1 {
+    /// RAMG: true after a write whose low nibble is $A.
+    pub ram_enable: bool,
+    /// BANK1, 5 bits, never 0.
+    pub bank1: u8,
+    /// BANK2, 2 bits.
+    pub bank2: u8,
+    /// MODE.
+    pub mode: bool,
+    /// Board wiring, not a register: BANK1 bit 4 is not connected and BANK2 sits above 4 bits.
+    pub multicart: bool,
+}
+
+impl Mbc1 {
+    pub fn new(multicart: bool) -> Mbc1 {
+        Mbc1 { ram_enable: false, bank1: 1, bank2: 0, mode: false, multicart }
+    }
+
+    /// A write to $0000-$7FFF.
+    pub fn write(&mut self, addr: u16, v: u8) {
+        match addr >> 13 {
+            0 => self.ram_enable = (v & 0x0F) == 0x0A,
+            1 => {
+                // The zero check looks at all 5 bits, even those not wired.
+                let b = v & 0x1F;
+                self.bank1 = if b == 0 { 1 } else { b };
+            }
+            2 => self.bank2 = v & 0x03,
+            _ => self.mode = (v & 0x01) != 0,
+        }
+    }
+
+    fn high(&self) -> usize {
+        if self.multicart {
+            (self.bank2 as usize) << 4
+        } else {
+            (self.bank2 as usize) << 5
+        }
+    }
+
+    /// Unmasked bank at $0000-$3FFF.
+    pub fn bank_low(&self) -> usize {
+        if self.mode { self.high() } else { 0 }
+    }
+
+    /// Unmasked bank at $4000-$7FFF.
+    pub fn bank_high(&self) -> usize {
+        let mask: u8 = if self.multicart { 0x0F } else { 0x1F };
+        self.high() | ((self.bank1 & mask) as usize)
+    }
+
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+        if !self.ram_enable {
+            return Window::Open;
+        }
+        let bank = if self.mode { self.bank2 as usize } else { 0 };
+        ram_window(ram_len, bank, addr)
+    }
+}

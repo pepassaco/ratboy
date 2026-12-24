@@ -1,0 +1,50 @@
+//! The CB-prefixed opcodes: shifts, BIT, RES and SET.
+#![dialect(Rust)]
+
+use crate::alu;
+use crate::regs;
+use crate::Cpu;
+
+pub fn exec(cpu: &mut Cpu, data: u8) {
+    match cpu.step {
+        0 => regs::read_imm(cpu),
+        1 => {
+            cpu.cb_opcode = data;
+            let n = data & 7;
+            if n == 6 {
+                let hl = regs::hl(cpu);
+                regs::read(cpu, hl);
+            } else {
+                let v = regs::get_r(cpu, n);
+                let res = apply(cpu, v);
+                regs::set_r(cpu, n, res);
+                regs::finish(cpu);
+            }
+        }
+        2 => {
+            let res = apply(cpu, data);
+            if (cpu.cb_opcode >> 6) == 1 {
+                // BIT (HL) writes nothing back.
+                regs::finish(cpu);
+            } else {
+                let hl = regs::hl(cpu);
+                regs::write(cpu, hl, res);
+            }
+        }
+        _ => regs::finish(cpu),
+    }
+}
+
+/// The operation in `cb_opcode` on `v`. BIT returns `v` unchanged.
+fn apply(cpu: &mut Cpu, v: u8) -> u8 {
+    let n = (cpu.cb_opcode >> 3) & 7;
+    match cpu.cb_opcode >> 6 {
+        0 => alu::shift(cpu, n, v),
+        1 => {
+            alu::bit(cpu, n, v);
+            v
+        }
+        2 => v & !(1u8 << n),
+        _ => v | (1u8 << n),
+    }
+}

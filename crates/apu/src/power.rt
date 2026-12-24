@@ -1,0 +1,119 @@
+//! Power-on, NR52 power and the post-boot state.
+//!
+//! Pan Docs "Audio Registers" (NR52) and "Power Up Sequence"; SameBoy
+//! `GB_apu_init` and its NR52 case.
+#![dialect(Rust)]
+
+use crate::noise::Noise;
+use crate::square::Square;
+use crate::sweep::Sweep;
+use crate::wave::Wave;
+use crate::{Apu, ApuModel, SKIP_NEXT, SKIP_NONE, WAVE_RAM};
+
+impl Apu {
+    /// The APU before anything ran: off. `cgb` picks CGB revision E.
+    pub fn power_on(cgb: bool) -> Apu {
+        let model = if cgb { ApuModel::CgbE } else { ApuModel::Dmg };
+        Apu::with_model(model, Apu::default_wave_ram(model))
+    }
+
+    /// Off, for any revision and wave RAM contents (both are properties of the
+    /// unit).
+    pub fn with_model(model: ApuModel, wave_ram: [u8; 16]) -> Apu {
+        let mut regs = [0u8; 0x30];
+        for i in 0..16 {
+            regs[WAVE_RAM + i] = wave_ram[i];
+        }
+        Apu {
+            model,
+            double_speed: false,
+            dot_phase: 0,
+            div_bit: false,
+            enabled: false,
+            regs,
+            active: [false; 4],
+            samples: [0; 4],
+            div_divider: 0,
+            skip_div_event: SKIP_NONE,
+            pending_envelope_tick: false,
+            lf_div: 1,
+            pcm_mask: [0xFF, 0xFF],
+            squares: [Square::power_on(), Square::power_on()],
+            sweep: Sweep::power_on(),
+            wave: Wave::power_on(),
+            noise: Noise::power_on(),
+        }
+    }
+
+    /// CGB: alternating $00/$FF; DMG: one commonly measured pattern, which
+    /// differs between units (gbdev wiki, "Power Control").
+    pub fn default_wave_ram(model: ApuModel) -> [u8; 16] {
+        if model.is_cgb() {
+            [
+                0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF,
+                0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF,
+            ]
+        } else {
+            [
+                0x84, 0x40, 0x43, 0xAA, 0x2D, 0x78, 0x92, 0x3C,
+                0x60, 0x59, 0x59, 0xB0, 0x34, 0xB8, 0x2E, 0xDA,
+            ]
+        }
+    }
+
+    /// Clears every latch; wave RAM, the model, the speed and the DIV bit stay.
+    fn clear(&mut self) {
+        let mut wave_ram = [0u8; 16];
+        for i in 0..16 {
+            wave_ram[i] = self.regs[WAVE_RAM + i];
+        }
+        let double_speed = self.double_speed;
+        let div_bit = self.div_bit;
+        let model = self.model;
+        let dot_phase = self.dot_phase;
+        *self = Apu::with_model(model, wave_ram);
+        self.double_speed = double_speed;
+        self.dot_phase = dot_phase;
+        self.div_bit = div_bit;
+    }
+
+    /// NR52 bit 7 written. The DMG keeps its length counters.
+    pub fn write_power(&mut self, on: bool) {
+        if on == self.enabled {
+            return;
+        }
+        let lengths = [self.squares[0].length, self.squares[1].length, self.wave.length, self.noise.length];
+        self.clear();
+        if !self.model.is_cgb() {
+            self.squares[0].length = lengths[0];
+            self.squares[1].length = lengths[1];
+            self.wave.length = lengths[2];
+            self.noise.length = lengths[3];
+        }
+        self.enabled = on;
+        // Powering on while the DIV-APU bit is high skips the first event.
+        if on && self.div_bit {
+            self.skip_div_event = SKIP_NEXT;
+            self.div_divider = 1;
+        }
+    }
+
+    /// The state the boot ROM leaves, for running without one: NR52 on,
+    /// channel 1 having played the boot chime, NR50 $77, NR51 $F3 (Pan Docs
+    /// "Power Up Sequence"). The generators' internal phase after the real
+    /// chime is not reproduced (UNPINNED).
+    pub fn post_boot(cgb: bool) -> Apu {
+        let mut apu = Apu::power_on(cgb);
+        apu.write(0xFF26, 0x80);
+        apu.write(0xFF11, 0x80);
+        apu.write(0xFF12, 0xF3);
+        apu.write(0xFF25, 0xF3);
+        apu.write(0xFF24, 0x77);
+        apu.write(0xFF13, 0xC1);
+        apu.write(0xFF14, 0x87);
+        // The chime's envelope has decayed to silence by the hand-off.
+        apu.squares[0].env.volume = 0;
+        apu.squares[0].env.locked = true;
+        apu
+    }
+}

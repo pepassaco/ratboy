@@ -1,0 +1,181 @@
+//! Arithmetic, logic, shifts and their flags (gbctr, "Sharp SM83 instruction
+//! set"; https://gbdev.io/pandocs/CPU_Registers_and_Flags.html).
+#![dialect(Rust)]
+
+use crate::Cpu;
+
+pub const FLAG_Z: u8 = 0x80;
+pub const FLAG_N: u8 = 0x40;
+pub const FLAG_H: u8 = 0x20;
+pub const FLAG_C: u8 = 0x10;
+
+pub fn flags(z: bool, n: bool, h: bool, c: bool) -> u8 {
+    let mut f = 0u8;
+    if z {
+        f |= FLAG_Z;
+    }
+    if n {
+        f |= FLAG_N;
+    }
+    if h {
+        f |= FLAG_H;
+    }
+    if c {
+        f |= FLAG_C;
+    }
+    f
+}
+
+fn carry_in(cpu: &Cpu) -> u8 {
+    if (cpu.f & FLAG_C) != 0 {
+        1
+    } else {
+        0
+    }
+}
+
+fn add(cpu: &mut Cpu, v: u8, carry: u8) {
+    let sum = (cpu.a as u16) + (v as u16) + (carry as u16);
+    let half = (cpu.a & 0x0F) + (v & 0x0F) + carry;
+    let res = sum as u8;
+    cpu.f = flags(res == 0, false, half > 0x0F, sum > 0xFF);
+    cpu.a = res;
+}
+
+/// A - v - carry, setting flags; the caller keeps or drops the result.
+fn sub(cpu: &mut Cpu, v: u8, carry: u8) -> u8 {
+    let res = cpu.a.wrapping_sub(v).wrapping_sub(carry);
+    let half = ((cpu.a & 0x0F) as u16) < ((v & 0x0F) as u16) + (carry as u16);
+    let full = (cpu.a as u16) < (v as u16) + (carry as u16);
+    cpu.f = flags(res == 0, true, half, full);
+    res
+}
+
+/// The 3-bit ALU field: ADD, ADC, SUB, SBC, AND, XOR, OR, CP.
+pub fn arith(cpu: &mut Cpu, op: u8, v: u8) {
+    match op & 7 {
+        0 => add(cpu, v, 0),
+        1 => {
+            let c = carry_in(cpu);
+            add(cpu, v, c);
+        }
+        2 => cpu.a = sub(cpu, v, 0),
+        3 => {
+            let c = carry_in(cpu);
+            cpu.a = sub(cpu, v, c);
+        }
+        4 => {
+            cpu.a &= v;
+            cpu.f = flags(cpu.a == 0, false, true, false);
+        }
+        5 => {
+            cpu.a ^= v;
+            cpu.f = flags(cpu.a == 0, false, false, false);
+        }
+        6 => {
+            cpu.a |= v;
+            cpu.f = flags(cpu.a == 0, false, false, false);
+        }
+        _ => {
+            let _ = sub(cpu, v, 0);
+        }
+    }
+}
+
+/// INC r: C is kept.
+pub fn inc(cpu: &mut Cpu, v: u8) -> u8 {
+    let res = v.wrapping_add(1);
+    let c = (cpu.f & FLAG_C) != 0;
+    cpu.f = flags(res == 0, false, (v & 0x0F) == 0x0F, c);
+    res
+}
+
+/// DEC r: C is kept.
+pub fn dec(cpu: &mut Cpu, v: u8) -> u8 {
+    let res = v.wrapping_sub(1);
+    let c = (cpu.f & FLAG_C) != 0;
+    cpu.f = flags(res == 0, true, (v & 0x0F) == 0, c);
+    res
+}
+
+/// ADD HL,rr: Z is kept.
+pub fn add_hl(cpu: &mut Cpu, v: u16) {
+    let hl = ((cpu.h as u16) << 8) | (cpu.l as u16);
+    let z = (cpu.f & FLAG_Z) != 0;
+    let half = (hl & 0x0FFF) + (v & 0x0FFF) > 0x0FFF;
+    let full = (hl as u32) + (v as u32) > 0xFFFF;
+    let res = hl.wrapping_add(v);
+    cpu.f = flags(z, false, half, full);
+    cpu.h = (res >> 8) as u8;
+    cpu.l = res as u8;
+}
+
+/// SP plus a signed byte, as ADD SP,e and LD HL,SP+e compute it: H and C come
+/// from the unsigned addition of the low bytes.
+pub fn sp_offset(cpu: &mut Cpu, e: u8) -> u16 {
+    let lo = cpu.sp as u8;
+    let half = (lo & 0x0F) + (e & 0x0F) > 0x0F;
+    let full = (lo as u16) + (e as u16) > 0xFF;
+    cpu.f = flags(false, false, half, full);
+    cpu.sp.wrapping_add(signed(e))
+}
+
+/// The byte sign-extended to 16 bits.
+pub fn signed(e: u8) -> u16 {
+    if e < 0x80 {
+        e as u16
+    } else {
+        0xFF00 | (e as u16)
+    }
+}
+
+pub fn daa(cpu: &mut Cpu) {
+    let n = (cpu.f & FLAG_N) != 0;
+    let h = (cpu.f & FLAG_H) != 0;
+    let mut c = (cpu.f & FLAG_C) != 0;
+    let mut a = cpu.a;
+    if n {
+        if c {
+            a = a.wrapping_sub(0x60);
+        }
+        if h {
+            a = a.wrapping_sub(0x06);
+        }
+    } else {
+        if c || cpu.a > 0x99 {
+            a = a.wrapping_add(0x60);
+            c = true;
+        }
+        if h || (cpu.a & 0x0F) > 0x09 {
+            a = a.wrapping_add(0x06);
+        }
+    }
+    cpu.a = a;
+    cpu.f = flags(a == 0, n, false, c);
+}
+
+/// The CB shift field: RLC, RRC, RL, RR, SLA, SRA, SWAP, SRL. Sets Z from the
+/// result; RLCA and friends clear it afterwards.
+pub fn shift(cpu: &mut Cpu, op: u8, v: u8) -> u8 {
+    let c = carry_in(cpu);
+    let top = (v & 0x80) != 0;
+    let bottom = (v & 0x01) != 0;
+    let (res, out) = match op & 7 {
+        0 => ((v << 1) | (v >> 7), top),
+        1 => ((v >> 1) | (v << 7), bottom),
+        2 => ((v << 1) | c, top),
+        3 => ((v >> 1) | (c << 7), bottom),
+        4 => (v << 1, top),
+        5 => ((v >> 1) | (v & 0x80), bottom),
+        6 => ((v << 4) | (v >> 4), false),
+        _ => (v >> 1, bottom),
+    };
+    cpu.f = flags(res == 0, false, false, out);
+    res
+}
+
+/// BIT n: C is kept.
+pub fn bit(cpu: &mut Cpu, n: u8, v: u8) {
+    let c = (cpu.f & FLAG_C) != 0;
+    cpu.f = flags((v & (1u8 << (n & 7))) == 0, false, true, c);
+}

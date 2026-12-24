@@ -1,0 +1,30 @@
+//! What a board's registers put at $A000-$BFFF.
+#![dialect(Rust)]
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Window {
+    /// Nothing is driven: reads see open bus, writes are lost.
+    Open,
+    /// The RAM byte at this offset.
+    Ram(usize),
+    /// The RAM byte at this offset, writes ignored (HuC3 mode 0).
+    RamRo(usize),
+    /// MBC2's 512 x 4 bit RAM: the cell at this index.
+    Nibble(usize),
+    /// MBC3 clock register 0..=4 (seconds, minutes, hours, day low, day high).
+    Rtc(u8),
+    /// HuC1's infrared port.
+    Ir,
+    /// HuC3's mailbox, semaphore and infrared registers.
+    Huc3,
+}
+
+/// The 8 KiB window at `bank` of a RAM of `len` bytes (0 or a whole number of banks,
+/// a power of two), or `Open` if there is no RAM.
+pub fn ram_window(len: usize, bank: usize, addr: u16) -> Window {
+    if len == 0 {
+        Window::Open
+    } else {
+        Window::Ram(((bank & 0xFF) * 0x2000 + ((addr & 0x1FFF) as usize)) % len)
+    }
+}

@@ -1,0 +1,144 @@
+//! The MBC3 real-time clock. Time passes only through `tick` and `advance`, in units of
+//! 1/2^23 s; the clock never looks at the host.
+//! https://gbdev.io/pandocs/MBC3.html#clock-counter-registers ; rtc3test
+//! (https://github.com/aaaaaa123456789/rtc3test) ; SameBoy Core/memory.c and timing.c.
+#![dialect(Rust)]
+
+/// Ticks in a second.
+pub const TICKS_PER_SECOND: u32 = 8388608;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Rtc {
+    /// 6 bits. Values 60..=63 can be written; they count up and wrap to 0 without carrying.
+    pub seconds: u8,
+    /// 6 bits, same rule.
+    pub minutes: u8,
+    /// 5 bits; 24..=31 wrap at 32 without carrying.
+    pub hours: u8,
+    pub days_low: u8,
+    /// Bit 0: day bit 8. Bit 6: halt. Bit 7: day carry (sticky).
+    pub days_high: u8,
+    /// Ticks into the current second. Writing `seconds` clears it; halting keeps it.
+    pub sub: u32,
+    /// The copy the program reads, filled by a write to $6000-$7FFF.
+    pub latched: [u8; 5],
+}
+
+impl Rtc {
+    /// UNPINNED: the power-on value of an unbacked clock; zero matches Gambatte.
+    pub fn new() -> Rtc {
+        Rtc {
+            seconds: 0,
+            minutes: 0,
+            hours: 0,
+            days_low: 0,
+            days_high: 0,
+            sub: 0,
+            latched: [0; 5],
+        }
+    }
+
+    pub fn halted(&self) -> bool {
+        (self.days_high & 0x40) != 0
+    }
+
+    /// One tick (1/2^23 s).
+    pub fn tick(&mut self) {
+        if self.halted() {
+            return;
+        }
+        self.sub = self.sub.wrapping_add(1);
+        if self.sub >= TICKS_PER_SECOND {
+            self.sub = 0;
+            self.second();
+        }
+    }
+
+    fn second(&mut self) {
+        self.seconds = self.seconds.wrapping_add(1) & 0x3F;
+        if self.seconds != 60 {
+            return;
+        }
+        self.seconds = 0;
+        self.minutes = self.minutes.wrapping_add(1) & 0x3F;
+        if self.minutes != 60 {
+            return;
+        }
+        self.minutes = 0;
+        self.hours = self.hours.wrapping_add(1) & 0x1F;
+        if self.hours != 24 {
+            return;
+        }
+        self.hours = 0;
+        self.add_days(1);
+    }
+
+    fn add_days(&mut self, n: u64) {
+        let now = (((self.days_high & 0x01) as u64) << 8) | (self.days_low as u64);
+        let total = now.wrapping_add(n);
+        if total >= 512 {
+            self.days_high |= 0x80;
+        }
+        self.days_low = (total & 0xFF) as u8;
+        self.days_high = (self.days_high & 0xC0) | (((total >> 8) & 0x01) as u8);
+    }
+
+    /// `n` seconds at once; the same as `n` calls of `second`. The halt bit is not looked at.
+    pub fn advance_seconds(&mut self, n: u64) {
+        let mut left = n;
+        // Out-of-range registers count one by one until they wrap.
+        while left > 0 && (self.seconds >= 60 || self.minutes >= 60 || self.hours >= 24) {
+            self.second();
+            left -= 1;
+        }
+        let total = (self.seconds as u64)
+            + 60 * (self.minutes as u64)
+            + 3600 * (self.hours as u64)
+            + (left % 86400);
+        self.seconds = (total % 60) as u8;
+        self.minutes = ((total / 60) % 60) as u8;
+        self.hours = ((total / 3600) % 24) as u8;
+        self.add_days(left / 86400 + total / 86400);
+    }
+
+    /// `ticks` ticks at once; the same as `ticks` calls of `tick`.
+    pub fn advance(&mut self, ticks: u64) {
+        if self.halted() {
+            return;
+        }
+        let per = TICKS_PER_SECOND as u64;
+        let total = (self.sub as u64) + (ticks % per);
+        self.sub = (total % per) as u32;
+        self.advance_seconds(ticks / per + total / per);
+    }
+
+    /// Copies the running registers to the latch.
+    pub fn latch(&mut self) {
+        self.latched = [self.seconds, self.minutes, self.hours, self.days_low, self.days_high];
+    }
+
+    /// Reads latched register `reg` (0..=4). Unused bits read 0 (Gambatte, SameBoy).
+    pub fn read(&self, reg: u8) -> u8 {
+        match reg {
+            0 => self.latched[0] & 0x3F,
+            1 => self.latched[1] & 0x3F,
+            2 => self.latched[2] & 0x1F,
+            3 => self.latched[3],
+            _ => self.latched[4] & 0xC1,
+        }
+    }
+
+    /// Writes running register `reg` (0..=4). The latch does not change.
+    pub fn write(&mut self, reg: u8, v: u8) {
+        match reg {
+            0 => {
+                self.seconds = v & 0x3F;
+                self.sub = 0;
+            }
+            1 => self.minutes = v & 0x3F,
+            2 => self.hours = v & 0x1F,
+            3 => self.days_low = v,
+            _ => self.days_high = v & 0xC1,
+        }
+    }
+}

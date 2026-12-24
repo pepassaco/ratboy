@@ -1,0 +1,123 @@
+//! MMM01, the multicart mapper that becomes an MBC1 once a game is chosen.
+//! https://gbdev.io/pandocs/MMM01.html. All of it is UNPINNED: no test ROM.
+#![dialect(Rust)]
+
+use super::window::{Window, ram_window};
+
+/// The four registers, each 7 bits, as written through the locks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mmm01 {
+    /// $0000: bits 0-3 RAM enable, 4-5 RAM bank mask, 6 mapped.
+    pub r0: u8,
+    /// $2000: bits 0-4 ROM bank low, 5-6 ROM bank mid.
+    pub r1: u8,
+    /// $4000: bits 0-1 RAM bank low, 2-3 RAM bank high, 4-5 ROM bank high, 6 mode lock.
+    pub r2: u8,
+    /// $6000: bit 0 mode, 1-5 ROM bank mask, 6 multiplex.
+    pub r3: u8,
+}
+
+impl Mmm01 {
+    pub fn new() -> Mmm01 {
+        Mmm01 { r0: 0, r1: 1, r2: 0, r3: 0 }
+    }
+
+    fn mapped(&self) -> bool {
+        (self.r0 & 0x40) != 0
+    }
+
+    fn rom_mask(&self) -> u8 {
+        (self.r3 >> 1) & 0x1E
+    }
+
+    fn ram_mask(&self) -> u8 {
+        (self.r0 >> 4) & 0x03
+    }
+
+    pub fn write(&mut self, addr: u16, v: u8) {
+        let free = !self.mapped();
+        match addr >> 13 {
+            0 => {
+                self.r0 = if free { v & 0x7F } else { (self.r0 & 0x70) | (v & 0x0F) };
+            }
+            1 => {
+                if free {
+                    self.r1 = (self.r1 & 0x1F) | (v & 0x60);
+                }
+                // Bit 0 is never locked (the mask's bit 0 is always 0).
+                let lock = self.rom_mask();
+                self.r1 = (self.r1 & (lock | 0x60)) | (v & 0x1F & !lock);
+            }
+            2 => {
+                if free {
+                    self.r2 = (self.r2 & 0x03) | (v & 0x7C);
+                }
+                let lock = self.ram_mask();
+                self.r2 = (self.r2 & (lock | 0x7C)) | (v & 0x03 & !lock);
+            }
+            _ => {
+                if free {
+                    self.r3 = (self.r3 & 0x01) | (v & 0x7E);
+                }
+                if (self.r2 & 0x40) == 0 {
+                    self.r3 = (self.r3 & 0x7E) | (v & 0x01);
+                }
+            }
+        }
+    }
+
+    fn multiplex(&self) -> bool {
+        (self.r3 & 0x40) != 0
+    }
+
+    fn mode(&self) -> bool {
+        (self.r3 & 0x01) != 0
+    }
+
+    fn mid(&self) -> usize {
+        ((self.r1 >> 5) & 0x03) as usize
+    }
+
+    fn high(&self) -> usize {
+        ((self.r2 >> 4) & 0x03) as usize
+    }
+
+    /// RAM bank low as seen in mode 0: unmasked bits read as 0.
+    fn ram_low(&self) -> usize {
+        if self.mode() {
+            (self.r2 & 0x03) as usize
+        } else {
+            (self.r2 & self.ram_mask()) as usize
+        }
+    }
+
+    /// Unmasked bank at $0000-$3FFF. Unmapped, the last 32 KiB shows.
+    pub fn bank_low(&self) -> usize {
+        if !self.mapped() {
+            return 0x1FE;
+        }
+        let five = (self.r1 & self.rom_mask()) as usize;
+        let middle = if self.multiplex() { self.ram_low() } else { self.mid() };
+        five | (middle << 5) | (self.high() << 7)
+    }
+
+    /// Unmasked bank at $4000-$7FFF.
+    pub fn bank_high(&self) -> usize {
+        if !self.mapped() {
+            return 0x1FF;
+        }
+        let low = self.r1 & 0x1F;
+        let five = if (low & !self.rom_mask()) == 0 { low | 1 } else { low };
+        let middle = if self.multiplex() { (self.r2 & 0x03) as usize } else { self.mid() };
+        (five as usize) | (middle << 5) | (self.high() << 7)
+    }
+
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+        if (self.r0 & 0x0F) != 0x0A {
+            return Window::Open;
+        }
+        let low = if self.multiplex() { self.mid() } else { self.ram_low() };
+        let bank = low | ((((self.r2 >> 2) & 0x03) as usize) << 2);
+        ram_window(ram_len, bank, addr)
+    }
+}

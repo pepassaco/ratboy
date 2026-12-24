@@ -1,0 +1,251 @@
+//! Unit tests of documented behaviour. Each names its source; the hardware
+//! test ROM that covers the same behaviour is named where there is one.
+#![dialect(Rust)]
+
+use crate::{Apu, ApuModel};
+
+fn on(model: ApuModel) -> Apu {
+    let mut apu = Apu::with_model(model, Apu::default_wave_ram(model));
+    apu.write(0xFF26, 0x80);
+    apu
+}
+
+/// One DIV-APU period: the bit rises, then falls.
+fn seq(apu: &mut Apu, count: u32) {
+    for _ in 0..count {
+        apu.set_div_apu_bit(true);
+        apu.frame_seq_step();
+    }
+}
+
+fn run(apu: &mut Apu, steps: u32) {
+    for _ in 0..steps {
+        apu.tick();
+        apu.tick();
+    }
+}
+
+fn status(apu: &Apu) -> u8 {
+    apu.read(0xFF26) & 0x0F
+}
+
+/// gbdev wiki "Register Reading"; blargg dmg_sound 01-registers.
+#[test]
+fn read_masks() {
+    let masks: [u8; 22] = [
+        0x80, 0x3F, 0x00, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, 0xFF, 0xBF,
+        0x7F, 0xFF, 0x9F, 0xFF, 0xBF, 0xFF, 0xFF, 0x00, 0x00, 0xBF,
+        0x00, 0x00,
+    ];
+    let mut apu = on(ApuModel::Dmg);
+    for i in 0..22u16 {
+        apu.write(0xFF10 + i, 0);
+        assert_eq!(apu.read(0xFF10 + i), masks[i as usize]);
+    }
+    assert_eq!(apu.read(0xFF26), 0xF0);
+    for addr in 0xFF27u16..0xFF30 {
+        assert_eq!(apu.read(addr), 0xFF);
+    }
+}
+
+/// Pan Docs NR52; blargg dmg_sound 11-regs after power.
+#[test]
+fn power_off_clears_and_ignores_writes() {
+    let mut apu = on(ApuModel::CgbE);
+    apu.write(0xFF24, 0x77);
+    apu.write(0xFF30, 0x12);
+    apu.write(0xFF26, 0);
+    apu.write(0xFF25, 0xFF);
+    assert_eq!(apu.read(0xFF24), 0);
+    assert_eq!(apu.read(0xFF25), 0);
+    assert_eq!(apu.read(0xFF30), 0x12);
+    assert_eq!(apu.read(0xFF26), 0x70);
+}
+
+/// blargg dmg_sound 08-len ctr during power / cgb_sound 08.
+#[test]
+fn dmg_keeps_length_counters_over_power_cgb_does_not() {
+    let mut dmg = on(ApuModel::Dmg);
+    let mut cgb = on(ApuModel::CgbE);
+    dmg.write(0xFF11, 0x30);
+    cgb.write(0xFF11, 0x30);
+    dmg.write(0xFF26, 0);
+    cgb.write(0xFF26, 0);
+    assert_eq!(dmg.squares[0].length, 16);
+    assert_eq!(cgb.squares[0].length, 0);
+    dmg.write(0xFF16, 0x3F);
+    assert_eq!(dmg.squares[1].length, 1);
+    dmg.write(0xFF26, 0x80);
+    assert_eq!(dmg.squares[0].length, 16);
+}
+
+/// blargg dmg_sound 02-len ctr.
+#[test]
+fn length_counter_turns_channel_off() {
+    let mut apu = on(ApuModel::Dmg);
+    apu.write(0xFF12, 0xF0);
+    apu.write(0xFF11, 0x3E);
+    apu.write(0xFF14, 0xC0);
+    assert_eq!(status(&apu), 1);
+    seq(&mut apu, 1);
+    assert_eq!(status(&apu), 1);
+    seq(&mut apu, 2);
+    assert_eq!(status(&apu), 0);
+}
+
+/// gbdev wiki "Obscure Behavior"; blargg dmg_sound 03-trigger.
+#[test]
+fn extra_length_clock_and_trigger_with_zero_length() {
+    let mut apu = on(ApuModel::Dmg);
+    apu.write(0xFF12, 0xF0);
+    seq(&mut apu, 1);
+    apu.write(0xFF11, 0x3E);
+    apu.write(0xFF14, 0x40);
+    assert_eq!(apu.squares[0].length, 1);
+    apu.write(0xFF17, 0xF0);
+    apu.write(0xFF19, 0xC0);
+    assert_eq!(apu.squares[1].length, 63);
+}
+
+/// Pan Docs "DACs".
+#[test]
+fn dac_off_disables_and_blocks_trigger() {
+    let mut apu = on(ApuModel::Dmg);
+    apu.write(0xFF12, 0xF0);
+    apu.write(0xFF14, 0x80);
+    apu.write(0xFF12, 0x07);
+    assert_eq!(status(&apu), 0);
+    apu.write(0xFF14, 0x80);
+    assert_eq!(status(&apu), 0);
+}
+
+/// Pan Docs "Sweep"; blargg dmg_sound 04-sweep, 06-overflow on trigger.
+#[test]
+fn sweep_overflow_on_trigger_turns_channel_off() {
+    let mut apu = on(ApuModel::Dmg);
+    apu.write(0xFF12, 0xF0);
+    apu.write(0xFF10, 0x01);
+    apu.write(0xFF13, 0xFF);
+    apu.write(0xFF14, 0x87);
+    run(&mut apu, 64);
+    assert_eq!(status(&apu), 0);
+}
+
+/// blargg dmg_sound 05-sweep details (leaving subtract mode).
+#[test]
+fn clearing_negate_after_use_turns_channel_off() {
+    let mut apu = on(ApuModel::Dmg);
+    apu.write(0xFF12, 0xF0);
+    apu.write(0xFF10, 0x19);
+    apu.write(0xFF14, 0x84);
+    run(&mut apu, 64);
+    assert_eq!(status(&apu), 1);
+    apu.write(0xFF10, 0x11);
+    assert_eq!(status(&apu), 0);
+}
+
+/// blargg dmg_sound 09 / cgb_sound 09-wave read while on.
+#[test]
+fn wave_ram_while_playing() {
+    let mut dmg = on(ApuModel::Dmg);
+    let mut cgb = on(ApuModel::CgbE);
+    dmg.write(0xFF1A, 0x80);
+    cgb.write(0xFF1A, 0x80);
+    dmg.write(0xFF1E, 0x80);
+    cgb.write(0xFF1E, 0x80);
+    assert_eq!(dmg.read(0xFF35), 0xFF);
+    assert_eq!(cgb.read(0xFF35), 0x00);
+    cgb.write(0xFF35, 0xAB);
+    cgb.write(0xFF1A, 0);
+    assert_eq!(cgb.read(0xFF30), 0xAB);
+}
+
+/// gbdev wiki "Obscure Behavior" (zombie mode, the portable $08 writes).
+#[test]
+fn zombie_mode_increments_volume() {
+    for model in [ApuModel::Dmg, ApuModel::CgbE] {
+        let mut apu = on(model);
+        apu.write(0xFF12, 0x08);
+        apu.write(0xFF14, 0x80);
+        for n in 1..16u8 {
+            apu.write(0xFF12, 0x08);
+            assert_eq!(apu.squares[0].env.volume, n);
+        }
+    }
+}
+
+/// Pan Docs "DIV-APU": envelopes step at 64 Hz.
+#[test]
+fn envelope_decays() {
+    let mut apu = on(ApuModel::CgbE);
+    apu.write(0xFF12, 0xF1);
+    apu.write(0xFF14, 0x80);
+    seq(&mut apu, 24);
+    assert!(apu.squares[0].env.volume < 15);
+    assert!(apu.squares[0].env.volume >= 11);
+}
+
+/// Pan Docs "Noise channel": clock shifts 14 and 15 give no clocks.
+#[test]
+fn noise_shift_14_never_clocks() {
+    let mut apu = on(ApuModel::CgbE);
+    apu.write(0xFF21, 0xF0);
+    apu.write(0xFF22, 0xE0);
+    apu.write(0xFF23, 0x80);
+    run(&mut apu, 100000);
+    assert_eq!(apu.noise.lfsr, 0);
+    apu.write(0xFF22, 0x00);
+    apu.write(0xFF23, 0x80);
+    run(&mut apu, 1000);
+    assert!(apu.noise.lfsr != 0);
+}
+
+/// Pan Docs "PCM registers"; SameSuite apu/channel_1.
+#[test]
+fn pcm12_follows_the_duty_wave() {
+    let mut apu = on(ApuModel::CgbE);
+    apu.write(0xFF12, 0xF0);
+    apu.write(0xFF11, 0x80);
+    apu.write(0xFF13, 0x00);
+    apu.write(0xFF14, 0x87);
+    assert_eq!(apu.pcm12(), 0);
+    let mut high = 0u32;
+    let mut low = 0u32;
+    for _ in 0..16384 {
+        apu.tick();
+        if apu.pcm12() == 0x0F {
+            high += 1;
+        } else {
+            assert_eq!(apu.pcm12(), 0);
+            low += 1;
+        }
+    }
+    assert!(high > 3500);
+    assert!(low > 3500);
+}
+
+/// SameBoy `GB_apu_init`; SameSuite apu/div_write_trigger.
+#[test]
+fn power_on_with_div_bit_high_skips_an_event() {
+    let mut apu = Apu::with_model(ApuModel::CgbE, [0; 16]);
+    apu.set_div_apu_bit(true);
+    apu.write(0xFF26, 0x80);
+    apu.write(0xFF12, 0xF0);
+    apu.write(0xFF11, 0x3F);
+    apu.write(0xFF14, 0x40);
+    apu.write(0xFF14, 0xC0);
+    apu.frame_seq_step();
+    assert_eq!(apu.div_divider, 1);
+}
+
+/// docs/interfaces.md: the state after the boot ROM.
+#[test]
+fn post_boot_registers() {
+    let apu = Apu::post_boot(false);
+    assert_eq!(apu.read(0xFF26), 0xF1);
+    assert_eq!(apu.read(0xFF24), 0x77);
+    assert_eq!(apu.read(0xFF25), 0xF3);
+    assert_eq!(apu.read(0xFF11), 0xBF);
+    assert_eq!(apu.read(0xFF12), 0xF3);
+    assert_eq!(apu.read(0xFF76), 0xFF);
+}

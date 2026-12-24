@@ -1,0 +1,97 @@
+//! The cartridge header at $0100-$014F.
+//! https://gbdev.io/pandocs/The_Cartridge_Header.html
+#![dialect(Rust)]
+
+/// What the header says. Nothing here is trusted by the hardware itself; it chooses the board.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Header {
+    /// $0134-$0143, raw (the last bytes overlap the CGB flag on newer games).
+    pub title: [u8; 16],
+    /// $0143: $80 = CGB enhanced, $C0 = CGB only.
+    pub cgb_flag: u8,
+    /// $0146: $03 = SGB functions.
+    pub sgb_flag: u8,
+    /// $0147.
+    pub cart_type: u8,
+    /// $0148.
+    pub rom_size_code: u8,
+    /// $0149.
+    pub ram_size_code: u8,
+    /// $014D.
+    pub header_checksum: u8,
+    /// $014E-$014F, big-endian.
+    pub global_checksum: u16,
+    /// Whether $014D matches $0134-$014C (the boot ROM locks up if not).
+    pub header_checksum_ok: bool,
+    /// Whether $014E-$014F matches the sum of all other bytes (nothing checks it).
+    pub global_checksum_ok: bool,
+}
+
+/// The header checksum of the 32 KiB image starting at `base`, or false if it is too short.
+pub fn header_checksum_ok(rom: &[u8], base: usize) -> bool {
+    if rom.len() < base + 0x150 {
+        return false;
+    }
+    let mut sum: u8 = 0;
+    for i in 0x134..0x14Dusize {
+        sum = sum.wrapping_sub(rom[base + i]).wrapping_sub(1);
+    }
+    sum == rom[base + 0x14D]
+}
+
+fn global_sum(rom: &[u8], base: usize) -> u16 {
+    let mut sum: u16 = 0;
+    for i in 0..rom.len() {
+        if i != base + 0x14E && i != base + 0x14F {
+            sum = sum.wrapping_add(rom[i] as u16);
+        }
+    }
+    sum
+}
+
+/// Parses the header of the bank at `base`. The image must hold `base + 0x150` bytes.
+pub fn parse_at(rom: &[u8], base: usize) -> Header {
+    let mut title = [0u8; 16];
+    for i in 0..16usize {
+        title[i] = rom[base + 0x134 + i];
+    }
+    let global = ((rom[base + 0x14E] as u16) << 8) | (rom[base + 0x14F] as u16);
+    Header {
+        title,
+        cgb_flag: rom[base + 0x143],
+        sgb_flag: rom[base + 0x146],
+        cart_type: rom[base + 0x147],
+        rom_size_code: rom[base + 0x148],
+        ram_size_code: rom[base + 0x149],
+        header_checksum: rom[base + 0x14D],
+        global_checksum: global,
+        header_checksum_ok: header_checksum_ok(rom, base),
+        global_checksum_ok: global_sum(rom, base) == global,
+    }
+}
+
+/// Whether the logo bytes ($0104-$0133) of the headers at `a` and `b` are the same.
+pub fn same_logo(rom: &[u8], a: usize, b: usize) -> bool {
+    let mut same = true;
+    for i in 0x104..0x134usize {
+        if rom[a + i] != rom[b + i] {
+            same = false;
+        }
+    }
+    same
+}
+
+/// 8 KiB RAM banks the board carries, by $0149, as Gambatte-Speedrun sizes them (so that
+/// .sav files have the same length). MBC2's built-in RAM is not counted here.
+/// https://gbdev.io/pandocs/The_Cartridge_Header.html#0149--ram-size
+pub fn ram_banks(ram_size_code: u8) -> usize {
+    match ram_size_code {
+        0 => 0,
+        1 => 1,
+        2 => 1,
+        3 => 4,
+        4 => 16,
+        5 => 8,
+        _ => 4,
+    }
+}

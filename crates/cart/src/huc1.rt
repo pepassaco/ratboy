@@ -1,0 +1,38 @@
+//! HuC1: ROM and RAM banking and an infrared port. RAM is never disabled.
+//! https://gbdev.io/pandocs/HuC1.html ; SameBoy Core/memory.c.
+#![dialect(Rust)]
+
+use super::window::{Window, ram_window};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Huc1 {
+    pub ir_mode: bool,
+    /// 6 bits; 0 is bank 0.
+    pub bank: u8,
+    pub ram_bank: u8,
+    /// Infrared transmitter.
+    pub led: bool,
+}
+
+impl Huc1 {
+    pub fn new() -> Huc1 {
+        Huc1 { ir_mode: false, bank: 1, ram_bank: 0, led: false }
+    }
+
+    pub fn write(&mut self, addr: u16, v: u8) {
+        match addr >> 13 {
+            0 => self.ir_mode = (v & 0x0F) == 0x0E,
+            1 => self.bank = v & 0x3F,
+            2 => self.ram_bank = v & 0x03,
+            _ => {}
+        }
+    }
+
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+        if self.ir_mode {
+            Window::Ir
+        } else {
+            ram_window(ram_len, self.ram_bank as usize, addr)
+        }
+    }
+}

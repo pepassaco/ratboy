@@ -1,0 +1,7 @@
+# name=root,dependencies   (keep in step with docs/design.md)
+cart=crates/cart/src/lib.rt,core,std
+cpu=crates/cpu/src/lib.rt,core,std
+ppu=crates/ppu/src/lib.rt,core,std
+apu=crates/apu/src/lib.rt,core,std
+movie=crates/movie/src/lib.rt,core,std
+gb=crates/gb/src/lib.rt,core,std,cart,cpu,ppu,apu

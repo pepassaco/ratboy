@@ -1,0 +1,351 @@
+//! Game Boy cartridges: the header, the mapper chips and their RAM and clock.
+//!
+//! No IO here. Time reaches the clock only through `Cart::tick` and `Cart::advance`.
+//! See docs/design.md and docs/semantics-cart.md.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+pub mod header;
+pub mod huc1;
+pub mod huc3;
+pub mod mbc1;
+pub mod mbc2;
+pub mod mbc3;
+pub mod mbc5;
+pub mod mmm01;
+pub mod rtc;
+pub mod save;
+pub mod selftest;
+pub mod window;
+
+use std::sync::Arc;
+
+pub use header::Header;
+pub use window::Window;
+
+const BANK: usize = 0x4000;
+
+/// Why an image was refused.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CartError {
+    /// Shorter than $150 bytes, so it has no header.
+    TooSmall,
+    /// The type byte at $0147 names a board that is not modelled.
+    Unsupported(u8),
+}
+
+/// The mapper chip. One variant per chip, never a trait object.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Mbc {
+    /// ROM only, possibly with RAM wired straight to the bus.
+    Plain,
+    Mbc1(mbc1::Mbc1),
+    Mbc2(mbc2::Mbc2),
+    Mbc3(mbc3::Mbc3),
+    Mbc5(mbc5::Mbc5),
+    Huc1(huc1::Huc1),
+    Huc3(huc3::Huc3),
+    Mmm01(mmm01::Mmm01),
+}
+
+/// A cartridge in the slot.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Cart {
+    /// The image, padded with $FF to a power of two of at least 32 KiB. Nothing writes it,
+    /// and every clone of the cartridge shares it.
+    pub rom: Arc<Vec<u8>>,
+    pub header: Header,
+    pub mbc: Mbc,
+    /// External RAM, or MBC2's 512 cells (low nibbles).
+    pub ram: Vec<u8>,
+    /// Whether the RAM (and clock) survive without power.
+    pub battery: bool,
+}
+
+/// Pads the image as Gambatte does: whole banks, a power of two, at least two.
+fn pad(mut rom: Vec<u8>) -> Vec<u8> {
+    let mut size: usize = 2 * BANK;
+    while size < rom.len() {
+        size = size * 2;
+    }
+    while rom.len() < size {
+        rom.push(0xFF);
+    }
+    rom
+}
+
+/// An MMM01 image has its menu, with the MMM01 type byte, in the last 32 KiB.
+/// https://gbdev.io/pandocs/MMM01.html
+fn mmm01_at_end(rom: &[u8]) -> bool {
+    if rom.len() <= 2 * BANK || !header::header_checksum_ok(rom, 0) {
+        return false;
+    }
+    let base = rom.len() - 2 * BANK;
+    let kind = rom[base + 0x147];
+    header::header_checksum_ok(rom, base)
+        && header::same_logo(rom, 0, base)
+        && kind >= 0x0B
+        && kind <= 0x0D
+}
+
+/// Some dumps put the menu first; moves the first 32 KiB to the end.
+fn menu_to_end(rom: &[u8]) -> Vec<u8> {
+    let cut = 2 * BANK;
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(&rom[cut..rom.len()]);
+    out.extend_from_slice(&rom[0..cut]);
+    out
+}
+
+/// A multicart wiring of MBC1 has a game, with its logo, at bank $10. The rule Gambatte uses;
+/// see also Gekkio, Complete Technical Reference, "Detecting multicarts".
+fn is_multicart(rom: &[u8]) -> bool {
+    rom.len() >= 32 * BANK
+        && header::header_checksum_ok(rom, 0)
+        && header::header_checksum_ok(rom, 16 * BANK)
+        && header::same_logo(rom, 0, 16 * BANK)
+}
+
+fn battery_of(kind: u8) -> bool {
+    match kind {
+        0x03 | 0x06 | 0x09 | 0x0D | 0x0F | 0x10 | 0x13 | 0x1B | 0x1E | 0xFE | 0xFF => true,
+        _ => false,
+    }
+}
+
+fn mbc3_of(kind: u8, rom_len: usize, ram_banks: usize) -> Mbc {
+    // Gambatte's rule for MBC30: more ROM or RAM than an MBC3 can address.
+    let mbc30 = rom_len > 128 * BANK || ram_banks > 4;
+    Mbc::Mbc3(mbc3::Mbc3::new(mbc30, kind == 0x0F || kind == 0x10))
+}
+
+fn build(kind: u8, rom: &[u8], ram_banks: usize) -> Result<Mbc, CartError> {
+    match kind {
+        0x00 | 0x08 | 0x09 => Ok(Mbc::Plain),
+        0x01 | 0x02 | 0x03 => Ok(Mbc::Mbc1(mbc1::Mbc1::new(is_multicart(rom)))),
+        0x05 | 0x06 => Ok(Mbc::Mbc2(mbc2::Mbc2::new())),
+        0x0B | 0x0C | 0x0D => Ok(Mbc::Mmm01(mmm01::Mmm01::new())),
+        0x0F | 0x10 | 0x11 | 0x12 | 0x13 => Ok(mbc3_of(kind, rom.len(), ram_banks)),
+        0x19 | 0x1A | 0x1B => Ok(Mbc::Mbc5(mbc5::Mbc5::new(false))),
+        0x1C | 0x1D | 0x1E => Ok(Mbc::Mbc5(mbc5::Mbc5::new(true))),
+        0xFE => Ok(Mbc::Huc3(huc3::Huc3::new())),
+        0xFF => Ok(Mbc::Huc1(huc1::Huc1::new())),
+        other => Err(CartError::Unsupported(other)),
+    }
+}
+
+impl Cart {
+    /// A cartridge as it comes with no save data: RAM all $FF (Gambatte's default).
+    pub fn new(image: Vec<u8>) -> Result<Cart, CartError> {
+        if image.len() < 0x150 {
+            return Err(CartError::TooSmall);
+        }
+        let mut rom = pad(image);
+        let mut base: usize = 0;
+        if mmm01_at_end(&rom) {
+            base = rom.len() - 2 * BANK;
+        } else if rom[0x147] >= 0x0B && rom[0x147] <= 0x0D && rom.len() > 2 * BANK {
+            rom = menu_to_end(&rom);
+            base = rom.len() - 2 * BANK;
+        }
+        let header = header::parse_at(&rom, base);
+        let banks = header::ram_banks(header.ram_size_code);
+        let mbc = build(header.cart_type, &rom, banks)?;
+        let ram_len = match mbc {
+            Mbc::Mbc2(_) => 512,
+            _ => banks * 0x2000,
+        };
+        let fill: u8 = match mbc {
+            Mbc::Mbc2(_) => 0x0F,
+            _ => 0xFF,
+        };
+        let battery = battery_of(header.cart_type);
+        Ok(Cart { rom: Arc::new(rom), header, mbc, ram: vec![fill; ram_len], battery })
+    }
+
+    fn rom_bank_low(&self) -> usize {
+        match &self.mbc {
+            Mbc::Mbc1(m) => m.bank_low(),
+            Mbc::Mmm01(m) => m.bank_low(),
+            _ => 0,
+        }
+    }
+
+    fn rom_bank_high(&self) -> usize {
+        match &self.mbc {
+            Mbc::Plain => 1,
+            Mbc::Mbc1(m) => m.bank_high(),
+            Mbc::Mbc2(m) => m.bank as usize,
+            Mbc::Mbc3(m) => m.bank_high(),
+            Mbc::Mbc5(m) => m.bank_high(),
+            Mbc::Huc1(m) => m.bank as usize,
+            Mbc::Huc3(m) => m.bank as usize,
+            Mbc::Mmm01(m) => m.bank_high(),
+        }
+    }
+
+    /// The offset in the ROM that `addr` ($0000-$7FFF) reads now. Bank bits beyond the ROM
+    /// are not connected.
+    pub fn rom_offset(&self, addr: u16) -> usize {
+        let bank = if addr < 0x4000 { self.rom_bank_low() } else { self.rom_bank_high() };
+        let banks = self.rom.len() / BANK;
+        (bank % banks) * BANK + ((addr & 0x3FFF) as usize)
+    }
+
+    /// What is at $A000-$BFFF now.
+    pub fn window(&self, addr: u16) -> Window {
+        let len = self.ram.len();
+        match &self.mbc {
+            Mbc::Plain => window::ram_window(len, 0, addr),
+            Mbc::Mbc1(m) => m.window(len, addr),
+            Mbc::Mbc2(m) => m.window(addr),
+            Mbc::Mbc3(m) => m.window(len, addr),
+            Mbc::Mbc5(m) => m.window(len, addr),
+            Mbc::Huc1(m) => m.window(len, addr),
+            Mbc::Huc3(m) => m.window(len, addr),
+            Mbc::Mmm01(m) => m.window(len, addr),
+        }
+    }
+
+    /// The CPU (or DMA) reads `addr`, in $0000-$7FFF or $A000-$BFFF. `None` means the
+    /// cartridge drives nothing, so the console sees open bus.
+    pub fn read(&self, addr: u16) -> Option<u8> {
+        if addr < 0x8000 {
+            Some(self.rom[self.rom_offset(addr)])
+        } else if addr >= 0xA000 && addr < 0xC000 {
+            self.read_window(self.window(addr))
+        } else {
+            None
+        }
+    }
+
+    fn read_window(&self, w: Window) -> Option<u8> {
+        match w {
+            Window::Open => None,
+            Window::Ram(i) => Some(self.ram[i]),
+            Window::RamRo(i) => Some(self.ram[i]),
+            // The upper four lines are not driven and usually read 1 (Gekkio, "MBC2").
+            Window::Nibble(i) => Some(0xF0 | self.ram[i]),
+            Window::Rtc(reg) => match &self.mbc {
+                Mbc::Mbc3(m) => Some(m.rtc.read(reg)),
+                _ => None,
+            },
+            // $C0: no light seen. There is no infrared partner.
+            Window::Ir => Some(0xC0),
+            Window::Huc3 => match &self.mbc {
+                Mbc::Huc3(m) => Some(m.register()),
+                _ => None,
+            },
+        }
+    }
+
+    /// The CPU writes `addr`, in $0000-$7FFF (registers) or $A000-$BFFF. A RAM write is
+    /// complete when this returns.
+    pub fn write(&mut self, addr: u16, v: u8) {
+        if addr < 0x8000 {
+            self.write_register(addr, v);
+        } else if addr >= 0xA000 && addr < 0xC000 {
+            let w = self.window(addr);
+            self.write_window(w, v);
+        }
+    }
+
+    fn write_register(&mut self, addr: u16, v: u8) {
+        match &mut self.mbc {
+            Mbc::Plain => {}
+            Mbc::Mbc1(m) => m.write(addr, v),
+            Mbc::Mbc2(m) => m.write(addr, v),
+            Mbc::Mbc3(m) => m.write(addr, v),
+            Mbc::Mbc5(m) => m.write(addr, v),
+            Mbc::Huc1(m) => m.write(addr, v),
+            Mbc::Huc3(m) => m.write(addr, v),
+            Mbc::Mmm01(m) => m.write(addr, v),
+        }
+    }
+
+    fn write_window(&mut self, w: Window, v: u8) {
+        match w {
+            Window::Open => {}
+            Window::Ram(i) => self.ram[i] = v,
+            Window::RamRo(_) => {}
+            Window::Nibble(i) => self.ram[i] = v & 0x0F,
+            Window::Rtc(reg) => {
+                if let Mbc::Mbc3(m) = &mut self.mbc {
+                    m.rtc.write(reg, v);
+                }
+            }
+            Window::Ir => {
+                if let Mbc::Huc1(m) = &mut self.mbc {
+                    m.led = (v & 0x01) != 0;
+                }
+            }
+            Window::Huc3 => {
+                if let Mbc::Huc3(m) = &mut self.mbc {
+                    m.write_register(v);
+                }
+            }
+        }
+    }
+
+    /// One tick (1/2^23 s) of the cartridge's own clock, powered or not.
+    pub fn tick(&mut self) {
+        match &mut self.mbc {
+            Mbc::Mbc3(m) => {
+                if m.has_rtc {
+                    m.rtc.tick();
+                }
+            }
+            Mbc::Huc3(m) => m.tick(),
+            _ => {}
+        }
+    }
+
+    /// The same as `ticks` calls of `tick`, for long intervals.
+    pub fn advance(&mut self, ticks: u64) {
+        match &mut self.mbc {
+            Mbc::Mbc3(m) => {
+                if m.has_rtc {
+                    m.rtc.advance(ticks);
+                }
+            }
+            Mbc::Huc3(m) => m.advance(ticks),
+            _ => {}
+        }
+    }
+
+    /// The console loses power: every mapper register returns to its power-on value, so RAM
+    /// is disabled. RAM and the clock stay. Call once when the power line goes down (or comes
+    /// up); calling it again changes nothing.
+    ///
+    /// RAM of a board with no battery loses its contents: it is refilled with the power-on
+    /// value, as Gambatte-Speedrun's reset does.
+    pub fn power_cycle(&mut self) {
+        match &mut self.mbc {
+            Mbc::Plain => {}
+            Mbc::Mbc1(m) => *m = mbc1::Mbc1::new(m.multicart),
+            Mbc::Mbc2(m) => *m = mbc2::Mbc2::new(),
+            Mbc::Mbc3(m) => m.power_cycle(),
+            Mbc::Mbc5(m) => *m = mbc5::Mbc5::new(m.has_rumble),
+            Mbc::Huc1(m) => *m = huc1::Huc1::new(),
+            Mbc::Huc3(m) => m.power_cycle(),
+            Mbc::Mmm01(m) => *m = mmm01::Mmm01::new(),
+        }
+        if !self.battery {
+            let fill: u8 = match self.mbc {
+                Mbc::Mbc2(_) => 0x0F,
+                _ => 0xFF,
+            };
+            for i in 0..self.ram.len() {
+                self.ram[i] = fill;
+            }
+        }
+    }
+
+    /// Whether the rumble motor is running.
+    pub fn rumble(&self) -> bool {
+        match &self.mbc {
+            Mbc::Mbc5(m) => m.motor,
+            _ => false,
+        }
+    }
+}

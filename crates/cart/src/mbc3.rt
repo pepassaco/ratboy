@@ -1,0 +1,71 @@
+//! MBC3 and MBC30, with or without the clock.
+//! https://gbdev.io/pandocs/MBC3.html ; Gekkio, Complete Technical Reference, "MBC30".
+#![dialect(Rust)]
+
+use super::rtc::Rtc;
+use super::window::{Window, ram_window};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mbc3 {
+    /// Gates RAM and clock registers.
+    pub ram_enable: bool,
+    /// 7 bits (8 on MBC30). 0 selects bank 1 at $4000.
+    pub bank: u8,
+    /// Last write to $4000-$5FFF, 4 bits.
+    pub select: u8,
+    /// Board parts, not registers.
+    pub mbc30: bool,
+    pub has_rtc: bool,
+    pub rtc: Rtc,
+}
+
+impl Mbc3 {
+    pub fn new(mbc30: bool, has_rtc: bool) -> Mbc3 {
+        Mbc3 { ram_enable: false, bank: 1, select: 0, mbc30, has_rtc, rtc: Rtc::new() }
+    }
+
+    /// Power off and on: the mapper registers reset; the battery keeps the clock.
+    pub fn power_cycle(&mut self) {
+        self.ram_enable = false;
+        self.bank = 1;
+        self.select = 0;
+    }
+
+    pub fn write(&mut self, addr: u16, v: u8) {
+        match addr >> 13 {
+            0 => self.ram_enable = (v & 0x0F) == 0x0A,
+            1 => self.bank = if self.mbc30 { v } else { v & 0x7F },
+            2 => self.select = v & 0x0F,
+            _ => {
+                // Any write latches (Gambatte, SameBoy), not only the 0-then-1 sequence
+                // that Pan Docs describes. UNPINNED.
+                if self.has_rtc {
+                    self.rtc.latch();
+                }
+            }
+        }
+    }
+
+    pub fn bank_high(&self) -> usize {
+        if self.bank == 0 { 1 } else { self.bank as usize }
+    }
+
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+        if !self.ram_enable {
+            return Window::Open;
+        }
+        let banks = ram_len / 0x2000;
+        if self.has_rtc && self.select >= 8 {
+            if self.select <= 0x0C {
+                return Window::Rtc(self.select - 8);
+            }
+            return Window::Open;
+        }
+        // UNPINNED: with a clock, Gambatte leaves a bank beyond the RAM open rather than
+        // mirroring it.
+        if self.has_rtc && (self.select as usize) >= banks {
+            return Window::Open;
+        }
+        ram_window(ram_len, (self.select & 0x07) as usize, addr)
+    }
+}

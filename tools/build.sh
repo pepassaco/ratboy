@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Build and test ratboy with the pinned Rattle compiler, inside ratnes's no-network sandbox, in WSL.
+# Works from Git Bash on Windows (it re-runs itself in WSL) or from WSL directly.
+#
+#   tools/build.sh check CRATE     compile one crate (cart cpu ppu apu movie gb) on its own
+#   tools/build.sh dev             compile the ratboy program (all crates) -> ~/rb/work/build/ratboy
+#   tools/build.sh cpucheck        compile tools/cpucheck -> ~/rb/work/build/cpucheck
+#   tools/build.sh test [ARGS]     dev + cpucheck, then run the Python suite (tests/) in the sandbox
+#   tools/build.sh run CMD ARG..   run any command in the sandbox (tree at /ratnes, output under /work)
+#
+# Setup (done once): ~/rb/upstream = pinned Rattle (ratnes tools/preview-toolchain.sh),
+# ~/rb/tools/sandbox.sh = ratnes's sandbox, ~/rb/roms -> test ROMs (F:\ratboy-roms).
+# Inside the sandbox: tree /ratnes (read-only), test ROMs /roms, writable /work, executables /work/build.
+set -euo pipefail
+if [[ ! -e /proc/version ]] || ! grep -qi microsoft /proc/version 2>/dev/null; then
+    if command -v wsl >/dev/null 2>&1; then
+        exec wsl -e bash -lc "cd /mnt/d/PKM/ratboy && bash tools/build.sh $(printf '%q ' "$@")"
+    fi
+fi
+src=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+rb=$HOME/rb
+tree=$rb/ratboy-tree
+mkdir -p "$rb/work/build"
+# Copy the working tree (without .git) with Unix line endings.
+rm -rf "$tree.new"; mkdir -p "$tree.new"
+(cd "$src" && tar --exclude=.git -cf - .) | (cd "$tree.new" && tar -xf -)
+find "$tree.new" -type f \( -name '*.rt' -o -name '*.antt' -o -name '*.sh' -o -name '*.py' -o -name '*.txt' \) -print0 \
+    | xargs -0 -r sed -i 's/\r$//'
+rm -rf "$tree"; mv "$tree.new" "$tree"
+sb() { RATNES_BUILDER=$rb RATNES_PROJECT=$tree RATNES_WORK=$rb/work RATNES_MEMORY=${RATBOY_MEMORY:-8G} \
+       "$rb/tools/sandbox.sh" "$@"; }
+crates() { grep -v '^#' "$tree/tools/crates.txt" | grep -v '^$'; }
+build() { # OUTPUT NAME CRATE-SPECS...
+    sb bash /ratnes/tools/rb-build.sh "$@"; }
+deps_of() { # the specs of crate $1 and every machine crate it depends on, dependencies first
+    python3 - "$tree/tools/crates.txt" "$1" <<'PY'
+import sys
+spec = {}
+for line in open(sys.argv[1]):
+    line = line.strip()
+    if line and not line.startswith('#'):
+        name, rest = line.split('=', 1); spec[name] = rest
+out = []
+def visit(n):
+    if n in out or n not in spec: return
+    for d in spec[n].split(',')[1:]: visit(d)
+    out.append(n)
+visit(sys.argv[2])
+print(' '.join('%s=%s' % (n, spec[n]) for n in out))
+PY
+}
+case ${1:-} in
+check)  c=${2:?crate}; build /work/build/check-$c check $(deps_of $c) "check=tools/check/src/main.rt,core,std,$c" ;;
+dev)    build /work/build/ratboy ratboy $(crates) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie" ;;
+cpucheck) build /work/build/cpucheck cpucheck $(deps_of cpu) "cpucheck=tools/cpucheck/src/main.rt,core,std,cpu" ;;
+test)   shift; "$0" dev; "$0" cpucheck
+        sb env RATBOY=/work/build/ratboy CPUCHECK=/work/build/cpucheck RATBOY_ROMS=/roms \
+            python3 -B tools/test_parallel.py "$@" ;;
+run)    shift; sb "$@" ;;
+*)      sed -n '2,12p' "$0"; exit 2 ;;
+esac

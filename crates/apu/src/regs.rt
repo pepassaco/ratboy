@@ -1,0 +1,151 @@
+//! The CPU's view: $FF10-$FF3F.
+#![dialect(Rust)]
+
+use crate::{Apu, NR10, NR43, WAVE_RAM};
+
+/// Bits that read as 1, $FF10-$FF2F (gbdev wiki, "Register Reading"; blargg
+/// dmg_sound 01-registers). NR52 is built separately.
+const READ_MASK: [u8; 32] = [
+    0x80, 0x3F, 0x00, 0xFF, 0xBF, // NR10-NR14
+    0xFF, 0x3F, 0x00, 0xFF, 0xBF, // $FF15, NR21-NR24
+    0x7F, 0xFF, 0x9F, 0xFF, 0xBF, // NR30-NR34
+    0xFF, 0xFF, 0x00, 0x00, 0xBF, // $FF1F, NR41-NR44
+    0x00, 0x00, 0x70, 0xFF, 0xFF, // NR50-NR52, $FF23..
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+];
+
+/// NR52's index in `Apu::regs`.
+const NR52: usize = 0x16;
+
+impl Apu {
+    fn read_nr52(&self) -> u8 {
+        let mut value = 0x70u8;
+        if self.enabled {
+            value |= 0x80;
+        }
+        for i in 0..4 {
+            if self.active[i] {
+                value |= 1u8 << i;
+            }
+        }
+        value
+    }
+
+    /// Reads $FF10-$FF3F, and on CGB PCM12 ($FF76) and PCM34 ($FF77); other
+    /// addresses read $FF.
+    pub fn read(&self, addr: u16) -> u8 {
+        if self.model.is_cgb() && addr == 0xFF76 {
+            return self.pcm12();
+        }
+        if self.model.is_cgb() && addr == 0xFF77 {
+            return self.pcm34();
+        }
+        if addr < 0xFF10 || addr > 0xFF3F {
+            return 0xFF;
+        }
+        let reg = addr.wrapping_sub(0xFF10) as usize;
+        if reg >= WAVE_RAM {
+            return match self.wave_ram_index(reg - WAVE_RAM) {
+                Some(at) => self.regs[at],
+                None => 0xFF,
+            };
+        }
+        if reg == NR52 {
+            return self.read_nr52();
+        }
+        self.regs[reg] | READ_MASK[reg]
+    }
+
+    /// Writes $FF10-$FF3F; other addresses are ignored.
+    pub fn write(&mut self, addr: u16, value: u8) {
+        if addr < 0xFF10 || addr > 0xFF3F {
+            return;
+        }
+        let reg = addr.wrapping_sub(0xFF10) as usize;
+        if reg >= WAVE_RAM {
+            if let Some(at) = self.wave_ram_index(reg - WAVE_RAM) {
+                self.regs[at] = value;
+            }
+        } else if reg == NR52 {
+            self.write_power(value & 0x80 != 0);
+        } else if !self.enabled {
+            self.write_while_off(reg, value);
+        } else {
+            self.write_on(reg, value);
+        }
+    }
+
+    /// Powered off, registers ignore writes, except that the DMG's length
+    /// counters still load (Pan Docs NR52; blargg dmg_sound 08 and 11).
+    fn write_while_off(&mut self, reg: usize, value: u8) {
+        if self.model.is_cgb() {
+            return;
+        }
+        match reg {
+            0x01 => {
+                self.write_nrx1(0, value);
+                self.regs[reg] = value & 0x3F;
+            }
+            0x06 => {
+                self.write_nrx1(1, value);
+                self.regs[reg] = value & 0x3F;
+            }
+            0x0B => self.write_nr31(value),
+            0x10 => self.write_nr41(value),
+            _ => {}
+        }
+    }
+
+    fn write_on(&mut self, reg: usize, value: u8) {
+        if reg < 0x0A {
+            self.write_square_reg(reg, value);
+        } else if reg < 0x0F {
+            self.write_wave_reg(reg, value);
+        } else {
+            self.write_other_reg(reg, value);
+        }
+    }
+
+    fn write_square_reg(&mut self, reg: usize, value: u8) {
+        match reg {
+            NR10 => self.write_nr10(value),
+            0x01 => self.write_nrx1(0, value),
+            0x02 => self.write_nrx2(0, value),
+            0x03 => self.write_nrx3(0, value),
+            0x04 => self.write_nrx4(0, reg, value),
+            0x06 => self.write_nrx1(1, value),
+            0x07 => self.write_nrx2(1, value),
+            0x08 => self.write_nrx3(1, value),
+            0x09 => self.write_nrx4(1, reg, value),
+            _ => {}
+        }
+        self.regs[reg] = value;
+    }
+
+    fn write_wave_reg(&mut self, reg: usize, value: u8) {
+        // NR30 is stored first: the trigger reads it.
+        if reg == 0x0A {
+            self.regs[reg] = value;
+        }
+        match reg {
+            0x0A => self.write_nr30(value),
+            0x0B => self.write_nr31(value),
+            0x0C => self.write_nr32(value),
+            0x0D => self.write_nr33(value),
+            0x0E => self.write_nr34(value),
+            _ => {}
+        }
+        self.regs[reg] = value;
+    }
+
+    fn write_other_reg(&mut self, reg: usize, value: u8) {
+        match reg {
+            0x10 => self.write_nr41(value),
+            0x11 => self.write_nr42(value),
+            NR43 => self.write_nr43(value),
+            0x13 => self.write_nr44(value),
+            _ => {}
+        }
+        self.regs[reg] = value;
+    }
+}

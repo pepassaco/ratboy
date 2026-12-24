@@ -1,0 +1,353 @@
+//! cpucheck: runs the CPU core alone against recorded SingleStepTests sm83 bus
+//! traces (https://github.com/SingleStepTests/sm83). tests/test_cpu.py converts
+//! the JSON and pipes it in.
+//!
+//! Input, little-endian: the magic "SM83", then records until the end:
+//!   opcode: u8 (0..255), name_len: u8, name: [u8; name_len]
+//!   initial: state      final: state
+//!   init_ram: list      final_ram: list
+//!   cycles: count: u16, then { addr: u16, data: u8, kind: u8 }
+//! where kind is 0 read, 1 write, 2 internal; a state is
+//!   pc: u16, sp: u16, a, b, c, d, e, f, h, l, ime, ei: u8
+//! and a list is count: u16, then { addr: u16, value: u8 }.
+//!
+//! The traces end with the instruction's last cycle and no next fetch, as the
+//! core does. Two things differ from a running console: STOP is given a pending
+//! interrupt, which is the case in which it is one byte long, as the traces
+//! have it; and HALT and STOP end waiting rather than at a fetch.
+//!
+//! With the magic "SCEN" the same records are interrupt scenarios: IE and IF are
+//! the bytes at $FFFF and $FF0F, their AND is what the core sees after every
+//! cycle, an acknowledge clears the IF bit, a cycle whose kind has bit 7 set
+//! raises IF bit 0 before the sample, and the final phase is not checked.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+use cpu::{Access, Cpu, Irq};
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+const MAX_ERRORS: usize = 50;
+
+struct Cursor {
+    buf: Vec<u8>,
+    pos: usize,
+    short: bool,
+}
+
+struct State {
+    pc: u16,
+    sp: u16,
+    r: [u8; 8],
+    ime: u8,
+    ei: u8,
+}
+
+struct Cell {
+    addr: u16,
+    value: u8,
+}
+
+struct Cycle {
+    addr: u16,
+    data: u8,
+    kind: u8,
+}
+
+struct Case {
+    opcode: u8,
+    name: String,
+    initial: State,
+    last: State,
+    init_ram: Vec<Cell>,
+    final_ram: Vec<Cell>,
+    cycles: Vec<Cycle>,
+}
+
+fn read_u8(cur: &mut Cursor) -> u8 {
+    if cur.pos >= cur.buf.len() {
+        cur.short = true;
+        return 0;
+    }
+    let b = cur.buf[cur.pos];
+    cur.pos += 1;
+    b
+}
+
+fn read_u16(cur: &mut Cursor) -> u16 {
+    let lo = read_u8(cur);
+    let hi = read_u8(cur);
+    (lo as u16) | ((hi as u16) << 8)
+}
+
+fn read_name(cur: &mut Cursor) -> String {
+    let len = read_u8(cur) as usize;
+    let mut s = String::new();
+    for _ in 0..len {
+        let b = read_u8(cur);
+        if b >= 0x20 && b < 0x7F {
+            s.push(b as char);
+        } else {
+            s.push('?');
+        }
+    }
+    s
+}
+
+fn read_state(cur: &mut Cursor) -> State {
+    let pc = read_u16(cur);
+    let sp = read_u16(cur);
+    let mut r = [0u8; 8];
+    for i in 0..8 {
+        r[i] = read_u8(cur);
+    }
+    let ime = read_u8(cur);
+    let ei = read_u8(cur);
+    State { pc, sp, r, ime, ei }
+}
+
+fn read_cells(cur: &mut Cursor) -> Vec<Cell> {
+    let count = read_u16(cur) as usize;
+    let mut cells = Vec::new();
+    for _ in 0..count {
+        let addr = read_u16(cur);
+        let value = read_u8(cur);
+        cells.push(Cell { addr, value });
+    }
+    cells
+}
+
+fn read_cycles(cur: &mut Cursor) -> Vec<Cycle> {
+    let count = read_u16(cur) as usize;
+    let mut cycles = Vec::new();
+    for _ in 0..count {
+        let addr = read_u16(cur);
+        let data = read_u8(cur);
+        let kind = read_u8(cur);
+        cycles.push(Cycle { addr, data, kind });
+    }
+    cycles
+}
+
+fn read_case(cur: &mut Cursor) -> Case {
+    let opcode = read_u8(cur);
+    let name = read_name(cur);
+    let initial = read_state(cur);
+    let last = read_state(cur);
+    let init_ram = read_cells(cur);
+    let final_ram = read_cells(cur);
+    let cycles = read_cycles(cur);
+    Case { opcode, name, initial, last, init_ram, final_ram, cycles }
+}
+
+fn start(s: &State) -> Cpu {
+    let mut cpu = Cpu::new();
+    cpu.a = s.r[0];
+    cpu.b = s.r[1];
+    cpu.c = s.r[2];
+    cpu.d = s.r[3];
+    cpu.e = s.r[4];
+    cpu.f = s.r[5];
+    cpu.h = s.r[6];
+    cpu.l = s.r[7];
+    cpu.sp = s.sp;
+    cpu.ime = s.ime != 0;
+    cpu.ime_scheduled = s.ei != 0;
+    cpu.jump(s.pc);
+    cpu
+}
+
+/// Checks the access of cycle `idx` and performs it, giving the bus byte.
+fn access(pins: Access, want: &Cycle, mem: &mut [u8], dirty: &mut Vec<u16>) -> Option<u8> {
+    match pins {
+        Access::Read(addr) => {
+            if (want.kind & 0x7F) != 0 || addr != want.addr {
+                return None;
+            }
+            Some(mem[addr as usize])
+        }
+        Access::Write(addr, data) => {
+            if (want.kind & 0x7F) != 1 || addr != want.addr || data != want.data {
+                return None;
+            }
+            mem[addr as usize] = data;
+            dirty.push(addr);
+            Some(data)
+        }
+        Access::Idle => {
+            if (want.kind & 0x7F) != 2 {
+                return None;
+            }
+            Some(0)
+        }
+    }
+}
+
+/// The interrupt lines during a cycle: from memory in a scenario.
+fn lines(case: &Case, idx: usize, live: bool, mem: &mut [u8]) -> u8 {
+    if !live {
+        return if case.opcode == 0x10 && idx > 0 { 1 } else { 0 };
+    }
+    if (case.cycles[idx].kind & 0x80) != 0 {
+        mem[0xFF0F] |= 1;
+    }
+    mem[0xFFFF] & mem[0xFF0F] & 0x1F
+}
+
+fn run_cycles(
+    cpu: &mut Cpu,
+    case: &Case,
+    live: bool,
+    mem: &mut [u8],
+    dirty: &mut Vec<u16>,
+) -> Option<String> {
+    for idx in 0..case.cycles.len() {
+        if !live && idx > 0 && cpu.fetching() {
+            return Some(format!("instruction ended early, before cycle {}", idx));
+        }
+        let pins = cpu.pins();
+        let want = &case.cycles[idx];
+        let bus = match access(pins, want, mem, dirty) {
+            Some(b) => b,
+            None => {
+                return Some(format!(
+                    "cycle {} got {:?} want addr={:04X} data={:02X} kind={}",
+                    idx, pins, want.addr, want.data, want.kind
+                ));
+            }
+        };
+        let pending = lines(case, idx, live, mem);
+        cpu.clock(bus, Irq { pending });
+        if let Some(bit) = cpu.ack() {
+            mem[0xFF0F] &= !(1u8 << bit);
+        }
+    }
+    None
+}
+
+/// The state the core should be left waiting in.
+fn check_phase(cpu: &Cpu, opcode: u8) -> Option<String> {
+    let ok = if opcode == 0x76 {
+        cpu.halted()
+    } else if opcode == 0x10 {
+        cpu.stopped()
+    } else {
+        cpu.fetching()
+    };
+    if ok {
+        None
+    } else {
+        Some(String::from("instruction did not end where the trace does"))
+    }
+}
+
+fn check_regs(cpu: &Cpu, want: &State) -> Option<String> {
+    let got = [cpu.a, cpu.b, cpu.c, cpu.d, cpu.e, cpu.f, cpu.h, cpu.l];
+    for i in 0..8 {
+        if got[i] != want.r[i] {
+            return Some(format!(
+                "register {} (abcdefhl) got={:02X} want={:02X}",
+                i, got[i], want.r[i]
+            ));
+        }
+    }
+    if cpu.pc != want.pc {
+        return Some(format!("pc got={:04X} want={:04X}", cpu.pc, want.pc));
+    }
+    if cpu.sp != want.sp {
+        return Some(format!("sp got={:04X} want={:04X}", cpu.sp, want.sp));
+    }
+    if cpu.ime != (want.ime != 0) {
+        return Some(format!("ime got={} want={}", cpu.ime, want.ime));
+    }
+    if want.ei != 0 && !cpu.ime && !cpu.ime_scheduled {
+        return Some(String::from("EI was not scheduled"));
+    }
+    None
+}
+
+fn run_case(case: &Case, live: bool, mem: &mut [u8], dirty: &mut Vec<u16>) -> Option<String> {
+    for cell in case.init_ram.iter() {
+        mem[cell.addr as usize] = cell.value;
+        dirty.push(cell.addr);
+    }
+    let mut cpu = start(&case.initial);
+    let mut err = run_cycles(&mut cpu, case, live, mem, dirty);
+    if err.is_none() && !live {
+        err = check_phase(&cpu, case.opcode);
+    }
+    if err.is_none() {
+        err = check_regs(&cpu, &case.last);
+    }
+    if err.is_none() {
+        for cell in case.final_ram.iter() {
+            let got = mem[cell.addr as usize];
+            if got != cell.value {
+                err = Some(format!(
+                    "ram[{:04X}] got={:02X} want={:02X}",
+                    cell.addr, got, cell.value
+                ));
+                break;
+            }
+        }
+    }
+    for &addr in dirty.iter() {
+        mem[addr as usize] = 0;
+    }
+    mem[0xFF0F] = 0;
+    mem[0xFFFF] = 0;
+    dirty.clear();
+    err
+}
+
+fn print_out(s: &str) {
+    let _ = io::stdout().write_all(s.as_bytes());
+}
+
+fn fail(msg: &str) -> ExitCode {
+    let _ = io::stderr().write_all(msg.as_bytes());
+    ExitCode::FAILURE
+}
+
+fn main() -> ExitCode {
+    let mut input: Vec<u8> = Vec::new();
+    if io::stdin().read_to_end(&mut input).is_err() {
+        return fail("cpucheck: failed to read stdin\n");
+    }
+    if input.len() < 4 || input[0] != b'S' {
+        return fail("cpucheck: bad header\n");
+    }
+    let live = input[1] == b'C';
+    let mut cur = Cursor { buf: input, pos: 4, short: false };
+    let mut mem = vec![0u8; 65536];
+    let mut dirty: Vec<u16> = Vec::new();
+    let mut total: usize = 0;
+    let mut failed: usize = 0;
+    while cur.pos < cur.buf.len() {
+        let case = read_case(&mut cur);
+        if cur.short {
+            return fail("cpucheck: truncated case record\n");
+        }
+        total += 1;
+        if let Some(reason) = run_case(&case, live, &mut mem, &mut dirty) {
+            failed += 1;
+            if failed <= MAX_ERRORS {
+                print_out(&format!(
+                    "FAIL op={:02X} case=\"{}\" {}\n",
+                    case.opcode, case.name, reason
+                ));
+            }
+        }
+    }
+    print_out(&format!(
+        "cpucheck: passed {}/{} cases ({} failed)\n",
+        total - failed,
+        total,
+        failed
+    ));
+    if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

@@ -1,0 +1,68 @@
+//! Exact time from tick counts. The tick is 1/2^23 s (docs/design.md), a PPU dot is 2 ticks,
+//! and a frame is 70224 dots. Every quantity here is an integer or an exact fraction; no
+//! floating point.
+#![dialect(Rust)]
+
+/// Ticks per second: the CGB crystal, 2^23 Hz.
+pub const TICKS_PER_SECOND: u64 = 8_388_608;
+/// Ticks per PPU dot (the PPU runs at 2^22 dots/s, one dot per two ticks on both models).
+pub const TICKS_PER_DOT: u64 = 2;
+/// Dots per frame: 154 lines of 456 dots.
+pub const DOTS_PER_FRAME: u64 = 70_224;
+/// Ticks per frame: 70224 dots × 2 ticks = 140448 ticks = 4389/262144 s.
+pub const TICKS_PER_FRAME: u64 = 140_448;
+
+/// Exact elapsed time: `seconds + rem_num / rem_den` seconds. Normalized: `rem_num < rem_den`,
+/// `gcd(rem_num, rem_den) == 1`, and `rem_den == 1` when `rem_num == 0`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Elapsed {
+    pub seconds: u64,
+    pub rem_num: u64,
+    pub rem_den: u64,
+}
+
+/// Exact seconds for `ticks` ticks.
+#[total]
+pub fn from_ticks(ticks: u64) -> Elapsed {
+    let seconds = ticks / TICKS_PER_SECOND;
+    let rem = ticks % TICKS_PER_SECOND;
+    let g = gcd(rem, TICKS_PER_SECOND);
+    Elapsed {
+        seconds,
+        rem_num: rem / g,
+        rem_den: TICKS_PER_SECOND / g,
+    }
+}
+
+/// Exact number of frames in `ticks` ticks, as a reduced fraction `(num, den)` with `den > 0`.
+#[total]
+pub fn frames_from_ticks(ticks: u64) -> (u64, u64) {
+    let g = gcd(ticks, TICKS_PER_FRAME);
+    (ticks / g, TICKS_PER_FRAME / g)
+}
+
+/// First tick of frame `frame` (frame 0 starts at tick 0). `None` if it does not fit in `u64`.
+#[total]
+pub fn frame_start(frame: u64) -> Option<u64> {
+    if frame > u64::MAX / TICKS_PER_FRAME {
+        return None;
+    }
+    Some(frame * TICKS_PER_FRAME)
+}
+
+/// Splits `ticks` into `(frame index, ticks since that frame's start)`.
+#[total]
+pub fn frame_of(ticks: u64) -> (u64, u64) {
+    (ticks / TICKS_PER_FRAME, ticks % TICKS_PER_FRAME)
+}
+
+/// Euclid's algorithm. `gcd(0, n) == n`.
+#[total]
+fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}

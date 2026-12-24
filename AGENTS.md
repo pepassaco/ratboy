@@ -49,12 +49,26 @@ You remember Game Boy behaviour imperfectly. Treat memory as a guess.
 
 ## Building and testing
 
-The Rattle compiler is not yet available on this machine (it is being set up). Until
-`tools/build.sh` exists, write code carefully against the dialect rules and the ratnes examples,
-and write the tests that will run once it builds. Tests are Python `unittest` files
-`tests/test_*.py` that drive the built executable; `tests/harness.py` builds synthetic ROMs. Test
-ROM suites are fetched by `tools/fetch-test-roms.sh` into `F:\ratboy-roms` (never into the repo).
-Never add a ROM, boot ROM or save file to the repository.
+The pinned Rattle compiler runs in WSL inside ratnes's no-network sandbox. From Git Bash, in
+`D:\PKM\ratboy`:
+
+```sh
+bash tools/build.sh check CRATE   # compile one crate (cart cpu ppu apu movie gb) and its dependencies; ~seconds
+bash tools/build.sh dev           # compile the ratboy program -> WSL ~/rb/work/build/ratboy
+bash tools/build.sh cpucheck      # compile tools/cpucheck
+bash tools/build.sh test [ARGS]   # dev + cpucheck, then the Python suite (tests/) inside the sandbox
+bash tools/build.sh run CMD ARG.. # run a command in the sandbox: tree at /ratnes (read-only),
+                                  # executables in /work/build, test ROMs in /roms
+```
+
+These builds check no proof. Compile often: it takes seconds. Other agents share the machine, so do
+not run more than one build at a time from your own work, and never in a tight loop. Crate list and
+dependencies: `tools/crates.txt` (orchestrator-owned).
+
+Tests are Python `unittest` files `tests/test_*.py` that drive the built executables (env `RATBOY`,
+`CPUCHECK`, `RATBOY_ROMS=/roms`); `tests/harness.py` builds synthetic ROMs. Test ROM suites live in
+`F:\ratboy-roms` (`/roms` in the sandbox), fetched by `tools/fetch-test-roms.sh`. Never add a ROM, boot
+ROM or save file to the repository.
 
 ## Boundaries
 

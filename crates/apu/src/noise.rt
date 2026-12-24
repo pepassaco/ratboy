@@ -1,0 +1,385 @@
+//! Channel 4, noise.
+//!
+//! A 14-bit counter is incremented every `divisor` 2 MHz steps; the LFSR shifts
+//! on the rising edge of the counter bit NR43 selects. SameBoy `GB_apu_run`
+//! (noise), `prepare_noise_start`, `nr43_write`. Pan Docs "Noise channel".
+#![dialect(Rust)]
+
+use crate::envelope::Envelope;
+use crate::{Apu, NR42, NR43};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Noise {
+    pub length: u16,
+    pub length_enabled: bool,
+    pub env: Envelope,
+    /// 15 bits; bit 0 is the output. Reset to 0, fed back with XNOR.
+    pub lfsr: u16,
+    pub narrow: bool,
+    /// 2 MHz steps until the counter increments.
+    pub counter_countdown: u8,
+    pub counter: u16,
+    /// Free-running 2 MHz phase (only its low 2 bits matter).
+    pub alignment: u8,
+    pub countdown_reloaded: bool,
+    pub counter_active: bool,
+    pub background_active: bool,
+    pub started_with_dac_off: bool,
+    pub did_step_counter: bool,
+    /// The LFSR output bit last shifted out.
+    pub out: bool,
+    /// DMG: feedback bit latched on the falling edge.
+    pub feedback_latch: bool,
+    /// DMG: steps until a delayed trigger takes effect (0: none).
+    pub delayed_start: u8,
+}
+
+impl Noise {
+    pub fn power_on() -> Noise {
+        Noise {
+            length: 0,
+            length_enabled: false,
+            env: Envelope::power_on(),
+            lfsr: 0,
+            narrow: false,
+            counter_countdown: 0,
+            counter: 0,
+            alignment: 0,
+            countdown_reloaded: false,
+            counter_active: false,
+            background_active: false,
+            started_with_dac_off: false,
+            did_step_counter: false,
+            out: false,
+            feedback_latch: false,
+            delayed_start: 0,
+        }
+    }
+
+    pub fn feedback(&self) -> bool {
+        (self.lfsr ^ (self.lfsr >> 1) ^ 1) & 1 != 0
+    }
+
+    fn bump_counter(&mut self) {
+        self.counter = self.counter.wrapping_add(1) & 0x3FFF;
+    }
+}
+
+impl Apu {
+    pub fn update_noise_sample(&mut self) {
+        let value = if self.noise.out { self.noise.env.volume } else { 0 };
+        self.set_sample(3, value);
+    }
+
+    /// Shifts the LFSR, putting `high` in bit 14 (and bit 6 in 7-bit mode).
+    fn shift_lfsr(&mut self, high: bool) {
+        let mask: u16 = if self.noise.narrow { 0x4040 } else { 0x4000 };
+        self.noise.lfsr >>= 1;
+        if high {
+            self.noise.lfsr |= mask;
+        } else {
+            self.noise.lfsr &= !mask;
+        }
+        self.noise.out = self.noise.lfsr & 1 != 0;
+        if self.active[3] {
+            self.update_noise_sample();
+        }
+    }
+
+    fn step_lfsr(&mut self) {
+        let high = self.noise.feedback();
+        self.shift_lfsr(high);
+    }
+
+    fn clock_lfsr(&mut self) {
+        let high = if self.model.is_cgb() {
+            self.noise.feedback()
+        } else {
+            self.noise.feedback_latch
+        };
+        self.shift_lfsr(high);
+    }
+
+    /// One 2 MHz step of the noise generator.
+    pub fn tick_noise(&mut self) {
+        self.noise.alignment = self.noise.alignment.wrapping_add(1);
+        if !self.noise.counter_active && !self.noise.background_active {
+            return;
+        }
+        let mut divisor = (self.regs[NR43] & 7) << 2;
+        if divisor == 0 {
+            divisor = 2;
+        }
+        if self.noise.counter_countdown == 0 {
+            self.noise.counter_countdown = divisor;
+        }
+        if self.noise.counter_countdown > 1 {
+            self.noise.counter_countdown = self.noise.counter_countdown.wrapping_sub(1);
+            self.noise.countdown_reloaded = false;
+            return;
+        }
+        self.noise.counter_countdown = divisor;
+        self.noise.countdown_reloaded = true;
+        let mask: u16 = 1u16 << (self.regs[NR43] >> 4);
+        let old_bit = self.noise.counter & mask != 0;
+        self.noise.bump_counter();
+        let new_bit = self.noise.counter & mask != 0;
+        if !self.model.is_cgb() && old_bit && !new_bit && self.active[3] {
+            self.noise.feedback_latch = self.noise.feedback();
+        }
+        if new_bit && !old_bit && self.active[3] {
+            if self.samples[3] == 0 && !self.double_speed {
+                self.pcm_mask[1] &= 0x0F;
+            }
+            self.clock_lfsr();
+        }
+    }
+
+    pub fn write_nr41(&mut self, value: u8) {
+        self.noise.length = 0x40u16.wrapping_sub((value & 0x3F) as u16);
+    }
+
+    /// NR42, before the register is stored.
+    pub fn write_nr42(&mut self, value: u8) {
+        if value & 0xF8 == 0 {
+            if self.active[3] && self.regs[NR43] & 7 != 0 {
+                if self.noise.counter_countdown <= 2 {
+                    self.noise.bump_counter();
+                }
+                self.noise.background_active = false;
+            }
+            if !self.model.is_cgb() {
+                self.noise.background_active = false;
+            }
+            self.regs[NR42] = value;
+            self.active[3] = false;
+            self.samples[3] = 0;
+            self.noise.counter_active = false;
+        } else if self.active[3] {
+            let mut env = self.noise.env;
+            env.zombie(self.model, value, self.regs[NR42]);
+            self.noise.env = env;
+            self.update_noise_sample();
+        }
+    }
+
+    pub fn write_nr44(&mut self, value: u8) {
+        if value & 0x80 != 0 {
+            self.noise.env.locked = false;
+            self.noise.env.clock = false;
+            if !self.model.is_cgb() && self.noise.alignment & 3 != 0 {
+                self.noise.delayed_start = 6;
+            } else {
+                self.trigger_noise();
+            }
+        }
+        if value & 0x40 != 0 && !self.noise.length_enabled && self.div_divider & 1 != 0 && self.noise.length != 0 {
+            self.noise.length = self.noise.length.wrapping_sub(1);
+            if self.noise.length == 0 {
+                if value & 0x80 != 0 {
+                    self.noise.length = 0x3F;
+                } else {
+                    self.stop_channel(3);
+                }
+            }
+        }
+        self.noise.length_enabled = value & 0x40 != 0;
+    }
+
+    fn trigger_noise(&mut self) {
+        let nr42 = self.regs[NR42];
+        self.noise.lfsr = 0;
+        self.prepare_noise_start();
+        self.noise.env.volume = nr42 >> 4;
+        self.noise.out = false;
+        self.noise.env.countdown = nr42 & 7;
+        self.noise.did_step_counter = self.noise.alignment & 3 == 2;
+        if nr42 & 0xF8 != 0 {
+            self.active[3] = true;
+            self.set_sample(3, 0);
+        }
+        if self.noise.length == 0 {
+            self.noise.length = 0x40;
+            self.noise.length_enabled = false;
+        }
+    }
+
+    /// Where the counter stands at a (re)start. SameBoy `prepare_noise_start`;
+    /// the constants were measured there by SameSuite's channel_4 tests.
+    fn prepare_noise_start(&mut self) {
+        if !self.model.is_cgb() {
+            self.noise.feedback_latch = false;
+        }
+        self.noise.counter_active = self.regs[NR42] & 0xF8 != 0;
+        let started_off = self.noise.started_with_dac_off;
+        self.noise.started_with_dac_off = !self.noise.counter_active;
+        let was_background = self.noise.background_active;
+        self.noise.background_active = true;
+        let (divisor, instant_step, div_1_glitch) = self.noise_start_counter();
+        let countdown = if divisor == 0 { 6u8 } else { divisor.wrapping_mul(4).wrapping_add(6) };
+        let mut adjust = self.noise_start_adjust(countdown, divisor, was_background);
+        adjust = self.noise_background_adjust(adjust, divisor, was_background, started_off);
+        if div_1_glitch {
+            adjust = adjust.wrapping_sub(4);
+        }
+        self.noise.counter_countdown = adjust;
+        let odd_case = divisor == 0 && self.active[3] && self.noise.alignment & 3 == 3;
+        self.noise.lfsr = if odd_case { 0x0055 } else { 0 };
+        if instant_step {
+            self.step_lfsr();
+        }
+    }
+
+    /// Returns (effective divisor code, step the LFSR at once, divisor-1 glitch).
+    fn noise_start_counter(&mut self) -> (u8, bool, bool) {
+        let mut divisor = self.regs[NR43] & 7;
+        let mut instant = false;
+        let mut glitch = false;
+        let count = self.noise.counter_countdown;
+        if divisor > 1 && count == 1 {
+            self.noise.bump_counter();
+        } else if divisor > 1 && count == 2 && self.active[3] && self.model.up_to_c() && self.double_speed {
+            self.noise.bump_counter();
+        } else if count == 2 && self.noise.alignment & 3 == 0 && self.active[3] {
+            if divisor == 0 {
+                divisor = 8;
+            } else if divisor == 1 {
+                glitch = !self.noise.did_step_counter;
+                let mask: u16 = 1u16 << (self.regs[NR43] >> 4);
+                let old_bit = self.noise.counter & mask != 0;
+                self.noise.bump_counter();
+                instant = !old_bit && self.noise.counter & mask != 0;
+            }
+        }
+        (divisor, instant, glitch)
+    }
+
+    fn noise_start_adjust(&self, countdown: u8, divisor: u8, was_background: bool) -> u8 {
+        let align = self.noise.alignment;
+        let on = self.active[3];
+        let early_double = self.double_speed && self.model.up_to_c();
+        let mut c = countdown;
+        if align & 1 != 0 {
+            if divisor == 0 {
+                if !self.model.up_to_c() && was_background {
+                    c = c.wrapping_sub(1);
+                } else {
+                    c = c.wrapping_add(1);
+                }
+            } else if align & 2 != 0 {
+                if divisor == 1 && !on {
+                    c = c.wrapping_add(1);
+                } else {
+                    c = c.wrapping_sub(3);
+                }
+            } else {
+                c = c.wrapping_sub(1);
+                if divisor == 1 && on {
+                    c = c.wrapping_sub(4);
+                }
+            }
+        } else if divisor != 0 {
+            if align & 2 != 0 {
+                if early_double && divisor == 1 {
+                    c = c.wrapping_add(2);
+                } else {
+                    c = c.wrapping_sub(2);
+                }
+            } else if divisor > 1 && !early_double {
+                c = c.wrapping_sub(4);
+            } else if divisor == 1 && on && self.regs[NR43] & 0xF0 == 0 {
+                c = c.wrapping_sub(4);
+            }
+        } else if early_double {
+            c = c.wrapping_add(2);
+        }
+        c
+    }
+
+    fn noise_background_adjust(&self, countdown: u8, divisor: u8, was_background: bool, started_off: bool) -> u8 {
+        let aligned = self.noise.alignment & 3 == 0;
+        let on = self.active[3];
+        let mut c = countdown;
+        if divisor > 1 {
+            if !self.noise.counter_active && aligned {
+                c = c.wrapping_add(4);
+            }
+        } else if was_background && !on && aligned {
+            if divisor == 0 {
+                if started_off {
+                    c = c.wrapping_add(28);
+                }
+            } else {
+                c = c.wrapping_sub(4);
+            }
+        }
+        if divisor == 0 && self.model.up_to_c() && was_background && !on && self.double_speed {
+            c = c.wrapping_sub(1);
+        }
+        c
+    }
+
+    /// The selected counter bit changed under the LFSR's clock input.
+    fn nr43_select(&mut self, value: u8) {
+        self.noise.narrow = value & 8 != 0;
+        let old = self.regs[NR43];
+        self.regs[NR43] = value;
+        if old & 0xF0 == value & 0xF0 {
+            return;
+        }
+        let mut counter = self.noise.counter;
+        if self.model.up_to_c() && self.noise.countdown_reloaded {
+            counter |= counter.wrapping_sub(1) & 0x3FFF;
+        }
+        let glitch_value = (old & 0x7F) | (value & 0x80);
+        let old_bit = (counter >> (old >> 4)) & 1 != 0;
+        let glitch_bit = (counter >> (glitch_value >> 4)) & 1 != 0;
+        let new_bit = (counter >> (value >> 4)) & 1 != 0;
+        if !self.model.is_cgb() && old_bit && !glitch_bit {
+            self.noise.feedback_latch = self.noise.feedback();
+        }
+        if old_bit == new_bit && new_bit != glitch_bit {
+            if !new_bit {
+                self.clock_lfsr();
+            } else if self.model.is_cgb_e() && value & 0x80 == 0 {
+                self.step_lfsr();
+            }
+        } else if !old_bit && new_bit {
+            if self.model.up_to_c() {
+                let narrow = self.noise.narrow;
+                self.noise.narrow = true;
+                self.clock_lfsr();
+                self.noise.narrow = narrow;
+            } else {
+                self.step_lfsr();
+            }
+        }
+        if !self.model.is_cgb() && glitch_bit && !new_bit {
+            self.noise.feedback_latch = self.noise.feedback();
+        }
+    }
+
+    /// NR43. The analog glitches of particular revisions beyond the single
+    /// extra shift are not modelled (UNPINNED).
+    pub fn write_nr43(&mut self, value: u8) {
+        if self.noise.countdown_reloaded {
+            let divisor = (value & 7) << 2;
+            self.noise.counter_countdown = if divisor == 0 {
+                2
+            } else {
+                let at = self.noise.alignment & 3;
+                let extra = match at {
+                    0 => 2u8,
+                    1 => 1,
+                    2 => if self.model.up_to_c() { 4 } else { 0 },
+                    _ => 3,
+                };
+                divisor.wrapping_add(extra)
+            };
+        }
+        if self.model.up_to_c() {
+            self.nr43_select(0xFF);
+        }
+        self.nr43_select(value);
+    }
+}

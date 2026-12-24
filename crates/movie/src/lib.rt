@@ -1,0 +1,116 @@
+//! Game Boy input movies (`.rbm`) and exact time arithmetic. No IO: parsers take bytes,
+//! writers give a string. Format: docs/movie-format.md. Time model: docs/design.md ("Time").
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod rbm;
+pub mod time;
+
+/// Bits of the 8-bit button byte carried by a `buttons` event. This is the movie's own
+/// encoding (docs/movie-format.md), not the layout of the hardware P1 register.
+pub const BTN_A: u8 = 0x01;
+pub const BTN_B: u8 = 0x02;
+pub const BTN_SELECT: u8 = 0x04;
+pub const BTN_START: u8 = 0x08;
+pub const BTN_RIGHT: u8 = 0x10;
+pub const BTN_LEFT: u8 = 0x20;
+pub const BTN_UP: u8 = 0x40;
+pub const BTN_DOWN: u8 = 0x80;
+
+/// The console a movie was recorded on. `Dmg` is the original Game Boy, `Cgb` the Game Boy Color.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Model {
+    Dmg,
+    Cgb,
+}
+
+impl Model {
+    #[total]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Model::Dmg => "dmg",
+            Model::Cgb => "cgb",
+        }
+    }
+}
+
+/// What a movie says at its tick. `Buttons` sets the whole button byte from that tick on;
+/// `Power` sets the power line (`true` = on) from that tick on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EventKind {
+    Buttons(u8),
+    Power(bool),
+}
+
+/// An input change at an exact tick (1/2^23 s from power-on).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Event {
+    pub tick: u64,
+    pub kind: EventKind,
+}
+
+/// Movie metadata. `rom_sha256` identifies the cartridge the movie was recorded on.
+/// `length` is the end of the run in ticks; every event tick is strictly below it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Header {
+    pub model: Model,
+    pub boot_rom: bool,
+    pub rom_sha256: [u8; 32],
+    pub length: u64,
+}
+
+impl Header {
+    #[total]
+    pub fn default() -> Header {
+        Header {
+            model: Model::Cgb,
+            boot_rom: false,
+            rom_sha256: [0u8; 32],
+            length: 0,
+        }
+    }
+}
+
+/// A recorded run. The start state is power-on with no buttons held (`start power-on` in the
+/// file), so only changes are stored.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Movie {
+    pub header: Header,
+    pub events: Vec<Event>,
+}
+
+impl Movie {
+    #[total]
+    pub fn new() -> Movie {
+        Movie { header: Header::default(), events: Vec::new() }
+    }
+}
+
+/// Parse or format error with an optional 1-based line number (0 = no line).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct MovieError {
+    pub line: usize,
+    pub message: String,
+}
+
+impl MovieError {
+    #[total]
+    pub fn new(message: &str) -> MovieError {
+        MovieError { line: 0, message: String::from(message) }
+    }
+
+    #[total]
+    pub fn at(line: usize, message: &str) -> MovieError {
+        MovieError { line, message: String::from(message) }
+    }
+
+    #[total]
+    pub fn describe(&self) -> String {
+        if self.line > 0 {
+            format!("line {}: {}", self.line, self.message)
+        } else {
+            self.message.clone()
+        }
+    }
+}

@@ -1,0 +1,169 @@
+//! Opcodes $00-$3F.
+#![dialect(Rust)]
+
+use crate::alu;
+use crate::exec_jump;
+use crate::regs;
+use crate::{Cpu, Irq};
+
+pub fn exec(cpu: &mut Cpu, data: u8, irq: Irq) {
+    let op = cpu.opcode;
+    match op & 7 {
+        0 => exec_jump::row0(cpu, data, irq),
+        1 => {
+            if (op & 0x08) == 0 {
+                load_rr(cpu, data);
+            } else {
+                add_hl(cpu);
+            }
+        }
+        2 => load_indirect(cpu, data),
+        3 => inc_rr(cpu),
+        4 => inc_dec(cpu, data, false),
+        5 => inc_dec(cpu, data, true),
+        6 => load_imm(cpu, data),
+        _ => accumulator(cpu),
+    }
+}
+
+/// LD rr,nn.
+fn load_rr(cpu: &mut Cpu, data: u8) {
+    match cpu.step {
+        0 => regs::read_imm(cpu),
+        1 => {
+            cpu.z = data;
+            regs::read_imm(cpu);
+        }
+        _ => {
+            cpu.w = data;
+            let v = regs::wz(cpu);
+            let n = cpu.opcode >> 4;
+            regs::set_rr(cpu, n, v);
+            regs::finish(cpu);
+        }
+    }
+}
+
+fn add_hl(cpu: &mut Cpu) {
+    if cpu.step == 0 {
+        let v = regs::get_rr(cpu, cpu.opcode >> 4);
+        alu::add_hl(cpu, v);
+        regs::idle(cpu);
+    } else {
+        regs::finish(cpu);
+    }
+}
+
+/// LD (rr),A and LD A,(rr) for BC, DE, HL+ and HL-.
+fn load_indirect(cpu: &mut Cpu, data: u8) {
+    let load = (cpu.opcode & 0x08) != 0;
+    if cpu.step == 0 {
+        let n = (cpu.opcode >> 4) & 3;
+        let addr = if n < 2 { regs::get_rr(cpu, n) } else { regs::hl(cpu) };
+        if n == 2 {
+            regs::set_rr(cpu, 2, addr.wrapping_add(1));
+        }
+        if n == 3 {
+            regs::set_rr(cpu, 2, addr.wrapping_sub(1));
+        }
+        if load {
+            regs::read(cpu, addr);
+        } else {
+            let a = cpu.a;
+            regs::write(cpu, addr, a);
+        }
+        if n >= 2 {
+            cpu.idu_addr = Some(addr);
+        }
+    } else {
+        if load {
+            cpu.a = data;
+        }
+        regs::finish(cpu);
+    }
+}
+
+/// INC rr and DEC rr. No flags.
+fn inc_rr(cpu: &mut Cpu) {
+    if cpu.step == 0 {
+        let n = (cpu.opcode >> 4) & 3;
+        let v = regs::get_rr(cpu, n);
+        if (cpu.opcode & 0x08) == 0 {
+            regs::set_rr(cpu, n, v.wrapping_add(1));
+        } else {
+            regs::set_rr(cpu, n, v.wrapping_sub(1));
+        }
+        regs::idle(cpu);
+        cpu.idu_addr = Some(v);
+    } else {
+        regs::finish(cpu);
+    }
+}
+
+fn step_value(cpu: &mut Cpu, v: u8, down: bool) -> u8 {
+    if down {
+        alu::dec(cpu, v)
+    } else {
+        alu::inc(cpu, v)
+    }
+}
+
+/// INC r, DEC r and their (HL) forms.
+fn inc_dec(cpu: &mut Cpu, data: u8, down: bool) {
+    let n = (cpu.opcode >> 3) & 7;
+    if n != 6 {
+        let v = regs::get_r(cpu, n);
+        let res = step_value(cpu, v, down);
+        regs::set_r(cpu, n, res);
+        regs::finish(cpu);
+        return;
+    }
+    let hl = regs::hl(cpu);
+    match cpu.step {
+        0 => regs::read(cpu, hl),
+        1 => {
+            let res = step_value(cpu, data, down);
+            regs::write(cpu, hl, res);
+        }
+        _ => regs::finish(cpu),
+    }
+}
+
+/// LD r,n and LD (HL),n.
+fn load_imm(cpu: &mut Cpu, data: u8) {
+    let n = (cpu.opcode >> 3) & 7;
+    match cpu.step {
+        0 => regs::read_imm(cpu),
+        1 => {
+            if n == 6 {
+                let hl = regs::hl(cpu);
+                regs::write(cpu, hl, data);
+            } else {
+                regs::set_r(cpu, n, data);
+                regs::finish(cpu);
+            }
+        }
+        _ => regs::finish(cpu),
+    }
+}
+
+/// RLCA, RRCA, RLA, RRA, DAA, CPL, SCF, CCF.
+fn accumulator(cpu: &mut Cpu) {
+    let n = (cpu.opcode >> 3) & 7;
+    match n {
+        4 => alu::daa(cpu),
+        5 => {
+            cpu.a = !cpu.a;
+            cpu.f |= alu::FLAG_N | alu::FLAG_H;
+        }
+        6 => cpu.f = (cpu.f & alu::FLAG_Z) | alu::FLAG_C,
+        7 => cpu.f = (cpu.f & (alu::FLAG_Z | alu::FLAG_C)) ^ alu::FLAG_C,
+        _ => {
+            let a = cpu.a;
+            let res = alu::shift(cpu, n, a);
+            cpu.a = res;
+            cpu.f &= !alu::FLAG_Z;
+        }
+    }
+    regs::finish(cpu);
+}

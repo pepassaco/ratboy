@@ -1,0 +1,401 @@
+//! `.rbm` input movie parser and writer. Full specification: docs/movie-format.md.
+//!
+//! Strict, line-oriented ASCII (bytes are never decoded as UTF-8):
+//! - Line 1 is `rbm 1`.
+//! - Header lines, each exactly once, all before any event:
+//!   `model dmg|cgb`, `boot_rom yes|no`, `rom_sha256 <64 hex>`, `start power-on`, `length <ticks>`.
+//! - Event lines, in non-decreasing tick order, each below `length`:
+//!   `i <tick> <2 hex>` sets the button byte; `p <tick> 0|1` sets the power line.
+#![dialect(Rust)]
+
+use crate::{Event, EventKind, Header, Model, Movie, MovieError};
+
+/// Tracks which header keys have appeared; every key is required exactly once.
+struct Seen {
+    model: bool,
+    boot_rom: bool,
+    rom_sha256: bool,
+    start: bool,
+    length: bool,
+}
+
+impl Seen {
+    #[total]
+    fn new() -> Seen {
+        Seen { model: false, boot_rom: false, rom_sha256: false, start: false, length: false }
+    }
+}
+
+/// Parses an `.rbm` movie from raw bytes.
+pub fn parse(bytes: &[u8]) -> Result<Movie, MovieError> {
+    let lines = split_lines(bytes);
+    if lines.is_empty() {
+        return Err(MovieError::new("empty RBM file"));
+    }
+    if !bytes_eq(lines[0], b"rbm 1") {
+        return Err(MovieError::at(1, "first line must be 'rbm 1'"));
+    }
+    let mut header = Header::default();
+    let mut seen = Seen::new();
+    let mut events: Vec<Event> = Vec::new();
+    let mut idx = 1;
+    while idx < lines.len() {
+        parse_line(lines[idx], idx + 1, &mut header, &mut seen, &mut events)?;
+        idx += 1;
+    }
+    check_required(&seen)?;
+    check_events(&events, header.length)?;
+    Ok(Movie { header, events })
+}
+
+/// Serializes `movie` in the canonical `.rbm` version 1 text format.
+pub fn write(movie: &Movie) -> String {
+    let mut out = String::new();
+    out.push_str("rbm 1\n");
+    out.push_str("model ");
+    out.push_str(movie.header.model.as_str());
+    out.push('\n');
+    out.push_str("boot_rom ");
+    out.push_str(yes_no(movie.header.boot_rom));
+    out.push('\n');
+    out.push_str("rom_sha256 ");
+    push_hex_bytes(&mut out, &movie.header.rom_sha256);
+    out.push('\n');
+    out.push_str("start power-on\n");
+    out.push_str("length ");
+    out.push_str(&format!("{}", movie.header.length));
+    out.push('\n');
+    write_events(&mut out, &movie.events);
+    out
+}
+
+#[total]
+fn yes_no(flag: bool) -> &'static str {
+    if flag { "yes" } else { "no" }
+}
+
+fn write_events(out: &mut String, events: &Vec<Event>) {
+    let mut i = 0;
+    while i < events.len() {
+        write_event(out, events[i]);
+        i += 1;
+    }
+}
+
+fn write_event(out: &mut String, event: Event) {
+    match event.kind {
+        EventKind::Buttons(bits) => {
+            out.push_str("i ");
+            out.push_str(&format!("{}", event.tick));
+            out.push(' ');
+            push_hex_bytes(out, &[bits]);
+        }
+        EventKind::Power(on) => {
+            out.push_str("p ");
+            out.push_str(&format!("{}", event.tick));
+            out.push_str(if on { " 1" } else { " 0" });
+        }
+    }
+    out.push('\n');
+}
+
+/// Dispatches one non-first line: a header key, or an event once the header is complete.
+fn parse_line(
+    line: &[u8],
+    line_no: usize,
+    header: &mut Header,
+    seen: &mut Seen,
+    events: &mut Vec<Event>,
+) -> Result<(), MovieError> {
+    if line.is_empty() {
+        return Err(MovieError::at(line_no, "blank line in RBM file"));
+    }
+    let fields = split_spaces(line);
+    let key = fields[0];
+    if bytes_eq(key, b"i") || bytes_eq(key, b"p") {
+        check_header_done(seen, line_no)?;
+        return parse_event(key, &fields, line_no, events);
+    }
+    parse_header_line(key, &fields, line_no, header, seen)
+}
+
+#[total]
+fn check_header_done(seen: &Seen, line_no: usize) -> Result<(), MovieError> {
+    if seen.model && seen.boot_rom && seen.rom_sha256 && seen.start && seen.length {
+        Ok(())
+    } else {
+        Err(MovieError::at(line_no, "event line before the complete header"))
+    }
+}
+
+fn parse_header_line(
+    key: &[u8],
+    fields: &Vec<&[u8]>,
+    line_no: usize,
+    header: &mut Header,
+    seen: &mut Seen,
+) -> Result<(), MovieError> {
+    if bytes_eq(key, b"model") {
+        return set_model(fields, line_no, header, seen);
+    }
+    if bytes_eq(key, b"boot_rom") {
+        return set_boot_rom(fields, line_no, header, seen);
+    }
+    if bytes_eq(key, b"rom_sha256") {
+        return set_sha256(fields, line_no, header, seen);
+    }
+    if bytes_eq(key, b"start") {
+        return set_start(fields, line_no, seen);
+    }
+    if bytes_eq(key, b"length") {
+        return set_length(fields, line_no, header, seen);
+    }
+    Err(MovieError::at(line_no, "unknown line or header key"))
+}
+
+fn set_model(fields: &Vec<&[u8]>, line_no: usize, header: &mut Header, seen: &mut Seen) -> Result<(), MovieError> {
+    if seen.model || fields.len() != 2 {
+        return Err(MovieError::at(line_no, "bad or repeated 'model' line"));
+    }
+    if bytes_eq(fields[1], b"dmg") {
+        header.model = Model::Dmg;
+    } else if bytes_eq(fields[1], b"cgb") {
+        header.model = Model::Cgb;
+    } else {
+        return Err(MovieError::at(line_no, "model must be 'dmg' or 'cgb'"));
+    }
+    seen.model = true;
+    Ok(())
+}
+
+fn set_boot_rom(fields: &Vec<&[u8]>, line_no: usize, header: &mut Header, seen: &mut Seen) -> Result<(), MovieError> {
+    if seen.boot_rom || fields.len() != 2 {
+        return Err(MovieError::at(line_no, "bad or repeated 'boot_rom' line"));
+    }
+    if bytes_eq(fields[1], b"yes") {
+        header.boot_rom = true;
+    } else if bytes_eq(fields[1], b"no") {
+        header.boot_rom = false;
+    } else {
+        return Err(MovieError::at(line_no, "boot_rom must be 'yes' or 'no'"));
+    }
+    seen.boot_rom = true;
+    Ok(())
+}
+
+fn set_sha256(fields: &Vec<&[u8]>, line_no: usize, header: &mut Header, seen: &mut Seen) -> Result<(), MovieError> {
+    if seen.rom_sha256 || fields.len() != 2 {
+        return Err(MovieError::at(line_no, "bad or repeated 'rom_sha256' line"));
+    }
+    match parse_hex_32(fields[1]) {
+        Some(digest) => header.rom_sha256 = digest,
+        None => return Err(MovieError::at(line_no, "rom_sha256 must be 64 hex digits")),
+    }
+    seen.rom_sha256 = true;
+    Ok(())
+}
+
+fn set_start(fields: &Vec<&[u8]>, line_no: usize, seen: &mut Seen) -> Result<(), MovieError> {
+    if seen.start || fields.len() != 2 || !bytes_eq(fields[1], b"power-on") {
+        return Err(MovieError::at(line_no, "start must be exactly 'start power-on'"));
+    }
+    seen.start = true;
+    Ok(())
+}
+
+fn set_length(fields: &Vec<&[u8]>, line_no: usize, header: &mut Header, seen: &mut Seen) -> Result<(), MovieError> {
+    if seen.length || fields.len() != 2 {
+        return Err(MovieError::at(line_no, "bad or repeated 'length' line"));
+    }
+    match parse_dec(fields[1]) {
+        Some(ticks) => header.length = ticks,
+        None => return Err(MovieError::at(line_no, "length must be a decimal tick count")),
+    }
+    seen.length = true;
+    Ok(())
+}
+
+fn parse_event(key: &[u8], fields: &Vec<&[u8]>, line_no: usize, events: &mut Vec<Event>) -> Result<(), MovieError> {
+    if fields.len() != 3 {
+        return Err(MovieError::at(line_no, "event line needs a tick and a value"));
+    }
+    let tick = match parse_dec(fields[1]) {
+        Some(t) => t,
+        None => return Err(MovieError::at(line_no, "event tick must be a decimal number")),
+    };
+    if let Some(last) = events.last() {
+        if tick < last.tick {
+            return Err(MovieError::at(line_no, "events must be in non-decreasing tick order"));
+        }
+    }
+    let kind = if bytes_eq(key, b"i") {
+        match parse_hex_byte(fields[2]) {
+            Some(bits) => EventKind::Buttons(bits),
+            None => return Err(MovieError::at(line_no, "button value must be 2 hex digits")),
+        }
+    } else if bytes_eq(fields[2], b"1") {
+        EventKind::Power(true)
+    } else if bytes_eq(fields[2], b"0") {
+        EventKind::Power(false)
+    } else {
+        return Err(MovieError::at(line_no, "power value must be 0 or 1"));
+    };
+    events.push(Event { tick, kind });
+    Ok(())
+}
+
+fn check_required(seen: &Seen) -> Result<(), MovieError> {
+    if !seen.model {
+        return Err(MovieError::new("missing 'model' line"));
+    }
+    if !seen.boot_rom {
+        return Err(MovieError::new("missing 'boot_rom' line"));
+    }
+    if !seen.rom_sha256 {
+        return Err(MovieError::new("missing 'rom_sha256' line"));
+    }
+    if !seen.start {
+        return Err(MovieError::new("missing 'start' line"));
+    }
+    if !seen.length {
+        return Err(MovieError::new("missing 'length' line"));
+    }
+    Ok(())
+}
+
+/// Every event must fall inside the run: `tick < length`.
+fn check_events(events: &Vec<Event>, length: u64) -> Result<(), MovieError> {
+    let mut i = 0;
+    while i < events.len() {
+        if events[i].tick >= length {
+            return Err(MovieError::new("event tick at or after the movie length"));
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Splits on `\n`. A final `\n` does not produce an empty trailing line. Empty lines are kept,
+/// so the caller can reject them with their line number.
+fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut lines: Vec<&[u8]> = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            lines.push(&bytes[start..i]);
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if start < bytes.len() {
+        lines.push(&bytes[start..bytes.len()]);
+    }
+    lines
+}
+
+/// Splits a line on single spaces. An empty field (double space) stays empty and fails to parse.
+fn split_spaces(line: &[u8]) -> Vec<&[u8]> {
+    let mut fields: Vec<&[u8]> = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < line.len() {
+        if line[i] == b' ' {
+            fields.push(&line[start..i]);
+            start = i + 1;
+        }
+        i += 1;
+    }
+    fields.push(&line[start..line.len()]);
+    fields
+}
+
+/// Byte-wise equality.
+#[total]
+fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Decimal `u64` with overflow reported as `None`. Rejects empty text and any non-digit.
+#[total]
+fn parse_dec(text: &[u8]) -> Option<u64> {
+    if text.is_empty() {
+        return None;
+    }
+    let mut value: u64 = 0;
+    let mut i = 0;
+    while i < text.len() {
+        let byte = text[i];
+        if byte < b'0' || byte > b'9' {
+            return None;
+        }
+        let digit = (byte - b'0') as u64;
+        if value > (u64::MAX - digit) / 10 {
+            return None;
+        }
+        value = value * 10 + digit;
+        i += 1;
+    }
+    Some(value)
+}
+
+/// One hex digit (either case).
+#[total]
+fn hex_digit(byte: u8) -> Option<u8> {
+    if byte >= b'0' && byte <= b'9' {
+        Some(byte - b'0')
+    } else if byte >= b'a' && byte <= b'f' {
+        Some(byte - b'a' + 10)
+    } else if byte >= b'A' && byte <= b'F' {
+        Some(byte - b'A' + 10)
+    } else {
+        None
+    }
+}
+
+/// Exactly two hex digits.
+#[total]
+fn parse_hex_byte(text: &[u8]) -> Option<u8> {
+    if text.len() != 2 {
+        return None;
+    }
+    let hi = hex_digit(text[0])?;
+    let lo = hex_digit(text[1])?;
+    Some((hi << 4) | lo)
+}
+
+/// Exactly 64 hex digits, i.e. a SHA-256 digest.
+#[total]
+fn parse_hex_32(text: &[u8]) -> Option<[u8; 32]> {
+    if text.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    let mut i = 0;
+    while i < 32 {
+        out[i] = parse_hex_byte(&text[2 * i..2 * i + 2])?;
+        i += 1;
+    }
+    Some(out)
+}
+
+/// Appends lowercase hex, two characters per byte.
+fn push_hex_bytes(out: &mut String, bytes: &[u8]) {
+    let digits: [u8; 16] = *b"0123456789abcdef";
+    let mut i = 0;
+    while i < bytes.len() {
+        out.push(digits[(bytes[i] >> 4) as usize] as char);
+        out.push(digits[(bytes[i] & 0x0F) as usize] as char);
+        i += 1;
+    }
+}
