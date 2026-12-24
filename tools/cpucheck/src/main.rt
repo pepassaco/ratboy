@@ -141,7 +141,7 @@ fn read_case(cur: &mut Cursor) -> Case {
 }
 
 fn start(s: &State) -> Cpu {
-    let mut cpu = Cpu::new();
+    let mut cpu = Cpu::power_on();
     cpu.a = s.r[0];
     cpu.b = s.r[1];
     cpu.c = s.r[2];
@@ -202,7 +202,7 @@ fn run_cycles(
     dirty: &mut Vec<u16>,
 ) -> Option<String> {
     for idx in 0..case.cycles.len() {
-        if !live && idx > 0 && cpu.fetching() {
+        if !live && idx > 0 && cpu.at_fetch() {
             return Some(format!("instruction ended early, before cycle {}", idx));
         }
         let pins = cpu.pins();
@@ -218,8 +218,8 @@ fn run_cycles(
         };
         let pending = lines(case, idx, live, mem);
         cpu.clock(bus, Irq { pending });
-        if let Some(bit) = cpu.ack() {
-            mem[0xFF0F] &= !(1u8 << bit);
+        if let Some(mask) = cpu.ack() {
+            mem[0xFF0F] &= !mask;
         }
     }
     None
@@ -232,7 +232,7 @@ fn check_phase(cpu: &Cpu, opcode: u8) -> Option<String> {
     } else if opcode == 0x10 {
         cpu.stopped()
     } else {
-        cpu.fetching()
+        cpu.at_fetch()
     };
     if ok {
         None

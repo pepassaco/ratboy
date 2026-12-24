@@ -1,11 +1,11 @@
-//! The MBC3 real-time clock. Time passes only through `tick` and `advance`, in units of
-//! 1/2^23 s; the clock never looks at the host.
+//! The MBC3 real-time clock. Time passes only through `tick` and `advance`, in periods of
+//! its 32768 Hz crystal; the clock never looks at the host.
 //! https://gbdev.io/pandocs/MBC3.html#clock-counter-registers ; rtc3test
 //! (https://github.com/aaaaaa123456789/rtc3test) ; SameBoy Core/memory.c and timing.c.
 #![dialect(Rust)]
 
-/// Ticks in a second.
-pub const TICKS_PER_SECOND: u32 = 8388608;
+/// Crystal periods in a second.
+pub const TICKS_PER_SECOND: u32 = 32768;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rtc {
@@ -42,7 +42,7 @@ impl Rtc {
         (self.days_high & 0x40) != 0
     }
 
-    /// One tick (1/2^23 s).
+    /// One crystal period (1/32768 s).
     pub fn tick(&mut self) {
         if self.halted() {
             return;

@@ -5,8 +5,8 @@
 
 use super::window::{Window, ram_window};
 
-/// Ticks in a minute.
-pub const TICKS_PER_MINUTE: u32 = 503316480;
+/// Periods of the 32768 Hz crystal in a minute.
+pub const TICKS_PER_MINUTE: u32 = 1966080;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Huc3 {

@@ -3,7 +3,7 @@
 
 use crate::alu;
 use crate::regs;
-use crate::{Cpu, Irq, Phase, StopEvent};
+use crate::{Cpu, Irq, Phase};
 
 pub fn row0(cpu: &mut Cpu, data: u8, irq: Irq) {
     match cpu.opcode {
@@ -54,7 +54,9 @@ fn jr(cpu: &mut Cpu, data: u8) {
     }
 }
 
-/// STOP: one internal cycle, then what the Pan Docs chart says.
+/// STOP: one internal cycle, then it waits. It is two bytes long unless an
+/// interrupt is pending. With a selected button held it does not stop: it halts,
+/// or does nothing if an interrupt is pending.
 /// https://gbdev.io/pandocs/Reducing_Power_Consumption.html#using-the-stop-instruction
 fn stop(cpu: &mut Cpu, irq: Irq) {
     if cpu.step == 0 {
@@ -65,25 +67,12 @@ fn stop(cpu: &mut Cpu, irq: Irq) {
     if !pending {
         cpu.pc = cpu.pc.wrapping_add(1);
     }
-    if cpu.button_held {
-        if pending {
-            cpu.stop_result = StopEvent::Nop;
-            regs::finish(cpu);
-        } else {
-            cpu.stop_result = StopEvent::Halt;
-            wait(cpu, Phase::Halted);
-        }
-    } else if !cpu.switch_armed {
-        cpu.stop_result = StopEvent::Stop;
+    if !cpu.joypad_held {
         wait(cpu, Phase::Stopped);
-    } else if pending {
-        // With IME set the hardware glitches non-deterministically; ratboy
-        // takes the IME=0 path and then dispatches.
-        cpu.stop_result = StopEvent::SwitchNow;
-        regs::finish(cpu);
-    } else {
-        cpu.stop_result = StopEvent::SwitchPause;
+    } else if !pending {
         wait(cpu, Phase::Halted);
+    } else {
+        regs::finish(cpu);
     }
 }
 

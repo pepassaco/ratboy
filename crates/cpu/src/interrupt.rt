@@ -3,10 +3,12 @@
 //!
 //! 1. the opcode fetch whose byte is thrown away (PC stays);
 //! 2. internal;
-//! 3. PC high pushed; IE is taken as it stands after this write;
-//! 4. PC low pushed; IF is taken as it stands now, the highest-priority
-//!    interrupt in both is acknowledged, and if there is none PC becomes $0000;
-//! 5. internal.
+//! 3. internal;
+//! 4. PC high pushed; IE is taken as it stands after this write;
+//! 5. PC low pushed; IF is taken as it stands now, the highest-priority
+//!    interrupt in both is acknowledged, and if there is none PC becomes $0000.
+//!
+//! The next cycle fetches the handler's first opcode.
 //!
 //! The split sample of IE and IF follows SameBoy (Core/sm83_cpu.c).
 #![dialect(Rust)]
@@ -26,20 +28,20 @@ pub fn begin(cpu: &mut Cpu) {
 
 pub fn step(cpu: &mut Cpu, irq: Irq) {
     match cpu.step {
-        1 => {
+        1 => regs::idle(cpu),
+        2 => {
             let hi = (cpu.pc >> 8) as u8;
             regs::push(cpu, hi);
         }
-        2 => {
+        3 => {
             cpu.irq_latch = irq.pending & 0x1F;
             let lo = cpu.pc as u8;
             regs::push(cpu, lo);
         }
-        3 => {
+        _ => {
             acknowledge(cpu, irq);
-            regs::idle(cpu);
+            regs::finish(cpu);
         }
-        _ => regs::finish(cpu),
     }
 }
 
@@ -52,7 +54,7 @@ fn acknowledge(cpu: &mut Cpu, irq: Irq) {
     let mut bit: u8 = 0;
     while bit < 5 {
         if (lines & (1u8 << bit)) != 0 {
-            cpu.irq_ack = Some(bit);
+            cpu.irq_ack = Some(1u8 << bit);
             cpu.pc = 0x0040 + 8 * (bit as u16);
             return;
         }

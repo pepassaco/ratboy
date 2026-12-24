@@ -123,7 +123,7 @@ IF, IE = 0xFF0F, 0xFFFF
 
 def _dispatch(pc, sp=0xD000):
     """The five cycles of a dispatch from `pc`."""
-    return [_rd(pc, 0), IDLE, _wr(sp - 1, pc >> 8), _wr(sp - 2, pc & 0xFF), IDLE]
+    return [_rd(pc, 0), IDLE, IDLE, _wr(sp - 1, pc >> 8), _wr(sp - 2, pc & 0xFF)]
 
 
 class InterruptTests(unittest.TestCase):
@@ -203,12 +203,12 @@ class InterruptTests(unittest.TestCase):
 
     def test_ie_push_high_byte_cancels(self):
         # SP=0: the high byte lands in IE and disables the interrupt.
-        cycles = [_rd(0x200, 0), IDLE, _wr(0xFFFF, 2), _wr(0xFFFE, 0), IDLE]
+        cycles = [_rd(0x200, 0), IDLE, IDLE, _wr(0xFFFF, 2), _wr(0xFFFE, 0)]
         self._scenario([0], cycles, dict(pc=0, sp=0xFFFE), pc=0x200, sp=0,
                        ime=1, final_if=1)
 
     def test_ie_push_low_byte_is_too_late(self):
-        cycles = [_rd(0x200, 0), IDLE, _wr(0x0000, 2), _wr(0xFFFF, 0), IDLE]
+        cycles = [_rd(0x200, 0), IDLE, IDLE, _wr(0x0000, 2), _wr(0xFFFF, 0)]
         self._scenario([0], cycles, dict(pc=0x40, sp=0xFFFF), pc=0x200, sp=1,
                        ime=1, final_if=0)
 

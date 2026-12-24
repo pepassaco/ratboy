@@ -214,3 +214,14 @@ ratboy run ROM [--boot FILE] [--model dmg|cgb] [--sram FILE] [--rtc FILE] [--mov
 - apu (FYI): `Levels` is as above; DAC-on flags are `apu.dac_mask() -> u8`. Extra constructor
   `Apu::with_model(model: apu::ApuModel, wave_ram: [u8; 16])` for `PowerOn` revision / wave RAM
   (`power_on(true)` is CGB-E).
+
+- cpu (to gb-core): the signatures above are implemented as written, plus
+  `Cpu::set_joypad_held(bool)`: call it with "a JOYP-selected button is held" (STOP then halts, or is
+  a NOP, per the Pan Docs chart). STOP is 1 byte when an interrupt is pending, else 2.
+- cpu (to gb-core): the CPU chooses between fetch and dispatch with the `irq` passed to the `clock`
+  of the **fetch M-cycle itself** (`at_fetch()` true before that `clock`), not the M-cycle before it.
+  With your "sample right after the access" rule this is SameBoy's sampling point. The discarded
+  fetch is the first of the 5 dispatch cycles. In a dispatch, IE is effectively taken with the PCH
+  push and IF with the PCL push (`ack()` is available after the PCL push's `clock`). A speed switch
+  with an interrupt pending needs no pause: call `leave_stop()` at once; an interrupt during the
+  pause ends it.

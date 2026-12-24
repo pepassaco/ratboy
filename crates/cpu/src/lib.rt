@@ -52,24 +52,20 @@ pub enum Phase {
     Locked,
 }
 
-/// What a STOP instruction turned out to do, for the console to act on. See the
-/// chart in https://gbdev.io/pandocs/Reducing_Power_Consumption.html.
+/// The programmer-visible registers.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum StopEvent {
-    None,
-    /// A selected button was held and an interrupt was pending: nothing happens.
-    Nop,
-    /// A selected button was held: HALT mode is entered, DIV is not reset.
-    Halt,
-    /// STOP mode is entered; reset DIV. Call `resume` when a selected joypad
-    /// line goes low.
-    Stop,
-    /// Speed switch with the CPU paused (HALT mode): reset DIV, change speed,
-    /// and call `resume` after the pause unless an interrupt woke the CPU.
-    SwitchPause,
-    /// Speed switch with an interrupt already pending: reset DIV, change speed,
-    /// no pause.
-    SwitchNow,
+pub struct Regs {
+    pub a: u8,
+    pub f: u8,
+    pub b: u8,
+    pub c: u8,
+    pub d: u8,
+    pub e: u8,
+    pub h: u8,
+    pub l: u8,
+    pub sp: u16,
+    pub pc: u16,
+    pub ime: bool,
 }
 
 /// Every register and latch of the SM83. All plain data: equal values behave
@@ -108,12 +104,10 @@ pub struct Cpu {
     pub w: u8,
     /// `IE & IF` after the high-byte push of an interrupt dispatch.
     pub irq_latch: u8,
-    /// The IF bit (0..4) acknowledged by the last `clock`.
+    /// The IF bit mask acknowledged by the last dispatch, until `ack` takes it.
     pub irq_ack: Option<u8>,
-    /// Console state that STOP depends on, set with `set_stop_inputs`.
-    pub button_held: bool,
-    pub switch_armed: bool,
-    pub stop_result: StopEvent,
+    /// A button selected in JOYP is held (STOP depends on it).
+    pub joypad_held: bool,
     /// The value on the 16-bit increment/decrement unit this cycle, if any (the
     /// source of the DMG OAM bug).
     pub idu_addr: Option<u16>,
@@ -121,8 +115,7 @@ pub struct Cpu {
 
 impl Cpu {
     /// All registers zero, about to fetch from $0000 (where a boot ROM starts).
-    /// A console without a boot ROM sets the registers and calls `jump`.
-    pub fn new() -> Cpu {
+    pub fn power_on() -> Cpu {
         Cpu {
             a: 0,
             f: 0,
@@ -146,10 +139,41 @@ impl Cpu {
             w: 0,
             irq_latch: 0,
             irq_ack: None,
-            button_held: false,
-            switch_armed: false,
-            stop_result: StopEvent::None,
+            joypad_held: false,
             idu_addr: None,
+        }
+    }
+
+    /// The hand-off from a boot ROM: about to fetch the opcode at `regs.pc`.
+    pub fn with_regs(regs: Regs) -> Cpu {
+        let mut cpu = Cpu::power_on();
+        cpu.a = regs.a;
+        cpu.f = regs.f & 0xF0;
+        cpu.b = regs.b;
+        cpu.c = regs.c;
+        cpu.d = regs.d;
+        cpu.e = regs.e;
+        cpu.h = regs.h;
+        cpu.l = regs.l;
+        cpu.sp = regs.sp;
+        cpu.ime = regs.ime;
+        cpu.jump(regs.pc);
+        cpu
+    }
+
+    pub fn regs(&self) -> Regs {
+        Regs {
+            a: self.a,
+            f: self.f,
+            b: self.b,
+            c: self.c,
+            d: self.d,
+            e: self.e,
+            h: self.h,
+            l: self.l,
+            sp: self.sp,
+            pc: self.pc,
+            ime: self.ime,
         }
     }
 
@@ -161,8 +185,6 @@ impl Cpu {
     /// Finishes the current M-cycle. `data` is the byte read (ignored for
     /// writes and internal cycles).
     pub fn clock(&mut self, data: u8, irq: Irq) {
-        self.irq_ack = None;
-        self.stop_result = StopEvent::None;
         match self.phase {
             Phase::Fetch => fetch_done(self, data, irq),
             Phase::Exec => exec(self, data, irq),
@@ -179,15 +201,20 @@ impl Cpu {
         regs::finish(self);
     }
 
-    /// The IF bit number (0..4) the last `clock` acknowledged: clear it in IF.
-    pub fn ack(&self) -> Option<u8> {
-        self.irq_ack
+    /// The IF bit mask (one bit) the dispatch just acknowledged, once: clear it
+    /// in IF after the `clock` of the low-byte push.
+    pub fn ack(&mut self) -> Option<u8> {
+        let mask = self.irq_ack;
+        self.irq_ack = None;
+        mask
     }
 
     pub fn halted(&self) -> bool {
         self.phase == Phase::Halted
     }
 
+    /// STOP was executed and the CPU waits for `leave_stop`. The console
+    /// decides between STOP mode and a speed switch.
     pub fn stopped(&self) -> bool {
         self.phase == Phase::Stopped
     }
@@ -196,34 +223,27 @@ impl Cpu {
         self.phase == Phase::Locked
     }
 
-    /// True while the current M-cycle is an opcode fetch: an instruction
-    /// boundary.
-    pub fn fetching(&self) -> bool {
+    /// The next `pins` is an opcode fetch: an instruction boundary.
+    pub fn at_fetch(&self) -> bool {
         self.phase == Phase::Fetch
     }
 
-    /// What the console knows and STOP needs: whether a button selected in JOYP
-    /// is held, and whether KEY1 bit 0 is set. Keep them current whenever a STOP
-    /// may be executing.
-    pub fn set_stop_inputs(&mut self, button_held: bool, switch_armed: bool) {
-        self.button_held = button_held;
-        self.switch_armed = switch_armed;
-    }
-
-    /// What the last `clock` found a STOP instruction to do.
-    pub fn stop_event(&self) -> StopEvent {
-        self.stop_result
+    /// Tells STOP whether a button selected in JOYP is held, in which case STOP
+    /// does not stop. False until set.
+    pub fn set_joypad_held(&mut self, held: bool) {
+        self.joypad_held = held;
     }
 
     /// Ends STOP mode, or a speed switch's pause.
-    pub fn resume(&mut self) {
-        if self.phase == Phase::Stopped || self.phase == Phase::Halted {
+    pub fn leave_stop(&mut self) {
+        if self.phase == Phase::Stopped {
             regs::finish(self);
         }
     }
 
-    /// The address on the increment/decrement unit in the current cycle.
-    pub fn idu(&self) -> Option<u16> {
+    /// The address on the 16-bit increment/decrement unit in the current
+    /// M-cycle (for the DMG OAM bug).
+    pub fn oam_bug_addr(&self) -> Option<u16> {
         self.idu_addr
     }
 }

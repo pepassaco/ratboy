@@ -1,0 +1,83 @@
+//! The state of a cartridge as bytes, for `Gb::key`. The ROM, the board's fixed parts and
+//! the host's time stamp are left out.
+#![dialect(Rust)]
+
+use super::{Cart, Mbc};
+
+fn flag(out: &mut Vec<u8>, v: bool) {
+    out.push(if v { 1 } else { 0 });
+}
+
+fn word(out: &mut Vec<u8>, v: u32) {
+    for i in 0..4u32 {
+        out.push(((v >> (i * 8)) & 0xFF) as u8);
+    }
+}
+
+fn registers(mbc: &Mbc, out: &mut Vec<u8>) {
+    match mbc {
+        Mbc::Plain => {}
+        Mbc::Mbc1(m) => {
+            flag(out, m.ram_enable);
+            out.push(m.bank1);
+            out.push(m.bank2);
+            flag(out, m.mode);
+        }
+        Mbc::Mbc2(m) => {
+            flag(out, m.ram_enable);
+            out.push(m.bank);
+        }
+        Mbc::Mbc3(m) => {
+            flag(out, m.ram_enable);
+            out.push(m.bank);
+            out.push(m.select);
+            clock(&m.rtc, out);
+        }
+        Mbc::Mbc5(m) => {
+            flag(out, m.ram_enable);
+            out.push(m.bank_low);
+            out.push(m.bank_top);
+            out.push(m.ram_bank);
+            flag(out, m.motor);
+        }
+        Mbc::Huc1(m) => {
+            flag(out, m.ir_mode);
+            out.push(m.bank);
+            out.push(m.ram_bank);
+            flag(out, m.led);
+        }
+        Mbc::Huc3(m) => huc3(m, out),
+        Mbc::Mmm01(m) => {
+            out.push(m.r0);
+            out.push(m.r1);
+            out.push(m.r2);
+            out.push(m.r3);
+        }
+    }
+}
+
+fn clock(r: &super::rtc::Rtc, out: &mut Vec<u8>) {
+    out.push(r.seconds);
+    out.push(r.minutes);
+    out.push(r.hours);
+    out.push(r.days_low);
+    out.push(r.days_high);
+    word(out, r.sub);
+    out.extend_from_slice(&r.latched);
+}
+
+fn huc3(m: &super::huc3::Huc3, out: &mut Vec<u8>) {
+    out.push(m.mode);
+    out.push(m.bank);
+    out.push(m.ram_bank);
+    out.extend_from_slice(&m.io);
+    out.push(m.index);
+    out.push(m.mailbox);
+    flag(out, m.high_read_only);
+    word(out, m.sub);
+}
+
+pub fn append(cart: &Cart, out: &mut Vec<u8>) {
+    registers(&cart.mbc, out);
+    out.extend_from_slice(&cart.ram);
+}

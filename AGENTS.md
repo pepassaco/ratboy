@@ -44,7 +44,8 @@ You remember Game Boy behaviour imperfectly. Treat memory as a guess.
   Pan Docs (https://gbdev.io/pandocs/), Gekkio's Game Boy: Complete Technical Reference
   (https://gekkio.fi/files/gb-docs/gbctr.pdf), the test ROM sources (mooneye-test-suite,
   Gambatte's hwtests, SameSuite, blargg, mealybug-tearoom), and SameBoy's source (MIT, OK to read).
-  Gambatte is GPL: read it to understand behaviour, never copy its code.
+  Gambatte is GPL: read it to understand behaviour, never copy its code or data tables. If you port
+  logic from SameBoy (MIT), say so in a comment and make sure `THIRD_PARTY_NOTICES.md` covers that file.
 - A behaviour counts as right only when a test pins it. Mark untested timing constants `UNPINNED`.
 
 ## Building and testing

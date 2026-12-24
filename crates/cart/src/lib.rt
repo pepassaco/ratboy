@@ -8,6 +8,7 @@
 pub mod header;
 pub mod huc1;
 pub mod huc3;
+mod key;
 pub mod mbc1;
 pub mod mbc2;
 pub mod mbc3;
@@ -31,7 +32,9 @@ pub enum CartError {
     /// Shorter than $150 bytes, so it has no header.
     TooSmall,
     /// The type byte at $0147 names a board that is not modelled.
-    Unsupported(u8),
+    UnknownMbc(u8),
+    /// Longer than the 8 MiB an MBC5 can address.
+    BadSize,
 }
 
 /// The mapper chip. One variant per chip, never a trait object.
@@ -60,6 +63,9 @@ pub struct Cart {
     pub ram: Vec<u8>,
     /// Whether the RAM (and clock) survive without power.
     pub battery: bool,
+    /// The UNIX time stamp of the last `.rtc` file loaded, written back by `rtc`.
+    /// Nothing in the machine reads it.
+    pub rtc_stamp: u64,
 }
 
 /// Pads the image as Gambatte does: whole banks, a power of two, at least two.
@@ -130,7 +136,7 @@ fn build(kind: u8, rom: &[u8], ram_banks: usize) -> Result<Mbc, CartError> {
         0x1C | 0x1D | 0x1E => Ok(Mbc::Mbc5(mbc5::Mbc5::new(true))),
         0xFE => Ok(Mbc::Huc3(huc3::Huc3::new())),
         0xFF => Ok(Mbc::Huc1(huc1::Huc1::new())),
-        other => Err(CartError::Unsupported(other)),
+        other => Err(CartError::UnknownMbc(other)),
     }
 }
 
@@ -139,6 +145,9 @@ impl Cart {
     pub fn new(image: Vec<u8>) -> Result<Cart, CartError> {
         if image.len() < 0x150 {
             return Err(CartError::TooSmall);
+        }
+        if image.len() > 512 * BANK {
+            return Err(CartError::BadSize);
         }
         let mut rom = pad(image);
         let mut base: usize = 0;
@@ -160,7 +169,7 @@ impl Cart {
             _ => 0xFF,
         };
         let battery = battery_of(header.cart_type);
-        Ok(Cart { rom: Arc::new(rom), header, mbc, ram: vec![fill; ram_len], battery })
+        Ok(Cart { rom: Arc::new(rom), header, mbc, ram: vec![fill; ram_len], battery, rtc_stamp: 0 })
     }
 
     fn rom_bank_low(&self) -> usize {
@@ -207,9 +216,18 @@ impl Cart {
         }
     }
 
-    /// The CPU (or DMA) reads `addr`, in $0000-$7FFF or $A000-$BFFF. `None` means the
-    /// cartridge drives nothing, so the console sees open bus.
-    pub fn read(&self, addr: u16) -> Option<u8> {
+    /// The CPU (or DMA) reads `addr`, in $0000-$7FFF or $A000-$BFFF; $FF where nothing
+    /// drives the bus.
+    pub fn read(&self, addr: u16) -> u8 {
+        match self.read_driven(addr) {
+            Some(v) => v,
+            None => 0xFF,
+        }
+    }
+
+    /// As `read`, but `None` where the cartridge drives nothing, for a console that models
+    /// what the open bus holds.
+    pub fn read_driven(&self, addr: u16) -> Option<u8> {
         if addr < 0x8000 {
             Some(self.rom[self.rom_offset(addr)])
         } else if addr >= 0xA000 && addr < 0xC000 {
@@ -287,7 +305,8 @@ impl Cart {
         }
     }
 
-    /// One tick (1/2^23 s) of the cartridge's own clock, powered or not.
+    /// One period of the cartridge's 32768 Hz crystal: the console calls this once every
+    /// 256 of its ticks, powered or not.
     pub fn tick(&mut self) {
         match &mut self.mbc {
             Mbc::Mbc3(m) => {
@@ -347,5 +366,19 @@ impl Cart {
             Mbc::Mbc5(m) => m.motor,
             _ => false,
         }
+    }
+
+    pub fn has_battery(&self) -> bool {
+        self.battery
+    }
+
+    /// A byte of the header area (`addr` < $150) as it sits in bank 0 of the image.
+    pub fn header_byte(&self, addr: u16) -> u8 {
+        self.rom[(addr as usize) % self.rom.len()]
+    }
+
+    /// Appends everything about the cartridge that can change: equal keys behave alike.
+    pub fn key(&self, out: &mut Vec<u8>) {
+        key::append(self, out);
     }
 }
