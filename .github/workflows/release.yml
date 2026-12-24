@@ -1,0 +1,93 @@
+name: Release ratboy
+# A GitHub Release is published whenever a version tag is pushed:
+#   git tag -a v0.1.0 -m "ratboy 0.1.0" && git push origin v0.1.0
+# (or run this workflow by hand with a tag name). The release carries the optimised Linux x86-64
+# executables, the licence files and checksums. GitHub attaches the tagged source automatically,
+# which is what the GPL asks for alongside the binaries. No ROM, boot ROM or save is ever included.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to release (e.g. v0.1.0)'
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: Fetch pinned Rattle toolchain
+        run: |
+          grep -qw avx2 /proc/cpuinfo
+          bash tools/ci/preview-toolchain.sh "$RUNNER_TEMP/toolchain"
+          test -x "$RUNNER_TEMP/toolchain/rattle/build/rattle"
+      # Same arguments as tools/rb-build.sh, optimised as `tools/build.sh fast` does.
+      - name: Build optimised ratboy and cpucheck
+        run: |
+          set -euo pipefail
+          R="$RUNNER_TEMP/toolchain/rattle"
+          libs="$R/library"
+          B="$RUNNER_TEMP/build"
+          mkdir -p "$B"
+          LIB="core=$libs/core/src/lib.rt os=$libs/os/src/lib.rt,core access=$libs/access/src/lib.rt,core,os heap=$libs/heap/src/lib.rt,core,access,os global=$libs/global/src/lib.rt,core alloc=$libs/alloc/src/lib.rt,core,global std=$libs/std/src/lib.rt,core,access,alloc,global,heap,os"
+          all_specs() { grep -v -e '^#' -e '^$' tools/crates.txt | tr '\n' ' '; }
+          cpu_spec() { grep '^cpu=' tools/crates.txt; }
+          rb_build() { # OUTPUT NAME CRATE-SPECS..
+            local out=$1 name=$2
+            shift 2
+            "$R/build/rattle" build --unproved -O3 --whole-program \
+              --library-crates core,os,access,heap,global,alloc,std \
+              --crate-name "$name" --output "$out" $LIB "$@"
+          }
+          rb_build "$B/ratboy" ratboy $(all_specs) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie"
+          rb_build "$B/cpucheck" cpucheck $(cpu_spec) "cpucheck=tools/cpucheck/src/main.rt,core,std,cpu"
+          "$B/ratboy" --help > /dev/null 2>&1 || true
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="ratboy-$TAG-linux-x86_64"
+          d="$RUNNER_TEMP/$name"
+          mkdir -p "$d"
+          cp "$RUNNER_TEMP/build/ratboy" "$RUNNER_TEMP/build/cpucheck" "$d/"
+          cp LICENSE README.md THIRD_PARTY_NOTICES.md "$d/"
+          # Refuse to publish anything that looks like a ROM (same guard as the pre-commit hook).
+          python3 -I tools/check-no-roms.py LICENSE README.md THIRD_PARTY_NOTICES.md
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/$name.tar.gz" "$name"
+          (cd "$RUNNER_TEMP" && sha256sum "$name.tar.gz" > SHA256SUMS)
+          echo "ASSET=$RUNNER_TEMP/$name.tar.gz" >> "$GITHUB_ENV"
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            echo "ratboy $TAG: hardware-accurate Game Boy / Game Boy Color emulator in Rattle."
+            echo
+            echo "- Linux x86-64 executables (\`ratboy\`, \`cpucheck\`), built with the pinned Rattle compiler at -O3."
+            echo "- This build checks no proof (\`--unproved\`)."
+            echo "- No ROM, boot ROM or save file is included: bring your own dumps."
+            echo "- Licence: GPL-2.0-only (parts derived from Gambatte-Speedrun r717); see LICENSE and THIRD_PARTY_NOTICES.md."
+            echo
+            echo "## Changes since the previous release"
+            prev=$(git tag --sort=-creatordate | grep -v "^$TAG$" | head -1 || true)
+            if [ -n "$prev" ]; then git log --pretty='- %s' "$prev..$TAG" 2>/dev/null || true; fi
+          } > "$notes"
+          gh release create "$TAG" "$ASSET" "$RUNNER_TEMP/SHA256SUMS" \
+            --repo "$GITHUB_REPOSITORY" --title "ratboy $TAG" --notes-file "$notes" --verify-tag
