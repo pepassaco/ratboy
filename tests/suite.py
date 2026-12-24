@@ -10,6 +10,10 @@ lost again).
     RATBOY_FILTER=text   only the cases whose id contains text (no ratchet edits
                          other than adding)
     RATBOY_JOBS=n        emulator processes at a time within one suite
+
+Each run also writes what passed to RATBOY_RESULTS/<suite>.txt (default
+/work/results when /work exists, as in tools/build.sh's sandbox, where the tree
+is read-only): copy those over tests/expected/ to ratchet.
 """
 import collections
 import os
@@ -25,6 +29,7 @@ from pngread import read_png
 Case = collections.namedtuple("Case", "id rom model run")
 
 COLLECTION = os.path.join(ROMS, "game-boy-test-roms")
+RESULTS = os.environ.get("RATBOY_RESULTS") or (os.path.isdir("/work") and "/work/results")
 JOBS = int(os.environ.get("RATBOY_JOBS") or min(8, os.cpu_count() or 1))
 
 
@@ -95,6 +100,12 @@ def _attempt(case):
         return False, traceback.format_exc(limit=2)
 
 
+def write_ids(folder, name, ids):
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, name + ".txt"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("".join(i + "\n" for i in sorted(ids)))
+
+
 class Suite(unittest.TestCase):
     """Subclasses set `name` and `cases()`."""
     name = None
@@ -126,11 +137,12 @@ class Suite(unittest.TestCase):
         lost = sorted(i for i in listed - passed if i in ran or not only)
         new = sorted(passed - listed)
         print("\n%s: %d/%d pass" % (self.name, len(passed), len(cases)))
+        if RESULTS and not only:
+            write_ids(RESULTS, self.name, passed)
         update = os.environ.get("RATBOY_UPDATE", "")
         if update:
             keep = passed | ((listed - ran) if only else set()) if update == "force" else passed | listed
-            with open(path, "w", encoding="utf-8", newline="\n") as f:
-                f.write("".join(i + "\n" for i in sorted(keep)))
+            write_ids(os.path.dirname(path), self.name, keep)
             new = []
             if update == "force":
                 lost = []

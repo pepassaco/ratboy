@@ -7,7 +7,9 @@ from harness import fields, need
 from pngread import read_png
 from suite import COLLECTION, Suite, emulate, make, shot, walk
 
-FRAMES = 15
+# Gambatte runs 15 frames after the boot ROM; one more because our first
+# run_frame after the post-boot state may be a partial one.
+FRAMES = 16
 
 
 def text_case(expected):

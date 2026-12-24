@@ -19,7 +19,9 @@ if [[ ! -e /proc/version ]] || ! grep -qi microsoft /proc/version 2>/dev/null; t
 fi
 src=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
 rb=$HOME/rb
-tree=$rb/ratboy-tree
+tree=$rb/trees/tree-$$
+mkdir -p "$rb/trees"
+trap 'rm -rf "$tree" "$tree.new"' EXIT
 mkdir -p "$rb/work/build"
 # Copy the working tree (without .git) with Unix line endings.
 rm -rf "$tree.new"; mkdir -p "$tree.new"

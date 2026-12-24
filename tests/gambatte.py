@@ -1,5 +1,6 @@
 """The naming convention of Gambatte's hwtests (test/testrunner.cpp in
-gambatte-core; described here, not copied). Given a ROM name without extension:
+gambatte-core and in gambatte-speedrun r717,
+F:\\ratboy-ref\\gsr-r717; described here, not copied). Given a ROM name without extension:
 
     ..dmg08_cgb04c_out<X>   both consoles expect <X>
     ..dmg08_out<X>          DMG expects <X>; a later cgb04c_out<Y> gives the CGB's
