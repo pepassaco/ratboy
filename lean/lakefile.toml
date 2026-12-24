@@ -1,0 +1,13 @@
+name = "ratboy"
+version = "0.1.0"
+defaultTargets = ["RatboyModel", "RatboyCheck", "ratboy-cpu-check"]
+
+[[lean_lib]]
+name = "RatboyModel"
+
+[[lean_lib]]
+name = "RatboyCheck"
+
+[[lean_exe]]
+name = "ratboy-cpu-check"
+root = "RatboyCpuMain"
