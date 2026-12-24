@@ -42,7 +42,7 @@
 Not modelled (refused with `UnknownMbc`): MBC6, MBC7, camera, TAMA5. M161 and Wisdom Tree are
 not detected.
 
-## Pokémon Yellow
+## A commercial MBC5 game (the main target)
 
 $0147 = $1B (MBC5+RAM+BATTERY), 64 ROM banks, 32 KiB RAM, no clock.
 
@@ -67,7 +67,7 @@ running registers only.
 ## Differences from r717
 
 - r717 enables MBC5 RAM on any value with low nibble $A. ratboy follows the hardware
-  documentation (gbctr, SameBoy): only $0A. Yellow writes $0A and $00, where both agree.
+  documentation (gbctr, SameBoy): only $0A. The target game writes $0A and $00, where both agree.
 - r717 detects MBC1 multicarts only with a compatibility switch; ratboy uses the logo rule.
 
 ## Tests

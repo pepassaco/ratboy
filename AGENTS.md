@@ -90,7 +90,7 @@ ROM or save file to the repository: it would be illegal to distribute. Games and
 ## Public wording
 
 This repository is public. In code, comments, docs and commit-ready text, never name commercial games
-(write "a commercial MBC5 game", "the target game"), speedrun.com or speedrun leaderboards. Game-specific
+(write "a commercial MBC5 game", "the target game"), speedrun websites or leaderboards. Game-specific
 analysis lives outside the repository. Gambatte-Speedrun is named only as the reference emulator and in
 licence attributions.
 

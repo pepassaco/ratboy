@@ -2,7 +2,7 @@
 
 The oracle is a headless build of Gambatte-Speedrun r717's core. It is GPL, so it lives outside this
 repository, in `F:\ratboy-ref\gsr-harness` (its `README.md` has the build and every option). Nothing
-from it may be copied here. The boot ROMs and Yellow stay where they are; never add them or a .sav.
+from it may be copied here. The boot ROMs and game ROMs stay where they are; never add them or a .sav.
 
 The output format both sides write is specified in docs/interfaces.md, "Oracle dump format".
 

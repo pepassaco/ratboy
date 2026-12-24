@@ -130,7 +130,7 @@ over the hand-written types. Until then, keep proofs short and structural.
      takes the table's M-cycle count. Lower bounds on route segments are sums of these.
    - The SRAM effect of the SAVE routine as a function of where the reset cuts it.
 
-   Game facts (addresses, routines, route rules) go in a separate library (`lean/Yellow/`) that
+   Game facts (addresses, routines, route rules) go in a separate library (kept outside this repository) that
    imports the model; the model never imports it, and no ROM bytes are committed. A proof about a
    particular ROM takes the ROM as a hypothesis (with its hash).
 

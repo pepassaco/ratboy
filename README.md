@@ -1,28 +1,86 @@
 # ratboy
 
-A hardware-accurate, formally specified Game Boy / Game Boy Color emulator written in
-[Rattle](https://github.com/anthropics/rattle), modelled on
-[ratnes](https://github.com/mikolalysenko/ratnes).
+**A Game Boy emulator built so that, one day, we can *prove* how fast a game can be beaten.**
 
-Goals, in order:
-1. An emulator at least as accurate as Gambatte, including hard resets (power cycling with
-   battery-backed RAM), pinned by hardware test ROMs.
-2. A Lean formalization of the machine.
-3. Speedrun research (first target: Pokémon Yellow Any%) with provable bounds.
+ratboy is a Game Boy and Game Boy Color emulator that aims to be bit-for-bit identical to
+Gambatte-Speedrun (release r717), including what happens when you switch the console off and on
+again. It is written in [Rattle](https://github.com/anthropics/rattle), a Rust-like language from
+Anthropic designed for programs that can be mathematically verified.
 
-Status: early scaffolding. See [docs/design.md](docs/design.md) and [AGENTS.md](AGENTS.md).
+The first milestone is in: running a commercial game for 10,535 frames, including a save interrupted
+by a hard reset (cutting the power and switching back on), ratboy matched the reference emulator
+bit for bit.
 
-No ROM, boot ROM or save file is ever stored in this repository.
+It is early. No proofs about ratboy's emulator exist yet, and there is no window to play in: today it
+is a command-line tool that runs a game and reports what happened.
 
-## Releases
+<p>
+  <img src="docs/media/cgb-acid2.png" width="320" alt="The cgb-acid2 picture test, a smiling face in colour, rendered by ratboy">
+  <img src="docs/media/dmg-acid2.png" width="320" alt="The dmg-acid2 picture test, a smiling face in grey shades, rendered by ratboy">
+</p>
 
-Pushing a version tag (`git tag -a v0.1.0 -m "ratboy 0.1.0" && git push origin v0.1.0`) makes GitHub
-Actions build the optimised Linux x86-64 executables and publish them as a GitHub Release with
-checksums (`.github/workflows/release.yml`). Releases never contain ROMs, boot ROMs or saves.
+*Real ratboy output: [cgb-acid2](https://github.com/mattcurrie/cgb-acid2) and
+[dmg-acid2](https://github.com/mattcurrie/dmg-acid2) by Matt Currie, two tests of the Game Boy's
+graphics hardware. Both match their reference pictures pixel for pixel.*
 
-## License
+## Why another emulator?
 
-ratboy is licensed under the GNU General Public License, version 2 only (see `LICENSE`). Parts of it
-are derived from [Gambatte-Speedrun](https://github.com/pokemon-speedrunning/gambatte-speedrun) r717
-(GPLv2, Copyright (C) 2007 sinamas and contributors), the emulator the Pok�mon speedrun leaderboards
-require; see `THIRD_PARTY_NOTICES.md`.
+A recorded speedrun shows that a time is *possible*. It can never show that nothing faster exists.
+To prove that, the console itself has to be something you can reason about mathematically: every
+state and every step written down exactly, with nothing hidden or left to chance.
+
+## Goals
+
+1. **Accuracy.** Match Gambatte-Speedrun r717 bit for bit, hard resets included, and check
+   behaviour against hardware test programs.
+2. **A formal model.** Describe the Game Boy in [Lean](https://lean-lang.org), a language for writing
+   machine-checked proofs.
+3. **Provable speedrun bounds.** Search for the best possible inputs (TAS, or "tool-assisted
+   speedrun") and prove how good a result can get.
+
+For that search, ratboy also takes scripted input with exact timing and runs without a screen, and
+it is meant to become very fast at it.
+
+## Where it stands
+
+| What | Today |
+| --- | --- |
+| Processor tests (SingleStepTests) | 500,000 of 500,000 pass |
+| Gambatte hardware tests | 4,955 of 5,225 pass |
+| Mooneye hardware tests | 171 of 182 pass |
+| Proofs about the emulator | None yet |
+| Lean model | Started: processor and one cartridge type |
+| Speed | A few times faster than a real Game Boy; the fast mode is not written |
+
+Full numbers and what they mean: [Project status](docs/status.md).
+
+## Try it
+
+You need x86-64 Linux, or Windows with [WSL](https://learn.microsoft.com/windows/wsl/install), and
+your own game files. Follow [Getting started](docs/getting-started.md) to build ratboy and run a game.
+Linux executables, when a version has been published, are on the repository's Releases page.
+
+**No games or boot ROMs are included**, here or in any download. You need copies you have legally
+dumped yourself.
+
+## Learn more
+
+- [Getting started](docs/getting-started.md): install and run
+- [Project status](docs/status.md): test results and what is missing
+- [How it works](docs/how-it-works.md): the pieces of the emulator and how they are checked
+- [FAQ](docs/faq.md)
+
+## For contributors / technical reference
+
+- [AGENTS.md](AGENTS.md): working rules and how to build and test
+- [Design](docs/design.md) · [Crate interfaces](docs/interfaces.md) · [Timing](docs/timing.md)
+- Behaviour: [CPU](docs/semantics-cpu.md) · [Graphics](docs/semantics-ppu.md) ·
+  [Sound](docs/semantics-apu.md) · [Console](docs/semantics-gb.md) ·
+  [Cartridges](docs/semantics-cart.md) · [Power and reset](docs/semantics-power.md)
+- [Settings for hardware differences](docs/nondeterminism.md) · [Comparing with the reference emulator](docs/oracle.md)
+- [Test ROMs](docs/test-roms.md) · [Input movie format](docs/movie-format.md) · [Lean model](docs/lean.md)
+
+## Licence
+
+GPL-2.0-only; parts are derived from Gambatte-Speedrun r717 (Copyright (C) 2007 sinamas and
+contributors); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

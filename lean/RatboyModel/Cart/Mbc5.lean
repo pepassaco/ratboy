@@ -1,6 +1,6 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
 /-! An MBC5 cartridge (`crates/cart`: `mbc5.rt`, `window.rt`, the MBC5 paths of `lib.rt`).
-Pokémon Yellow is MBC5 + RAM + battery (header byte $0147 = $1B). -/
+The target game is MBC5 + RAM + battery (header byte $0147 = $1B). -/
 
 namespace Ratboy.Cart
 
