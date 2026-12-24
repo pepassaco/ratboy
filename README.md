@@ -42,6 +42,27 @@ state and every step written down exactly, with nothing hidden or left to chance
 For that search, ratboy also takes scripted input with exact timing and runs without a screen, and
 it is meant to become very fast at it.
 
+## Proofs, not just tests
+
+Most emulators are checked by running test programs. ratboy is also being described, piece by piece, as
+mathematics in [Lean](https://lean-lang.org), a language whose proofs a computer checks. The Lean model lives
+in [`lean/`](lean) and builds with one command (`lake build`). What it covers today:
+
+| Part | Lean model | Checked against the emulator | Proved |
+| --- | --- | --- | --- |
+| Processor (SM83) | Every instruction, cycle by cycle | All 500,000 SingleStepTests cases pass on the Lean model too | Exact cycle count of every instruction; interrupt entry takes 5 cycles; `EI` takes effect one instruction late; HALT rules; `DAA` is correct for every input |
+| Timer and interrupt flags | Complete | 3,000 random programs, 1.8 million cycles, identical | When a timer overflow raises its interrupt, and how writes in that window change it |
+| Cartridge chips (MBC1/2/3/5, HuC1/3, MMM01, real-time clock) | Complete | 3,000 random operation sequences, identical | The ROM can never be changed; battery-backed save memory and the clock survive power loss; a save write survives a power cut exactly when it finished before the cut |
+
+**From tested to proved.** For the first seven processor arithmetic functions, the link is already
+formal: each is proved inside the Rattle code against a specification, the specification is exported to
+Lean, and Lean proves it equal to the model. The same recipe is being extended to the whole processor and
+then to the rest of the console. Every proof relies only on Lean's two standard axioms, and an audit file
+checks that.
+
+Why it matters: a recorded speedrun shows that a time is possible; a proof about the machine can show that
+nothing faster exists. See [Lean model](docs/lean.md) for the details and how to check the proofs yourself.
+
 ## Where it stands
 
 | What | Today |
@@ -50,8 +71,8 @@ it is meant to become very fast at it.
 | Gambatte hardware tests | 5,167 of 5,225 pass (98.9%) |
 | Mooneye hardware tests | 180 of 182 pass (98.9%) |
 | Mealybug (mid-line graphics changes) | 40 of 51 pass (78.4%) |
-| Proofs about the emulator | None yet |
-| Lean model | Started: processor and one cartridge type |
+| Proofs about the emulator | First theorems proved (processor timing, cartridges, save memory); see below |
+| Lean model | Processor, timer, interrupt flags and all cartridge chips; first functions formally linked to the code |
 | Speed | About 9x faster than a real Game Boy; still about 2.7x slower than Gambatte's core headless (work in progress) |
 
 Full numbers and what they mean: [Project status](docs/status.md).
