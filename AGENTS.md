@@ -83,7 +83,9 @@ dependencies: `tools/crates.txt` (orchestrator-owned).
 Tests are Python `unittest` files `tests/test_*.py` that drive the built executables (env `RATBOY`,
 `CPUCHECK`, `RATBOY_ROMS=/roms`); `tests/harness.py` builds synthetic ROMs. Test ROM suites live in
 `F:\ratboy-roms` (`/roms` in the sandbox), fetched by `tools/fetch-test-roms.sh`. Never add a ROM, boot
-ROM or save file to the repository.
+ROM or save file to the repository: it would be illegal to distribute. Games and boot ROMs live in WSL
+`~/rb/games` (`/games` in the sandbox), test ROMs in `F:\ratboy-roms`; a pre-commit hook
+(`tools/check-no-roms.py`) refuses binaries, ROM/save extensions and anything containing the Nintendo logo.
 
 ## Boundaries
 
