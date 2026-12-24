@@ -3,7 +3,7 @@
 
 Run by .git/hooks/pre-commit (install: `python tools/check-no-roms.py --install`), or by hand on any
 files. A file is refused if it has a ROM/save/archive extension, is binary (contains a NUL byte), is
-over 400 kB, or contains the Nintendo logo bitmap that every Game Boy cartridge header and boot ROM
+over 400 kB (pictures in docs/media/ are allowed to be binary), or contains the Nintendo logo bitmap that every Game Boy cartridge header and boot ROM
 carries (so a renamed ROM is caught too)."""
 import os, subprocess, sys
 
@@ -12,6 +12,8 @@ BAD_EXT = {'.gb', '.gbc', '.sgb', '.bin', '.rom', '.sav', '.srm', '.rtc', '.zip'
 # First 16 bytes of the Nintendo logo at $0104 in every cartridge header (also in the boot ROMs).
 LOGO = bytes.fromhex('CEED6666CC0D000B03730083000C000D')
 MAX = 400 * 1024
+# Pictures for the documentation may be binary, but only under docs/media/ and never ROM-like.
+IMAGE_EXT = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'}
 
 def problems(path):
     out = []
@@ -24,8 +26,9 @@ def problems(path):
         return out
     if len(data) > MAX:
         out.append('larger than 400 kB')
-    if b'\0' in data:
-        out.append('binary file')
+    is_image = ext in IMAGE_EXT and path.replace('\\', '/').split('/')[-3:-1] == ['docs', 'media']
+    if b'\0' in data and not is_image:
+        out.append('binary file (pictures belong in docs/media/)')
     if LOGO in data:
         out.append('contains the Nintendo logo (a ROM or boot ROM)')
     return out
