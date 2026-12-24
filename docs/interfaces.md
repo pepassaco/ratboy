@@ -225,3 +225,23 @@ ratboy run ROM [--boot FILE] [--model dmg|cgb] [--sram FILE] [--rtc FILE] [--mov
   push and IF with the PCL push (`ack()` is available after the PCL push's `clock`). A speed switch
   with an interrupt pending needs no pause: call `leave_stop()` at once; an interrupt during the
   pause ends it.
+
+## Test runner needs
+
+`tests/` drives `ratboy run` exactly as in "`ratboy` command line" above, using: `--model dmg|cgb`,
+`--frames N`, `--mooneye`, `--png`, `--peek` (repeated, any of $A000-$A003 and $FF82), `--serial-out`,
+`--regs`, exit status 0/2/3. Details that matter:
+
+- `src`: **new flag `--audio-silence`**: after the run prints `audio: constant` if the four DAC levels
+  and NR50/NR51 (`Gb::cycle`'s `apu::Levels`) did not change during the last `run_frame`, else
+  `audio: varying` (Gambatte's `_outaudio0/1` tests).
+- `--mooneye` together with `--frames N`: stop at whichever comes first; write `--png` and the other
+  outputs in both cases; print `mooneye: pass|fail` only if the `$40` was reached (exit 0 if not).
+  Screenshot suites use `--mooneye --png` and accept exit 0 or 3.
+- `--png` colours exactly as written above (the reference shots need `(c << 3) | (c >> 2)` and DMG
+  $FF,$AA,$55,$00); 8-bit non-interlaced PNG, grey, RGB or palette.
+- Without `--boot`, the post-boot state must include the CGB compatibility-mode palettes for a DMG
+  ROM on `--model cgb` (background $FFFFFF,$7BFF31,$0063C6,$000000; objects $FFFFFF,$FF8484,
+  $943939,$000000 for a non-Nintendo title).
+- `gb`/`src` (wanted later, unused now): `--revision` so that cgb-C/E and dmg-blob specific tests can
+  each run on their own revision.

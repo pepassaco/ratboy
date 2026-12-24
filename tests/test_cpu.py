@@ -9,11 +9,15 @@ import struct
 import subprocess
 import unittest
 
-CPUCHECK = os.environ.get("CPUCHECK", "build/cpucheck")
-ROMS = os.environ.get("RATBOY_ROMS") or next(
-    (p for p in ("F:/ratboy-roms", "/mnt/f/ratboy-roms", "/f/ratboy-roms")
-     if os.path.isdir(p)), "roms")
-REQUIRE_ROMS = bool(os.environ.get("RATBOY_REQUIRE_ROMS"))
+from harness import ROMS, ROOT, missing
+
+CPUCHECK = os.environ.get("CPUCHECK") or os.path.join(ROOT, "build", "cpucheck")
+
+
+def _need_cpucheck(case):
+    if not (os.path.isfile(CPUCHECK) or os.path.isfile(CPUCHECK + ".exe")):
+        missing(case, "cpucheck is not built: " + CPUCHECK)
+
 
 # The opcodes that hang the CPU; the traces have no files for them.
 ILLEGAL = (0xD3, 0xDB, 0xDD, 0xE3, 0xE4, 0xEB, 0xEC, 0xED, 0xF4, 0xFC, 0xFD)
@@ -62,11 +66,8 @@ class SingleStepTests(unittest.TestCase):
     def _run(self, names):
         directory = os.path.join(ROMS, "sm83", "v1")
         if not os.path.isdir(directory):
-            if REQUIRE_ROMS:
-                self.fail("missing " + directory)
-            self.skipTest("no " + directory + " (run tools/fetch-test-roms.sh)")
-        if not (os.path.exists(CPUCHECK) or os.path.exists(CPUCHECK + ".exe")):
-            self.skipTest("cpucheck is not built: " + CPUCHECK)
+            missing(self, "no " + directory + " (run tools/fetch-test-roms.sh)")
+        _need_cpucheck(self)
         limit = _case_limit()
         stream = bytearray(b"SM83")
         for opcode, name in names:
@@ -132,8 +133,7 @@ class InterruptTests(unittest.TestCase):
 
     def _scenario(self, code, cycles, final, pc=0x0100, sp=0xD000, ime=0,
                   ie=1, iflag=1, final_if=None):
-        if not (os.path.exists(CPUCHECK) or os.path.exists(CPUCHECK + ".exe")):
-            self.skipTest("cpucheck is not built: " + CPUCHECK)
+        _need_cpucheck(self)
         regs = dict.fromkeys("abcdefhl", 0)
         ram = [(pc + i, b) for i, b in enumerate(code)] + [(IE, ie), (IF, iflag)]
         initial = dict(regs, pc=pc, sp=sp, ime=ime, ram=ram)
