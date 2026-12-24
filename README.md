@@ -54,11 +54,13 @@ in [`lean/`](lean) and builds with one command (`lake build`). What it covers to
 | Timer and interrupt flags | Complete | 3,000 random programs, 1.8 million cycles, identical | When a timer overflow raises its interrupt, and how writes in that window change it |
 | Cartridge chips (MBC1/2/3/5, HuC1/3, MMM01, real-time clock) | Complete | 3,000 random operation sequences, identical | The ROM can never be changed; battery-backed save memory and the clock survive power loss; a save write survives a power cut exactly when it finished before the cut |
 
-**From tested to proved.** For the first seven processor arithmetic functions, the link is already
-formal: each is proved inside the Rattle code against a specification, the specification is exported to
-Lean, and Lean proves it equal to the model. The same recipe is being extended to the whole processor and
-then to the rest of the console. Every proof relies only on Lean's two standard axioms, and an audit file
-checks that.
+**From tested to proved.** For the processor the link is now formal end to end: the emulator's own
+processor code (`Cpu::clock`: every instruction, interrupt entry and both HALT variants) is proved inside
+Rattle to compute a written specification, the specification is exported to Lean, and Lean proves its
+model equal to it. So the processor theorems above are theorems about the code that actually runs, and the
+processor crate is also proved total: it cannot crash or hang for any input. The same chain is being
+extended to the cartridge chips and the timer, then the rest of the console. Every proof relies only on
+Lean's two standard axioms, and an audit file checks that.
 
 Why it matters: a recorded speedrun shows that a time is possible; a proof about the machine can show that
 nothing faster exists. See [Lean model](docs/lean.md) for the details and how to check the proofs yourself.
@@ -85,7 +87,7 @@ counted; [Project status](docs/status.md) says which and why.
 | Also | Today |
 | --- | --- |
 | Proofs about the emulator | First theorems proved (processor timing, cartridges, save memory); see below |
-| Lean model | Processor, timer, interrupt flags and all cartridge chips; first functions formally linked to the code |
+| Lean model | Processor (formally linked to the code), timer, interrupt flags and all cartridge chips; sound, DMA and console in progress |
 | Speed | About 9x faster than a real Game Boy; still about 2.7x slower than Gambatte's core headless (work in progress) |
 
 Full numbers and what they mean: [Project status](docs/status.md).

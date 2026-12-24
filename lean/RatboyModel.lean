@@ -5,6 +5,7 @@ import RatboyModel.Cpu.Timing
 import RatboyModel.Cpu.Control
 import RatboyModel.Cpu.SpecEq
 import RatboyModel.Cpu.Daa
+import RatboyModel.Cpu.Link
 import RatboyModel.Cart.Mbc5
 import RatboyModel.Mem
 import RatboyModel.Cart.Cart

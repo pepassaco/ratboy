@@ -1661,7 +1661,8 @@ def parse_module_file(spec_dir: pathlib.Path, mod_name: str) -> ParsedModule:
     path = spec_dir / f"{mod_name}.antt"
     if not path.is_file():
         raise ExportError(f"missing spec file `{path}`")
-    raw = path.read_bytes()
+    # Line endings as git stores them, so a checkout with CRLF has the same hash.
+    raw = path.read_bytes().replace(b'\r\n', b'\n')
     src = raw.decode("utf-8")
     tokens = tokenize(src, str(path))
     parser = Parser(tokens, str(path))

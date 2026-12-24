@@ -3,6 +3,7 @@ import RatboyModel.Cpu.Timing
 import RatboyModel.Cpu.Control
 import RatboyModel.Cpu.SpecEq
 import RatboyModel.Cpu.Daa
+import RatboyModel.Cpu.Link
 /-! Axiom audit of the CPU theorems, printed by `lake build`. No `sorryAx` may appear. -/
 
 #print axioms Ratboy.Cpu.run_congr
@@ -28,3 +29,4 @@ import RatboyModel.Cpu.Daa
 #print axioms Ratboy.Cpu.daa_eq
 #print axioms Ratboy.Cpu.bit_eq
 #print axioms Ratboy.Cpu.shift_eq
+#print axioms Ratboy.Cpu.clock_eq

@@ -13,11 +13,10 @@ checker, and an axiom audit printed by `lake build`.
 | Cartridge, every board (`RatboyModel/Cart/`) | written; agrees with `crates/cart` on 3,000 random operation streams (see "Peripherals") |
 | Timer, IE/IF, CPU dispatch (`Timer.lean`, `Gb/Irq.lean`) | written; agrees with `crates/gb` on 3,000 timer streams and 3,000 programs (1.8 M M-cycles) |
 | Bus, OAM DMA, HDMA, serial, joypad, console power, PPU, APU | not started |
-| Tie to the Rattle code | **started**: seven ALU helpers of `crates/cpu` are proved equal to specs that are exported to Lean and proved equal to the model ("The formal link"). The rest of the model is a hand transliteration, related to `crates/` only by testing |
+| Tie to the Rattle code | **CPU: done.** `Cpu::clock` is proved equal to a specification that is exported to Lean, and the model's `clock` is proved equal to it (`clock_eq`). `crates/cpu` is `#![total]`. The other components are related to `crates/` only by testing |
 
-A theorem proved here is a theorem about the Lean definitions. Except for the functions of "The
-formal link", it says nothing certain about the emulator until the model is generated from specs that
-the implementation is proved equal to.
+A theorem proved here is a theorem about the Lean definitions. For the CPU it is also a theorem about
+the emulator's code ("The formal link"); for the other components it is not, yet.
 
 ## CPU theorems
 
@@ -31,9 +30,11 @@ In `RatboyModel/Cpu/`; axioms `propext` and `Quot.sound` only (audit: `RatboyChe
 | `SpecEq.lean` | `flags_eq`, `carry_in_eq`, `add_eq`, `sub_eq`, `inc_eq`, `dec_eq`, `signed_eq`: results and Z N H C are the specification's (H is the carry or borrow of bit 3, C of bit 7) |
 | `Daa.lean` | `daa_add`, `daa_sub`: after ADD/ADC or SUB/SBC of two-digit BCD numbers, DAA leaves the BCD result, with C the decimal carry or borrow (all 100 × 100 × 2 cases) |
 | `Run.lean` | `run_congr`: the state after `n` cycles depends only on the start state and the first `n` bus bytes and interrupt lines; `run_add` |
+| `Link.lean` | `clock_eq`: for every state, bus byte and interrupt lines, the model's M-cycle is the specification's (and so the emulator's). One lemma per function below it |
 
 Not covered: PC of taken and untaken jumps, the cycle counts of STOP and HALT (only their scenarios),
-and the timing of `gambatte_halt = true` (the console's HALT), which no Lean check exercises.
+and the timing of `gambatte_halt = true` (the console's HALT): `clock_eq` includes it, but no timing
+theorem or Lean check exercises it.
 
 `kernel_rfl` (`KernelRfl.lean`) is `rfl` checked by the kernel alone, which computes `Nat.land` on
 literals where the elaborator stops. It adds no axiom. Because it never fails while the proof is
@@ -157,29 +158,37 @@ r717 carry the attribution header AGENTS.md requires (the repository is GPL-2.0-
 
 The route is ratnes's:
 
-1. `crates/<c>/specs/*.antt` state the functions as `abbrev` definitions.
-2. The Rattle functions carry `ensures { … specs.f … }`, proved by the compiler (helped by `proofs/`).
+1. `crates/cpu/specs/*.antt` state the functions as `abbrev` definitions.
+2. The Rattle functions carry `ensures { … specs.f … }`, proved by the compiler.
 3. `tools/lean/export.py` (from ratnes) translates the specs to Lean, definitions only, each file
    stamped with its source's git blob hash.
-4. Lean proves the model's function equal to the exported one.
+4. Lean proves the model equal to the exported definitions.
 
 So: Rattle function = AnTT spec (checked by AnTT), Lean spec = AnTT spec (trusting the exporter and
 `RatboyModel/Prelude.lean`), model = Lean spec (checked by Lean).
 
-### What is linked today
+### The chain for the CPU
 
-| Rattle (`crates/cpu/src/alu.rt`) | Spec (`specs/Alu.antt` → `RatboyModel/Spec/Alu.lean`) | Model equality |
+| Spec (`crates/cpu/specs/`) | Lean (`RatboyModel/Spec/`) | Contents |
 |---|---|---|
-| `flags` | `flags` | `flags_eq` |
-| `carry_in` | `carry_in` | `carry_in_eq` |
-| `add` (`requires carry < 2`) | `add_a`, `add_f` | `add_eq` |
-| `sub` | `sub_a`, `sub_f` | `sub_eq` |
-| `inc`, `dec` | `inc_value`, `inc_f`, `dec_value`, `dec_f` | `inc_eq`, `dec_eq` |
-| `signed` | `signed` | `signed_eq` |
+| `State.antt` | `State.lean` | `Core`: every field of `Cpu`, with `u8`/`u16` as numbers |
+| `Alu.antt` | `Alu.lean` | results and flags of the ALU |
+| `Regs.antt` | `Regs.lean` | register access and scheduling of the next M-cycle |
+| `Step.antt` | `Step.lean` | every `exec_*` and interrupt function, and `clock` |
+| `Abs.antt` | not exported | the implementation's `Cpu` as `Core` (renames constructors, nothing else) |
 
-All are `#[total]`: they cannot panic, loop or do IO. The default tactic `auto` proves every goal; there
-is no hand-written proof. A wrong spec is rejected (checked by changing the half-carry bound in
-`add_f`: the goal `alu-add-returns` stays open).
+- **Implementation = spec.** `Cpu::clock` has
+  `ensures { specs.abs.core self.new ≡ specs.step.clock (specs.abs.core self.old) «data» irq.pending }`,
+  and every function under it has the same kind of clause. No proof is written by hand: the default
+  tactic `auto` proves every goal. A wrong spec is rejected (checked by changing one opcode or flag
+  constant, which leaves that function's goal open).
+- **Model = spec.** `clock_eq : abs (clock c data irq) = Spec.Step.clock (abs c) data.toNat irq.pending.toNat`.
+- **Totality.** `crates/cpu` is `#![total]`: no panic, no endless loop, no IO, for any state and input.
+  The one recursion (HALT's overlapped fetch) has its sizes in `proofs/Invariants.antt`.
+  `acknowledge` is a chain of `if`s rather than a loop.
+
+Not in the chain: `pins`, `ack`, `jump`, `with_regs`, `power_on`, `leave_stop` and the other small
+methods of `Cpu` (the model has some of them, by transliteration), and the CPU's savestate code if any.
 
 ### Commands
 
@@ -187,11 +196,11 @@ From Git Bash at the repository root:
 
 ```sh
 # Rattle proofs of crates/cpu, in the sandbox. A trial: reports open goals, writes no theorem.
-# First run about 3 minutes (logic and std contracts), then about 5 s; memory about 3 GB.
+# First run about 1 minute (logic and std contracts), then about 10 s; memory about 3 GB.
 RATBOY_MEMORY=8G bash tools/build.sh run python3 -B /ratnes/tools/lean/trial.py crates/cpu
 # one function, without the functions it uses (names as the compiler prints them: alu-add)
 RATBOY_MEMORY=8G bash tools/build.sh run python3 -B /ratnes/tools/lean/trial.py crates/cpu --only alu-add --no-callees
-# the same, writing the crate's theorem
+# the verdict for the library: write the theorem and type check it
 RATBOY_MEMORY=8G bash tools/build.sh run python3 -B /ratnes/tools/lean/trial.py crates/cpu --full
 # export the specs to Lean; --check fails if the generated files are stale (needs Python: use WSL)
 wsl -e bash -lc 'cd /mnt/d/PKM/ratboy && python3 tools/lean/export.py'
@@ -200,35 +209,34 @@ wsl -e bash -lc 'cd /mnt/d/PKM/ratboy && python3 tools/lean/export.py --check'
 cd lean && lake build
 ```
 
-**No verdict yet.** `--full` writes the theorem of `cpu`, but a library is proved only once the
-`rattle typing` step has checked it, and on this crate that step fails with "the MIR of `cpu` fails its
-type check with `--max-type-depth 128`" (it names the derived `Debug::fmt` of `Cpu` as the largest
-function). Nor is there a ratboy equivalent of ratnes's hosted proof job (`tools/prove.sh` and
-`.github/workflows/check.yml`, which build with Bazel). Until then the guarantee is: every contract
-goal is closed by the prover.
+`.github/workflows/proof.yml` runs `export.py --check` and `trial.py crates/cpu --full` on every push
+that touches `crates/cpu`, `tools/lean` or `tools/ci`. `tests/test_lean_export.py` runs the check in the
+test suite.
 
-### Scaling to the crate
+`--full` is what Bazel does for a library: the `theorem` step, then the `typing` step. `typing` needs
+`--contracts` of every crate below; without them it fails with "the MIR of … fails its type check with
+`--max-type-depth 128`", whatever the depth. Nothing is linked: a whole-program verdict would need the
+other crates proved too.
 
-1. Add the remaining pure ALU functions (`add_hl`, `sp_offset`, `shift`, `bit`, `daa`) to `Alu.antt`,
-   then `regs.rt`. Each needs `ensures` on every callee first: a caller does not see a callee's body.
-2. State the registers as a spec record (ratnes's `CycleStep.antt`), then `exec_*`, `interrupt::step`
-   and `Cpu::clock`, keeping each `match` small. `acknowledge` has a loop, so it needs
-   `proofs/Invariants.antt`.
-3. Put `#![total]` on the crate root once every function proves.
-4. In Lean, prove `clock` equal to the exported step function, or replace the hand-written CPU by the
-   generated one. The exporter maps `u8` to `Nat`; keeping the `UInt8` model and proving equalities, as
-   `SpecEq.lean` does, keeps the existing theorems.
-5. Run `export.py --check` in the test suite (`tests/`), and repeat for `cart`, `gb`.
+### Extending it
 
-Notes for writing contracts: a `&Cpu` argument is read as `cpu.now.f`, a `&mut Cpu` as `cpu.old.f` and
-`cpu.new`; write `cpu.new ≡ record cpu.old { … }` so that callers know the other fields are unchanged.
-`proofs/Lib.antt` must export `auto` as `default_tactic` with `pub`.
+- A new or changed CPU behaviour: change the Rust, `specs/*.antt` and the model, export, and run the
+  three checks. `clock_eq` fails if the model and the spec differ; the trial fails if the code and the
+  spec differ.
+- Another crate (`cart`, then `gb`'s timer): the same files. `State`-like spec records keep the
+  ensures short; an `Abs.antt` that only renames keeps the specs exportable.
+- Contract notes: a `&Cpu` argument is `cpu.now`, a `&mut Cpu` `cpu.old` / `cpu.new`; a caller sees only
+  its callee's `ensures`, so annotate bottom-up; `data` is a reserved word (write `«data»` in contracts);
+  a multi-line clause starts on the line below `{`; `proofs/Lib.antt` must export `auto` as
+  `default_tactic` with `pub`.
+- Lean notes: after `split` or `cases` on a field, `rw` also rewrites that field inside record updates
+  of `abs c`; rewrite only the condition (`nb`, `sb` in `Link.lean`) or prove a lemma for every value of
+  the flag and apply it.
 
 ## Properties, in order
 
 1. **Totality.** Done by construction for what exists.
-2. **The CPU spec equals the implementation** ("The formal link"): started with the ALU helpers;
-   `Cpu::clock` is the goal.
+2. **The CPU spec equals the implementation** ("The formal link"): done up to `Cpu::clock`.
 3. **CPU invariants**: F's low nibble stays zero (not proved); `step` stays within each
    instruction's length and every instruction ends within 6 M-cycles (follows from `Timing.lean`,
    except STOP and HALT).
@@ -269,3 +277,15 @@ Notes for writing contracts: a `&Cpu` argument is read as `cpu.now.f`, a `&mut C
    (docs/oracle.md). Before that, component dumps: timer against mooneye `acceptance/timer`.
    Compiled Lean will be much slower than the Rattle build; thousands of frames are the realistic
    range, not whole runs.
+
+## Console glue: ownership
+
+- `lean-console` owns `Gb/Console.lean` (the shared record `Ratboy.Gb.Gb P A`, the plain data of
+  every part including `OamDma` and `Hdma`, and the PPU/APU interfaces `PpuPort`/`ApuPort`) and
+  `Gb/{Bus,Serial,Joypad,Power}*.lean`.
+- `lean-dma` owns `Gb/{Dma,Hdma,Speed,Clock}.lean`: the functions on that record. A further PPU
+  operation it needs goes into its own class extending `PpuPort`, not into `Console.lean`.
+- `Gb/Bus.lean` cannot import those files (they import it, as `dma.rt` and `hdma.rt` call
+  `bus.rt`), so the calls from `bus.rt` into them are the fields of `Ratboy.Gb.BusHooks`
+  (`dma_busy` conflict read and write, `dma_write`, `hdma_write`, `lcd_turned_on`,
+  `take_ppu_irqs`), which `lean-dma`'s functions fill in.
