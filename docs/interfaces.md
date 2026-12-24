@@ -178,6 +178,52 @@ impl Gb {
 Movies (`crates/movie`): the input of an M-cycle that starts at tick `s` (`counters.ticks` before the
 step) is the latest event with tick `<= s` (`src/` applies them; the console never sees the movie).
 
+## Oracle dump format
+
+What `gsr-oracle` writes (docs/oracle.md) and `ratboy run --dump` must mirror byte for byte, so the
+two files can be compared line by line. Owner: `gb` (accessors) and `src/` (flags, text).
+
+Flags:
+```
+--dump FILE              write the dump
+--dump-every TICKS       sample period (default 140448)
+--dump-at LIST           sample indices for full memory files, e.g. 1,5,100-110
+--dump-dir DIR           where those files go
+```
+
+**When a sample is taken.** Sample `k` (k = 1, 2, ...) is taken at the first instruction boundary at
+which `counters.ticks >= k * every`, **after** an interrupt dispatch that is due at that boundary
+(if IME and `IE & IF` are set there, run the dispatch first; PC is then the vector). While halted,
+stopped or in the reset stall every M-cycle is a boundary. No sample is taken while the power is
+off; the indices that fall in the off interval are skipped (`k` stays `ticks / every`). Sampling
+must not change the machine. It does not depend on the PPU.
+
+**Line** (ASCII, single spaces, `\n`; numbers in decimal, hex lowercase and zero-padded):
+```
+f <k> t <ticks> pc <4> sp <4> af <4> bc <4> de <4> hl <4> ime <0|1> wram <16> hram <16> vram <16> oam <16> io <16> sram <16> pal <16> frame <16>
+```
+`t` is the actual `counters.ticks` of the sample (>= k*every). **Last line**, after the run (which
+ends at the first boundary with `ticks >= ` the run length):
+```
+end t <ticks> pc <4> sp <4> af <4> bc <4> de <4> hl <4> sram <16> frame <16>
+```
+
+**Regions.** Each `<16>` is FNV-1a 64 (offset `cbf29ce484222325`, prime `100000001b3`) of these
+bytes; the full-dump file `DIR/f<k>.<name>.bin` holds exactly the same bytes.
+
+| name | bytes |
+|---|---|
+| `wram` | CGB: 0x8000 bytes, banks 0..7 in order. DMG: 0x2000 |
+| `hram` | $FF80-$FFFE, 127 bytes |
+| `vram` | CGB: 0x4000 bytes, bank 0 then bank 1. DMG: 0x2000 |
+| `oam`  | $FE00-$FE9F, 160 bytes, raw (never blocked; OAM DMA progress up to the sample included) |
+| `io`   | 129 bytes: $FF00-$FF7F as a CPU read would return each at that moment (no side effects; blocking applies, so e.g. $FF69 may read $FF), then IE ($FFFF). Exception: $FF00 is the stored P1 value (do not re-poll the buttons) |
+| `sram` | all cartridge RAM (Yellow: 0x8000), whatever the MBC enable/bank. Empty if the cartridge has none |
+| `pal`  | CGB: 64 bytes BG palette RAM then 64 bytes OBJ palette RAM, raw. DMG: empty |
+| `frame`| 160*144 u16 little-endian, row-major, of the **last completed frame** (the copy of `Video::frame` taken at VBlank start, not the buffer being drawn): CGB BGR555 (15 bits), DMG shade 0..3. Before the first frame: all 0 |
+
+The hash of an empty region is the offset basis, `cbf29ce484222325`.
+
 ## `ratboy` command line (for tests/infra)
 
 ```
@@ -225,6 +271,24 @@ ratboy run ROM [--boot FILE] [--model dmg|cgb] [--sram FILE] [--rtc FILE] [--mov
   push and IF with the PCL push (`ack()` is available after the PCL push's `clock`). A speed switch
   with an interrupt pending needs no pause: call `leave_stop()` at once; an interrupt during the
   pause ends it.
+
+- ppu (to gb-core): implemented as listed, plus (all in `crates/ppu/src/lib.rt`):
+  `Ppu::with_chip(ppu::Chip::{DmgB, CgbC, CgbD, CgbE})` (`power_on(true)` = CGB-C, Gambatte's
+  `cgb04c`); `set_double_speed(bool)` (call on every KEY1 switch: line 153, OAM blocking, STAT and
+  LCDC write timing change with it); `set_halted(bool)`, `set_stopped(bool)` (STOP freezes the PPU's
+  view of OAM/VRAM/palettes; the DMG PPU stops in STOP); `set_hdma_in_progress(bool)`;
+  `write_timing(addr, v) -> ppu::bus::WriteTiming { glitch, glitch_at, at }` and
+  `write_glitch(addr, v)` (table in docs/semantics-ppu.md "Write timing"); `load_palettes(bg, obj)`.
+- ppu (to gb-core): call `set_compat(on)` at the FF50 write for **every** CGB boot, with `on = false`
+  for a CGB-mode game: it also marks the boot ROM as finished, which gates BCPD/OCPD (compat mode)
+  and OPRI. `post_boot` sets it itself.
+- ppu (to gb-core): `read`/`write` never corrupt OAM; the DMG OAM bug happens only through
+  `oam_bug(addr, kind)` (call it for CPU reads and writes of FE00-FEFF too, as clock.rt does).
+- ppu (to gb-core): `hblank_started()` is SameBoy's `hdma_on` point (3 dots after STAT shows mode
+  0) and also fires when the LCD is turned off outside mode 0; start a block only if the CPU is
+  not halted/stopped (SameBoy).
+- ppu (to gb-core): `post_boot(cgb, compat, ly, dot)`: `dot` counts from the PPU's line start, 3
+  dots before LY changes on lines 1-143 (2 on lines 144-153); map Gambatte's video cycle onto that.
 
 ## Test runner needs
 
