@@ -77,18 +77,23 @@ def sp_offset (cpu : Cpu) (e : UInt8) : Cpu × UInt16 :=
   let full := lo.toUInt16 + e.toUInt16 > 0xFF
   ({ cpu with f := flags false false half full }, cpu.sp + signed e)
 
-def daa (cpu : Cpu) : Cpu :=
-  let n := cpu.f &&& FLAG_N != 0
+/-- DAA's C: kept after a subtraction; after an addition also set when A > $99. -/
+def daa_c (cpu : Cpu) : Bool :=
+  if cpu.f &&& FLAG_N != 0 then cpu.f &&& FLAG_C != 0
+  else cpu.f &&& FLAG_C != 0 || cpu.a > 0x99
+
+/-- DAA's A: the decimal correction of each digit. -/
+def daa_a (cpu : Cpu) : UInt8 :=
   let h := cpu.f &&& FLAG_H != 0
-  let c := cpu.f &&& FLAG_C != 0
-  let (a, c) :=
-    if n then
-      let a := if c then cpu.a - 0x60 else cpu.a
-      (if h then a - 0x06 else a, c)
-    else
-      let (a, c) := if c || cpu.a > 0x99 then (cpu.a + 0x60, true) else (cpu.a, c)
-      (if h || cpu.a &&& 0x0F > 0x09 then a + 0x06 else a, c)
-  { cpu with a := a, f := flags (a == 0) n false c }
+  if cpu.f &&& FLAG_N != 0 then
+    let a := if cpu.f &&& FLAG_C != 0 then cpu.a - 0x60 else cpu.a
+    if h then a - 0x06 else a
+  else
+    let a := if cpu.f &&& FLAG_C != 0 || cpu.a > 0x99 then cpu.a + 0x60 else cpu.a
+    if h || cpu.a &&& 0x0F > 0x09 then a + 0x06 else a
+
+def daa (cpu : Cpu) : Cpu :=
+  { cpu with a := daa_a cpu, f := flags (daa_a cpu == 0) (cpu.f &&& FLAG_N != 0) false (daa_c cpu) }
 
 /-- The CB shift field: RLC, RRC, RL, RR, SLA, SRA, SWAP, SRL. -/
 def shift (cpu : Cpu) (op v : UInt8) : Cpu × UInt8 :=

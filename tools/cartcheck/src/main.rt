@@ -1,0 +1,209 @@
+//! cartcheck: runs random operation sequences against crates/cart and prints a trace, for the
+//! differential test against the Lean model (lean/RatboyCartMain.lean, tests/test_cartcheck.py,
+//! which generates the input).
+//!
+//! Input, little-endian: the magic "CRT0", then cases until the end:
+//!   image: len: u32, n: u16, n x { offset: u32, value: u8 } (everything else zero),
+//!   count: u16, body_len: u32, then `count` operations (`body_len` bytes; an image the loader
+//!   refuses has them skipped). An operation is a code byte and its arguments:
+//!    0 write addr: u16, v: u8        6 load_rtc len: u16, bytes
+//!    1 read addr: u16                7 load_rtc_r717 now: u64, len: u16, bytes
+//!    2 tick n: u16 times             8 print rtc_r717(now: u64)
+//!    3 advance n: u64                9 print rtc()
+//!    4 power_cycle                  10 print the size and hash of sram()
+//!    5 load_sram len: u16, seed: u8 11 print the hash of key(), RAM size, rumble, stamp
+//! Every line ends with the ROM offsets read at $0000 and $4000.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+use cart::{Cart, CartError};
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+struct Cursor {
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+fn read_u8(cur: &mut Cursor) -> u8 {
+    if cur.pos >= cur.buf.len() {
+        cur.pos += 1;
+        return 0;
+    }
+    let b = cur.buf[cur.pos];
+    cur.pos += 1;
+    b
+}
+
+fn read_le(cur: &mut Cursor, n: u32) -> u64 {
+    let mut v: u64 = 0;
+    for i in 0..n {
+        v = v | ((read_u8(cur) as u64) << (i * 8));
+    }
+    v
+}
+
+fn read_u16(cur: &mut Cursor) -> u16 {
+    read_le(cur, 2) as u16
+}
+
+fn read_bytes(cur: &mut Cursor, n: usize) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::new();
+    for _ in 0..n {
+        v.push(read_u8(cur));
+    }
+    v
+}
+
+fn fnv(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for i in 0..data.len() {
+        h = (h ^ (data[i] as u64)).wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn hex(out: &mut String, data: &[u8]) {
+    for i in 0..data.len() {
+        out.push_str(&format!("{:02x}", data[i]));
+    }
+}
+
+fn state(out: &mut String, c: &Cart) {
+    let mut key: Vec<u8> = Vec::new();
+    c.key(&mut key);
+    let rumble: u8 = if c.rumble() { 1 } else { 0 };
+    out.push_str(&format!("{} {} {} {}", fnv(&key), c.ram.len(), rumble, c.rtc_stamp));
+}
+
+fn op(cur: &mut Cursor, out: &mut String, c: &mut Cart, code: u8) {
+    match code {
+        0 => {
+            let a = read_u16(cur);
+            let v = read_u8(cur);
+            c.write(a, v);
+            out.push('w');
+        }
+        1 => {
+            let a = read_u16(cur);
+            match c.read_driven(a) {
+                Some(v) => out.push_str(&format!("{}", v)),
+                None => out.push('-'),
+            }
+        }
+        2 => {
+            let n = read_u16(cur);
+            for _ in 0..(n as u32) {
+                c.tick();
+            }
+            out.push('t');
+        }
+        3 => {
+            let n = read_le(cur, 8);
+            c.advance(n);
+            out.push('a');
+        }
+        4 => {
+            c.power_cycle();
+            out.push('p');
+        }
+        _ => file_op(cur, out, c, code),
+    }
+}
+
+fn file_op(cur: &mut Cursor, out: &mut String, c: &mut Cart, code: u8) {
+    match code {
+        5 => {
+            let len = read_u16(cur) as usize;
+            let seed = read_u8(cur) as usize;
+            let mut data: Vec<u8> = Vec::new();
+            for i in 0..len {
+                data.push(((seed + i * 13 + i / 256) & 0xFF) as u8);
+            }
+            c.load_sram(&data);
+            out.push('s');
+        }
+        6 => {
+            let len = read_u16(cur) as usize;
+            let data = read_bytes(cur, len);
+            c.load_rtc(&data);
+            out.push('l');
+        }
+        7 => {
+            let now = read_le(cur, 8);
+            let len = read_u16(cur) as usize;
+            let data = read_bytes(cur, len);
+            c.load_rtc_r717(&data, now);
+            out.push('l');
+        }
+        8 => {
+            let now = read_le(cur, 8);
+            let data = c.rtc_r717(now);
+            hex(out, &data);
+        }
+        9 => {
+            let data = c.rtc();
+            hex(out, &data);
+        }
+        10 => {
+            let s = c.sram();
+            out.push_str(&format!("{}:{}", s.len(), fnv(&s)));
+        }
+        _ => state(out, c),
+    }
+}
+
+fn image(cur: &mut Cursor) -> Vec<u8> {
+    let len = read_le(cur, 4) as usize;
+    let mut rom = vec![0u8; len];
+    let n = read_u16(cur);
+    for _ in 0..(n as u32) {
+        let off = read_le(cur, 4) as usize;
+        let v = read_u8(cur);
+        rom[off] = v;
+    }
+    rom
+}
+
+fn case(cur: &mut Cursor, out: &mut String) {
+    let rom = image(cur);
+    let count = read_u16(cur);
+    let loaded = Cart::new(rom);
+    let body = read_le(cur, 4) as usize;
+    match loaded {
+        Err(e) => {
+            match e {
+                CartError::TooSmall => out.push_str("small\n"),
+                CartError::UnknownMbc(k) => out.push_str(&format!("unknown {}\n", k)),
+                CartError::BadSize => out.push_str("size\n"),
+            }
+            cur.pos += body;
+        }
+        Ok(cart) => {
+            let mut c = cart;
+            let battery: u8 = if c.has_battery() { 1 } else { 0 };
+            out.push_str(&format!("ok {} {} {}\n", c.rom.len(), c.ram.len(), battery));
+            for _ in 0..(count as u32) {
+                let code = read_u8(cur);
+                op(cur, out, &mut c, code);
+                out.push_str(&format!(" {} {}\n", c.rom_offset(0x0000), c.rom_offset(0x4000)));
+            }
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let mut buf: Vec<u8> = Vec::new();
+    if io::stdin().read_to_end(&mut buf).is_err() || buf.len() < 4 {
+        return ExitCode::from(2);
+    }
+    let mut cur = Cursor { buf, pos: 4 };
+    let mut out = String::new();
+    while cur.pos < cur.buf.len() {
+        case(&mut cur, &mut out);
+    }
+    if io::stdout().write_all(out.as_bytes()).is_err() {
+        return ExitCode::from(2);
+    }
+    ExitCode::SUCCESS
+}

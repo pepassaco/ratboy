@@ -1,5 +1,6 @@
 /- ratboy formal model checks. SPDX-License-Identifier: GPL-2.0-only. -/
-import RatboyModel
+import RatboyModel.Cpu.Core
+import RatboyModel.Cpu.Table
 import RatboyCheck.Json
 /-! Runs SingleStepTests sm83 cases against `Ratboy.Cpu`. The conventions are those of
 `tools/cpucheck`: registers, flags, IME, EI, final RAM and every M-cycle's address, data and
@@ -81,7 +82,21 @@ def checkPhase (opcode : Nat) (cpu : Ratboy.Cpu.Cpu) : Except String Unit :=
   let want : Phase := if opcode == 0x76 then .halted else if opcode == 0x10 then .stopped else .fetch
   if cpu.phase == want then .ok () else .error "instruction did not end where the trace does"
 
+/-- The case against `Table.lean`, whose cycle counts `Timing.lean` proves of the model. -/
+def checkTable (t : Case) : Except String Unit := do
+  let cb := (Mem.get t.init_ram (t.initial.pc + 1)).toNat
+  let taken := condition (start t.initial) (UInt8.ofNat t.opcode >>> 3)
+  -- The traces of STOP and HALT go on for one cycle of the stopped or halted CPU.
+  let n := mcycles t.opcode cb taken + if t.opcode == 0x10 || t.opcode == 0x76 then 1 else 0
+  if t.cycles.length != n then throw s!"the table says {n} cycles, the trace has {t.cycles.length}"
+  -- STOP's traces are its one-byte case.
+  let len := if t.opcode == 0x10 then 1 else lengthTable.getD t.opcode 0
+  if !isJump t.opcode && t.opcode != 0xCB && t.final.pc != t.initial.pc + len.toUInt16 then
+    throw s!"the table says {len} bytes"
+  if t.opcode == 0xCB && t.final.pc != t.initial.pc + 2 then throw "CB is not 2 bytes"
+
 def checkCase (t : Case) : Except String Unit := do
+  checkTable t
   let (cpu, m) ← runCycles t.opcode t.cycles 0 (start t.initial) t.init_ram
   checkPhase t.opcode cpu
   checkRegs cpu t.final

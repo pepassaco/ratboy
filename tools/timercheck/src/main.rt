@@ -1,0 +1,175 @@
+//! timercheck: runs random operation sequences against the timer and the interrupt registers and
+//! prints a trace, for the differential test against the Lean model (lean/RatboyTimerMain.lean,
+//! tests/test_timercheck.py, which generates the input).
+//!
+//! Input, little-endian. Magic "TIM0", then cases until the end, each
+//!   counter: u16, tima, tma, tac: u8, count: u16, then `count` operations { code, a, b: u8 }.
+//! Magic "TIM1" (the console: CPU, IE/IF and timer running a program), then cases
+//!   cgb: u8, counter: u16, cycles: u16, len: u16, then `len` bytes of ROM from address 0.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+use cart::Cart;
+use cpu::{Cpu, Regs};
+use gb::timer::{Edges, Reload, Timer};
+use gb::{Gb, InitData, Input, Model, Output, PowerOn};
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+struct Cursor {
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+fn read_u8(cur: &mut Cursor) -> u8 {
+    if cur.pos >= cur.buf.len() {
+        return 0;
+    }
+    let b = cur.buf[cur.pos];
+    cur.pos += 1;
+    b
+}
+
+fn read_u16(cur: &mut Cursor) -> u16 {
+    let lo = read_u8(cur);
+    let hi = read_u8(cur);
+    (lo as u16) | ((hi as u16) << 8)
+}
+
+fn flag(v: bool) -> u8 {
+    if v { 1 } else { 0 }
+}
+
+fn phase_of(r: Reload) -> u8 {
+    match r {
+        Reload::Idle => 0,
+        Reload::Overflowed => 1,
+        Reload::Reloaded => 2,
+    }
+}
+
+fn nibble(e: Edges) -> u8 {
+    flag(e.irq) | (flag(e.apu_fall) << 1) | (flag(e.apu_rise) << 2) | (flag(e.serial_fall) << 3)
+}
+
+fn state(out: &mut String, t: &Timer) {
+    out.push_str(&format!(
+        " {} {} {} {} {} {} {} {} {}\n",
+        t.counter, t.div(), t.tima, t.tma, t.tac, phase_of(t.reload), t.reload_t, flag(t.irq_sent), t.read_tac()
+    ));
+}
+
+fn apu_mask(a: u8) -> u16 {
+    gb::timer::apu_bit((a & 1) != 0)
+}
+
+fn serial_mask(a: u8) -> u16 {
+    match (a >> 1) & 3 {
+        0 => 0,
+        1 => gb::timer::serial_bit(false),
+        _ => gb::timer::serial_bit(true),
+    }
+}
+
+fn timer_op(out: &mut String, t: &mut Timer, code: u8, a: u8, b: u8) {
+    let am = apu_mask(a);
+    let sm = serial_mask(a);
+    match code {
+        0 => {
+            for _ in 0..(b as u32) {
+                let e = t.tick(am, sm);
+                out.push_str(&format!("{:x}", nibble(e)));
+            }
+        }
+        1 => out.push_str(&format!("{:x}", nibble(t.write_div(am, sm)))),
+        2 => out.push_str(&format!("{:x}", nibble(t.speed_switch_reset(am, sm)))),
+        3 => out.push_str(&format!("{:x}", nibble(t.reset_counter(am, sm)))),
+        4 => out.push_str(&format!("{}", flag(t.write_tac(b, (a & 1) != 0)))),
+        5 => t.write_tima(b),
+        6 => t.write_tma(b),
+        _ => t.counter = (a as u16) | ((b as u16) << 8),
+    }
+}
+
+fn timer_cases(cur: &mut Cursor, out: &mut String) {
+    while cur.pos < cur.buf.len() {
+        let mut t = Timer::power_on(read_u16(cur));
+        t.tima = read_u8(cur);
+        t.tma = read_u8(cur);
+        t.tac = read_u8(cur) & 7;
+        let count = read_u16(cur);
+        for _ in 0..(count as u32) {
+            let code = read_u8(cur);
+            let a = read_u8(cur);
+            let b = read_u8(cur);
+            timer_op(out, &mut t, code, a, b);
+            state(out, &t);
+        }
+    }
+}
+
+/// A console at the start of the program: CGB or DMG, LCD off, the registers cleared.
+fn console(rom: Vec<u8>, cgb: bool, counter: u16) -> Option<Gb> {
+    let cart = match Cart::new(rom) {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    let model = if cgb { Model::Cgb } else { Model::Dmg };
+    let mut g = Gb::power_on(cart, Vec::new(), InitData::builtin(model), PowerOn::new(model));
+    let regs = Regs { a: 0x11, f: 0x80, b: 0, c: 0, d: 0xFF, e: 0x56, h: 0, l: 0x0D, sp: 0xFFFE, pc: 0x0100, ime: false };
+    g.cpu = Cpu::with_regs(regs);
+    g.cpu.gambatte_halt = true;
+    g.ppu.write(0xFF40, 0);
+    g.timer = Timer::power_on(counter);
+    g.ie = 0;
+    g.iflag = 0;
+    for i in 0..127usize {
+        g.hram[i] = 0;
+    }
+    Some(g)
+}
+
+fn console_cases(cur: &mut Cursor, out: &mut String) {
+    while cur.pos < cur.buf.len() {
+        let cgb = read_u8(cur) != 0;
+        let counter = read_u16(cur);
+        let cycles = read_u16(cur);
+        let len = read_u16(cur) as usize;
+        let mut rom = vec![0u8; 0x8000];
+        for i in 0..len {
+            rom[i] = read_u8(cur);
+        }
+        let mut g = match console(rom, cgb, counter) {
+            Some(g) => g,
+            None => return,
+        };
+        let mut o = Output::new();
+        for _ in 0..(cycles as u32) {
+            g.cycle(Input::none(), &mut o);
+            out.push_str(&format!(
+                "{} {} {} {} {} {} {} {} {} {}\n",
+                g.cpu.pc, g.cpu.sp, g.cpu.a, g.iflag, g.ie, g.timer.tima, g.timer.counter,
+                phase_of(g.timer.reload), flag(g.timer.irq_sent), flag(g.cpu.halted())
+            ));
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let mut buf: Vec<u8> = Vec::new();
+    if io::stdin().read_to_end(&mut buf).is_err() || buf.len() < 4 {
+        return ExitCode::from(2);
+    }
+    let kind = buf[3];
+    let mut cur = Cursor { buf, pos: 4 };
+    let mut out = String::new();
+    if kind == b'0' {
+        timer_cases(&mut cur, &mut out);
+    } else {
+        console_cases(&mut cur, &mut out);
+    }
+    if io::stdout().write_all(out.as_bytes()).is_err() {
+        return ExitCode::from(2);
+    }
+    ExitCode::SUCCESS
+}

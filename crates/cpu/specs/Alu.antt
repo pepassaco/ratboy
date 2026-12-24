@@ -1,0 +1,60 @@
+-- The SM83's arithmetic flags over bytes (values 0..255). SPDX-License-Identifier: GPL-2.0-only.
+--
+-- Sources: gbctr, "Sharp SM83 instruction set";
+-- https://gbdev.io/pandocs/CPU_Registers_and_Flags.html
+-- F is Z N H C in bits 7..4.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌+◌, ◌-◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+
+abbrev pub flags : Bool → Bool → Bool → Bool → ℕ
+flags z n h c = bit_or (bit_or (bit_or (cond z 128 0) (cond n 64 0)) (cond h 32 0)) (cond c 16 0)
+
+abbrev pub flag_c : ℕ → Bool
+flag_c f = not (eqb (bit_and f 16) 0)
+
+-- The carry that ADC and SBC take in.
+abbrev pub carry_in : ℕ → ℕ
+carry_in f = cond (flag_c f) 1 0
+
+-- ADD/ADC: the result and F.
+abbrev pub add_a : ℕ → ℕ → ℕ → ℕ
+add_a a v carry = (a + v + carry) % 256
+
+abbrev pub add_f : ℕ → ℕ → ℕ → ℕ
+add_f a v carry =
+    flags
+        (eqb (add_a a v carry) 0)
+        false
+        (ltb 15 (bit_and a 15 + bit_and v 15 + carry))
+        (ltb 255 (a + v + carry))
+
+-- SUB/SBC/CP: the result and F.
+abbrev pub sub_a : ℕ → ℕ → ℕ → ℕ
+sub_a a v carry = (a + 512 - v - carry) % 256
+
+abbrev pub sub_f : ℕ → ℕ → ℕ → ℕ
+sub_f a v carry =
+    flags
+        (eqb (sub_a a v carry) 0)
+        true
+        (ltb (bit_and a 15) (bit_and v 15 + carry))
+        (ltb a (v + carry))
+
+-- INC r and DEC r keep C.
+abbrev pub inc_value : ℕ → ℕ
+inc_value v = (v + 1) % 256
+
+abbrev pub inc_f : ℕ → ℕ → ℕ
+inc_f f v = flags (eqb (inc_value v) 0) false (eqb (bit_and v 15) 15) (flag_c f)
+
+abbrev pub dec_value : ℕ → ℕ
+dec_value v = (v + 255) % 256
+
+abbrev pub dec_f : ℕ → ℕ → ℕ
+dec_f f v = flags (eqb (dec_value v) 0) true (eqb (bit_and v 15) 0) (flag_c f)
+
+-- A byte sign-extended to 16 bits.
+abbrev pub signed : ℕ → ℕ
+signed e = cond (ltb e 128) e (bit_or 65280 e)

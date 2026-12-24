@@ -4,8 +4,12 @@
 #
 #   tools/build.sh check CRATE     compile one crate (cart cpu ppu apu movie gb) on its own
 #   tools/build.sh dev             compile the ratboy program (all crates) -> ~/rb/work/build/ratboy
-#   tools/build.sh fast            the same, optimised (-O3, whole program) -> ~/rb/work/build/ratboy-fast
+#   tools/build.sh fast            the same, optimised (-O3, whole program, guided by tools/profile/ratboy.txt)
+#                                  -> ~/rb/work/build/ratboy-fast; PROFILE= builds without the profile
+#   tools/build.sh profile         remake tools/profile/ratboy.txt (tools/profile/README.md)
 #   tools/build.sh cpucheck        compile tools/cpucheck -> ~/rb/work/build/cpucheck
+#   tools/build.sh timercheck      compile tools/timercheck -> ~/rb/work/build/timercheck
+#   tools/build.sh cartcheck       compile tools/cartcheck -> ~/rb/work/build/cartcheck
 #   tools/build.sh test [ARGS]     dev + cpucheck, then run the Python suite (tests/) in the sandbox
 #   tools/build.sh run CMD ARG..   run any command in the sandbox (tree at /ratnes, output under /work)
 #
@@ -18,7 +22,7 @@
 set -euo pipefail
 if [[ ! -e /proc/version ]] || ! grep -qi microsoft /proc/version 2>/dev/null; then
     if command -v wsl >/dev/null 2>&1; then
-        exec wsl -e bash -lc "cd /mnt/d/PKM/ratboy && RATBOY_OUT=$(printf '%q' "${RATBOY_OUT:-}") bash tools/build.sh $(printf '%q ' "$@")"
+        exec wsl -e bash -lc "cd /mnt/d/PKM/ratboy && RATBOY_OUT=$(printf '%q' "${RATBOY_OUT:-}") ${PROFILE+PROFILE=$(printf '%q' "${PROFILE:-}")} bash tools/build.sh $(printf '%q ' "$@")"
     fi
 fi
 src=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -59,11 +63,18 @@ PY
 case ${1:-} in
 check)  c=${2:?crate}; build $out/check-$c check $(deps_of $c) "check=tools/check/src/main.rt,core,std,$c" ;;
 dev)    build $out/ratboy ratboy $(crates) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie,quick" ;;
-fast)   RB_FLAGS="-O3 --whole-program" build $out/ratboy-fast ratboy $(crates) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie,quick" ;;
+fast)   profile=${PROFILE-tools/profile/ratboy.txt}   # relative to the tree
+        flags="-O3 --whole-program"
+        if [[ -n $profile && -f $tree/$profile ]]; then flags+=" --profile /ratnes/$profile"; fi
+        RB_FLAGS=$flags build $out/ratboy-fast ratboy $(crates) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie,quick" ;;
+profile) sb bash /ratnes/tools/profile/remake.sh $out $(crates) "ratboy=src/main.rt,core,std,cart,cpu,ppu,apu,gb,movie,quick"
+        cp "$rb/work/build${RATBOY_OUT:+/$RATBOY_OUT}/profile/ratboy.txt" "$src/tools/profile/ratboy.txt" ;;
 cpucheck) build $out/cpucheck cpucheck $(deps_of cpu) "cpucheck=tools/cpucheck/src/main.rt,core,std,cpu" ;;
+timercheck) build $out/timercheck timercheck $(deps_of gb) "timercheck=tools/timercheck/src/main.rt,core,std,cart,cpu,gb" ;;
+cartcheck) build $out/cartcheck cartcheck $(deps_of cart) "cartcheck=tools/cartcheck/src/main.rt,core,std,cart" ;;
 test)   shift; "$0" dev; "$0" cpucheck
         sb env RATBOY=$out/ratboy CPUCHECK=$out/cpucheck RATBOY_ROMS=/roms \
             python3 -B tools/test_parallel.py "$@" ;;
 run)    shift; sb "$@" ;;
-*)      sed -n '2,12p' "$0"; exit 2 ;;
+*)      sed -n '2,17p' "$0"; exit 2 ;;
 esac

@@ -24,6 +24,6 @@ theorem clock_halted_idle (cpu : Cpu) (data : UInt8) (irq : Irq) (h : cpu.phase 
 theorem fetch_interrupt_ignores_data (cpu : Cpu) (d₁ d₂ : UInt8) (irq : Irq)
     (h : cpu.phase = .fetch) (hi : cpu.ime = true) (hp : irq.pending &&& 0x1F ≠ 0) :
     clock cpu d₁ irq = clock cpu d₂ irq := by
-  simp [clock, h, fetch_done, hi, hp]
+  simp [clock, h, fetch_done, fetch_with, hi, hp]
 
 end Ratboy.Cpu

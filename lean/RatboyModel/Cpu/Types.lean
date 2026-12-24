@@ -44,6 +44,8 @@ structure Cpu where
   irq_ack : Option UInt8 := none
   joypad_held : Bool := false
   idu_addr : Option UInt16 := none
+  /-- HALT as r717 does it (`exec_alu.rt`); set by the console, false for the SingleStepTests. -/
+  gambatte_halt : Bool := false
 deriving Repr, DecidableEq, Inhabited
 
 end Ratboy.Cpu

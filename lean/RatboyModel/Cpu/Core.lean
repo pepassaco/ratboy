@@ -7,21 +7,34 @@ import RatboyModel.Cpu.Interrupt
 
 namespace Ratboy.Cpu
 
-/-- One step of the current instruction. -/
-def exec (cpu : Cpu) (data : UInt8) (irq : Irq) : Cpu :=
+/-- One step of the current instruction; `again` is used by HALT only. -/
+def exec_with (again : Cpu → Cpu) (cpu : Cpu) (data : UInt8) (irq : Irq) : Cpu :=
   match (cpu.opcode >>> 6).toNat with
   | 0 => exec_low cpu data irq
-  | 1 => exec_load cpu data irq
+  | 1 => exec_load again cpu data irq
   | 2 => exec_arith cpu data
   | _ => exec_ctl cpu data
 
+/-- What an opcode fetch does before executing: the delayed EI, PC, the latches. -/
+def start_instr (cpu : Cpu) (data : UInt8) : Cpu :=
+  let cpu := if cpu.ime_scheduled then { cpu with ime := true, ime_scheduled := false } else cpu
+  let cpu := if cpu.halt_bug then { cpu with halt_bug := false } else { cpu with pc := cpu.pc + 1 }
+  { cpu with opcode := data, step := 0, phase := .exec }
+
 /-- Ends an opcode fetch: takes an interrupt instead of the byte, or starts the instruction. -/
-def fetch_done (cpu : Cpu) (data : UInt8) (irq : Irq) : Cpu :=
+def fetch_with (again : Cpu → Cpu) (cpu : Cpu) (data : UInt8) (irq : Irq) : Cpu :=
   if cpu.ime && irq.pending &&& 0x1F != 0 then int_begin cpu
-  else
-    let cpu := if cpu.ime_scheduled then { cpu with ime := true, ime_scheduled := false } else cpu
-    let cpu := if cpu.halt_bug then { cpu with halt_bug := false } else { cpu with pc := cpu.pc + 1 }
-    exec { cpu with opcode := data, step := 0, phase := .exec } data irq
+  else exec_with again (start_instr cpu data) data irq
+
+/-- A fetch inside HALT's second cycle: the instruction it starts is at step 0, so it does not
+reach `again`. -/
+def fetch_inner (cpu : Cpu) (data : UInt8) (irq : Irq) : Cpu := fetch_with (fun c => c) cpu data irq
+
+def exec (cpu : Cpu) (data : UInt8) (irq : Irq) : Cpu :=
+  exec_with (fun c => fetch_inner c data irq) cpu data irq
+
+def fetch_done (cpu : Cpu) (data : UInt8) (irq : Irq) : Cpu :=
+  fetch_with (fun c => fetch_inner c data irq) cpu data irq
 
 def halted_done (cpu : Cpu) (irq : Irq) : Cpu :=
   if irq.pending &&& 0x1F != 0 then finish cpu else cpu

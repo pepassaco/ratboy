@@ -53,9 +53,11 @@ pub fn step(cpu: &mut Cpu, irq: Irq) {
 
 /// Picks the vector at the end of the low-byte push.
 fn acknowledge(cpu: &mut Cpu, irq: Irq) {
-    // A low byte pushed to $FFFF rewrites IE too late to matter, so then the
-    // sample taken before it stands.
-    let lines = if cpu.sp == 0xFFFF { cpu.irq_latch } else { irq.pending & 0x1F };
+    // A low byte pushed to $FFFF rewrites IE too late to matter, and one pushed to $FF0F
+    // rewrites IF too late (r717 interrupter.cpp reads the pending interrupts after the high
+    // push, before the low push's write; Gambatte irq_precedence/if_and_ie_0_vector_4), so then
+    // the sample taken before it stands.
+    let lines = if cpu.sp == 0xFFFF || cpu.sp == 0xFF0F { cpu.irq_latch } else { irq.pending & 0x1F };
     cpu.pc = 0x0000;
     let mut bit: u8 = 0;
     while bit < 5 {

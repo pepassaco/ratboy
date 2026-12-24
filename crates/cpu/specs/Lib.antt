@@ -1,0 +1,9 @@
+-- Formal specification of the SM83 core (crates/cpu). SPDX-License-Identifier: GPL-2.0-only.
+--
+-- `Alu` holds the pure ALU functions. tools/lean/export.py translates these files to Lean
+-- (lean/RatboyModel/Spec/), and crates/cpu/src/alu.rt states in its `ensures` clauses that it
+-- computes them.
+
+pub mod Alu
+
+pub use Rattle.cpu.specs.Alu as alu

@@ -1,6 +1,6 @@
 name = "ratboy"
 version = "0.1.0"
-defaultTargets = ["RatboyModel", "RatboyCheck", "ratboy-cpu-check"]
+defaultTargets = ["RatboyModel", "RatboyCheck", "ratboy-cpu-check", "ratboy-timer-check", "ratboy-cart-check"]
 
 [[lean_lib]]
 name = "RatboyModel"
@@ -11,3 +11,11 @@ name = "RatboyCheck"
 [[lean_exe]]
 name = "ratboy-cpu-check"
 root = "RatboyCpuMain"
+
+[[lean_exe]]
+name = "ratboy-timer-check"
+root = "RatboyTimerMain"
+
+[[lean_exe]]
+name = "ratboy-cart-check"
+root = "RatboyCartMain"

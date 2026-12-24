@@ -9,7 +9,10 @@ pub const FLAG_N: u8 = 0x40;
 pub const FLAG_H: u8 = 0x20;
 pub const FLAG_C: u8 = 0x10;
 
-pub fn flags(z: bool, n: bool, h: bool, c: bool) -> u8 {
+#[total]
+pub fn flags(z: bool, n: bool, h: bool, c: bool) -> u8
+    ensures { result ≡ specs.alu.flags z n h c }
+{
     let mut f = 0u8;
     if z {
         f |= FLAG_Z;
@@ -26,7 +29,10 @@ pub fn flags(z: bool, n: bool, h: bool, c: bool) -> u8 {
     f
 }
 
-fn carry_in(cpu: &Cpu) -> u8 {
+#[total]
+fn carry_in(cpu: &Cpu) -> u8
+    ensures { result ≡ specs.alu.carry_in cpu.now.f }
+{
     if (cpu.f & FLAG_C) != 0 {
         1
     } else {
@@ -34,7 +40,16 @@ fn carry_in(cpu: &Cpu) -> u8 {
     }
 }
 
-fn add(cpu: &mut Cpu, v: u8, carry: u8) {
+#[total]
+fn add(cpu: &mut Cpu, v: u8, carry: u8)
+    requires { carry < 2 }
+    ensures {
+        cpu.new ≡ record cpu.old {
+            a = specs.alu.add_a cpu.old.a v carry;
+            f = specs.alu.add_f cpu.old.a v carry;
+        }
+    }
+{
     let sum = (cpu.a as u16) + (v as u16) + (carry as u16);
     let half = (cpu.a & 0x0F) + (v & 0x0F) + carry;
     let res = sum as u8;
@@ -43,7 +58,13 @@ fn add(cpu: &mut Cpu, v: u8, carry: u8) {
 }
 
 /// A - v - carry, setting flags; the caller keeps or drops the result.
-fn sub(cpu: &mut Cpu, v: u8, carry: u8) -> u8 {
+#[total]
+fn sub(cpu: &mut Cpu, v: u8, carry: u8) -> u8
+    ensures {
+        (result ≡ specs.alu.sub_a cpu.old.a v carry)
+        × (cpu.new ≡ record cpu.old { f = specs.alu.sub_f cpu.old.a v carry })
+    }
+{
     let res = cpu.a.wrapping_sub(v).wrapping_sub(carry);
     let half = ((cpu.a & 0x0F) as u16) < ((v & 0x0F) as u16) + (carry as u16);
     let full = (cpu.a as u16) < (v as u16) + (carry as u16);
@@ -83,7 +104,13 @@ pub fn arith(cpu: &mut Cpu, op: u8, v: u8) {
 }
 
 /// INC r: C is kept.
-pub fn inc(cpu: &mut Cpu, v: u8) -> u8 {
+#[total]
+pub fn inc(cpu: &mut Cpu, v: u8) -> u8
+    ensures {
+        (result ≡ specs.alu.inc_value v)
+        × (cpu.new ≡ record cpu.old { f = specs.alu.inc_f cpu.old.f v })
+    }
+{
     let res = v.wrapping_add(1);
     let c = (cpu.f & FLAG_C) != 0;
     cpu.f = flags(res == 0, false, (v & 0x0F) == 0x0F, c);
@@ -91,7 +118,13 @@ pub fn inc(cpu: &mut Cpu, v: u8) -> u8 {
 }
 
 /// DEC r: C is kept.
-pub fn dec(cpu: &mut Cpu, v: u8) -> u8 {
+#[total]
+pub fn dec(cpu: &mut Cpu, v: u8) -> u8
+    ensures {
+        (result ≡ specs.alu.dec_value v)
+        × (cpu.new ≡ record cpu.old { f = specs.alu.dec_f cpu.old.f v })
+    }
+{
     let res = v.wrapping_sub(1);
     let c = (cpu.f & FLAG_C) != 0;
     cpu.f = flags(res == 0, true, (v & 0x0F) == 0, c);
@@ -121,7 +154,10 @@ pub fn sp_offset(cpu: &mut Cpu, e: u8) -> u16 {
 }
 
 /// The byte sign-extended to 16 bits.
-pub fn signed(e: u8) -> u16 {
+#[total]
+pub fn signed(e: u8) -> u16
+    ensures { result ≡ specs.alu.signed e }
+{
     if e < 0x80 {
         e as u16
     } else {

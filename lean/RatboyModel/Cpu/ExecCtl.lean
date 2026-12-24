@@ -129,7 +129,7 @@ def row3 (cpu : Cpu) (data : UInt8) : Cpu :=
   | 0xC3 => jump cpu data true
   | 0xCB => exec_cb cpu data
   | 0xF3 => finish { cpu with ime := false, ime_scheduled := false }
-  | 0xFB => finish (if !cpu.ime then { cpu with ime_scheduled := true } else cpu)
+  | 0xFB => finish { cpu with ime_scheduled := !cpu.ime || cpu.ime_scheduled }
   | _ => lock cpu
 
 /-- CALL: operand, one internal cycle, then PC high and PC low pushed. -/
