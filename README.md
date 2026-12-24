@@ -45,9 +45,9 @@ it is meant to become very fast at it.
 
 | What | Today |
 | --- | --- |
-| Processor tests (SingleStepTests) | 500,000 of 500,000 pass |
-| Gambatte hardware tests | 4,955 of 5,225 pass |
-| Mooneye hardware tests | 171 of 182 pass |
+| Processor tests (SingleStepTests) | 500,000 of 500,000 pass (100%) |
+| Gambatte hardware tests | 4,955 of 5,225 pass (94.8%) |
+| Mooneye hardware tests | 171 of 182 pass (94.0%) |
 | Proofs about the emulator | None yet |
 | Lean model | Started: processor and one cartridge type |
 | Speed | A few times faster than a real Game Boy; the fast mode is not written |

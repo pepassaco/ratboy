@@ -18,16 +18,16 @@ such run counts as one. The Gambatte hardware tests are run with the console boo
 
 | Test set | Passing | What it checks |
 | --- | ---: | --- |
-| SingleStepTests (sm83) | 500,000 / 500,000 | The processor, one instruction at a time |
-| Gambatte hardware tests | 4,955 / 5,225 | Timing of graphics, memory copies, timers, sound |
-| Mooneye | 171 / 182 | Processor, timers, interrupts, cartridges |
-| SameSuite | 67 / 75 | Sound and memory-copy details |
-| blargg | 74 / 80 | Processor and sound |
-| GBMicrotest | 464 / 513 | Very small timing facts |
-| AGE | 29 / 58 | Video memory timing |
-| mealybug-tearoom | 12 / 51 | Changing graphics settings while a line is being drawn |
-| acid2 family | 2 / 4 | Picture rendering rules |
-| Other picture tests | 6 / 9 | Assorted graphics and cartridge behaviour |
+| SingleStepTests (sm83) | 500,000 / 500,000 (100%) | The processor, one instruction at a time |
+| Gambatte hardware tests | 4,955 / 5,225 (94.8%) | Timing of graphics, memory copies, timers, sound |
+| Mooneye | 171 / 182 (94.0%) | Processor, timers, interrupts, cartridges |
+| SameSuite | 67 / 75 (89.3%) | Sound and memory-copy details |
+| blargg | 74 / 80 (92.5%) | Processor and sound |
+| GBMicrotest | 464 / 513 (90.4%) | Very small timing facts |
+| AGE | 29 / 58 (50.0%) | Video memory timing |
+| mealybug-tearoom | 12 / 51 (23.5%) | Changing graphics settings while a line is being drawn |
+| acid2 family | 2 / 4 (50.0%) | Picture rendering rules |
+| Other picture tests | 6 / 9 (66.7%) | Assorted graphics and cartridge behaviour |
 
 Where the tests come from and how each is judged: [Test ROMs](test-roms.md).
 
