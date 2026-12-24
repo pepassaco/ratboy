@@ -474,7 +474,7 @@ fn tile_f0(p: &mut Ppu) {
     }
     // Without r717's pixels, a run of whole tiles at once (`fast.rt`, the same state).
     if !p.r717_pixels {
-        if crate::fast::whole_tiles(p) {
+        if crate::fast::whole_tiles(p) || crate::fast::last_tile(p) {
             return;
         }
     } else if whole_tile(p) {

@@ -1,0 +1,96 @@
+-- The mapper chips' state as plain values (`u8`, `u32`, `usize` are ℕ; byte arrays are lists).
+-- SPDX-License-Identifier: GPL-2.0-only.
+--
+-- The `r717` flags and the fields only they use are left out: the flags are always false.
+
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool
+from std.List use List
+
+pub data CartWindow : Type 0 where
+  WOpen : CartWindow
+  WRam : ℕ → CartWindow
+  WRamRo : ℕ → CartWindow
+  WNibble : ℕ → CartWindow
+  WRtc : ℕ → CartWindow
+  WIr : CartWindow
+  WHuc3 : CartWindow
+
+pub record Mbc1 : Type 0 where
+  pub ram_enable : Bool
+  pub bank1 : ℕ
+  pub bank2 : ℕ
+  pub mode : Bool
+  pub multicart : Bool
+
+pub record Mbc2 : Type 0 where
+  pub ram_enable : Bool
+  pub bank : ℕ
+
+pub record Mbc5 : Type 0 where
+  pub ram_enable : Bool
+  pub bank_low : ℕ
+  pub bank_top : ℕ
+  pub ram_bank : ℕ
+  pub has_rumble : Bool
+  pub motor : Bool
+
+pub record Huc1 : Type 0 where
+  pub ir_mode : Bool
+  pub bank : ℕ
+  pub ram_bank : ℕ
+  pub led : Bool
+
+pub record Mmm01 : Type 0 where
+  pub r0 : ℕ
+  pub r1 : ℕ
+  pub r2 : ℕ
+  pub r3 : ℕ
+
+pub record Rtc : Type 0 where
+  pub seconds : ℕ
+  pub minutes : ℕ
+  pub hours : ℕ
+  pub days_low : ℕ
+  pub days_high : ℕ
+  pub sub : ℕ
+  pub latched : List ℕ
+
+pub record Mbc3 : Type 0 where
+  pub ram_enable : Bool
+  pub bank : ℕ
+  pub select : ℕ
+  pub mbc30 : Bool
+  pub has_rtc : Bool
+  pub rtc : Rtc
+
+-- `io` is the microcontroller's 256 nibbles.
+pub record Huc3 : Type 0 where
+  pub mode : ℕ
+  pub bank : ℕ
+  pub ram_bank : ℕ
+  pub io : List ℕ
+  pub index : ℕ
+  pub mailbox : ℕ
+  pub high_read_only : Bool
+  pub sub : ℕ
+
+pub data CartMbc : Type 0 where
+  MPlain : Bool → CartMbc
+  M1 : Mbc1 → CartMbc
+  M2 : Mbc2 → CartMbc
+  M3 : Mbc3 → CartMbc
+  M5 : Mbc5 → CartMbc
+  MHuc1 : Huc1 → CartMbc
+  MHuc3 : Huc3 → CartMbc
+  MMmm01 : Mmm01 → CartMbc
+
+-- A cartridge: the header keeps only what chooses the board.
+pub record CartCore : Type 0 where
+  pub rom : List ℕ
+  pub cart_type : ℕ
+  pub ram_size_code : ℕ
+  pub mbc : CartMbc
+  pub ram : List ℕ
+  pub battery : Bool
+  pub rtc_stamp : ℕ

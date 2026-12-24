@@ -147,10 +147,11 @@ fn line_start(p: &mut Ppu, video: &mut Video) {
         p.fifo.first_line = false;
     }
     if p.fifo.line == 0 {
-        // A new frame: WY must match again. The window line counter was reset at the end of line
-        // 143's mode 3, so a DMG WX = 166 window started there carries into line 0 (SameBoy;
+        // A new frame: WY must match again, and the window line counter starts over here (not at
+        // the end of line 143's mode 3, so a count made in line 143's HBlank does not carry over;
         // Gambatte `window/on_screen/wxA6_*`, dmg08).
         p.fifo.wy_triggered = false;
+        p.fifo.window_y = 0xFF;
     }
     if p.fifo.line < 144 {
         let c = wy_compare_line(p);
@@ -210,13 +211,22 @@ fn scan_dot(p: &mut Ppu, d: u16) {
 
 /// SameBoy `add_object_from_index`: OAM entry `index` joins the line's list (at most 10), kept
 /// sorted by X descending, later entries before earlier ones of the same X. While OAM DMA runs
-/// the PPU reads 0xFF (the timing core's model, Gambatte `oamdma/*`), which matches no line.
+/// (CPU not halted) the scan's Y/X latches are not reloaded: every entry scanned sees the last
+/// pair read before the DMA (strikethrough test, DMG and CGB; SameBoy display.c). With the CPU
+/// halted the PPU reads 0xFF (the timing core's model, Gambatte `oamdma/*`).
 fn add_object(p: &mut Ppu, index: usize) {
+    let (y, x) = if p.oam_dma && !p.cpu_halted {
+        (p.fifo.scan_y, p.fifo.scan_x)
+    } else {
+        let y = crate::render::oam_at(p, index * 4);
+        let x = crate::render::oam_at(p, index * 4 + 1);
+        p.fifo.scan_y = y;
+        p.fifo.scan_x = x;
+        (y, x)
+    };
     if p.fifo.n_vis == 10 {
         return;
     }
-    let y = crate::render::oam_at(p, index * 4);
-    let x = crate::render::oam_at(p, index * 4 + 1);
     let h: i32 = if p.fifo.lcdc & 0x04 != 0 { 16 } else { 8 };
     let top = (y as i32) - 16;
     let line = p.fifo.line as i32;

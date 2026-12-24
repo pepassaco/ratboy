@@ -1,0 +1,45 @@
+-- Loop invariants of crates/cart. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from std.Path use ◌≡◌
+from Rattle.cart.crate.given use huc3-impl-Huc3-extended-given, impl-Cart-power_cycle-given
+from Rattle.cart.specs.CartAbs use board, cart, hardware, huc3
+from Rattle.cart.specs.CartBoard use fill_of, fill_to, reset_board
+from Rattle.cart.specs.CartHuc3 use copy_nibbles
+from Rattle.cart.crate.given use rtc-impl-Rtc-advance_seconds-given
+from Rattle.cart.specs.CartAbs use rtc
+from Rattle.cart.specs.CartRtc use advance_seconds
+
+abbrev pub rtc-impl-Rtc-advance_seconds {𝓁} : rtc-impl-Rtc-advance_seconds-given {𝓁, _}
+rtc-impl-Rtc-advance_seconds = record {
+  loop-left = λ now.
+      (advance_seconds now.left (rtc now.self.old) ≡ advance_seconds now.args.n (rtc now.args.self.old))
+      × (now.self.old.r717 ≡ now.args.self.old.r717);
+}
+
+abbrev pub huc3-impl-Huc3-extended {𝓁} : huc3-impl-Huc3-extended-given {𝓁, _}
+huc3-impl-Huc3-extended = record {
+  loop-i = λ now.
+      (huc3 now.self.old
+          ≡ record (huc3 now.args.self.old) { io = copy_nibbles now.i now.args.self.old.io 16 0 })
+      × (now.self.old.r717 ≡ now.args.self.old.r717);
+  loop-i-then-arg-eq1 = λ now.
+      (huc3 now.self.old
+          ≡ record (huc3 now.args.self.old) { io = copy_nibbles now.i now.args.self.old.io 0 16 })
+      × (now.self.old.r717 ≡ now.args.self.old.r717);
+}
+
+abbrev pub impl-Cart-power_cycle {𝓁} : impl-Cart-power_cycle-given {𝓁, _}
+impl-Cart-power_cycle = record {
+  loop-i = λ now.
+      hardware now.args.self.old.mbc →
+      (cart now.self.old
+          ≡ record (cart now.args.self.old) {
+              mbc = reset_board (board now.args.self.old.mbc);
+              ram = fill_to now.i now.args.self.old.ram now.fill;
+          })
+      × (now.fill ≡ fill_of (reset_board (board now.args.self.old.mbc)))
+      × hardware now.self.old.mbc;
+}

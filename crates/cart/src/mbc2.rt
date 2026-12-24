@@ -15,12 +15,20 @@ pub struct Mbc2 {
 }
 
 impl Mbc2 {
-    pub fn new(r717: bool) -> Mbc2 {
+    pub fn new(r717: bool) -> Mbc2
+        ensures { result ≡ record { ram_enable = false; bank = 1; r717 = r717 } }
+    {
         Mbc2 { ram_enable: false, bank: 1, r717 }
     }
 
     /// Only $0000-$3FFF is decoded; address bit 8 selects the register.
-    pub fn write(&mut self, addr: u16, v: u8) {
+    pub fn write(&mut self, addr: u16, v: u8)
+        ensures {
+            self.old.r717 ≡ false →
+            (specs.abs.mbc2 self.new ≡ specs.mbc.mbc2_write (specs.abs.mbc2 self.old) addr v)
+            × (self.new.r717 ≡ false)
+        }
+    {
         if self.r717 {
             self.write_r717(addr, v);
             return;
@@ -37,7 +45,9 @@ impl Mbc2 {
     }
 
     /// Only A0-A8 reach the RAM, so it repeats across the window.
-    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window
+        ensures { self.now.r717 ≡ false → specs.abs.window result ≡ specs.mbc.mbc2_window (specs.abs.mbc2 self.now) addr }
+    {
         if self.r717 {
             return self.window_r717(ram_len, addr);
         }

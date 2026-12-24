@@ -587,6 +587,11 @@ impl Ppu {
 
     /// OAM DMA starts (true) or ends (false): Gambatte `startOamDma` / `endOamDma`.
     pub fn set_oam_dma(&mut self, active: bool) {
+        if active {
+            // A transfer (or a restarted one) writes OAM byte 0 now (`fifo/mode3.rt` obj_oam).
+            self.fifo.dma_t0 = self.cc;
+            self.fifo.oam_old = self.oam;
+        }
         if active == self.oam_dma {
             return;
         }

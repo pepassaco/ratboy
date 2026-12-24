@@ -1,0 +1,100 @@
+-- The MBC3 real-time clock (crates/cart/src/rtc.rt). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+from native.Bool use eqb, leb
+from native.List use get_or
+from std.Bool use Bool, cond, not, ◌||◌
+from std.List use [], ◌∷◌
+from Rattle.cart.specs.CartState use Rtc
+
+abbrev pub halted : Rtc → Bool
+halted r = not (eqb (bit_and r.days_high 64) 0)
+
+abbrev pub days : Rtc → ℕ
+days r = bit_or (bit_and r.days_high 1 * 256) r.days_low
+
+-- `n` more days: the count wraps at 512 and the carry bit stays set.
+abbrev pub add_days : Rtc → ℕ → Rtc
+add_days r n =
+    let total = (days r + n) % 18446744073709551616 in
+    record r {
+        days_low = bit_and total 255;
+        days_high =
+            bit_or (bit_and (cond (leb 512 total) (bit_or r.days_high 128) r.days_high) 192)
+                (bit_and (total / 256) 1);
+    }
+
+abbrev pub second_hours : Rtc → Rtc
+second_hours r =
+    cond (not (eqb (bit_and ((r.hours + 1) % 256) 31) 24))
+        (record r { seconds = 0; minutes = 0; hours = bit_and ((r.hours + 1) % 256) 31 })
+        (add_days (record r { seconds = 0; minutes = 0; hours = 0 }) 1)
+
+abbrev pub second_minutes : Rtc → Rtc
+second_minutes r =
+    cond (not (eqb (bit_and ((r.minutes + 1) % 256) 63) 60))
+        (record r { seconds = 0; minutes = bit_and ((r.minutes + 1) % 256) 63 })
+        (second_hours r)
+
+-- One second. Out-of-range registers count up and wrap without carrying.
+abbrev pub second : Rtc → Rtc
+second r =
+    cond (not (eqb (bit_and ((r.seconds + 1) % 256) 63) 60))
+        (record r { seconds = bit_and ((r.seconds + 1) % 256) 63 })
+        (second_minutes r)
+
+abbrev pub tick : Rtc → Rtc
+tick r =
+    cond (halted r) r
+    (cond (leb 32768 ((r.sub + 1) % 4294967296))
+        (second (record r { sub = 0 }))
+        (record r { sub = (r.sub + 1) % 4294967296 }))
+
+abbrev pub out_of_range : Rtc → Bool
+out_of_range r = leb 60 r.seconds || leb 60 r.minutes || leb 24 r.hours
+
+abbrev pub total_seconds : Rtc → ℕ → ℕ
+total_seconds r left = r.seconds + 60 * r.minutes + 3600 * r.hours + left % 86400
+
+-- `left` seconds at once, from registers in range.
+abbrev pub add_in_range : Rtc → ℕ → Rtc
+add_in_range r left =
+    add_days
+        (record r {
+            seconds = total_seconds r left % 60;
+            minutes = (total_seconds r left / 60) % 60;
+            hours = (total_seconds r left / 3600) % 24;
+        })
+        (left / 86400 + total_seconds r left / 86400)
+
+-- One by one while a register is out of range, then in closed form.
+abbrev pub advance_seconds : ℕ → Rtc → Rtc
+advance_seconds zero r = add_in_range r 0
+advance_seconds (suc left) r =
+    cond (out_of_range r) (advance_seconds left (second r)) (add_in_range r (suc left))
+
+abbrev pub advance : Rtc → ℕ → Rtc
+advance r ticks =
+    cond (halted r) r
+        (advance_seconds (ticks / 32768 + (r.sub + ticks % 32768) / 32768)
+            (record r { sub = (r.sub + ticks % 32768) % 32768 }))
+
+abbrev pub latch : Rtc → Rtc
+latch r =
+    record r { latched = r.seconds ∷ r.minutes ∷ r.hours ∷ r.days_low ∷ r.days_high ∷ [] }
+
+abbrev pub read : Rtc → ℕ → ℕ
+read r reg =
+    cond (eqb reg 0) (bit_and (get_or r.latched 0 0) 63)
+    (cond (eqb reg 1) (bit_and (get_or r.latched 1 0) 63)
+    (cond (eqb reg 2) (bit_and (get_or r.latched 2 0) 31)
+    (cond (eqb reg 3) (get_or r.latched 3 0)
+    (bit_and (get_or r.latched 4 0) 193))))
+
+abbrev pub write : Rtc → ℕ → ℕ → Rtc
+write r reg v =
+    cond (eqb reg 0) (record r { seconds = bit_and v 63; sub = 0 })
+    (cond (eqb reg 1) (record r { minutes = bit_and v 63 })
+    (cond (eqb reg 2) (record r { hours = bit_and v 31 })
+    (cond (eqb reg 3) (record r { days_low = v })
+    (record r { days_high = bit_and v 193 }))))

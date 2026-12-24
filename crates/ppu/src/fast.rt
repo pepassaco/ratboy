@@ -58,6 +58,48 @@ pub fn whole_tiles(p: &mut Ppu) -> bool {
     true
 }
 
+/// The line's last tile (`xpos` 160 or more) when no sprite or window start falls in it and the
+/// budget covers it, at once, for a PPU that draws no pixels: `Tile::f0` (map fetch, latching
+/// the previous fetch), `f1`, `f2` (low byte), `f3`, `f4` (high byte, `ntileword`), `f5`, one
+/// pixel and one cycle each, cut short where `xpos` reaches 168 (`tile_inc`, `tile_f4` and
+/// `tile_f5` all end the line there, before taking that state's cycle), then `xpos_end`.
+/// Returns false (and changes nothing) when it does not apply.
+pub fn last_tile(p: &mut Ppu) -> bool {
+    let x0 = p.xpos as u32;
+    if x0 + 8 < XPOS_END || x0 >= XPOS_END || p.win_draw_state & render::WIN_DRAW_START != 0 {
+        return false;
+    }
+    let r = XPOS_END - x0;
+    if p.cycles < (r as i64) - 1 || (p.sp_x[p.next_sprite as usize] as u32) < XPOS_END {
+        return false;
+    }
+    let wx = p.wx as u32;
+    let wy_hit = p.we_master || (p.wy2 == p.ly && p.lcdc & 0x20 != 0);
+    if wy_hit && wx < 167 && wx >= x0 {
+        return false;
+    }
+    // Tile::f0.
+    p.tileword = p.ntileword;
+    p.attrib = p.nattrib;
+    p.endx = XPOS_END as u8;
+    let a = map_addr(p, x0);
+    p.reg1 = render::vram_at(p, a);
+    p.nattrib = render::vram_at(p, a + 0x2000);
+    // Tile::f2 and Tile::f4, if the line lasts that long.
+    if r > 2 {
+        p.reg0 = render::tile_byte(p, false);
+    }
+    if r > 4 {
+        let r1 = render::tile_byte(p, true);
+        p.ntileword = tile_word(p.reg0, r1, p.nattrib);
+    }
+    // The pixels (`skip_pixels` moves `xpos`, shifts `tileword` and the sprite words).
+    render::skip_pixels(p, r);
+    p.cycles = p.cycles - ((r as i64) - 1);
+    render::xpos_end(p);
+    true
+}
+
 /// How many tiles `render::whole_tile` would take one after the other from here (0: none).
 fn run_length(p: &Ppu) -> u32 {
     let x0 = p.xpos as u32;

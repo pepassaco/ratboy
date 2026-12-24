@@ -590,21 +590,31 @@ fn ppu_cc_now(q: &Quick, gb: &Gb) -> u64 {
     gb.ppu.cc() + step * dots
 }
 
-/// Whether a VRAM write at this M-cycle's access can land at once, with the PPU behind: it is
+/// Before which tick a VRAM write can land at once, with the PPU behind (0: never): it is
 /// writable (lcd.rt `vram_writable`: the LCD off, or LY at 144 or above), and nothing behind
 /// reads VRAM before the access: the timing core fetches nothing in VBlank (the LY counter
 /// cannot move before `ly_time`, and line 0 starts no earlier), and the pixel pipeline is off.
 /// Then `Ppu::write` would only store the byte (`update` runs no fetch, `refresh_ev_next`
-/// finds the same events).
-fn vram_free(q: &Quick, gb: &Gb) -> bool {
+/// finds the same events). An access at tick T sees the PPU at clock `cc + step * dots(T)`,
+/// which stays below `ly_time` until the `k`-th dot.
+pub fn vram_until(q: &Quick, gb: &Gb) -> u64 {
     let p = &gb.ppu;
     if p.render {
-        return false;
+        return 0;
     }
     if p.lcdc & 0x80 == 0 {
-        return true;
+        return u64::MAX;
     }
-    (p.ly as u64) >= ppu::VRES && ppu_cc_now(q, gb) < p.ly_time
+    if (p.ly as u64) < ppu::VRES || p.ly_time <= p.cc() {
+        return 0;
+    }
+    let step: u64 = if p.ds { 2 } else { 1 };
+    let k = (p.ly_time - p.cc() + step - 1) / step;
+    behind::dot_tick(q.synced, gb.tick_phase as u64, k)
+}
+
+fn vram_free(q: &Quick, gb: &Gb) -> bool {
+    gb.counters.ticks < vram_until(q, gb)
 }
 
 /// The WRAM offset of `a` in $C000-$FDFF, by the map (bus.rt `wram_index`).

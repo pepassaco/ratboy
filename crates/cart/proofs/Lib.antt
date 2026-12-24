@@ -1,0 +1,37 @@
+-- Proofs of the contracts of crates/cart. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from RattleGenerated.Prelude use inl, inr
+from std.Path use subst
+from Rattle.cart.specs.CartAbs use hardware
+from Rattle.cart.crate.needs use
+    impl-Cart-reset_registers-returns-goal, impl-Cart-write_register-returns-goal
+
+pub impl-Cart-write_register-returns {𝓁} : impl-Cart-write_register-returns-goal {𝓁}
+impl-Cart-write_register-returns known = λ hw.
+  elim known.match-mbc.branch [
+    inl way ↦ grind (way.write.ensures.value (subst hardware way.in-Plain.is hw), way.in-Plain.is, way.end-value, known.end-self, hw)
+  | inr (inl way) ↦ grind (way.write-in-Mbc1.ensures.value (subst hardware way.in-Mbc1.is hw), way.in-Mbc1.is, way.end-value, known.end-self, hw)
+  | inr (inr (inl way)) ↦ grind (way.write-in-Mbc2.ensures.value (subst hardware way.in-Mbc2.is hw), way.in-Mbc2.is, way.end-value, known.end-self, hw)
+  | inr (inr (inr (inl way))) ↦ grind (way.write-in-Mbc3.ensures.value ((subst hardware way.in-Mbc3.is hw)).0, (subst hardware way.in-Mbc3.is hw).1, way.in-Mbc3.is, way.end-value, known.end-self, hw)
+  | inr (inr (inr (inr (inl way)))) ↦ grind (way.write-in-Mbc5.ensures.value (subst hardware way.in-Mbc5.is hw), way.in-Mbc5.is, way.end-value, known.end-self, hw)
+  | inr (inr (inr (inr (inr (inl way))))) ↦ grind (way.write-in-Huc1.ensures.value (subst hardware way.in-Huc1.is hw), way.in-Huc1.is, way.end-value, known.end-self, hw)
+  | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ grind (way.write-in-Huc3.ensures.value (subst hardware way.in-Huc3.is hw), way.in-Huc3.is, way.end-value, known.end-self, hw)
+  | inr (inr (inr (inr (inr (inr (inr (way))))))) ↦ grind (way.write-in-Mmm01.ensures.value, way.in-Mmm01.is, way.end-value, known.end-self, hw)
+  ]
+
+pub impl-Cart-reset_registers-returns {𝓁} : impl-Cart-reset_registers-returns-goal {𝓁}
+impl-Cart-reset_registers-returns known = λ hw.
+  elim known.match-mbc.branch [
+    inl way ↦ grind (way.end-m, way.in-Plain.is, way.end-value, known.end-self)
+  | inr (inl way) ↦ grind (way.power_cycle.ensures.value (subst hardware way.in-Mbc1.is hw), way.in-Mbc1.is, way.end-value, known.end-self)
+  | inr (inr (inl way)) ↦ grind (way.new-m.ensures.value, way.end-m, (subst hardware way.in-Mbc2.is hw), way.in-Mbc2.is, way.end-value, known.end-self)
+  | inr (inr (inr (inl way))) ↦ grind (way.power_cycle-in-Mbc3.ensures.value ((subst hardware way.in-Mbc3.is hw)).0, ((subst hardware way.in-Mbc3.is hw)).1, way.in-Mbc3.is, way.end-value, known.end-self)
+  | inr (inr (inr (inr (inl way)))) ↦ grind (way.new-m-in-Mbc5.ensures.value, way.end-m, (subst hardware way.in-Mbc5.is hw), way.in-Mbc5.is, way.end-value, known.end-self)
+  | inr (inr (inr (inr (inr (inl way))))) ↦ grind (way.new-m-in-Huc1.ensures.value, way.end-m, (subst hardware way.in-Huc1.is hw), way.in-Huc1.is, way.end-value, known.end-self)
+  | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ grind (way.power_cycle-in-Huc3.ensures.value, (subst hardware way.in-Huc3.is hw), way.in-Huc3.is, way.end-value, known.end-self)
+  | inr (inr (inr (inr (inr (inr (inr (way))))))) ↦ grind (way.new-m-in-Mmm01.ensures.value, way.end-m, way.in-Mmm01.is, way.end-value, known.end-self)
+  ]

@@ -1,0 +1,214 @@
+-- The mapper chips' registers, banks and RAM window (crates/cart/src/{window,mbc1,mbc2,mbc3,mbc5,
+-- huc1,mmm01}.rt). Sources are cited there. SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.cart.specs.CartState use
+    CartWindow, Huc1, Mbc1, Mbc2, Mbc3, Mbc5, Mmm01, WIr, WNibble, WOpen, WRam, WRtc
+from Rattle.cart.specs.CartRtc use latch
+
+-- The 8 KiB window at `bank` of a RAM of `len` bytes.
+abbrev pub ram_window : ℕ → ℕ → ℕ → CartWindow
+ram_window len bank addr =
+    cond (eqb len 0) WOpen (WRam (((bit_and bank 255) * 8192 + bit_and addr 8191) % len))
+
+-- ---- MBC5 ----
+
+abbrev pub mbc5_ram_bank : Mbc5 → ℕ → Mbc5
+mbc5_ram_bank m v =
+    cond m.has_rumble
+        (record m { motor = not (eqb (bit_and v 8) 0); ram_bank = bit_and v 7 })
+        (record m { ram_bank = bit_and v 15 })
+
+abbrev pub mbc5_write : Mbc5 → ℕ → ℕ → Mbc5
+mbc5_write m addr v =
+    cond (eqb (addr / 4096) 0 || eqb (addr / 4096) 1) (record m { ram_enable = eqb v 10 })
+    (cond (eqb (addr / 4096) 2) (record m { bank_low = v })
+    (cond (eqb (addr / 4096) 3) (record m { bank_top = bit_and v 1 })
+    (cond (eqb (addr / 4096) 4 || eqb (addr / 4096) 5) (mbc5_ram_bank m v)
+    m)))
+
+abbrev pub mbc5_bank_high : Mbc5 → ℕ
+mbc5_bank_high m = bit_or (m.bank_top * 256) m.bank_low
+
+abbrev pub mbc5_window : Mbc5 → ℕ → ℕ → CartWindow
+mbc5_window m len addr = cond (not m.ram_enable) WOpen (ram_window len m.ram_bank addr)
+
+-- ---- MBC1 ----
+
+abbrev pub mbc1_power_cycle : Mbc1 → Mbc1
+mbc1_power_cycle m =
+    record m { ram_enable = false; bank1 = 1; bank2 = 0; mode = false }
+
+abbrev pub mbc1_write : Mbc1 → ℕ → ℕ → Mbc1
+mbc1_write m addr v =
+    cond (eqb (addr / 8192) 0) (record m { ram_enable = eqb (bit_and v 15) 10 })
+    (cond (eqb (addr / 8192) 1) (record m { bank1 = cond (eqb (bit_and v 31) 0) 1 (bit_and v 31) })
+    (cond (eqb (addr / 8192) 2) (record m { bank2 = bit_and v 3 })
+    (record m { mode = not (eqb (bit_and v 1) 0) })))
+
+abbrev pub mbc1_high : Mbc1 → ℕ
+mbc1_high m = cond m.multicart (m.bank2 * 16) (m.bank2 * 32)
+
+abbrev pub mbc1_bank_low : Mbc1 → ℕ
+mbc1_bank_low m = cond m.mode (mbc1_high m) 0
+
+abbrev pub mbc1_bank_high : Mbc1 → ℕ
+mbc1_bank_high m = bit_or (mbc1_high m) (bit_and m.bank1 (cond m.multicart 15 31))
+
+abbrev pub mbc1_window : Mbc1 → ℕ → ℕ → CartWindow
+mbc1_window m len addr =
+    cond (not m.ram_enable) WOpen (ram_window len (cond m.mode m.bank2 0) addr)
+
+-- ---- MBC2 ----
+
+abbrev pub mbc2_write : Mbc2 → ℕ → ℕ → Mbc2
+mbc2_write m addr v =
+    cond (leb 16384 addr) m
+    (cond (eqb (bit_and addr 256) 0)
+        (record m { ram_enable = eqb (bit_and v 15) 10 })
+        (record m { bank = cond (eqb (bit_and v 15) 0) 1 (bit_and v 15) }))
+
+abbrev pub mbc2_window : Mbc2 → ℕ → CartWindow
+mbc2_window m addr = cond m.ram_enable (WNibble (bit_and addr 511)) WOpen
+
+-- ---- MBC3 and MBC30 ----
+
+abbrev pub mbc3_power_cycle : Mbc3 → Mbc3
+mbc3_power_cycle m = record m { ram_enable = false; bank = 1; select = 0 }
+
+abbrev pub mbc3_write : Mbc3 → ℕ → ℕ → Mbc3
+mbc3_write m addr v =
+    cond (eqb (addr / 8192) 0) (record m { ram_enable = eqb (bit_and v 15) 10 })
+    (cond (eqb (addr / 8192) 1) (record m { bank = cond m.mbc30 v (bit_and v 127) })
+    (cond (eqb (addr / 8192) 2) (record m { select = bit_and v 15 })
+    (cond m.has_rtc (record m { rtc = latch m.rtc }) m)))
+
+abbrev pub mbc3_bank_high : Mbc3 → ℕ
+mbc3_bank_high m = cond (eqb m.bank 0) 1 m.bank
+
+abbrev pub mbc3_clock_window : Mbc3 → CartWindow
+mbc3_clock_window m = cond (leb m.select 12) (WRtc (m.select - 8)) WOpen
+
+abbrev pub mbc3_window : Mbc3 → ℕ → ℕ → CartWindow
+mbc3_window m len addr =
+    cond (not m.ram_enable) WOpen
+    (cond (m.has_rtc && leb 8 m.select) (mbc3_clock_window m)
+    (cond (m.has_rtc && leb (len / 8192) m.select) WOpen
+    (ram_window len (bit_and m.select 7) addr)))
+
+-- ---- HuC1 ----
+
+abbrev pub huc1_write : Huc1 → ℕ → ℕ → Huc1
+huc1_write m addr v =
+    cond (eqb (addr / 8192) 0) (record m { ir_mode = eqb (bit_and v 15) 14 })
+    (cond (eqb (addr / 8192) 1) (record m { bank = bit_and v 63 })
+    (cond (eqb (addr / 8192) 2) (record m { ram_bank = bit_and v 3 })
+    m))
+
+abbrev pub huc1_window : Huc1 → ℕ → ℕ → CartWindow
+huc1_window m len addr = cond m.ir_mode WIr (ram_window len m.ram_bank addr)
+
+-- ---- MMM01 ----
+
+abbrev pub mmm01_mapped : Mmm01 → Bool
+mmm01_mapped m = not (eqb (bit_and m.r0 64) 0)
+
+abbrev pub mmm01_rom_mask : Mmm01 → ℕ
+mmm01_rom_mask m = bit_and (m.r3 / 2) 30
+
+abbrev pub mmm01_ram_mask : Mmm01 → ℕ
+mmm01_ram_mask m = bit_and (m.r0 / 16) 3
+
+abbrev pub mmm01_write0 : Mmm01 → ℕ → Mmm01
+mmm01_write0 m v =
+    record m {
+        r0 = cond (not (mmm01_mapped m)) (bit_and v 127) (bit_or (bit_and m.r0 112) (bit_and v 15));
+    }
+
+abbrev pub mmm01_write1 : Mmm01 → ℕ → Mmm01
+mmm01_write1 m v =
+    record m {
+        r1 =
+            bit_or
+                (bit_and
+                    (cond (not (mmm01_mapped m)) (bit_or (bit_and m.r1 31) (bit_and v 96)) m.r1)
+                    (bit_or (mmm01_rom_mask m) 96))
+                (bit_and (bit_and v 31) (255 - mmm01_rom_mask m));
+    }
+
+abbrev pub mmm01_write2 : Mmm01 → ℕ → Mmm01
+mmm01_write2 m v =
+    record m {
+        r2 =
+            bit_or
+                (bit_and
+                    (cond (not (mmm01_mapped m)) (bit_or (bit_and m.r2 3) (bit_and v 124)) m.r2)
+                    (bit_or (mmm01_ram_mask m) 124))
+                (bit_and (bit_and v 3) (255 - mmm01_ram_mask m));
+    }
+
+abbrev pub mmm01_r3 : Mmm01 → ℕ → ℕ
+mmm01_r3 m v = cond (not (mmm01_mapped m)) (bit_or (bit_and m.r3 1) (bit_and v 126)) m.r3
+
+abbrev pub mmm01_write3 : Mmm01 → ℕ → Mmm01
+mmm01_write3 m v =
+    record m {
+        r3 =
+            cond (eqb (bit_and m.r2 64) 0)
+                (bit_or (bit_and (mmm01_r3 m v) 126) (bit_and v 1))
+                (mmm01_r3 m v);
+    }
+
+abbrev pub mmm01_write : Mmm01 → ℕ → ℕ → Mmm01
+mmm01_write m addr v =
+    cond (eqb (addr / 8192) 0) (mmm01_write0 m v)
+    (cond (eqb (addr / 8192) 1) (mmm01_write1 m v)
+    (cond (eqb (addr / 8192) 2) (mmm01_write2 m v)
+    (mmm01_write3 m v)))
+
+abbrev pub mmm01_multiplex : Mmm01 → Bool
+mmm01_multiplex m = not (eqb (bit_and m.r3 64) 0)
+
+abbrev pub mmm01_mode : Mmm01 → Bool
+mmm01_mode m = not (eqb (bit_and m.r3 1) 0)
+
+abbrev pub mmm01_mid : Mmm01 → ℕ
+mmm01_mid m = bit_and (m.r1 / 32) 3
+
+abbrev pub mmm01_high : Mmm01 → ℕ
+mmm01_high m = bit_and (m.r2 / 16) 3
+
+abbrev pub mmm01_ram_low : Mmm01 → ℕ
+mmm01_ram_low m = cond (mmm01_mode m) (bit_and m.r2 3) (bit_and m.r2 (mmm01_ram_mask m))
+
+abbrev pub mmm01_bank_low : Mmm01 → ℕ
+mmm01_bank_low m =
+    cond (not (mmm01_mapped m)) 510
+        (bit_or
+            (bit_or (bit_and m.r1 (mmm01_rom_mask m))
+                (cond (mmm01_multiplex m) (mmm01_ram_low m) (mmm01_mid m) * 32))
+            (mmm01_high m * 128))
+
+abbrev pub mmm01_five : Mmm01 → ℕ
+mmm01_five m =
+    cond (eqb (bit_and (bit_and m.r1 31) (255 - mmm01_rom_mask m)) 0)
+        (bit_or (bit_and m.r1 31) 1)
+        (bit_and m.r1 31)
+
+abbrev pub mmm01_bank_high : Mmm01 → ℕ
+mmm01_bank_high m =
+    cond (not (mmm01_mapped m)) 511
+        (bit_or
+            (bit_or (mmm01_five m)
+                (cond (mmm01_multiplex m) (bit_and m.r2 3) (mmm01_mid m) * 32))
+            (mmm01_high m * 128))
+
+abbrev pub mmm01_window : Mmm01 → ℕ → ℕ → CartWindow
+mmm01_window m len addr =
+    cond (not (eqb (bit_and m.r0 15) 10)) WOpen
+        (ram_window len
+            (bit_or (cond (mmm01_multiplex m) (mmm01_mid m) (mmm01_ram_low m))
+                (bit_and (m.r2 / 4) 3 * 4))
+            addr)

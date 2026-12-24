@@ -1,0 +1,18 @@
+-- Formal specification of the cartridge's hardware behaviour. SPDX-License-Identifier: GPL-2.0-only.
+--
+-- tools/lean/export.py translates these files to Lean (lean/RatboyModel/Spec/Cart*.lean);
+-- `CartAbs` names the compiler's types and is not exported.
+
+pub mod CartAbs
+pub mod CartBoard
+pub mod CartHuc3
+pub mod CartMbc
+pub mod CartRtc
+pub mod CartState
+
+pub use Rattle.cart.specs.CartAbs as abs
+pub use Rattle.cart.specs.CartBoard as cart
+pub use Rattle.cart.specs.CartHuc3 as huc3
+pub use Rattle.cart.specs.CartMbc as mbc
+pub use Rattle.cart.specs.CartRtc as rtc
+pub use Rattle.cart.specs.CartState as state

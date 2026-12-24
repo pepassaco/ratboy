@@ -70,16 +70,16 @@ nothing faster exists. See [Lean model](docs/lean.md) for the details and how to
 | Test set (runs that apply to the emulated consoles) | ratboy | Gambatte-Speedrun r717 |
 | --- | ---: | ---: |
 | Processor tests (SingleStepTests) | 500,000 / 500,000 (100%) | not run |
-| Gambatte hardware tests | 5,211 / 5,225 (99.7%) | 5,225 / 5,225 (100%) |
+| Gambatte hardware tests | 5,225 / 5,225 (100%) | 5,225 / 5,225 (100%) |
 | Mooneye | 182 / 182 (100%) | 159 / 182 (87.4%) |
 | SameSuite | 28 / 28 (100%) | 12 / 28 (42.9%) |
 | blargg | 79 / 79 (100%) | 74 / 79 (93.7%) |
 | GBMicrotest | 480 / 480 (100%) | 462 / 480 (96.2%) |
-| AGE | 45 / 49 (91.8%) | 34 / 49 (69.4%) |
-| mealybug-tearoom | 22 / 29 (75.9%) | 10 / 29 (34.5%) |
+| AGE | 47 / 48 (97.9%) | 35 / 48 (72.9%) |
+| mealybug-tearoom | 46 / 48 (95.8%) | 21 / 48 (43.8%) |
 | acid2 family | 4 / 4 (100%) | 2 / 4 (50.0%) |
-| Other picture tests | 7 / 9 (77.8%) | 5 / 9 (55.6%) |
-| **All test ROM runs** | **6,058 / 6,085 (99.6%)** | **5,983 / 6,085 (98.3%)** |
+| Other picture tests | 9 / 9 (100%) | 5 / 9 (55.6%) |
+| **All test ROM runs** | **6,100 / 6,103 (99.95%)** | **5,995 / 6,103 (98.2%)** |
 
 Some runs in these test sets are written for other hardware revisions or give no verdict, and are not
 counted; [Project status](docs/status.md) says which and why.
@@ -88,7 +88,7 @@ counted; [Project status](docs/status.md) says which and why.
 | --- | --- |
 | Proofs about the emulator | First theorems proved (processor timing, cartridges, save memory); see below |
 | Lean model | Processor (formally linked to the code), timer, interrupt flags and all cartridge chips; sound, DMA and console in progress |
-| Speed | About 9x faster than a real Game Boy; still about 2.7x slower than Gambatte's core headless (work in progress) |
+| Speed | About level with Gambatte's core headless at low load (about 1.3x slower by CPU cycles); work in progress |
 
 Full numbers and what they mean: [Project status](docs/status.md).
 

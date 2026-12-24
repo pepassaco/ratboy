@@ -112,6 +112,14 @@ pub struct Fifo {
     pub cur_data: [u8; 2],
     pub last_tileset: bool,
     pub data_for_sel_glitch: u8,
+    /// OAM DMA as the pixel pipeline sees it: when it wrote OAM byte 0 (one byte per M-cycle =
+    /// 4 clock units after that), OAM as it was before, and the last Y/X pair the OAM scan read.
+    /// The pipeline runs behind the console, so it works out from these what OAM held at its
+    /// own time.
+    pub dma_t0: u64,
+    pub oam_old: [u8; 160],
+    pub scan_y: u8,
+    pub scan_x: u8,
 
     // ---- Pixel FIFOs (8-entry rings) ----
     pub bg_px: [u8; 8],
@@ -193,6 +201,10 @@ impl Fifo {
             cur_data: [0u8; 2],
             last_tileset: false,
             data_for_sel_glitch: 0,
+            dma_t0: 0,
+            oam_old: [0u8; 160],
+            scan_y: 0,
+            scan_x: 0,
             bg_px: [0u8; 8],
             bg_pal: [0u8; 8],
             bg_pri: [false; 8],

@@ -8,9 +8,9 @@
 //!
 //! | Register | DMG | CGB normal speed | CGB double speed |
 //! |---|---|---|---|
-//! | LCDC | `A-2`: bits 2-4, 6 new, BG_EN old \| new (OBJ_EN cleared at once in two cases); `A-1`: new | `A`; a 1 -> 0 change of bit 4 makes the tile-select glitch for 1 T-cycle | `A-2`: new except BG_EN and ENABLE, tile-select glitch if bit 4 changes; `A`: new |
+//! | LCDC | `A-2`: bits 2-4, 6 new, BG_EN old \| new (OBJ_EN cleared at once in two cases); `A-1`: new | `A`, bit 2 at `A+1`; a change of bit 4 (either way) makes the tile-select glitch for 1 T-cycle | `A-2`: new except BG_EN and ENABLE, tile-select glitch if bit 4 changes; `A`: new |
 //! | SCY | `A-2` | `A` | `A-2` |
-//! | SCX | `A-1` | `A` | `A-2` |
+//! | SCX | bits 3-7 `A-2`, bits 0-2 `A-1` | `A` | `A-2` |
 //! | BGP, OBP0, OBP1 | `A-2` | `A-1` | `A` |
 //! | WY | `A` | `A` | `A` |
 //! | WX | `A`, and "just changed" for 1 T-cycle | `A+1` | `A` |
@@ -25,8 +25,10 @@
 //!   DMG-blob pictures. On DMG-B (Gambatte `dmgpalette_during_m3/*`, dmg08, 17/17) the new value
 //!   simply lands at `A-2`; ratboy models DMG-B, so mealybug `m3_bgp_change*` (blob pictures only)
 //!   fail on DMG.
-//! - DMG SCX: SameBoy `A-2` (matches mealybug's DMG-blob `m3_scx_high_5_bits`); DMG-B lands it at
-//!   `A-1` (Gambatte `scx_during_m3/*`, dmg08). Pinned by mealybug-tearoom
+//! - DMG SCX: in two steps, bits 3-7 at `A-2` and bits 0-2 at `A-1` (Gambatte `scx_during_m3/*`,
+//!   dmg08: all at `A-2` breaks `scx_0761c0/scx_during_m3_2,3`, all at `A-1` breaks
+//!   `scx_during_m3_spx2` row 0; it also passes mealybug's DMG-blob `m3_scx_high_5_bits`; UNPINNED
+//!   beyond these). SameBoy: all at `A-2`. Pinned by mealybug-tearoom
 //! (`m3_lcdc_*`, `m3_scx_*`, `m3_scy_change`, `m3_bgp_change*`, `m3_obp0_change`, `m3_wx_*`),
 //! see docs/semantics-ppu.md for which pass.
 
@@ -50,6 +52,8 @@ pub const K_TSG_END: u8 = 16;
 pub const K_LCDC_CGBDS1: u8 = 17;
 pub const K_LCDC_CGBDS2: u8 = 18;
 pub const K_TSG_START: u8 = 19;
+pub const K_LCDC_CGB_OBJ: u8 = 21;
+pub const K_SCX_HI: u8 = 20;
 
 /// A CPU write to a PPU register at the clock (the access point): queues its effects.
 pub fn cpu_write(p: &mut Ppu, addr: u16, v: u8) {
@@ -64,6 +68,7 @@ pub fn cpu_write(p: &mut Ppu, addr: u16, v: u8) {
             } else if !ds {
                 push(p, a, K_TSG_START, v);
                 push(p, a, K_LCDC_CGB, v);
+                push(p, a + 1, K_LCDC_CGB_OBJ, v);
                 push(p, a + 1, K_TSG_END, 0);
             } else {
                 push(p, a.saturating_sub(2), K_LCDC_CGBDS1, v);
@@ -76,6 +81,9 @@ pub fn cpu_write(p: &mut Ppu, addr: u16, v: u8) {
         }
         0xFF43 => {
             let at = if dmg { a.saturating_sub(1) } else if ds { a.saturating_sub(2) } else { a };
+            if dmg {
+                push(p, a.saturating_sub(2), K_SCX_HI, v);
+            }
             push(p, at, K_SCX, v);
         }
         0xFF47 => palette(p, a, K_BGP, v),
@@ -167,6 +175,7 @@ fn apply(p: &mut Ppu, kind: u8, v: u8) {
     match kind {
         K_LCDC => set_lcdc(p, v),
         K_SCX => p.fifo.scx = v,
+        K_SCX_HI => p.fifo.scx = (p.fifo.scx & 7) | (v & 0xF8),
         K_SCY => p.fifo.scy = v,
         K_BGP => p.fifo.bgp = v,
         K_OBP0 => p.fifo.obp0 = v,
@@ -199,7 +208,9 @@ fn apply_lcdc_kind(p: &mut Ppu, kind: u8, v: u8) {
             if v & 0x02 == 0 && (p.fifo.position_in_line == 0 || p.fifo.during_object_fetch) {
                 o = o & !0x02;
             }
-            if p.fifo.position_in_line == 0 {
+            // BG_EN cleared just before the first visible pixel is already off for it (mealybug
+            // `m3_lcdc_bg_en_change`, DMG-B: x = 0 white; elsewhere old | new holds one dot).
+            if v & 0x01 == 0 && p.fifo.position_in_line == 0 {
                 o = o & !0x01;
             }
             set_lcdc(p, o | (v & 0x01));
@@ -211,10 +222,18 @@ fn apply_lcdc_kind(p: &mut Ppu, kind: u8, v: u8) {
                 p.fifo.disable_window_pixel_insertion_glitch = true;
             }
         }
-        K_LCDC_CGB => set_lcdc(p, v),
+        // CGB normal speed: OBJ_SIZE (bit 2) lands one T-cycle after the rest (mealybug
+        // `m3_lcdc_obj_size_change_scx`, CPU CGB C: the low byte of the object row still uses the
+        // old size, the high byte the new one).
+        K_LCDC_CGB => set_lcdc(p, (v & !0x04) | (old & 0x04)),
+        K_LCDC_CGB_OBJ => set_lcdc(p, (old & !0x04) | (v & 0x04)),
         K_TSG_END => p.fifo.tile_sel_glitch = false,
         K_TSG_START => {
-            if !v & old & 0x10 != 0 {
+            // Either edge of bit 4 opens the glitch (mealybug's PPU documentation, "TILE_SEL":
+            // setting it on a bitplane read uses the glitch data, resetting it the tile index;
+            // mealybug `m3_lcdc_tile_sel_*`, Gambatte `bgtiledata/*_spx*`, AGE `m3-bg-lcdc`).
+            // SameBoy's single-speed path glitches only on a reset.
+            if (v ^ old) & 0x10 != 0 {
                 p.fifo.tile_sel_glitch = true;
             }
         }
@@ -241,11 +260,17 @@ fn set_lcdc(p: &mut Ppu, v: u8) {
         p.fifo.wy_triggered = false;
         p.fifo.synced = false;
     }
-    // DMG: a window start latched while LCDC.5 was off happens when it goes on (r717's model;
-    // Gambatte `window/on_screen/wxA6_late_we_reenable_*`, dmg08).
-    if !p.cgb && v & 0x20 != 0 && old & 0x20 == 0 && p.fifo.m3 && p.fifo.win_pending != 0 {
-        p.fifo.win_pending = 0;
-        p.fifo.win_start_req = true;
+    // DMG, WX = 166 start pending (`win_pending`, set at the end of the previous line's mode 3):
+    // LCDC.5 going off outside mode 3 cancels the started window; going on, at any dot, starts
+    // it (window line + 1, second tile). r717's "start pending"/"started" bits (ppu.cpp setLcdc,
+    // M3Start::f0); Gambatte `window/on_screen/wxA6_*`, dmg08, 478/478 window ids.
+    if !p.cgb && v & 0x20 == 0 && old & 0x20 != 0 && !p.fifo.m3 {
+        p.fifo.wx_triggered = false;
+    }
+    if !p.cgb && v & 0x20 != 0 && old & 0x20 == 0 && p.fifo.win_pending != 0 && !p.fifo.wx_triggered {
+        p.fifo.wx_triggered = true;
+        p.fifo.window_tile_x = 1;
+        p.fifo.window_y = p.fifo.window_y.wrapping_add(1);
     }
     if !p.cgb && old & 0x02 != 0 && v & 0x02 == 0 && p.fifo.during_object_fetch {
         p.fifo.object_fetch_aborted = true;

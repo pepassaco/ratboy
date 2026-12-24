@@ -68,6 +68,11 @@ fn get_tile_t1(p: &mut Ppu) {
 
 /// The tile number, and on a CGB its attributes from bank 1 in the same dot.
 fn get_tile_t2(p: &mut Ppu) {
+    // DMG: LCDC.5 cleared by the dot after a window tile's T1 still turns that fetch into a
+    // background one (mealybug `m3_lcdc_win_en_change_multiple_wx`, DMG-B; UNPINNED otherwise).
+    if !p.cgb && p.fifo.wx_triggered && p.fifo.lcdc & 0x20 == 0 {
+        get_tile_t1(p);
+    }
     if !p.fifo.cgb_wx_glitch {
         let a = p.fifo.tile_index_addr;
         p.fifo.cur_tile = vram_read(p, a);
@@ -141,7 +146,12 @@ fn high_t2(p: &mut Ppu) {
     if !used {
         let v = vram_read(p, a);
         p.fifo.cur_data[1] = v;
-        p.fifo.data_for_sel_glitch = v;
+        // Only a 0x8000-mode tile's high byte becomes the tile-select glitch data (fitted to
+        // Gambatte `bgtiledata/*_spx*` and mealybug `m3_lcdc_tile_sel_*`; mealybug's PPU
+        // documentation says "the tile drawn when TILE_SEL was last reset": UNPINNED).
+        if p.fifo.last_tileset {
+            p.fifo.data_for_sel_glitch = v;
+        }
     }
     if p.fifo.last_tileset && p.fifo.tile_sel_glitch {
         p.fifo.data_for_sel_glitch = vram_read(p, a);

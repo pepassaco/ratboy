@@ -25,7 +25,14 @@ pub struct Mbc5 {
 }
 
 impl Mbc5 {
-    pub fn new(has_rumble: bool, r717: bool) -> Mbc5 {
+    pub fn new(has_rumble: bool, r717: bool) -> Mbc5
+        ensures {
+            result ≡ record {
+                ram_enable = false; bank_low = 1; bank_top = 0; ram_bank = 0;
+                has_rumble = has_rumble; motor = false; r717 = r717;
+            }
+        }
+    {
         Mbc5 {
             ram_enable: false,
             bank_low: 1,
@@ -37,7 +44,13 @@ impl Mbc5 {
         }
     }
 
-    pub fn write(&mut self, addr: u16, v: u8) {
+    pub fn write(&mut self, addr: u16, v: u8)
+        ensures {
+            self.old.r717 ≡ false →
+            (specs.abs.mbc5 self.new ≡ specs.mbc.mbc5_write (specs.abs.mbc5 self.old) addr v)
+            × (self.new.r717 ≡ false)
+        }
+    {
         if self.r717 && self.write_r717(addr, v) {
             return;
         }
@@ -58,11 +71,15 @@ impl Mbc5 {
     }
 
     /// Bank 0 is a real choice on MBC5.
-    pub fn bank_high(&self) -> usize {
+    pub fn bank_high(&self) -> usize
+        ensures { result ≡ specs.mbc.mbc5_bank_high (specs.abs.mbc5 self.now) }
+    {
         ((self.bank_top as usize) << 8) | (self.bank_low as usize)
     }
 
-    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window
+        ensures { specs.abs.window result ≡ specs.mbc.mbc5_window (specs.abs.mbc5 self.now) ram_len addr }
+    {
         if !self.ram_enable {
             return Window::Open;
         }

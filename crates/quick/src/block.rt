@@ -32,10 +32,12 @@ struct Plan {
     wa: [u16; 2],
     wv: [u8; 2],
     count: u8,
+    /// VRAM may be written (`vram_until`).
+    vram: bool,
 }
 
-fn plan(n: u64) -> Plan {
-    Plan { n, wa: [0, 0], wv: [0, 0], count: 0 }
+fn plan(n: u64, vram: bool) -> Plan {
+    Plan { n, wa: [0, 0], wv: [0, 0], count: 0, vram }
 }
 
 fn add_write(p: &mut Plan, a: u16, v: u8) {
@@ -68,17 +70,63 @@ pub fn rd(q: &Quick, gb: &Gb, a: u16) -> Option<u8> {
 }
 
 #[inline(always)]
-fn writable(a: u16) -> bool {
-    (a >= 0xC000 && a < 0xFE00) || (a >= 0xFF80 && a < 0xFFFF)
+fn writable(p: &Plan, a: u16) -> bool {
+    (a >= 0xC000 && a < 0xFE00) || (a >= 0xFF80 && a < 0xFFFF) || (p.vram && a >= 0x8000 && a < 0xA000)
 }
 
+/// The console's plain memory, borrowed beside the CPU (`Gb::cpu`) for a run of instructions:
+/// what `rd` reads and the WRAM/HRAM/VRAM writes, with the mapping (`Quick::remap`) resolved.
+pub struct Mem<'a> {
+    rom: &'a [u8],
+    rom_lo: usize,
+    rom_hi: usize,
+    /// The boot ROM while it is mapped (bus.rt `boot_read`), else empty.
+    boot: &'a [u8],
+    boot_split: bool,
+    wram: &'a mut [u8],
+    wram_hi: usize,
+    hram: &'a mut [u8],
+    vram: &'a mut [u8],
+    vram_base: usize,
+    ie: u8,
+}
+
+/// `rd` over `Mem`.
 #[inline(always)]
-fn wr(q: &Quick, gb: &mut Gb, a: u16, v: u8) {
-    if a < 0xFE00 {
-        let i = crate::wram_at(q, a);
-        gb.wram[i] = v;
+fn mrd(m: &Mem, a: u16) -> Option<u8> {
+    if a < 0x8000 {
+        let i = a as usize;
+        if i < m.boot.len() && (!m.boot_split || i < 0x100 || i >= 0x200) {
+            return Some(m.boot[i]);
+        }
+        let base = if a < 0x4000 { m.rom_lo } else { m.rom_hi };
+        return Some(m.rom[base + ((a & 0x3FFF) as usize)]);
+    }
+    if a >= 0xC000 && a < 0xFE00 {
+        let off = (a & 0x1FFF) as usize;
+        let i = if off < 0x1000 { off } else { m.wram_hi + (off - 0x1000) };
+        return Some(m.wram[i]);
+    }
+    if a >= 0xFF80 {
+        if a == 0xFFFF {
+            return Some(m.ie);
+        }
+        return Some(m.hram[(a - 0xFF80) as usize]);
+    }
+    None
+}
+
+/// A write that `writable` allowed.
+#[inline(always)]
+fn wr(m: &mut Mem, a: u16, v: u8) {
+    if a < 0xA000 {
+        m.vram[m.vram_base + ((a & 0x1FFF) as usize)] = v;
+    } else if a < 0xFE00 {
+        let off = (a & 0x1FFF) as usize;
+        let i = if off < 0x1000 { off } else { m.wram_hi + (off - 0x1000) };
+        m.wram[i] = v;
     } else {
-        gb.hram[(a - 0xFF80) as usize] = v;
+        m.hram[(a - 0xFF80) as usize] = v;
     }
 }
 
@@ -262,53 +310,70 @@ fn sp_offset(c: &mut Cpu, e: u8) -> u16 {
 }
 
 /// Runs one instruction from its fetch if it is plain and its last M-cycle starts before
-/// `limit`; returns its M-cycles (0: nothing was done). `m` is the M-cycle length in ticks;
+/// `limit`; returns its M-cycles (0: nothing was done). `mt` is the M-cycle length in ticks;
 /// `pending` is IE & IF.
-pub fn step(q: &Quick, gb: &mut Gb, m: u64, limit: u64, pending: u8) -> u64 {
-    run(q, gb, m, limit, 6, pending, true)
+pub fn step(q: &Quick, gb: &mut Gb, mt: u64, limit: u64, pending: u8) -> u64 {
+    run(q, gb, mt, limit, 6, pending, true)
 }
 
-/// Runs plain instructions one after the other (`step` each), with the CPU and the counters
-/// kept local, until one is not plain, its last M-cycle would start at or after `limit`, more
-/// than `room` M-cycles would run, or an interrupt would be dispatched; `single`: one at most.
-/// Returns the M-cycles run.
-pub fn run(q: &Quick, gb: &mut Gb, m: u64, limit: u64, room: u64, pending: u8, single: bool) -> u64 {
-    let mut c = gb.cpu;
-    if c.phase != Phase::Fetch || c.halt_bug {
+/// Runs plain instructions one after the other (`step` each), on the CPU in place with the
+/// counters kept local, until one is not plain, its last M-cycle would start at or after
+/// `limit`, more than `room` M-cycles would run, or an interrupt would be dispatched; `single`:
+/// one at most. `mt` is the M-cycle length in ticks. Returns the M-cycles run.
+pub fn run(q: &Quick, gb: &mut Gb, mt: u64, limit: u64, room: u64, pending: u8, single: bool) -> u64 {
+    if gb.cpu.phase != Phase::Fetch || gb.cpu.halt_bug {
         return 0;
     }
-    let mut ticks = gb.counters.ticks;
+    let start = gb.counters.ticks;
+    let dmg = !gb.config.is_cgb();
+    let vram_until = crate::vram_until(q, gb);
+    let vram_base = ppu::lcd::vram_index(&gb.ppu, 0x8000);
+    let boot_split = gb.boot.len() > 0x100;
+    let c = &mut gb.cpu;
+    let mut m = Mem {
+        rom: &gb.cart.rom,
+        rom_lo: q.rom_lo,
+        rom_hi: q.rom_hi,
+        boot: if q.boot { &gb.boot } else { &[] },
+        boot_split,
+        wram: &mut gb.wram,
+        wram_hi: q.wram_hi,
+        hram: &mut gb.hram,
+        vram: &mut gb.ppu.vram,
+        vram_base,
+        ie: gb.ie,
+    };
+    let mut ticks = start;
     let mut cycles: u64 = 0;
     let mut count: u64 = 0;
     let mut guard: u32 = 0;
-    let dmg = !gb.config.is_cgb();
     while guard < 100_000 {
         guard = guard + 1;
         if (c.ime && pending != 0) || ticks >= limit || cycles + 6 > room {
             break;
         }
-        if dmg && may_hit_oam(&c) {
+        if dmg && may_hit_oam(c) {
             break;
         }
-        let op = match rd(q, gb, c.pc) {
+        let op = match mrd(&m, c.pc) {
             Some(v) => v,
             None => break,
         };
-        let mut p = plan(0);
-        if ticks + 5 * m >= limit {
+        let mut p = plan(0, ticks + 5 * mt < vram_until);
+        if ticks + 5 * mt >= limit {
             // Near `limit` the instruction's length decides whether it runs: it runs on a copy.
-            let mut d = c;
-            if !exec(q, gb, &mut d, &mut p, op) || ticks + (p.n - 1) * m >= limit {
+            let mut d = *c;
+            if !exec(&m, &mut d, &mut p, op) || ticks + (p.n - 1) * mt >= limit {
                 break;
             }
-            c = d;
+            *c = d;
         } else {
             // Until an instruction is known to be plain, the handlers change nothing but these
             // latches (`pc` by operand reads, `z`, `w`, `cb_opcode`, and `exec`'s `opcode` and
             // IME), so only they are kept to put back. No struct is copied.
             let (pc0, op0, z0, w0, cb0) = (c.pc, c.opcode, c.z, c.w, c.cb_opcode);
             let (ime0, sched0) = (c.ime, c.ime_scheduled);
-            if !exec(q, gb, &mut c, &mut p, op) {
+            if !exec(&m, c, &mut p, op) {
                 c.pc = pc0;
                 c.opcode = op0;
                 c.z = z0;
@@ -321,10 +386,10 @@ pub fn run(q: &Quick, gb: &mut Gb, m: u64, limit: u64, room: u64, pending: u8, s
         }
         let mut i: usize = 0;
         while i < (p.count as usize) {
-            wr(q, gb, p.wa[i], p.wv[i]);
+            wr(&mut m, p.wa[i], p.wv[i]);
             i = i + 1;
         }
-        ticks = ticks + p.n * m;
+        ticks = ticks + p.n * mt;
         cycles = cycles + p.n;
         count = count + 1;
         if single {
@@ -336,7 +401,6 @@ pub fn run(q: &Quick, gb: &mut Gb, m: u64, limit: u64, room: u64, pending: u8, s
         c.idu_addr = Some(c.pc);
         c.phase = Phase::Fetch;
         c.step = 0;
-        gb.cpu = c;
         gb.counters.cycles = gb.counters.cycles.wrapping_add(cycles);
         gb.counters.instructions = gb.counters.instructions.wrapping_add(count);
         gb.counters.ticks = ticks;
@@ -347,7 +411,7 @@ pub fn run(q: &Quick, gb: &mut Gb, m: u64, limit: u64, room: u64, pending: u8, s
 /// One instruction from its opcode (already fetched): IME's delay, PC past the opcode, then the
 /// handler. False if it is not plain (or has no length).
 #[inline(always)]
-fn exec(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+fn exec(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
     if c.ime_scheduled {
         c.ime = true;
         c.ime_scheduled = false;
@@ -355,10 +419,10 @@ fn exec(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
     c.pc = c.pc.wrapping_add(1);
     c.opcode = op;
     let ok = match op >> 6 {
-        0 => low(q, gb, c, p, op),
-        1 => load(q, gb, c, p, op),
-        2 => alu_r(q, gb, c, p, op),
-        _ => high(q, gb, c, p, op),
+        0 => low(m, c, p, op),
+        1 => load(m, c, p, op),
+        2 => alu_r(m, c, p, op),
+        _ => high(m, c, p, op),
     };
     ok && p.n > 0
 }
@@ -373,20 +437,20 @@ fn may_hit_oam(c: &Cpu) -> bool {
 
 /// Reads the immediate byte at PC and advances PC.
 #[inline(always)]
-fn imm(q: &Quick, gb: &Gb, c: &mut Cpu) -> Option<u8> {
-    let v = rd(q, gb, c.pc);
+fn imm(m: &Mem, c: &mut Cpu) -> Option<u8> {
+    let v = mrd(m, c.pc);
     c.pc = c.pc.wrapping_add(1);
     v
 }
 
 /// $00-$3F.
-fn low(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+fn low(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
     match op & 7 {
-        0 => row0(q, gb, c, p, op),
+        0 => row0(m, c, p, op),
         1 => {
             if op & 0x08 == 0 {
-                let lo = match imm(q, gb, c) { Some(v) => v, None => return false };
-                let hi = match imm(q, gb, c) { Some(v) => v, None => return false };
+                let lo = match imm(m, c) { Some(v) => v, None => return false };
+                let hi = match imm(m, c) { Some(v) => v, None => return false };
                 c.z = lo;
                 c.w = hi;
                 set_rr(c, op >> 4, pair(hi, lo));
@@ -397,7 +461,7 @@ fn low(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
             }
             true
         }
-        2 => indirect(q, gb, c, p, op),
+        2 => indirect(m, c, p, op),
         3 => {
             let n = (op >> 4) & 3;
             let v = get_rr(c, n);
@@ -405,13 +469,13 @@ fn low(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
             p.n = 2;
             true
         }
-        4 | 5 => inc_dec_op(q, gb, c, p, op),
+        4 | 5 => inc_dec_op(m, c, p, op),
         6 => {
-            let v = match imm(q, gb, c) { Some(v) => v, None => return false };
+            let v = match imm(m, c) { Some(v) => v, None => return false };
             let n = (op >> 3) & 7;
             if n == 6 {
                 let hl = pair(c.h, c.l);
-                if !writable(hl) {
+                if !writable(p, hl) {
                     return false;
                 }
                 add_write(p, hl, v);
@@ -443,7 +507,7 @@ fn add_hl(c: &mut Cpu, v: u16) {
 }
 
 /// NOP, LD (nn),SP, JR (STOP is left to the M-cycle path).
-fn row0(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+fn row0(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
     match op {
         0x00 => {
             p.n = 1;
@@ -451,13 +515,13 @@ fn row0(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
         }
         0x10 => false,
         0x08 => {
-            let lo = match imm(q, gb, c) { Some(v) => v, None => return false };
-            let hi = match imm(q, gb, c) { Some(v) => v, None => return false };
+            let lo = match imm(m, c) { Some(v) => v, None => return false };
+            let hi = match imm(m, c) { Some(v) => v, None => return false };
             c.z = lo;
             c.w = hi;
             let a = pair(hi, lo);
             let a1 = a.wrapping_add(1);
-            if !writable(a) || !writable(a1) {
+            if !writable(p, a) || !writable(p, a1) {
                 return false;
             }
             add_write(p, a, c.sp as u8);
@@ -466,7 +530,7 @@ fn row0(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
             true
         }
         _ => {
-            let e = match imm(q, gb, c) { Some(v) => v, None => return false };
+            let e = match imm(m, c) { Some(v) => v, None => return false };
             if op == 0x18 || cond(c, op >> 3) {
                 c.pc = c.pc.wrapping_add(signed(e));
                 p.n = 3;
@@ -479,13 +543,13 @@ fn row0(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
 }
 
 /// LD (rr),A and LD A,(rr) for BC, DE, HL+ and HL-.
-fn indirect(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+fn indirect(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
     let n = (op >> 4) & 3;
     let addr = if n < 2 { get_rr(c, n) } else { pair(c.h, c.l) };
     if op & 0x08 != 0 {
-        c.a = match rd(q, gb, addr) { Some(v) => v, None => return false };
+        c.a = match mrd(m, addr) { Some(v) => v, None => return false };
     } else {
-        if !writable(addr) {
+        if !writable(p, addr) {
             return false;
         }
         add_write(p, addr, c.a);
@@ -501,7 +565,7 @@ fn indirect(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
 }
 
 /// INC r, DEC r and their (HL) forms.
-fn inc_dec_op(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+fn inc_dec_op(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
     let n = (op >> 3) & 7;
     let down = op & 7 == 5;
     if n != 6 {
@@ -512,10 +576,10 @@ fn inc_dec_op(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
         return true;
     }
     let hl = pair(c.h, c.l);
-    if !writable(hl) {
+    if !writable(p, hl) {
         return false;
     }
-    let v = match rd(q, gb, hl) { Some(v) => v, None => return false };
+    let v = match mrd(m, hl) { Some(v) => v, None => return false };
     let r = inc_dec(c, v, down);
     add_write(p, hl, r);
     p.n = 3;
@@ -542,19 +606,19 @@ fn accumulator(c: &mut Cpu, op: u8) {
 }
 
 /// $40-$7F (HALT is left to the M-cycle path).
-fn load(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+fn load(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
     if op == 0x76 {
         return false;
     }
     let dst = (op >> 3) & 7;
     let src = op & 7;
     if src == 6 {
-        let v = match rd(q, gb, pair(c.h, c.l)) { Some(v) => v, None => return false };
+        let v = match mrd(m, pair(c.h, c.l)) { Some(v) => v, None => return false };
         set_r(c, dst, v);
         p.n = 2;
     } else if dst == 6 {
         let hl = pair(c.h, c.l);
-        if !writable(hl) {
+        if !writable(p, hl) {
             return false;
         }
         add_write(p, hl, get_r(c, src));
@@ -568,10 +632,10 @@ fn load(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
 }
 
 /// $80-$BF.
-fn alu_r(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+fn alu_r(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
     let src = op & 7;
     if src == 6 {
-        let v = match rd(q, gb, pair(c.h, c.l)) { Some(v) => v, None => return false };
+        let v = match mrd(m, pair(c.h, c.l)) { Some(v) => v, None => return false };
         arith(c, op >> 3, v);
         p.n = 2;
     } else {
@@ -583,18 +647,18 @@ fn alu_r(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
 }
 
 /// $C0-$FF.
-fn high(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+fn high(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
     match op & 7 {
-        0 => high0(q, gb, c, p, op),
-        1 => high1(q, gb, c, p, op),
-        2 => high2(q, gb, c, p, op),
-        3 => high3(q, gb, c, p, op),
+        0 => high0(m, c, p, op),
+        1 => high1(m, c, p, op),
+        2 => high2(m, c, p, op),
+        3 => high3(m, c, p, op),
         4 => {
             if op >= 0xE0 {
                 return false;
             }
             let t = cond(c, op >> 3);
-            call(q, gb, c, p, t)
+            call(m, c, p, t)
         }
         5 => {
             if op & 0x08 == 0 {
@@ -602,13 +666,13 @@ fn high(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
                 let v = if n == 3 { pair(c.a, c.f) } else { get_rr(c, n) };
                 push2(c, p, v, 4)
             } else if op == 0xCD {
-                call(q, gb, c, p, true)
+                call(m, c, p, true)
             } else {
                 false
             }
         }
         6 => {
-            let v = match imm(q, gb, c) { Some(v) => v, None => return false };
+            let v = match imm(m, c) { Some(v) => v, None => return false };
             arith(c, op >> 3, v);
             p.n = 2;
             true
@@ -628,7 +692,7 @@ fn high(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
 fn push2(c: &mut Cpu, p: &mut Plan, v: u16, n: u64) -> bool {
     let a1 = c.sp.wrapping_sub(1);
     let a2 = c.sp.wrapping_sub(2);
-    if !writable(a1) || !writable(a2) {
+    if !writable(p, a1) || !writable(p, a2) {
         return false;
     }
     add_write(p, a1, (v >> 8) as u8);
@@ -639,9 +703,9 @@ fn push2(c: &mut Cpu, p: &mut Plan, v: u16, n: u64) -> bool {
 }
 
 /// Pops a word into `z` (low) and `w` (high).
-fn pop2(q: &Quick, gb: &Gb, c: &mut Cpu) -> bool {
-    let lo = match rd(q, gb, c.sp) { Some(v) => v, None => return false };
-    let hi = match rd(q, gb, c.sp.wrapping_add(1)) { Some(v) => v, None => return false };
+fn pop2(m: &Mem, c: &mut Cpu) -> bool {
+    let lo = match mrd(m, c.sp) { Some(v) => v, None => return false };
+    let hi = match mrd(m, c.sp.wrapping_add(1)) { Some(v) => v, None => return false };
     c.z = lo;
     c.w = hi;
     c.sp = c.sp.wrapping_add(2);
@@ -649,9 +713,9 @@ fn pop2(q: &Quick, gb: &Gb, c: &mut Cpu) -> bool {
 }
 
 /// CALL nn / CALL cc,nn.
-fn call(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, taken: bool) -> bool {
-    let lo = match imm(q, gb, c) { Some(v) => v, None => return false };
-    let hi = match imm(q, gb, c) { Some(v) => v, None => return false };
+fn call(m: &Mem, c: &mut Cpu, p: &mut Plan, taken: bool) -> bool {
+    let lo = match imm(m, c) { Some(v) => v, None => return false };
+    let hi = match imm(m, c) { Some(v) => v, None => return false };
     c.z = lo;
     c.w = hi;
     if !taken {
@@ -667,15 +731,15 @@ fn call(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, taken: bool) -> bool {
 }
 
 /// RET cc, LDH (n),A, LDH A,(n), ADD SP,e, LD HL,SP+e.
-fn high0(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+fn high0(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
     match op {
         0xE0 | 0xF0 => {
-            let n = match imm(q, gb, c) { Some(v) => v, None => return false };
+            let n = match imm(m, c) { Some(v) => v, None => return false };
             let a = 0xFF00 | (n as u16);
             if op == 0xF0 {
-                c.a = match rd(q, gb, a) { Some(v) => v, None => return false };
+                c.a = match mrd(m, a) { Some(v) => v, None => return false };
             } else {
-                if !writable(a) {
+                if !writable(p, a) {
                     return false;
                 }
                 add_write(p, a, c.a);
@@ -684,14 +748,14 @@ fn high0(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
             true
         }
         0xE8 => {
-            let e = match imm(q, gb, c) { Some(v) => v, None => return false };
+            let e = match imm(m, c) { Some(v) => v, None => return false };
             c.z = e;
             c.sp = sp_offset(c, e);
             p.n = 4;
             true
         }
         0xF8 => {
-            let e = match imm(q, gb, c) { Some(v) => v, None => return false };
+            let e = match imm(m, c) { Some(v) => v, None => return false };
             let v = sp_offset(c, e);
             set_rr(c, 2, v);
             p.n = 3;
@@ -702,7 +766,7 @@ fn high0(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
                 p.n = 2;
                 return true;
             }
-            if !pop2(q, gb, c) {
+            if !pop2(m, c) {
                 return false;
             }
             c.pc = pair(c.w, c.z);
@@ -713,10 +777,10 @@ fn high0(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
 }
 
 /// POP rr, RET, RETI, JP HL, LD SP,HL.
-fn high1(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+fn high1(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
     match op {
         0xC9 | 0xD9 => {
-            if !pop2(q, gb, c) {
+            if !pop2(m, c) {
                 return false;
             }
             c.pc = pair(c.w, c.z);
@@ -738,7 +802,7 @@ fn high1(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
             true
         }
         _ => {
-            if !pop2(q, gb, c) {
+            if !pop2(m, c) {
                 return false;
             }
             let n = (op >> 4) & 3;
@@ -756,14 +820,14 @@ fn high1(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
 }
 
 /// JP cc,nn, LD (C),A, LD A,(C), LD (nn),A, LD A,(nn).
-fn high2(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+fn high2(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
     match op {
         0xE2 | 0xF2 => {
             let a = 0xFF00 | (c.c as u16);
             if op == 0xF2 {
-                c.a = match rd(q, gb, a) { Some(v) => v, None => return false };
+                c.a = match mrd(m, a) { Some(v) => v, None => return false };
             } else {
-                if !writable(a) {
+                if !writable(p, a) {
                     return false;
                 }
                 add_write(p, a, c.a);
@@ -772,15 +836,15 @@ fn high2(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
             true
         }
         0xEA | 0xFA => {
-            let lo = match imm(q, gb, c) { Some(v) => v, None => return false };
-            let hi = match imm(q, gb, c) { Some(v) => v, None => return false };
+            let lo = match imm(m, c) { Some(v) => v, None => return false };
+            let hi = match imm(m, c) { Some(v) => v, None => return false };
             c.z = lo;
             c.w = hi;
             let a = pair(hi, lo);
             if op == 0xFA {
-                c.a = match rd(q, gb, a) { Some(v) => v, None => return false };
+                c.a = match mrd(m, a) { Some(v) => v, None => return false };
             } else {
-                if !writable(a) {
+                if !writable(p, a) {
                     return false;
                 }
                 add_write(p, a, c.a);
@@ -790,14 +854,14 @@ fn high2(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
         }
         _ => {
             let t = cond(c, op >> 3);
-            jump(q, gb, c, p, t)
+            jump(m, c, p, t)
         }
     }
 }
 
-fn jump(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, taken: bool) -> bool {
-    let lo = match imm(q, gb, c) { Some(v) => v, None => return false };
-    let hi = match imm(q, gb, c) { Some(v) => v, None => return false };
+fn jump(m: &Mem, c: &mut Cpu, p: &mut Plan, taken: bool) -> bool {
+    let lo = match imm(m, c) { Some(v) => v, None => return false };
+    let hi = match imm(m, c) { Some(v) => v, None => return false };
     c.z = lo;
     c.w = hi;
     if taken {
@@ -810,10 +874,10 @@ fn jump(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, taken: bool) -> bool {
 }
 
 /// JP nn, CB, DI, EI (the illegal opcodes are left to the M-cycle path).
-fn high3(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
+fn high3(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool {
     match op {
-        0xC3 => jump(q, gb, c, p, true),
-        0xCB => prefixed(q, gb, c, p),
+        0xC3 => jump(m, c, p, true),
+        0xCB => prefixed(m, c, p),
         0xF3 => {
             c.ime = false;
             c.ime_scheduled = false;
@@ -847,8 +911,8 @@ fn apply(c: &mut Cpu, cb: u8, v: u8) -> u8 {
 }
 
 /// The CB-prefixed opcodes.
-fn prefixed(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan) -> bool {
-    let cb = match imm(q, gb, c) { Some(v) => v, None => return false };
+fn prefixed(m: &Mem, c: &mut Cpu, p: &mut Plan) -> bool {
+    let cb = match imm(m, c) { Some(v) => v, None => return false };
     c.cb_opcode = cb;
     let n = cb & 7;
     if n != 6 {
@@ -859,8 +923,8 @@ fn prefixed(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan) -> bool {
         return true;
     }
     let hl = pair(c.h, c.l);
-    let v = match rd(q, gb, hl) { Some(v) => v, None => return false };
-    if (cb >> 6) != 1 && !writable(hl) {
+    let v = match mrd(m, hl) { Some(v) => v, None => return false };
+    if (cb >> 6) != 1 && !writable(p, hl) {
         return false;
     }
     let r = apply(c, cb, v);
@@ -872,3 +936,4 @@ fn prefixed(q: &Quick, gb: &Gb, c: &mut Cpu, p: &mut Plan) -> bool {
     p.n = 4;
     true
 }
+

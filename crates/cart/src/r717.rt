@@ -25,13 +25,17 @@ impl Plain {
         Plain { gated, enable: false }
     }
 
-    pub fn write(&mut self, addr: u16, v: u8) {
+    pub fn write(&mut self, addr: u16, v: u8)
+        ensures { self.old.gated ≡ false → self.new ≡ self.old }
+    {
         if self.gated && addr < 0x2000 {
             self.enable = (v & 0x0F) == 0x0A;
         }
     }
 
-    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window
+        ensures { self.now.gated ≡ false → specs.abs.window result ≡ specs.mbc.ram_window ram_len 0 addr }
+    {
         if self.gated && !self.enable {
             Window::Open
         } else {

@@ -52,12 +52,20 @@ impl Rtc {
         }
     }
 
-    pub fn halted(&self) -> bool {
+    pub fn halted(&self) -> bool
+        ensures { result ≡ specs.rtc.halted (specs.abs.rtc self.now) }
+    {
         (self.days_high & 0x40) != 0
     }
 
     /// One crystal period (1/32768 s).
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self)
+        ensures {
+            self.old.r717 ≡ false →
+            (specs.abs.rtc self.new ≡ specs.rtc.tick (specs.abs.rtc self.old))
+            × (self.new.r717 ≡ false)
+        }
+    {
         if self.r717 {
             self.advance_r717(1);
             return;
@@ -72,7 +80,12 @@ impl Rtc {
         }
     }
 
-    fn second(&mut self) {
+    fn second(&mut self)
+        ensures {
+            (specs.abs.rtc self.new ≡ specs.rtc.second (specs.abs.rtc self.old))
+            × (self.new.r717 ≡ self.old.r717)
+        }
+    {
         self.seconds = self.seconds.wrapping_add(1) & 0x3F;
         if self.seconds != 60 {
             return;
@@ -91,7 +104,12 @@ impl Rtc {
         self.add_days(1);
     }
 
-    fn add_days(&mut self, n: u64) {
+    fn add_days(&mut self, n: u64)
+        ensures {
+            (specs.abs.rtc self.new ≡ specs.rtc.add_days (specs.abs.rtc self.old) n)
+            × (self.new.r717 ≡ self.old.r717)
+        }
+    {
         let now = (((self.days_high & 0x01) as u64) << 8) | (self.days_low as u64);
         let total = now.wrapping_add(n);
         if total >= 512 {
@@ -102,7 +120,12 @@ impl Rtc {
     }
 
     /// `n` seconds at once; the same as `n` calls of `second`. The halt bit is not looked at.
-    pub fn advance_seconds(&mut self, n: u64) {
+    pub fn advance_seconds(&mut self, n: u64)
+        ensures {
+            (specs.abs.rtc self.new ≡ specs.rtc.advance_seconds n (specs.abs.rtc self.old))
+            × (self.new.r717 ≡ self.old.r717)
+        }
+    {
         let mut left = n;
         // Out-of-range registers count one by one until they wrap.
         while left > 0 && (self.seconds >= 60 || self.minutes >= 60 || self.hours >= 24) {
@@ -120,7 +143,13 @@ impl Rtc {
     }
 
     /// `ticks` ticks at once; the same as `ticks` calls of `tick`.
-    pub fn advance(&mut self, ticks: u64) {
+    pub fn advance(&mut self, ticks: u64)
+        ensures {
+            self.old.r717 ≡ false →
+            (specs.abs.rtc self.new ≡ specs.rtc.advance (specs.abs.rtc self.old) ticks)
+            × (self.new.r717 ≡ false)
+        }
+    {
         if self.r717 {
             self.advance_r717(ticks);
             return;
@@ -135,12 +164,19 @@ impl Rtc {
     }
 
     /// Copies the running registers to the latch.
-    pub fn latch(&mut self) {
+    pub fn latch(&mut self)
+        ensures {
+            (specs.abs.rtc self.new ≡ specs.rtc.latch (specs.abs.rtc self.old))
+            × (self.new.r717 ≡ self.old.r717)
+        }
+    {
         self.latched = [self.seconds, self.minutes, self.hours, self.days_low, self.days_high];
     }
 
     /// Reads latched register `reg` (0..=4). Unused bits read 0 (Gambatte, SameBoy).
-    pub fn read(&self, reg: u8) -> u8 {
+    pub fn read(&self, reg: u8) -> u8
+        ensures { self.now.r717 ≡ false → result ≡ specs.rtc.read (specs.abs.rtc self.now) reg }
+    {
         if self.r717 {
             return self.latched[(reg as usize) % 5];
         }
@@ -154,7 +190,13 @@ impl Rtc {
     }
 
     /// Writes running register `reg` (0..=4). The latch does not change.
-    pub fn write(&mut self, reg: u8, v: u8) {
+    pub fn write(&mut self, reg: u8, v: u8)
+        ensures {
+            self.old.r717 ≡ false →
+            (specs.abs.rtc self.new ≡ specs.rtc.write (specs.abs.rtc self.old) reg v)
+            × (self.new.r717 ≡ false)
+        }
+    {
         if self.r717 {
             self.write_r717(reg, v);
             return;

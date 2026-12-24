@@ -10,6 +10,8 @@ age-test-roms/ly/ly-dmgC-cgbBC.gb:dmg
 age-test-roms/ly/ly-ncmBC.gb:cgb
 age-test-roms/m3-bg-bgp/m3-bg-bgp.gb:cgb
 age-test-roms/m3-bg-lcdc/m3-bg-lcdc-ds.gb:cgb
+age-test-roms/m3-bg-lcdc/m3-bg-lcdc-nocgb.gb:cgb
+age-test-roms/m3-bg-lcdc/m3-bg-lcdc.gb:cgb
 age-test-roms/m3-bg-lcdc/m3-bg-lcdc.gb:dmg
 age-test-roms/m3-bg-scx/m3-bg-scx-ds.gb:cgb
 age-test-roms/m3-bg-scx/m3-bg-scx-nocgb.gb:cgb

@@ -21,7 +21,9 @@ pub enum Window {
 
 /// The 8 KiB window at `bank` of a RAM of `len` bytes (0 or a whole number of banks,
 /// a power of two), or `Open` if there is no RAM.
-pub fn ram_window(len: usize, bank: usize, addr: u16) -> Window {
+pub fn ram_window(len: usize, bank: usize, addr: u16) -> Window
+    ensures { specs.abs.window result ≡ specs.mbc.ram_window len bank addr }
+{
     if len == 0 {
         Window::Open
     } else {

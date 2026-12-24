@@ -18,23 +18,33 @@ pub struct Mmm01 {
 }
 
 impl Mmm01 {
-    pub fn new() -> Mmm01 {
+    pub fn new() -> Mmm01
+        ensures { result ≡ record { r0 = 0; r1 = 1; r2 = 0; r3 = 0 } }
+    {
         Mmm01 { r0: 0, r1: 1, r2: 0, r3: 0 }
     }
 
-    fn mapped(&self) -> bool {
+    fn mapped(&self) -> bool
+        ensures { result ≡ specs.mbc.mmm01_mapped (specs.abs.mmm01 self.now) }
+    {
         (self.r0 & 0x40) != 0
     }
 
-    fn rom_mask(&self) -> u8 {
+    fn rom_mask(&self) -> u8
+        ensures { result ≡ specs.mbc.mmm01_rom_mask (specs.abs.mmm01 self.now) }
+    {
         (self.r3 >> 1) & 0x1E
     }
 
-    fn ram_mask(&self) -> u8 {
+    fn ram_mask(&self) -> u8
+        ensures { result ≡ specs.mbc.mmm01_ram_mask (specs.abs.mmm01 self.now) }
+    {
         (self.r0 >> 4) & 0x03
     }
 
-    pub fn write(&mut self, addr: u16, v: u8) {
+    pub fn write(&mut self, addr: u16, v: u8)
+        ensures { specs.abs.mmm01 self.new ≡ specs.mbc.mmm01_write (specs.abs.mmm01 self.old) addr v }
+    {
         let free = !self.mapped();
         match addr >> 13 {
             0 => {
@@ -66,24 +76,34 @@ impl Mmm01 {
         }
     }
 
-    fn multiplex(&self) -> bool {
+    fn multiplex(&self) -> bool
+        ensures { result ≡ specs.mbc.mmm01_multiplex (specs.abs.mmm01 self.now) }
+    {
         (self.r3 & 0x40) != 0
     }
 
-    fn mode(&self) -> bool {
+    fn mode(&self) -> bool
+        ensures { result ≡ specs.mbc.mmm01_mode (specs.abs.mmm01 self.now) }
+    {
         (self.r3 & 0x01) != 0
     }
 
-    fn mid(&self) -> usize {
+    fn mid(&self) -> usize
+        ensures { result ≡ specs.mbc.mmm01_mid (specs.abs.mmm01 self.now) }
+    {
         ((self.r1 >> 5) & 0x03) as usize
     }
 
-    fn high(&self) -> usize {
+    fn high(&self) -> usize
+        ensures { result ≡ specs.mbc.mmm01_high (specs.abs.mmm01 self.now) }
+    {
         ((self.r2 >> 4) & 0x03) as usize
     }
 
     /// RAM bank low as seen in mode 0: unmasked bits read as 0.
-    fn ram_low(&self) -> usize {
+    fn ram_low(&self) -> usize
+        ensures { result ≡ specs.mbc.mmm01_ram_low (specs.abs.mmm01 self.now) }
+    {
         if self.mode() {
             (self.r2 & 0x03) as usize
         } else {
@@ -92,7 +112,9 @@ impl Mmm01 {
     }
 
     /// Unmasked bank at $0000-$3FFF. Unmapped, the last 32 KiB shows.
-    pub fn bank_low(&self) -> usize {
+    pub fn bank_low(&self) -> usize
+        ensures { result ≡ specs.mbc.mmm01_bank_low (specs.abs.mmm01 self.now) }
+    {
         if !self.mapped() {
             return 0x1FE;
         }
@@ -102,7 +124,9 @@ impl Mmm01 {
     }
 
     /// Unmasked bank at $4000-$7FFF.
-    pub fn bank_high(&self) -> usize {
+    pub fn bank_high(&self) -> usize
+        ensures { result ≡ specs.mbc.mmm01_bank_high (specs.abs.mmm01 self.now) }
+    {
         if !self.mapped() {
             return 0x1FF;
         }
@@ -112,7 +136,9 @@ impl Mmm01 {
         (five as usize) | (middle << 5) | (self.high() << 7)
     }
 
-    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window
+        ensures { specs.abs.window result ≡ specs.mbc.mmm01_window (specs.abs.mmm01 self.now) ram_len addr }
+    {
         if (self.r0 & 0x0F) != 0x0A {
             return Window::Open;
         }

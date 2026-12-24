@@ -53,7 +53,12 @@ impl Huc3 {
         }
     }
 
-    pub fn power_cycle(&mut self) {
+    pub fn power_cycle(&mut self)
+        ensures {
+            (specs.abs.huc3 self.new ≡ specs.huc3.huc3_power_cycle (specs.abs.huc3 self.old))
+            × (self.new.r717 ≡ self.old.r717)
+        }
+    {
         self.mode = 0;
         self.bank = 1;
         self.ram_bank = 0;
@@ -66,11 +71,19 @@ impl Huc3 {
         self.writing = 0;
     }
 
-    pub fn bank_high(&self, banks: usize) -> usize {
+    pub fn bank_high(&self, banks: usize) -> usize
+        ensures { self.now.r717 ≡ false → result ≡ self.now.bank }
+    {
         if self.r717 { self.bank_high_r717(banks) } else { self.bank as usize }
     }
 
-    pub fn write(&mut self, addr: u16, v: u8) {
+    pub fn write(&mut self, addr: u16, v: u8)
+        ensures {
+            self.old.r717 ≡ false →
+            (specs.abs.huc3 self.new ≡ specs.huc3.huc3_write (specs.abs.huc3 self.old) addr v)
+            × (self.new.r717 ≡ false)
+        }
+    {
         if self.r717 {
             self.write_r717(addr, v);
             return;
@@ -83,7 +96,9 @@ impl Huc3 {
         }
     }
 
-    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window
+        ensures { self.now.r717 ≡ false → specs.abs.window result ≡ specs.huc3.huc3_window (specs.abs.huc3 self.now) ram_len addr }
+    {
         if self.r717 {
             return self.window_r717(ram_len, addr);
         }
@@ -99,7 +114,9 @@ impl Huc3 {
     }
 
     /// Reads a mailbox register; D7 is not connected and reads 1.
-    pub fn register(&self) -> u8 {
+    pub fn register(&self) -> u8
+        ensures { self.now.r717 ≡ false → result ≡ specs.huc3.huc3_register (specs.abs.huc3 self.now) }
+    {
         if self.r717 {
             return self.register_r717();
         }
@@ -110,7 +127,13 @@ impl Huc3 {
         }
     }
 
-    pub fn write_register(&mut self, v: u8) {
+    pub fn write_register(&mut self, v: u8)
+        ensures {
+            self.old.r717 ≡ false →
+            (specs.abs.huc3 self.new ≡ specs.huc3.huc3_write_register (specs.abs.huc3 self.old) v)
+            × (self.new.r717 ≡ false)
+        }
+    {
         if self.r717 {
             self.write_register_r717(v);
             return;
@@ -126,7 +149,12 @@ impl Huc3 {
         }
     }
 
-    fn execute(&mut self) {
+    fn execute(&mut self)
+        ensures {
+            (specs.abs.huc3 self.new ≡ specs.huc3.huc3_execute (specs.abs.huc3 self.old))
+            × (self.new.r717 ≡ self.old.r717)
+        }
+    {
         let arg = self.mailbox & 0x0F;
         match self.mailbox >> 4 {
             1 => {
@@ -146,7 +174,12 @@ impl Huc3 {
         }
     }
 
-    fn extended(&mut self, arg: u8) {
+    fn extended(&mut self, arg: u8)
+        ensures {
+            (specs.abs.huc3 self.new ≡ specs.huc3.huc3_extended (specs.abs.huc3 self.old) arg)
+            × (self.new.r717 ≡ self.old.r717)
+        }
+    {
         if arg == 0 {
             for i in 0..7usize {
                 self.io[i] = self.io[0x10 + i];
@@ -162,19 +195,31 @@ impl Huc3 {
         self.mailbox = 0x61;
     }
 
-    pub(crate) fn field(&self, at: usize) -> u64 {
+    pub(crate) fn field(&self, at: usize) -> u64
+        ensures { result ≡ specs.huc3.huc3_field self.now.io at }
+    {
         ((self.io[at] & 0x0F) as u64)
             | (((self.io[at + 1] & 0x0F) as u64) << 4)
             | (((self.io[at + 2] & 0x0F) as u64) << 8)
     }
 
-    pub(crate) fn set_field(&mut self, at: usize, v: u64) {
+    pub(crate) fn set_field(&mut self, at: usize, v: u64)
+        ensures {
+            (specs.abs.huc3 self.new ≡ specs.huc3.huc3_set_field (specs.abs.huc3 self.old) at v)
+            × (self.new.r717 ≡ self.old.r717)
+        }
+    {
         self.io[at] = (v & 0x0F) as u8;
         self.io[at + 1] = ((v >> 4) & 0x0F) as u8;
         self.io[at + 2] = ((v >> 8) & 0x0F) as u8;
     }
 
-    pub fn advance_minutes(&mut self, n: u64) {
+    pub fn advance_minutes(&mut self, n: u64)
+        ensures {
+            (specs.abs.huc3 self.new ≡ specs.huc3.huc3_advance_minutes (specs.abs.huc3 self.old) n)
+            × (self.new.r717 ≡ self.old.r717)
+        }
+    {
         if n == 0 {
             return;
         }
@@ -184,7 +229,12 @@ impl Huc3 {
         self.set_field(0x13, days);
     }
 
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self)
+        ensures {
+            (specs.abs.huc3 self.new ≡ specs.huc3.huc3_tick (specs.abs.huc3 self.old))
+            × (self.new.r717 ≡ self.old.r717)
+        }
+    {
         self.sub = self.sub.wrapping_add(1);
         if self.sub >= TICKS_PER_MINUTE {
             self.sub = 0;
@@ -192,7 +242,12 @@ impl Huc3 {
         }
     }
 
-    pub fn advance(&mut self, ticks: u64) {
+    pub fn advance(&mut self, ticks: u64)
+        ensures {
+            (specs.abs.huc3 self.new ≡ specs.huc3.huc3_advance (specs.abs.huc3 self.old) ticks)
+            × (self.new.r717 ≡ self.old.r717)
+        }
+    {
         let per = TICKS_PER_MINUTE as u64;
         let total = (self.sub as u64) + (ticks % per);
         self.sub = (total % per) as u32;

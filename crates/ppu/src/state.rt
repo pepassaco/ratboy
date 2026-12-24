@@ -408,6 +408,10 @@ fn fifo_pipeline(f: &mut Fifo, s: &mut St) {
     s.bytes(&mut f.cur_data);
     s.b(&mut f.last_tileset);
     s.u8(&mut f.data_for_sel_glitch);
+    s.u64(&mut f.dma_t0);
+    s.bytes(&mut f.oam_old);
+    s.u8(&mut f.scan_y);
+    s.u8(&mut f.scan_x);
     s.bytes(&mut f.bg_px);
     s.bytes(&mut f.bg_pal);
     s.bools(&mut f.bg_pri);

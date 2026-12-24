@@ -19,7 +19,14 @@ pub struct Huc1 {
 }
 
 impl Huc1 {
-    pub fn new(r717: bool) -> Huc1 {
+    pub fn new(r717: bool) -> Huc1
+        ensures {
+            result ≡ record {
+                ir_mode = false; bank = 1; ram_bank = 0; led = false; r717 = r717;
+                ram_enable = false; mode = false;
+            }
+        }
+    {
         Huc1 {
             ir_mode: false,
             bank: 1,
@@ -31,11 +38,19 @@ impl Huc1 {
         }
     }
 
-    pub fn bank_high(&self) -> usize {
+    pub fn bank_high(&self) -> usize
+        ensures { self.now.r717 ≡ false → result ≡ self.now.bank }
+    {
         if self.r717 { self.bank_high_r717() } else { self.bank as usize }
     }
 
-    pub fn write(&mut self, addr: u16, v: u8) {
+    pub fn write(&mut self, addr: u16, v: u8)
+        ensures {
+            self.old.r717 ≡ false →
+            (specs.abs.huc1 self.new ≡ specs.mbc.huc1_write (specs.abs.huc1 self.old) addr v)
+            × (self.new.r717 ≡ false)
+        }
+    {
         if self.r717 {
             self.write_r717(addr, v);
             return;
@@ -48,7 +63,9 @@ impl Huc1 {
         }
     }
 
-    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window
+        ensures { self.now.r717 ≡ false → specs.abs.window result ≡ specs.mbc.huc1_window (specs.abs.huc1 self.now) ram_len addr }
+    {
         if self.r717 {
             return self.window_r717(ram_len, addr);
         }

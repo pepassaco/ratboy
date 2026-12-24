@@ -84,7 +84,9 @@ pub fn same_logo(rom: &[u8], a: usize, b: usize) -> bool {
 /// 8 KiB RAM banks the board carries, by $0149, as Gambatte-Speedrun sizes them (so that
 /// .sav files have the same length). MBC2's built-in RAM is not counted here.
 /// https://gbdev.io/pandocs/The_Cartridge_Header.html#0149--ram-size
-pub fn ram_banks(ram_size_code: u8) -> usize {
+pub fn ram_banks(ram_size_code: u8) -> usize
+    ensures { result ≡ specs.cart.ram_banks ram_size_code }
+{
     match ram_size_code {
         0 => 0,
         1 => 1,

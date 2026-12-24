@@ -41,10 +41,13 @@ pub fn start(p: &mut Ppu, video: &mut Video) {
         p.fifo.wx_triggered = false;
     }
     p.fifo.win_start_req = false;
-    if p.fifo.win_pending != 0 && p.fifo.lcdc & 0x20 != 0 {
+    if p.fifo.win_pending != 0 {
         p.fifo.win_pending = 0;
-        p.fifo.wx_triggered = true;
-        p.fifo.window_tile_x = 1;
+        p.fifo.wx_triggered = p.fifo.lcdc & 0x20 != 0;
+        if p.fifo.wx_triggered {
+            p.fifo.window_y = p.fifo.window_y.wrapping_add(1);
+            p.fifo.window_tile_x = 1;
+        }
     }
     p.fifo.m3 = true;
     top(p, video);
@@ -102,12 +105,6 @@ fn top(p: &mut Ppu, video: &mut Video) {
         } else if !p.cgb && p.fifo.wx == 166 && p.fifo.wx == p.fifo.position_in_line.wrapping_add(7) {
             p.fifo.window_y = p.fifo.window_y.wrapping_add(1);
         }
-    } else if !p.fifo.wx_triggered && p.fifo.wy_triggered && !p.cgb && p.fifo.wx == 166
-        && p.fifo.position_in_line == 159
-    {
-        // DMG, WX = 166 with the window disabled: the window line still counts (Gambatte
-        // `window/on_screen/wxA6_late_we_reenable_*`, dmg08).
-        p.fifo.window_y = p.fifo.window_y.wrapping_add(1);
     }
     after_window(p, video);
 }
@@ -220,9 +217,30 @@ fn obj_a(p: &mut Ppu, video: &mut Video) {
     }
     fetch::advance(p);
     let i = p.fifo.vis_idx[(p.fifo.n_vis - 1) as usize] as usize;
-    p.fifo.obj_tile = crate::render::oam_at(p, i * 4 + 2);
-    p.fifo.obj_flags = crate::render::oam_at(p, i * 4 + 3);
+    p.fifo.obj_tile = obj_oam(p, i * 4 + 2);
+    p.fifo.obj_flags = obj_oam(p, i * 4 + 3);
     sleep(p, S_OBJ_B, 2);
+}
+
+/// An OAM read of the object fetch. While OAM DMA runs, the PPU reads the OAM word the DMA is
+/// writing: byte `(dest & !1) | (addr & 1)`, `dest` the next byte the DMA writes (strikethrough
+/// test, DMG and CGB; SameBoy display.c `oam_read`, `dma_current_dest`). `dest` and the byte's
+/// value are taken at the pipeline's own time.
+fn obj_oam(p: &Ppu, addr: usize) -> u8 {
+    if !p.oam_dma {
+        return crate::render::oam_at(p, addr);
+    }
+    let t = p.fifo.cc;
+    let done: u64 = if t < p.fifo.dma_t0 { 0 } else { (t - p.fifo.dma_t0) / 4 + 1 };
+    let dest = if done > 160 { 160 } else { done as usize };
+    let a = (dest & !1) | (addr & 1);
+    if a >= 160 {
+        0xFF
+    } else if a < dest {
+        p.oam[a]
+    } else {
+        p.fifo.oam_old[a]
+    }
 }
 
 /// Object fetch: the low byte.
@@ -303,21 +321,16 @@ fn end(p: &mut Ppu, video: &mut Video) {
         p.fifo.last_color = c;
         p.fifo.lcd_x = p.fifo.lcd_x + 1;
     }
-    if p.fifo.line == 143 {
-        p.fifo.window_y = 0xFF;
-    }
-    // DMG, WX = 166: the window start is latched whatever LCDC.5 says and takes effect at the next
-    // line's start if the window is enabled then (r717's window model, pinned by Gambatte
-    // `window/on_screen/wxA6_*`, dmg08; SameBoy checks LCDC.5 here instead).
+    // DMG, WX = 166: the window start is latched whatever LCDC.5 says (no line increment here)
+    // and takes effect at the next line's start if the window is enabled then, or when LCDC.5
+    // goes on later (`queue.rt` set_lcdc). r717's window model, pinned by Gambatte
+    // `window/on_screen/wxA6_*`, dmg08; SameBoy checks LCDC.5 here instead. r717 also counts a
+    // line at the first trigger in plotPixel; the tests reject that.
     p.fifo.wx_triggered = false;
     if !p.cgb && p.fifo.wy_triggered && p.fifo.wx == 166 {
-        p.fifo.window_y = p.fifo.window_y.wrapping_add(1);
-        if p.fifo.lcdc & 0x20 != 0 {
-            p.fifo.wx_triggered = true;
-            p.fifo.window_tile_x = 1;
-        } else {
-            p.fifo.win_pending = 2;
-        }
+        let on = p.fifo.lcdc & 0x20 != 0;
+        p.fifo.wx_triggered = on;
+        p.fifo.win_pending = 2;
     }
     stop(p);
 }

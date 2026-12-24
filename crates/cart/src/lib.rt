@@ -191,7 +191,9 @@ fn mbc1_of(rom: &[u8], old: bool) -> Mbc {
 }
 
 /// Bytes of RAM the board has, and what a byte of it holds with no save data.
-fn ram_shape(header: &Header, mbc: &Mbc) -> (usize, u8) {
+fn ram_shape(header: &Header, mbc: &Mbc) -> (usize, u8)
+    ensures { specs.abs.hardware mbc.now → result.1 ≡ specs.cart.fill_of (specs.abs.board mbc.now) }
+{
     let banks = header::ram_banks(header.ram_size_code);
     match mbc {
         Mbc::Mbc2(m) => {
@@ -232,7 +234,9 @@ impl Cart {
         Ok(Cart { rom: Arc::new(rom), header, mbc, ram: vec![fill; ram_len], battery, rtc_stamp: 0 })
     }
 
-    fn rom_bank_low(&self) -> usize {
+    fn rom_bank_low(&self) -> usize
+        ensures { specs.abs.hardware self.now.mbc → result ≡ specs.cart.rom_bank_low (specs.abs.board self.now.mbc) }
+    {
         match &self.mbc {
             Mbc::Mbc1(m) => m.bank_low(),
             Mbc::Mmm01(m) => m.bank_low(),
@@ -240,7 +244,9 @@ impl Cart {
         }
     }
 
-    fn rom_bank_high(&self) -> usize {
+    fn rom_bank_high(&self) -> usize
+        ensures { specs.abs.hardware self.now.mbc → result ≡ specs.cart.rom_bank_high (specs.abs.board self.now.mbc) }
+    {
         match &self.mbc {
             Mbc::Plain(_) => 1,
             Mbc::Mbc1(m) => m.bank_high(),
@@ -255,14 +261,18 @@ impl Cart {
 
     /// The offset in the ROM that `addr` ($0000-$7FFF) reads now. Bank bits beyond the ROM
     /// are not connected.
-    pub fn rom_offset(&self, addr: u16) -> usize {
+    pub fn rom_offset(&self, addr: u16) -> usize
+        ensures { specs.abs.hardware self.now.mbc → result ≡ specs.cart.rom_offset (specs.abs.cart self.now) addr }
+    {
         let bank = if addr < 0x4000 { self.rom_bank_low() } else { self.rom_bank_high() };
         let banks = self.rom.len() / BANK;
         (bank % banks) * BANK + ((addr & 0x3FFF) as usize)
     }
 
     /// What is at $A000-$BFFF now.
-    pub fn window(&self, addr: u16) -> Window {
+    pub fn window(&self, addr: u16) -> Window
+        ensures { specs.abs.hardware self.now.mbc → specs.abs.window result ≡ specs.cart.window (specs.abs.cart self.now) addr }
+    {
         let len = self.ram.len();
         match &self.mbc {
             Mbc::Plain(m) => m.window(len, addr),
@@ -278,7 +288,9 @@ impl Cart {
 
     /// The CPU (or DMA) reads `addr`, in $0000-$7FFF or $A000-$BFFF; $FF where nothing
     /// drives the bus.
-    pub fn read(&self, addr: u16) -> u8 {
+    pub fn read(&self, addr: u16) -> u8
+        ensures { specs.abs.hardware self.now.mbc → result ≡ specs.cart.or_open (specs.cart.read_driven (specs.abs.cart self.now) addr) }
+    {
         match self.read_driven(addr) {
             Some(v) => v,
             None => 0xFF,
@@ -287,7 +299,9 @@ impl Cart {
 
     /// As `read`, but `None` where the cartridge drives nothing, for a console that models
     /// what the open bus holds.
-    pub fn read_driven(&self, addr: u16) -> Option<u8> {
+    pub fn read_driven(&self, addr: u16) -> Option<u8>
+        ensures { specs.abs.hardware self.now.mbc → result ≡ specs.cart.read_driven (specs.abs.cart self.now) addr }
+    {
         if addr < 0x8000 {
             Some(self.rom[self.rom_offset(addr)])
         } else if addr >= 0xA000 && addr < 0xC000 {
@@ -297,7 +311,9 @@ impl Cart {
         }
     }
 
-    fn read_window(&self, w: Window) -> Option<u8> {
+    fn read_window(&self, w: Window) -> Option<u8>
+        ensures { specs.abs.hardware self.now.mbc → result ≡ specs.cart.read_window (specs.abs.cart self.now) (specs.abs.window w) }
+    {
         match w {
             Window::Open => None,
             Window::Ram(i) => Some(self.ram[i]),
@@ -319,7 +335,13 @@ impl Cart {
 
     /// The CPU writes `addr`, in $0000-$7FFF (registers) or $A000-$BFFF. A RAM write is
     /// complete when this returns.
-    pub fn write(&mut self, addr: u16, v: u8) {
+    pub fn write(&mut self, addr: u16, v: u8)
+        ensures {
+            specs.abs.hardware self.old.mbc → 
+            (specs.abs.cart self.new ≡ specs.cart.cart_write (specs.abs.cart self.old) addr v)
+            × specs.abs.hardware self.new.mbc
+        }
+    {
         if addr < 0x8000 {
             self.write_register(addr, v);
         } else if addr >= 0xA000 && addr < 0xC000 {
@@ -328,7 +350,13 @@ impl Cart {
         }
     }
 
-    fn write_register(&mut self, addr: u16, v: u8) {
+    fn write_register(&mut self, addr: u16, v: u8)
+        ensures {
+            specs.abs.hardware self.old.mbc → 
+            (specs.abs.cart self.new ≡ record (specs.abs.cart self.old) { mbc = specs.cart.register_write (specs.abs.board self.old.mbc) addr v })
+            × specs.abs.hardware self.new.mbc
+        }
+    {
         match &mut self.mbc {
             Mbc::Plain(m) => m.write(addr, v),
             Mbc::Mbc1(m) => m.write(addr, v),
@@ -341,7 +369,13 @@ impl Cart {
         }
     }
 
-    fn write_window(&mut self, w: Window, v: u8) {
+    fn write_window(&mut self, w: Window, v: u8)
+        ensures {
+            specs.abs.hardware self.old.mbc → 
+            (specs.abs.cart self.new ≡ specs.cart.write_window (specs.abs.cart self.old) (specs.abs.window w) v)
+            × specs.abs.hardware self.new.mbc
+        }
+    {
         match w {
             Window::Open => {}
             Window::Ram(i) => self.ram[i] = v,
@@ -367,7 +401,13 @@ impl Cart {
 
     /// One period of the cartridge's 32768 Hz crystal: the console calls this once every
     /// 256 of its ticks, powered or not.
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self)
+        ensures {
+            specs.abs.hardware self.old.mbc → 
+            (specs.abs.cart self.new ≡ specs.cart.cart_tick (specs.abs.cart self.old))
+            × specs.abs.hardware self.new.mbc
+        }
+    {
         match &mut self.mbc {
             Mbc::Mbc3(m) => {
                 if m.has_rtc {
@@ -380,7 +420,13 @@ impl Cart {
     }
 
     /// The same as `ticks` calls of `tick`, for long intervals.
-    pub fn advance(&mut self, ticks: u64) {
+    pub fn advance(&mut self, ticks: u64)
+        ensures {
+            specs.abs.hardware self.old.mbc → 
+            (specs.abs.cart self.new ≡ specs.cart.cart_advance (specs.abs.cart self.old) ticks)
+            × specs.abs.hardware self.new.mbc
+        }
+    {
         match &mut self.mbc {
             Mbc::Mbc3(m) => {
                 if m.has_rtc {
@@ -397,7 +443,13 @@ impl Cart {
     /// up); calling it again changes nothing.
     ///
     /// RAM of a board with no battery loses its contents: it is refilled with $FF.
-    pub fn power_cycle(&mut self) {
+    pub fn power_cycle(&mut self)
+        ensures {
+            specs.abs.hardware self.old.mbc → 
+            (specs.abs.cart self.new ≡ specs.cart.power_cycle (specs.abs.cart self.old))
+            × specs.abs.hardware self.new.mbc
+        }
+    {
         self.reset_registers();
         if !self.battery {
             let (_, fill) = ram_shape(&self.header, &self.mbc);
@@ -407,7 +459,13 @@ impl Cart {
         }
     }
 
-    fn reset_registers(&mut self) {
+    fn reset_registers(&mut self)
+        ensures {
+            specs.abs.hardware self.old.mbc → 
+            (specs.abs.cart self.new ≡ record (specs.abs.cart self.old) { mbc = specs.cart.reset_board (specs.abs.board self.old.mbc) })
+            × specs.abs.hardware self.new.mbc
+        }
+    {
         match &mut self.mbc {
             Mbc::Plain(m) => m.enable = false,
             Mbc::Mbc1(m) => m.power_cycle(),
@@ -421,7 +479,9 @@ impl Cart {
     }
 
     /// Whether the rumble motor is running.
-    pub fn rumble(&self) -> bool {
+    pub fn rumble(&self) -> bool
+        ensures { specs.abs.hardware self.now.mbc → result ≡ specs.cart.rumble (specs.abs.board self.now.mbc) }
+    {
         match &self.mbc {
             Mbc::Mbc5(m) => m.motor,
             _ => false,

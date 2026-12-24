@@ -1,0 +1,90 @@
+-- The implementation's types as the specification's. SPDX-License-Identifier: GPL-2.0-only.
+--
+-- Not exported to Lean: it names the types that the compiler generates for the crate. It only
+-- renames the constructors and fields.
+
+from Rattle.cart.types use
+    huc1-Huc1 as Huc1, mbc1-Mbc1 as Mbc1, mbc2-Mbc2 as Mbc2, mbc3-Mbc3 as Mbc3, mbc5-Mbc5 as Mbc5,
+    mmm01-Mmm01 as Mmm01, rtc-Rtc as Rtc, window-Window as Window, huc3-Huc3 as Huc3,
+    r717-Plain as Plain, Cart, Mbc
+from Rattle.cart.specs.CartState use
+    CartCore, CartWindow, M1, M2, M3, M5, MHuc1, MHuc3, MMmm01, MPlain, WHuc3, WIr, WNibble,
+    WOpen, WRam, WRamRo, WRtc
+from RattleGenerated.Prelude use ⊤
+from std.Bool use false
+from std.Path use ◌≡◌
+
+abbrev pub window : Window → CartWindow
+window Window.Open = WOpen
+window (Window.Ram i) = WRam i
+window (Window.RamRo i) = WRamRo i
+window (Window.Nibble i) = WNibble i
+window (Window.Rtc reg) = WRtc reg
+window Window.Ir = WIr
+window Window.Huc3 = WHuc3
+
+abbrev pub mbc1 : Mbc1 → Rattle.cart.specs.CartState.Mbc1
+mbc1 m = record {
+  ram_enable = m.ram_enable; bank1 = m.bank1; bank2 = m.bank2; mode = m.mode;
+  multicart = m.multicart;
+}
+
+abbrev pub mbc2 : Mbc2 → Rattle.cart.specs.CartState.Mbc2
+mbc2 m = record { ram_enable = m.ram_enable; bank = m.bank }
+
+abbrev pub rtc : Rtc → Rattle.cart.specs.CartState.Rtc
+rtc r = record {
+  seconds = r.seconds; minutes = r.minutes; hours = r.hours; days_low = r.days_low;
+  days_high = r.days_high; sub = r.sub; latched = r.latched;
+}
+
+abbrev pub mbc3 : Mbc3 → Rattle.cart.specs.CartState.Mbc3
+mbc3 m = record {
+  ram_enable = m.ram_enable; bank = m.bank; select = m.select; mbc30 = m.mbc30;
+  has_rtc = m.has_rtc; rtc = rtc m.rtc;
+}
+
+abbrev pub mbc5 : Mbc5 → Rattle.cart.specs.CartState.Mbc5
+mbc5 m = record {
+  ram_enable = m.ram_enable; bank_low = m.bank_low; bank_top = m.bank_top;
+  ram_bank = m.ram_bank; has_rumble = m.has_rumble; motor = m.motor;
+}
+
+abbrev pub huc1 : Huc1 → Rattle.cart.specs.CartState.Huc1
+huc1 m = record { ir_mode = m.ir_mode; bank = m.bank; ram_bank = m.ram_bank; led = m.led }
+
+abbrev pub mmm01 : Mmm01 → Rattle.cart.specs.CartState.Mmm01
+mmm01 m = record { r0 = m.r0; r1 = m.r1; r2 = m.r2; r3 = m.r3 }
+
+abbrev pub huc3 : Huc3 → Rattle.cart.specs.CartState.Huc3
+huc3 m = record {
+  mode = m.mode; bank = m.bank; ram_bank = m.ram_bank; io = m.io; index = m.index;
+  mailbox = m.mailbox; high_read_only = m.high_read_only; sub = m.sub;
+}
+
+abbrev pub board : Mbc → Rattle.cart.specs.CartState.CartMbc
+board (Mbc.Plain m) = MPlain m.enable
+board (Mbc.Mbc1 m) = M1 (mbc1 m)
+board (Mbc.Mbc2 m) = M2 (mbc2 m)
+board (Mbc.Mbc3 m) = M3 (mbc3 m)
+board (Mbc.Mbc5 m) = M5 (mbc5 m)
+board (Mbc.Huc1 m) = MHuc1 (huc1 m)
+board (Mbc.Huc3 m) = MHuc3 (huc3 m)
+board (Mbc.Mmm01 m) = MMmm01 (mmm01 m)
+
+-- The r717 flags are off, as `lib.rt` `build` always leaves them.
+abbrev pub hardware : Mbc → Type 0
+hardware (Mbc.Plain m) = m.gated ≡ false
+hardware (Mbc.Mbc1 m) = m.r717 ≡ false
+hardware (Mbc.Mbc2 m) = m.r717 ≡ false
+hardware (Mbc.Mbc3 m) = (m.r717 ≡ false) × (m.rtc.r717 ≡ false)
+hardware (Mbc.Mbc5 m) = m.r717 ≡ false
+hardware (Mbc.Huc1 m) = m.r717 ≡ false
+hardware (Mbc.Huc3 m) = m.r717 ≡ false
+hardware (Mbc.Mmm01 m) = ⊤
+
+abbrev pub cart : Cart → CartCore
+cart c = record {
+  rom = c.rom; cart_type = c.header.cart_type; ram_size_code = c.header.ram_size_code;
+  mbc = board c.mbc; ram = c.ram; battery = c.battery; rtc_stamp = c.rtc_stamp;
+}

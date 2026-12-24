@@ -1,0 +1,139 @@
+-- HuC3 (crates/cart/src/huc3.rt): banking and a microcontroller with a clock behind a mailbox.
+-- UNPINNED there: no hardware test ROM. SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Option use none, some
+from Rattle.cart.specs.CartState use
+    CartWindow, Huc3, WHuc3, WIr, WNibble, WOpen, WRam, WRamRo, WRtc
+from Rattle.cart.specs.CartMbc use ram_window
+
+abbrev pub huc3_power_cycle : Huc3 → Huc3
+huc3_power_cycle m =
+    record m { mode = 0; bank = 1; ram_bank = 0; index = 0; mailbox = 0; high_read_only = true }
+
+abbrev pub huc3_write : Huc3 → ℕ → ℕ → Huc3
+huc3_write m addr v =
+    cond (eqb (addr / 8192) 0) (record m { mode = bit_and v 15 })
+    (cond (eqb (addr / 8192) 1) (record m { bank = bit_and v 127 })
+    (cond (eqb (addr / 8192) 2) (record m { ram_bank = bit_and v 3 })
+    m))
+
+abbrev pub byte_at : List ℕ → ℕ → ℕ
+byte_at l i = elim (get_elem? l i) [ none ↦ 0 | some v ↦ v ]
+
+abbrev pub read_only : CartWindow → CartWindow
+read_only WOpen = WOpen
+read_only (WRam i) = WRamRo i
+read_only (WRamRo i) = WOpen
+read_only (WNibble i) = WOpen
+read_only (WRtc i) = WOpen
+read_only WIr = WOpen
+read_only WHuc3 = WOpen
+
+abbrev pub huc3_window : Huc3 → ℕ → ℕ → CartWindow
+huc3_window m len addr =
+    cond (eqb m.mode 0) (read_only (ram_window len m.ram_bank addr))
+    (cond (eqb m.mode 10) (ram_window len m.ram_bank addr)
+    (cond (leb 11 m.mode && leb m.mode 14) WHuc3
+    WOpen))
+
+-- D7 is not connected and reads 1.
+abbrev pub huc3_register : Huc3 → ℕ
+huc3_register m =
+    cond (eqb m.mode 11 || eqb m.mode 12) (bit_or 128 m.mailbox)
+    (cond (eqb m.mode 13) 255
+    192)
+
+-- `k` nibbles copied from `frm` to `dst`, lowest first.
+abbrev pub copy_nibbles : ℕ → List ℕ → ℕ → ℕ → List ℕ
+copy_nibbles zero io frm dst = io
+copy_nibbles (suc k) io frm dst =
+    set (copy_nibbles k io frm dst) (dst + k) (byte_at (copy_nibbles k io frm dst) (frm + k))
+
+abbrev pub extended_io : Huc3 → ℕ → Huc3
+extended_io m arg =
+    cond (eqb arg 0) (record m { io = copy_nibbles 7 m.io 16 0 })
+    (cond (eqb arg 1) (record m { io = copy_nibbles 7 m.io 0 16; sub = 0 })
+    m)
+
+abbrev pub huc3_extended : Huc3 → ℕ → Huc3
+huc3_extended m arg =
+    record (extended_io m arg) { high_read_only = eqb arg 2; mailbox = 97 }
+
+abbrev pub next_index : ℕ → ℕ
+next_index i = (i + 1) % 256
+
+abbrev pub execute_read : Huc3 → Huc3
+execute_read m =
+    record m {
+        mailbox = bit_or (bit_and m.mailbox 112) (bit_and (byte_at m.io m.index) 15);
+        index = next_index m.index;
+    }
+
+abbrev pub execute_write : Huc3 → ℕ → Huc3
+execute_write m arg =
+    record m {
+        io = cond (ltb m.index 32 || not m.high_read_only) (set m.io m.index arg) m.io;
+        index = next_index m.index;
+    }
+
+abbrev pub huc3_execute : Huc3 → Huc3
+huc3_execute m =
+    cond (eqb (m.mailbox / 16) 1) (execute_read m)
+    (cond (eqb (m.mailbox / 16) 3) (execute_write m (bit_and m.mailbox 15))
+    (cond (eqb (m.mailbox / 16) 4)
+        (record m { index = bit_or (bit_and m.index 240) (bit_and m.mailbox 15) })
+    (cond (eqb (m.mailbox / 16) 5)
+        (record m { index = bit_or (bit_and m.index 15) ((bit_and m.mailbox 15 * 16) % 256) })
+    (cond (eqb (m.mailbox / 16) 6) (huc3_extended m (bit_and m.mailbox 15))
+    m))))
+
+abbrev pub huc3_write_register : Huc3 → ℕ → Huc3
+huc3_write_register m v =
+    cond (eqb m.mode 11) (record m { mailbox = bit_and v 127 })
+    (cond (eqb m.mode 13)
+        (cond (eqb (bit_and v 1) 0) (huc3_execute m) m)
+    m)
+
+-- The 12-bit number in three nibbles.
+abbrev pub huc3_field : List ℕ → ℕ → ℕ
+huc3_field io at =
+    bit_or
+        (bit_or (bit_and (byte_at io at) 15) ((bit_and (byte_at io (at + 1)) 15 * 16) % 18446744073709551616))
+        ((bit_and (byte_at io (at + 2)) 15 * 256) % 18446744073709551616)
+
+abbrev pub set_field_io : List ℕ → ℕ → ℕ → List ℕ
+set_field_io io at v =
+    set (set (set io at (bit_and v 15)) (at + 1) (bit_and (v / 16) 15)) (at + 2)
+        (bit_and (v / 256) 15)
+
+abbrev pub huc3_set_field : Huc3 → ℕ → ℕ → Huc3
+huc3_set_field m at v = record m { io = set_field_io m.io at v }
+
+abbrev pub minute_total : Huc3 → ℕ → ℕ
+minute_total m n = (huc3_field m.io 16 + n % 1440) % 18446744073709551616
+
+abbrev pub day_total : Huc3 → ℕ → ℕ
+day_total m n =
+    ((huc3_field m.io 19 + n / 1440) % 18446744073709551616 + minute_total m n / 1440)
+        % 18446744073709551616
+
+abbrev pub huc3_advance_minutes : Huc3 → ℕ → Huc3
+huc3_advance_minutes m n =
+    cond (eqb n 0) m
+        (huc3_set_field (huc3_set_field m 16 (minute_total m n % 1440)) 19 (day_total m n))
+
+abbrev pub huc3_tick : Huc3 → Huc3
+huc3_tick m =
+    cond (leb 1966080 ((m.sub + 1) % 4294967296))
+        (huc3_advance_minutes (record m { sub = 0 }) 1)
+        (record m { sub = (m.sub + 1) % 4294967296 })
+
+abbrev pub huc3_advance : Huc3 → ℕ → Huc3
+huc3_advance m ticks =
+    huc3_advance_minutes (record m { sub = (m.sub + ticks % 1966080) % 1966080 })
+        (ticks / 1966080 + (m.sub + ticks % 1966080) / 1966080)

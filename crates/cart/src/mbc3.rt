@@ -27,7 +27,14 @@ impl Mbc3 {
     }
 
     /// Power off and on: the mapper registers reset; the battery keeps the clock.
-    pub fn power_cycle(&mut self) {
+    pub fn power_cycle(&mut self)
+        ensures {
+            self.old.r717 ≡ false →
+            (specs.abs.mbc3 self.new ≡ specs.mbc.mbc3_power_cycle (specs.abs.mbc3 self.old))
+            × (self.new.r717 ≡ false)
+            × (self.new.rtc.r717 ≡ self.old.rtc.r717)
+        }
+    {
         self.ram_enable = false;
         self.bank = 1;
         self.select = 0;
@@ -36,7 +43,14 @@ impl Mbc3 {
         }
     }
 
-    pub fn write(&mut self, addr: u16, v: u8) {
+    pub fn write(&mut self, addr: u16, v: u8)
+        ensures {
+            self.old.r717 ≡ false →
+            (specs.abs.mbc3 self.new ≡ specs.mbc.mbc3_write (specs.abs.mbc3 self.old) addr v)
+            × (self.new.r717 ≡ false)
+            × (self.new.rtc.r717 ≡ self.old.rtc.r717)
+        }
+    {
         match addr >> 13 {
             0 => self.ram_enable = (v & 0x0F) == 0x0A,
             1 => self.bank = if self.mbc30 { v } else { v & 0x7F },
@@ -56,14 +70,18 @@ impl Mbc3 {
     }
 
     /// The bank at $4000 of a ROM of `banks` banks.
-    pub fn bank_high(&self, banks: usize) -> usize {
+    pub fn bank_high(&self, banks: usize) -> usize
+        ensures { self.now.r717 ≡ false → result ≡ specs.mbc.mbc3_bank_high (specs.abs.mbc3 self.now) }
+    {
         if self.r717 {
             return self.bank_high_r717(banks);
         }
         if self.bank == 0 { 1 } else { self.bank as usize }
     }
 
-    pub fn window(&self, ram_len: usize, addr: u16) -> Window {
+    pub fn window(&self, ram_len: usize, addr: u16) -> Window
+        ensures { self.now.r717 ≡ false → specs.abs.window result ≡ specs.mbc.mbc3_window (specs.abs.mbc3 self.now) ram_len addr }
+    {
         if !self.ram_enable {
             return Window::Open;
         }

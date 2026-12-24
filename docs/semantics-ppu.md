@@ -37,38 +37,56 @@ order"). The PPU has two parts:
 
   | Register | DMG-B | CGB C normal speed | CGB C double speed |
   |---|---|---|---|
-  | LCDC | `A-2`: bits 2-4, 6 new, BG_EN on; `A-1`: all (OBJ_EN off at `A-2` at x = 0 or during an object fetch) | `A`; bit 4 going 1 -> 0 makes the tile-select glitch for 1 T-cycle | `A-2`: all but BG_EN/ENABLE, glitch if bit 4 changes; `A`: all |
+  | LCDC | `A-2`: bits 2-4, 6 new, BG_EN on; `A-1`: all (OBJ_EN off at `A-2` at x = 0 or during an object fetch) | `A`, bit 2 (OBJ_SIZE) `A+1` (mealybug `m3_lcdc_obj_size_change_scx`); bit 4 changing (either way) makes the tile-select glitch for 1 T-cycle | `A-2`: all but BG_EN/ENABLE, glitch if bit 4 changes; `A`: all |
   | SCY | `A-2` | `A` | `A-2` |
-  | SCX | `A-1` | `A` | `A-2` |
+  | SCX | bits 3-7 `A-2`, bits 0-2 `A-1` | `A` | `A-2` |
   | BGP, OBP0, OBP1 | `A-2` | `A-1` | `A` |
   | WY | `A` | `A` | `A` |
   | WX | `A`, "just written" for 1 T-cycle | `A+1` | `A` |
 
   Where this departs from SameBoy: DMG LCDC map/data/size bits one T-cycle earlier and OBJ_EN one
   later (mealybug `m3_lcdc_*`); DMG SCY `A-2` (mealybug `m3_scy_change`); CGB double-speed SCY
-  `A-2` (Gambatte `scy/*_ds_*`, 67/67 with it); DMG palettes without SameBoy's old | new step and
-  DMG SCX at `A-1` (Gambatte `dmgpalette_during_m3/*` 17/17 and `scx_during_m3/*`, dmg08).
+  `A-2` (Gambatte `scy/*_ds_*`, 67/67 with it); DMG palettes without SameBoy's old | new step
+  (Gambatte `dmgpalette_during_m3/*` 17/17, dmg08); DMG SCX in two steps (Gambatte
+  `scx_during_m3/*`, dmg08, all pass only so; UNPINNED beyond them); CGB single speed: a rising
+  bit 4 also opens the tile-select glitch (mealybug's PPU documentation; mealybug
+  `m3_lcdc_tile_sel_*`, Gambatte `bgtiledata/*_spx*`, AGE `m3-bg-lcdc`), and only a 0x8000-mode
+  tile's high byte becomes the glitch data (fitted to those tests: UNPINNED).
 - **Revision choice (DMG).** mealybug's DMG pictures are of a DMG-blob; Gambatte's are of a
-  DMG-08 (DMG-CPU B). They disagree by one T-cycle on palette writes and on SCX's high bits. ratboy
-  models DMG-B, so mealybug `m3_bgp_change`, `m3_bgp_change_sprites` and `m3_scx_high_5_bits` fail
-  on DMG on purpose (they pass with the blob timing, which the git history of `fifo/queue.rt` has).
+  DMG-08 (DMG-CPU B). They disagree by one T-cycle on palette writes. ratboy models DMG-B, so
+  mealybug `m3_bgp_change` and `m3_bgp_change_sprites` fail on DMG on purpose (they pass with the
+  blob timing, which the git history of `fifo/queue.rt` has). The two-step SCX passes both
+  Gambatte's `scx_during_m3/*` and the blob's `m3_scx_high_5_bits`.
 - **Fetcher, FIFOs, objects, window:** SameBoy's rules (`fifo/fetch.rt`, `fifo/pixel.rt`,
   `fifo/mode3.rt`): 2-dot VRAM reads, push when the background FIFO is empty, 8 junk pixels and
   SCX & 7 dropped at the start, object fetch waits for the fetcher then takes 6 dots, objects at X
   = 0 hold the pixel output, CGB tile-select glitch (CPU CGB C variant), CGB WX glitch, DMG window
   pixel insertion, DMG WX = WX - 1 start with the LCD shifting left. Object priority: by X on DMG
   and in DMG compatibility mode (OPRI bit 0), by OAM index in CGB mode. Compatibility mode colours
-  come from the palettes copied at FF50 (`dmg_colors`). Pinned by mealybug (40/51), dmg-acid2 (DMG
-  and CGB), cgb-acid2, AGE `m3-bg-*` (7/9), Gambatte `sprites/*`, `bgtilemap/*`, `cgbpal_m3/*`.
-- **DMG WX = 166:** the window line counts at x = 159 and at the end of mode 3 whatever LCDC.5
-  says; the window then starts the next line at its second tile if LCDC.5 is on (at once, if
-  LCDC.5 comes on later in that line). A new frame clears the WY match but not a window started
-  by WX = 166 on line 143. Gambatte `window/on_screen/wxA6_*`: 7 of 11 pass.
+  come from the palettes copied at FF50 (`dmg_colors`). Pinned by mealybug, dmg-acid2 (DMG
+  and CGB), cgb-acid2, AGE `m3-bg-*`, Gambatte `sprites/*`, `bgtilemap/*`, `cgbpal_m3/*`.
+- **DMG WX = 166** (r717's "start pending"/"started" bits): with WY matched, the end of mode 3
+  makes a start pending, whatever LCDC.5 says, without counting a window line. The next line's
+  mode-3 start takes it: if LCDC.5 is on, the window starts at its second tile and the window line
+  counts. LCDC.5 going on later (any dot) with a start pending starts it the same way; going off
+  outside mode 3 cancels a started window. The window line counter restarts at line 0. Gambatte
+  `window/on_screen/wxA6_*` 11/11 (478/478 window ids); r717's extra count at the first trigger
+  is rejected by those tests.
 - **Headless:** `set_render(false)` does not run the pipeline at all (it feeds nothing back);
   queued writes are applied at once. When rendering comes back on, the pipeline re-synchronises
   at the next line (the window line counter may be wrong for the rest of that frame).
-- **Not modelled:** STOP's PPU blocking, HDMA/OAM-DMA bus conflicts of the fetchers (the fetcher
-  reads 0xFF from OAM during OAM DMA, as the timing core), the mode-3 abort when mode 3 overruns
+- **OAM DMA** (strikethrough test, DMG and CGB; SameBoy display.c): while it runs and the CPU is
+  not halted, the OAM scan does not reload its Y/X latches, so every entry scanned sees the last
+  pair read before (up to 10 copies of one object); the object fetch reads OAM byte
+  `(dest & !1) | (addr & 1)`, `dest` being the next byte the DMA writes. The pipeline takes `dest`
+  and the byte's value at its own time (`dma_t0`, `oam_old`), so it does not depend on how far
+  behind the console it runs. With the CPU halted the scan reads 0xFF. The timing core keeps
+  r717's model (no objects during OAM DMA), which Gambatte `oamdma/*` pin for STAT.
+- **Other write rules from hardware tests:** DMG LCDC clearing BG_EN just before the first
+  visible pixel is off for that pixel (mealybug `m3_lcdc_bg_en_change`, DMG-B); the window's
+  blank-pixel insertion on a WX re-match happens on CPU CGB C too (mealybug
+  `m3_wx_4_change_sprites`; SameBoy limits it to DMG).
+- **Not modelled:** STOP's PPU blocking, the fetchers' HDMA bus conflicts, the mode-3 abort when mode 3 overruns
   the line (the rest of the line is white; UNPINNED). The pipeline's mode-3 length does not yet
   drive STAT, the mode-0 interrupt or blocking; the timing core does.
 
@@ -208,11 +226,7 @@ falls inside (the quick engine's bulk path) and `next_event_cc()` says when the 
 - LCD off: `vblank_started` fires 4 lines after the LCDC write and then once per frame, as r717's
   blit event (memory.cpp, LCDC write: `cc + (456*4 << ds)`); the console paints the blank frame
   on the second one, as r717 does (oracle campaign repro 3: white at +144096 ticks).
-- Gambatte PNG checks still failing with the pipeline: `bgtiledata/*_spx*` (9, CGB: the
-  tile-data change near an object fetch lands one tile off), `window/on_screen/wxA6_*` (4, DMG
-  WX = 166 with LCDC.5 toggled), `scx_during_m3/scx_during_m3_spx2` (1, DMG, first row).
-- mealybug CGB: `m3_lcdc_tile_sel_change2`, `m3_lcdc_tile_sel_win_change2` (tile-select glitch,
-  rows where the write meets the fetch), `m3_lcdc_tile_sel_change`, `m3_lcdc_tile_sel_win_change`
-  (one tile each), `m3_lcdc_obj_size_change_scx` (4 pixels), `m3_wx_4_change_sprites` (one pixel
-  per row); DMG-B: `m3_lcdc_bg_en_change` (4 pixels at x = 0), `m3_lcdc_win_en_change_multiple_wx`
-  (5 rows). cgb-acid-hell (one object and the scroller text row).
+- Gambatte PNG checks: all pass (331/331).
+- mealybug DMG-B:
+  `m3_lcdc_win_en_change_multiple_wx` (5 rows). AGE `m3-bg-bgp` on DMG (a BGP write one pixel
+  early; Gambatte `dmgpalette_during_m3/*`, dmg08, pins the current timing).

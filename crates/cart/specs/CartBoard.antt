@@ -1,0 +1,242 @@
+-- The cartridge on the bus (crates/cart/src/lib.rt). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List
+from std.Option use Option, none, some
+from Rattle.cart.specs.CartState use
+    CartCore, CartMbc, CartWindow, Huc3, M1, M2, M3, M5, MHuc1, MHuc3, MMmm01, MPlain, Rtc, WHuc3,
+    WIr, WNibble, WOpen, WRam, WRamRo, WRtc
+from Rattle.cart.specs.CartMbc use
+    huc1_window, huc1_write, mbc1_bank_high, mbc1_bank_low, mbc1_power_cycle, mbc1_window,
+    mbc1_write, mbc2_window, mbc2_write, mbc3_bank_high, mbc3_power_cycle, mbc3_window,
+    mbc3_write, mbc5_bank_high, mbc5_window, mbc5_write, mmm01_bank_high, mmm01_bank_low,
+    mmm01_window, mmm01_write, ram_window
+from Rattle.cart.specs.CartRtc use advance, read, tick, write
+from Rattle.cart.specs.CartHuc3 use
+    byte_at,
+    huc3_advance, huc3_power_cycle, huc3_register, huc3_tick, huc3_window, huc3_write,
+    huc3_write_register
+
+abbrev pub rom_bank_low : CartMbc → ℕ
+rom_bank_low (M1 m) = mbc1_bank_low m
+rom_bank_low (MMmm01 m) = mmm01_bank_low m
+rom_bank_low (MPlain e) = 0
+rom_bank_low (M2 m) = 0
+rom_bank_low (M3 m) = 0
+rom_bank_low (M5 m) = 0
+rom_bank_low (MHuc1 m) = 0
+rom_bank_low (MHuc3 m) = 0
+
+abbrev pub rom_bank_high : CartMbc → ℕ
+rom_bank_high (MPlain e) = 1
+rom_bank_high (M1 m) = mbc1_bank_high m
+rom_bank_high (M2 m) = m.bank
+rom_bank_high (M3 m) = mbc3_bank_high m
+rom_bank_high (M5 m) = mbc5_bank_high m
+rom_bank_high (MHuc1 m) = m.bank
+rom_bank_high (MHuc3 m) = m.bank
+rom_bank_high (MMmm01 m) = mmm01_bank_high m
+
+abbrev pub bank_at : CartCore → ℕ → ℕ
+bank_at c addr = cond (ltb addr 16384) (rom_bank_low c.mbc) (rom_bank_high c.mbc)
+
+abbrev pub rom_offset : CartCore → ℕ → ℕ
+rom_offset c addr =
+    (bank_at c addr % (length c.rom / 16384)) * 16384 + bit_and addr 16383
+
+abbrev pub window_of : CartMbc → ℕ → ℕ → CartWindow
+window_of (MPlain e) len addr = ram_window len 0 addr
+window_of (M1 m) len addr = mbc1_window m len addr
+window_of (M2 m) len addr = mbc2_window m addr
+window_of (M3 m) len addr = mbc3_window m len addr
+window_of (M5 m) len addr = mbc5_window m len addr
+window_of (MHuc1 m) len addr = huc1_window m len addr
+window_of (MHuc3 m) len addr = huc3_window m len addr
+window_of (MMmm01 m) len addr = mmm01_window m len addr
+
+abbrev pub window : CartCore → ℕ → CartWindow
+window c addr = window_of c.mbc (length c.ram) addr
+
+abbrev pub rtc_register : CartMbc → ℕ → Option ℕ
+rtc_register (M3 m) reg = some (read m.rtc reg)
+rtc_register (MPlain e) reg = none
+rtc_register (M1 m) reg = none
+rtc_register (M2 m) reg = none
+rtc_register (M5 m) reg = none
+rtc_register (MHuc1 m) reg = none
+rtc_register (MHuc3 m) reg = none
+rtc_register (MMmm01 m) reg = none
+
+abbrev pub mailbox_register : CartMbc → Option ℕ
+mailbox_register (MHuc3 m) = some (huc3_register m)
+mailbox_register (MPlain e) = none
+mailbox_register (M1 m) = none
+mailbox_register (M2 m) = none
+mailbox_register (M3 m) = none
+mailbox_register (M5 m) = none
+mailbox_register (MHuc1 m) = none
+mailbox_register (MMmm01 m) = none
+
+abbrev pub read_window : CartCore → CartWindow → Option ℕ
+read_window c WOpen = none
+read_window c (WRam i) = some (byte_at c.ram i)
+read_window c (WRamRo i) = some (byte_at c.ram i)
+read_window c (WNibble i) = some (bit_or 240 (byte_at c.ram i))
+read_window c (WRtc reg) = rtc_register c.mbc reg
+read_window c WIr = some 192
+read_window c WHuc3 = mailbox_register c.mbc
+
+abbrev pub read_driven : CartCore → ℕ → Option ℕ
+read_driven c addr =
+    cond (ltb addr 32768) (some (byte_at c.rom (rom_offset c addr)))
+    (cond (leb 40960 addr && ltb addr 49152) (read_window c (window c addr))
+    none)
+
+abbrev pub or_open : Option ℕ → ℕ
+or_open (some v) = v
+or_open none = 255
+
+abbrev pub register_write : CartMbc → ℕ → ℕ → CartMbc
+register_write (MPlain e) addr v = MPlain e
+register_write (M1 m) addr v = M1 (mbc1_write m addr v)
+register_write (M2 m) addr v = M2 (mbc2_write m addr v)
+register_write (M3 m) addr v = M3 (mbc3_write m addr v)
+register_write (M5 m) addr v = M5 (mbc5_write m addr v)
+register_write (MHuc1 m) addr v = MHuc1 (huc1_write m addr v)
+register_write (MHuc3 m) addr v = MHuc3 (huc3_write m addr v)
+register_write (MMmm01 m) addr v = MMmm01 (mmm01_write m addr v)
+
+abbrev pub clock_write : CartMbc → ℕ → ℕ → CartMbc
+clock_write (M3 m) reg v = M3 (record m { rtc = write m.rtc reg v })
+clock_write (MPlain e) reg v = MPlain e
+clock_write (M1 m) reg v = M1 m
+clock_write (M2 m) reg v = M2 m
+clock_write (M5 m) reg v = M5 m
+clock_write (MHuc1 m) reg v = MHuc1 m
+clock_write (MHuc3 m) reg v = MHuc3 m
+clock_write (MMmm01 m) reg v = MMmm01 m
+
+abbrev pub led_write : CartMbc → ℕ → CartMbc
+led_write (MHuc1 m) v = MHuc1 (record m { led = not (eqb (bit_and v 1) 0) })
+led_write (MPlain e) v = MPlain e
+led_write (M1 m) v = M1 m
+led_write (M2 m) v = M2 m
+led_write (M3 m) v = M3 m
+led_write (M5 m) v = M5 m
+led_write (MHuc3 m) v = MHuc3 m
+led_write (MMmm01 m) v = MMmm01 m
+
+abbrev pub mailbox_write : CartMbc → ℕ → CartMbc
+mailbox_write (MHuc3 m) v = MHuc3 (huc3_write_register m v)
+mailbox_write (MPlain e) v = MPlain e
+mailbox_write (M1 m) v = M1 m
+mailbox_write (M2 m) v = M2 m
+mailbox_write (M3 m) v = M3 m
+mailbox_write (M5 m) v = M5 m
+mailbox_write (MHuc1 m) v = MHuc1 m
+mailbox_write (MMmm01 m) v = MMmm01 m
+
+abbrev pub write_window : CartCore → CartWindow → ℕ → CartCore
+write_window c WOpen v = c
+write_window c (WRam i) v = record c { ram = set c.ram i v }
+write_window c (WRamRo i) v = c
+write_window c (WNibble i) v = record c { ram = set c.ram i (bit_and v 15) }
+write_window c (WRtc reg) v = record c { mbc = clock_write c.mbc reg v }
+write_window c WIr v = record c { mbc = led_write c.mbc v }
+write_window c WHuc3 v = record c { mbc = mailbox_write c.mbc v }
+
+-- A CPU write to $0000-$7FFF (registers) or $A000-$BFFF.
+abbrev pub cart_write : CartCore → ℕ → ℕ → CartCore
+cart_write c addr v =
+    cond (ltb addr 32768) (record c { mbc = register_write c.mbc addr v })
+    (cond (leb 40960 addr && ltb addr 49152) (write_window c (window c addr) v)
+    c)
+
+abbrev pub board_tick : CartMbc → CartMbc
+board_tick (M3 m) = M3 (cond m.has_rtc (record m { rtc = tick m.rtc }) m)
+board_tick (MHuc3 m) = MHuc3 (huc3_tick m)
+board_tick (MPlain e) = MPlain e
+board_tick (M1 m) = M1 m
+board_tick (M2 m) = M2 m
+board_tick (M5 m) = M5 m
+board_tick (MHuc1 m) = MHuc1 m
+board_tick (MMmm01 m) = MMmm01 m
+
+abbrev pub board_advance : CartMbc → ℕ → CartMbc
+board_advance (M3 m) t = M3 (cond m.has_rtc (record m { rtc = advance m.rtc t }) m)
+board_advance (MHuc3 m) t = MHuc3 (huc3_advance m t)
+board_advance (MPlain e) t = MPlain e
+board_advance (M1 m) t = M1 m
+board_advance (M2 m) t = M2 m
+board_advance (M5 m) t = M5 m
+board_advance (MHuc1 m) t = MHuc1 m
+board_advance (MMmm01 m) t = MMmm01 m
+
+abbrev pub cart_tick : CartCore → CartCore
+cart_tick c = record c { mbc = board_tick c.mbc }
+
+abbrev pub cart_advance : CartCore → ℕ → CartCore
+cart_advance c t = record c { mbc = board_advance c.mbc t }
+
+abbrev pub reset_board : CartMbc → CartMbc
+reset_board (MPlain e) = MPlain false
+reset_board (M1 m) = M1 (mbc1_power_cycle m)
+reset_board (M2 m) = M2 (record { ram_enable = false; bank = 1 })
+reset_board (M3 m) = M3 (mbc3_power_cycle m)
+reset_board (M5 m) =
+    M5 (record {
+        ram_enable = false; bank_low = 1; bank_top = 0; ram_bank = 0;
+        has_rumble = m.has_rumble; motor = false;
+    })
+reset_board (MHuc1 m) = MHuc1 (record { ir_mode = false; bank = 1; ram_bank = 0; led = false })
+reset_board (MHuc3 m) = MHuc3 (huc3_power_cycle m)
+reset_board (MMmm01 m) = MMmm01 (record { r0 = 0; r1 = 1; r2 = 0; r3 = 0 })
+
+abbrev pub ram_banks : ℕ → ℕ
+ram_banks code =
+    cond (eqb code 0) 0
+    (cond (eqb code 1) 1
+    (cond (eqb code 2) 1
+    (cond (eqb code 3) 4
+    (cond (eqb code 4) 16
+    (cond (eqb code 5) 8
+    4)))))
+
+abbrev pub fill_of : CartMbc → ℕ
+fill_of (M2 m) = 15
+fill_of (MPlain e) = 255
+fill_of (M1 m) = 255
+fill_of (M3 m) = 255
+fill_of (M5 m) = 255
+fill_of (MHuc1 m) = 255
+fill_of (MHuc3 m) = 255
+fill_of (MMmm01 m) = 255
+
+-- The first `k` bytes set to `fill`, lowest first.
+abbrev pub fill_to : ℕ → List ℕ → ℕ → List ℕ
+fill_to zero ram fill = ram
+fill_to (suc k) ram fill = set (fill_to k ram fill) k fill
+
+-- The console loses power: the mapper returns to its power-on value; battery RAM and the clock
+-- stay, other RAM is refilled.
+abbrev pub power_cycle : CartCore → CartCore
+power_cycle c =
+    cond c.battery
+        (record c { mbc = reset_board c.mbc })
+        (record c {
+            mbc = reset_board c.mbc;
+            ram = fill_to (length c.ram) c.ram (fill_of (reset_board c.mbc));
+        })
+
+abbrev pub rumble : CartMbc → Bool
+rumble (M5 m) = m.motor
+rumble (MPlain e) = false
+rumble (M1 m) = false
+rumble (M2 m) = false
+rumble (M3 m) = false
+rumble (MHuc1 m) = false
+rumble (MHuc3 m) = false
+rumble (MMmm01 m) = false
