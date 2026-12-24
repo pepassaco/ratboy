@@ -3,10 +3,9 @@
 ratboy is a hardware-accurate Game Boy / Game Boy Color emulator written in Rattle, modelled on
 [ratnes](https://github.com/mikolalysenko/ratnes). It is two things at once: an emulator you can run,
 and a definition of what the console does that tools and proofs can reason about. Its first use is
-TAS and speedrun research on a Game Boy Color with the CGB boot ROM. ratboy is not a port of another
-emulator: by default it follows the real hardware, as pinned by hardware test ROMs and documented reverse
-engineering, with differences between console revisions as `PowerOn` options. A compatibility preset
-(`--preset r717`) reproduces Gambatte-Speedrun r717 bit for bit, quirks included.
+TAS and speedrun research on a Game Boy Color with the CGB boot ROM. ratboy has one behaviour, the most
+hardware-accurate one, for one console per model (CGB: CPU CGB-C; DMG: DMG-B), as pinned by hardware test
+ROMs and documented reverse engineering. There are no presets or compatibility modes.
 
 ## The machine is a transition system
 

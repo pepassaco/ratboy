@@ -2,9 +2,10 @@
 
 **A Game Boy emulator built so that, one day, we can *prove* how fast a game can be beaten.**
 
-ratboy is a Game Boy and Game Boy Color emulator that follows the real hardware, and can also run in
-a compatibility mode that is bit-for-bit identical to Gambatte-Speedrun (release r717), including what
-happens when you switch the console off and on again. It is written in [Rattle](https://github.com/anthropics/rattle), a Rust-like language from
+ratboy is a Game Boy and Game Boy Color emulator with one goal: behave exactly like the real hardware,
+including what happens when you switch the console off and on again. It emulates one console per model,
+the Game Boy Color with CPU revision C and the original Game Boy revision B, where the most hardware
+measurements exist. It is written in [Rattle](https://github.com/anthropics/rattle), a Rust-like language from
 Anthropic designed for programs that can be mathematically verified.
 
 The first milestone is in: running a commercial game for 10,535 frames, including a save interrupted
@@ -31,8 +32,8 @@ state and every step written down exactly, with nothing hidden or left to chance
 
 ## Goals
 
-1. **Accuracy.** Follow the real hardware, as pinned by hardware test programs, and offer an exact
-   Gambatte-Speedrun r717 compatibility mode (`--preset r717`), hard resets included.
+1. **Accuracy.** Behave like the real hardware, as pinned by hardware test programs, hard resets
+   included. One emulator, one behaviour: no presets or compatibility modes.
 2. **A formal model.** Describe the Game Boy in [Lean](https://lean-lang.org), a language for writing
    machine-checked proofs.
 3. **Provable speedrun bounds.** Search for the best possible inputs (TAS, or "tool-assisted

@@ -40,19 +40,18 @@ method you expect is missing, grep the library before working around it.
 
 You remember Game Boy behaviour imperfectly. Treat memory as a guess.
 
-**Reference order.** ratboy is not a port of another emulator: its **default** behaviour is the real
-hardware's. Gambatte-Speedrun r717 (and GSE, GBP mode) is reproduced exactly under `--preset r717`/`gse`.
-1. **Hardware evidence decides the default**: hardware test ROMs (Gambatte's hwtests, mooneye, blargg,
-   SameSuite, mealybug, acid2, AGE) and documented reverse engineering. Where hardware-tested sources
-   disagree, they target different console revisions: the `PowerOn` revision chooses, documented in
-   docs/nondeterminism.md.
-2. **Gambatte-Speedrun r717 is the reference for the `r717` preset**, bit for bit (source at
-   `F:\ratboy-ref\gsr-r717`; GSE at `F:\ratboy-ref\GSE`), and the best available reference where hardware
-   behaviour is unknown. ratboy is GPL-2.0-only, so porting r717 code is allowed: every file that
-   derives from it starts with a comment `// Derived from Gambatte-Speedrun r717 libgambatte/src/FILE
-   (GPL-2.0-only), Copyright (C) 2007 sinamas and contributors.` and `THIRD_PARTY_NOTICES.md` lists it.
-   Where r717 deviates from hardware, keep r717's behaviour behind the preset and the hardware behaviour
-   as the default.
+**One behaviour.** ratboy is a single emulator with a single behaviour: the most hardware-accurate one.
+No presets, no compatibility modes, no switches that change behaviour. It emulates one console per model:
+**CGB = CPU CGB-C, DMG = DMG-B** (where the most hardware measurements exist). Test ROMs written for other
+revisions do not apply. Genuine hardware nondeterminism (power-on RAM contents and similar) is an explicit
+input with one documented default, not a mode.
+1. **Hardware evidence decides**: hardware test ROMs (Gambatte's hwtests measured on CGB-C/DMG-B, mooneye,
+   blargg, SameSuite, mealybug, acid2, AGE) and documented reverse engineering.
+2. **Gambatte-Speedrun r717 is the best available reference where hardware behaviour is unknown** (source
+   at `F:\ratboy-ref\gsr-r717`), and an outside comparison tool (the oracle) where it agrees with hardware.
+   ratboy is GPL-2.0-only, so porting r717 code is allowed: every file that derives from it starts with a
+   comment `// Derived from Gambatte-Speedrun r717 libgambatte/src/FILE (GPL-2.0-only), Copyright (C) 2007
+   sinamas and contributors.` and `THIRD_PARTY_NOTICES.md` lists it.
 3. Pan Docs (https://gbdev.io/pandocs/) and Gekkio's gbctr (https://gekkio.fi/files/gb-docs/gbctr.pdf)
    for explanations.
 4. **Other emulators (SameBoy etc.) are not hardware evidence.** Use them only as hints; the optional

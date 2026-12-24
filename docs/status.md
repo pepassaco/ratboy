@@ -50,19 +50,20 @@ bugs or missing work.
 - **Speedrun search.** Not started.
 - **Playing interactively.** There is no window, sound output or controller support.
 
-## Real hardware or Gambatte?
+## One behaviour: the real hardware
 
-ratboy is not a copy of another emulator. By default it follows the real hardware. A compatibility mode,
-`--preset r717`, reproduces Gambatte-Speedrun r717 exactly, including the places where Gambatte differs
-from the hardware.
+ratboy has a single behaviour, the most hardware-accurate one; there are no presets or compatibility
+modes. It emulates one console per model: the Game Boy Color with CPU revision C and the original Game Boy
+revision B, where the most hardware measurements exist. Test programs written for other revisions do not
+apply to it.
 
-How do we know which is which? Mostly from hardware test programs: small programs whose expected results
-were measured on real consoles (Gambatte's own test set, mooneye, blargg, SameSuite, mealybug, AGE), and
-from published reverse engineering of the chips (Pan Docs, Gekkio's technical reference). One example:
-for the MBC1 and MBC2 cartridge chips, ratboy's default passes all 56 of mooneye's cartridge tests while
-Gambatte fails 20. Those particular tests are hard to run on a real console and are usually checked only
-in emulators, so here "more accurate" means "agrees with the published reverse engineering", not
-"measured by us on a real Game Boy".
+How do we know what the hardware does? From hardware test programs, small programs whose expected
+results were measured on real consoles (Gambatte's own test set, mooneye, blargg, SameSuite, mealybug,
+AGE), and from published reverse engineering of the chips (Pan Docs, Gekkio's technical reference). One
+example: for the MBC1 and MBC2 cartridge chips, ratboy passes all 56 of mooneye's cartridge tests while
+Gambatte-Speedrun fails 20. Those particular tests are hard to run on a real console and are usually
+checked only in emulators, so there "more accurate" means "agrees with the published reverse
+engineering", not "measured by us on a real Game Boy".
 
-When two hardware-tested sources disagree, it is usually because they were measured on different
-revisions of the console. ratboy treats the revision as a setting instead of picking a winner.
+Gambatte-Speedrun is used as an outside comparison where it agrees with the hardware, and as the best
+available reference where the hardware behaviour is unknown.
