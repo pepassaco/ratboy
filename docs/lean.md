@@ -13,7 +13,7 @@ checker, and an axiom audit printed by `lake build`.
 | Cartridge, every board (`RatboyModel/Cart/`) | written; agrees with `crates/cart` on 3,000 random operation streams (see "Peripherals") |
 | Timer, IE/IF, CPU dispatch (`Timer.lean`, `Gb/Irq.lean`) | written; agrees with `crates/gb` on 3,000 timer streams and 3,000 programs (1.8 M M-cycles) |
 | Bus, OAM DMA, HDMA, serial, joypad, console power, PPU, APU | not started |
-| Tie to the Rattle code | **CPU and cartridge**: proved equal to specifications that are exported to Lean, and the models proved equal to those ("The formal link"). The other components are related to `crates/` only by testing |
+| Tie to the Rattle code | **CPU, cartridge and timer**: proved equal to specifications that are exported to Lean, and the models proved equal to those ("The formal link"). The other components are related to `crates/` only by testing |
 
 A theorem proved here is a theorem about the Lean definitions. For the CPU it is also a theorem about
 the emulator's code ("The formal link"); for the other components it is not, yet.
@@ -210,6 +210,18 @@ methods of `Cpu` (the model has some of them, by transliteration), and the CPU's
 - Hand-written proofs are needed only for the two `&mut` dispatches (`proofs/Lib.antt`: `write_register`
   and `reset_registers`); loop invariants are in `proofs/Invariants.antt`.
 
+### The chain for the timer
+
+`crates/gb/specs/GbTimer.antt` (with `GbAbs`), exported to `RatboyModel/Spec/GbTimer.lean`;
+`RatboyModel/Timer/Link.lean` proves every function of `RatboyModel/Timer.lean` equal to it, and every
+function of `gb/timer.rt` has the matching `ensures` (audit: `RatboyCheck/AxiomsTimer.lean`).
+`crates/gb` is not `#![total]`, and only the timer has specifications. To make the contracts provable,
+`timer.rt` compares `Reload` with `matches!` (the derived `==` has no contract) and splits `tick`,
+`write_div` and the speed switch into small methods.
+
+One proof is computed: `not16` (`~~~x` on `UInt16`) checks all 65,536 values in the kernel, because
+core's lemmas about complement use `Classical.choice`. It adds some 25 seconds to the build.
+
 ### Commands
 
 From Git Bash at the repository root:
@@ -230,7 +242,7 @@ cd lean && lake build
 ```
 
 `.github/workflows/proof.yml` runs `export.py --check` and `trial.py --full` for `crates/cpu` and
-`crates/cart` on every push that touches them, `tools/lean` or `tools/ci`. `tests/test_lean_export.py` runs the check in the
+`crates/cart` and `crates/gb` on every push that touches them, `tools/lean` or `tools/ci`. `tests/test_lean_export.py` runs the check in the
 test suite.
 
 `--full` is what Bazel does for a library: the `theorem` step, then the `typing` step. `typing` needs
@@ -243,7 +255,7 @@ other crates proved too.
 - A new or changed CPU behaviour: change the Rust, `specs/*.antt` and the model, export, and run the
   three checks. `clock_eq` fails if the model and the spec differ; the trial fails if the code and the
   spec differ.
-- Another crate (next `gb`'s timer, which needs a `crates/gb/BUILD.bazel`): the same files, its root
+- Another crate: a `BUILD.bazel` if it has none, the same files, its root
   modules added to `CRATES` in `tools/lean/export.py`. Spec module names are shared by all crates. `State`-like spec records keep the
   ensures short; an `Abs.antt` that only renames keeps the specs exportable.
 - Contract notes: a `&Cpu` argument is `cpu.now`, a `&mut Cpu` `cpu.old` / `cpu.new`; a caller sees only
@@ -310,3 +322,30 @@ other crates proved too.
   `bus.rt`), so the calls from `bus.rt` into them are the fields of `Ratboy.Gb.BusHooks`
   (`dma_busy` conflict read and write, `dma_write`, `hdma_write`, `lcd_turned_on`,
   `take_ppu_irqs`), which `lean-dma`'s functions fill in.
+- `lean-machine` owns the whole machine: `RatboyModel/Machine.lean` and `RatboyModel/Machine/*.lean`
+  (the top-level `cycle`, `power_on`, `key`, the interfaces `MachinePpu`/`MachineApu`, the sound
+  unit's instance, the whole-machine theorems), `RatboyCheck/Machine*.lean`, the dump executable
+  `ratboy-machine` (`RatboyMachineMain.lean`) and `tests/test_lean_machine.py`. It composes the
+  files above and edits none of them.
+
+## The whole machine (`Ratboy.Machine`)
+
+One transition system, `RatboyModel/Machine.lean`; this is the reference that `quick` and every
+system theorem are stated against:
+
+```lean
+-- state: the complete record of Gb/Console.lean (CPU, PPU P, APU A, cart, timer, DMA/HDMA,
+-- speed, serial, joypad, WRAM/HRAM/FEA0, IE/IF, boot latch, power, stall, tick phase, counters)
+Ratboy.Gb.Gb P A
+-- generic in the chips: [MachinePpu P] (DmaPpu + dump accessors) [MachineApu A] (ClockApu + levels)
+Ratboy.Machine.power_on : Cart → ByteArray → InitData → PowerOn → Gb P A
+Ratboy.Machine.cycle    : Gb P A → Input → Gb P A × Machine.Output
+--   = Gb.cycle Clock.m_cycle (lib.rt Gb::cycle: buttons, power::settle, off_cycle | m_cycle)
+Ratboy.Machine.run      : Gb P A → List Input → Gb P A          -- a movie
+Ratboy.Machine.steps    : (Nat → Input) → Nat → Gb P A → Gb P A
+Ratboy.Machine.key      : Gb P A → Gb P A                       -- the state without counters
+```
+
+`Machine.Output` is the serial bytes and the DAC levels of the M-cycle; the picture is read from
+the state (`MachinePpu.frame`). The concrete machine is `Gb Ratboy.Ppu.Ppu Ratboy.Apu.Apu`
+(instances: `Machine/Apu.lean`, and the PPU model's `MachinePpu` instance).

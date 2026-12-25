@@ -14,7 +14,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RATBOY = os.environ.get("RATBOY") or os.path.join(ROOT, "build", "ratboy")
 ROMS = os.environ.get("RATBOY_ROMS") or next(
-    (p for p in ("F:/ratboy-roms", "/mnt/f/ratboy-roms", "/f/ratboy-roms")
+    (p for p in ("/roms", "F:/ratboy-roms", "/mnt/f/ratboy-roms", "/f/ratboy-roms")
      if os.path.isdir(p)), os.path.join(ROOT, "roms"))
 REQUIRE_ROMS = bool(os.environ.get("RATBOY_REQUIRE_ROMS"))
 

@@ -1,0 +1,14 @@
+-- The implementation's serial and joypad types as the specification's.
+-- SPDX-License-Identifier: GPL-2.0-only.
+-- Not exported to Lean: it names the compiler's types and only renames fields.
+
+from Rattle.gb.types use joypad-Joypad as Joypad, serial-Serial as Serial
+from Rattle.gb.specs.GbConsole use GbJoypadCore, GbSerialCore
+
+abbrev pub serial : Serial → GbSerialCore
+serial s = record {
+  sb = s.sb; sc = s.sc; active = s.active; left = s.left; cnt = s.cnt; fast = s.fast;
+}
+
+abbrev pub joypad : Joypad → GbJoypadCore
+joypad j = record { select = j.select; buttons = j.buttons; lines = j.lines }

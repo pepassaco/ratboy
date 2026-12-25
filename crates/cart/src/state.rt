@@ -39,7 +39,9 @@ impl<'a> R<'a> {
         let hi = self.word()? as u64;
         Some(lo | (hi << 32))
     }
-    fn fill(&mut self, dst: &mut [u8]) -> Option<()> {
+    fn fill(&mut self, dst: &mut [u8]) -> Option<()>
+        ensures same_length { length dst.new ≡ length dst.old }
+    {
         for i in 0..dst.len() {
             dst[i] = self.u8()?;
         }
@@ -78,7 +80,9 @@ fn huc3(r: &mut R, m: &mut super::huc3::Huc3) -> Option<()> {
 }
 
 /// The inverse of key.rt's `registers`, into the chip already there.
-fn registers(r: &mut R, mbc: &mut Mbc) -> Option<()> {
+fn registers(r: &mut R, mbc: &mut Mbc) -> Option<()>
+    ensures same_cells { specs.abs.cell_count mbc.new ≡ specs.abs.cell_count mbc.old }
+{
     match mbc {
         Mbc::Plain(m) => m.enable = r.flag()?,
         Mbc::Mbc1(m) => {

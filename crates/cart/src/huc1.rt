@@ -65,6 +65,7 @@ impl Huc1 {
 
     pub fn window(&self, ram_len: usize, addr: u16) -> Window
         ensures { self.now.r717 ≡ false → specs.abs.window result ≡ specs.mbc.huc1_window (specs.abs.huc1 self.now) ram_len addr }
+        ensures fits { specs.abs.window_fits result ram_len }
     {
         if self.r717 {
             return self.window_r717(ram_len, addr);

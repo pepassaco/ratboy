@@ -13,6 +13,8 @@
 #   tools/build.sh dmacheck        compile tools/dmacheck -> ~/rb/work/build/dmacheck
 #   tools/build.sh consolecheck    compile tools/consolecheck -> ~/rb/work/build/consolecheck
 #   tools/build.sh apucheck        compile tools/apucheck -> ~/rb/work/build/apucheck
+#   tools/build.sh ppucheck        compile tools/ppucheck -> ~/rb/work/build/ppucheck
+#   tools/build.sh ppucapture      compile tools/ppucheck's capture tool -> ~/rb/work/build/ppucapture
 #   tools/build.sh test [ARGS]     dev + cpucheck, then run the Python suite (tests/) in the sandbox
 #   tools/build.sh run CMD ARG..   run any command in the sandbox (tree at /ratnes, output under /work)
 #
@@ -81,9 +83,11 @@ cartcheck) build $out/cartcheck cartcheck $(deps_of cart) "cartcheck=tools/cartc
 dmacheck) build $out/dmacheck dmacheck $(deps_of gb) "dmacheck=tools/dmacheck/src/main.rt,core,std,cart,cpu,gb" ;;
 consolecheck) build $out/consolecheck consolecheck $(deps_of gb) "consolecheck=tools/consolecheck/src/main.rt,core,std,cart,cpu,ppu,apu,gb" ;;
 apucheck) build $out/apucheck apucheck $(deps_of apu) "apucheck=tools/apucheck/src/main.rt,core,std,apu" ;;
+ppucheck) build $out/ppucheck ppucheck $(deps_of ppu) "ppucheck=tools/ppucheck/src/main.rt,core,std,ppu" ;;
+ppucapture) build $out/ppucapture ppucapture $(deps_of gb) "ppucapture=tools/ppucheck/src/capture.rt,core,std,cart,cpu,ppu,apu,gb" ;;
 test)   shift; "$0" dev; "$0" cpucheck
         sb env RATBOY=$out/ratboy CPUCHECK=$out/cpucheck RATBOY_ROMS=/roms \
             python3 -B tools/test_parallel.py "$@" ;;
 run)    shift; sb "$@" ;;
-*)      sed -n '2,18p' "$0"; exit 2 ;;
+*)      sed -n '2,20p' "$0"; exit 2 ;;
 esac

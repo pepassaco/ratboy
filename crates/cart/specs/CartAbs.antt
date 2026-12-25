@@ -11,7 +11,8 @@ from Rattle.cart.specs.CartState use
     CartCore, CartWindow, M1, M2, M3, M5, MHuc1, MHuc3, MMmm01, MPlain, WHuc3, WIr, WNibble,
     WOpen, WRam, WRamRo, WRtc
 from RattleGenerated.Prelude use ⊤
-from std.Bool use false
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Bool use Bool, false, true
 from std.Path use ◌≡◌
 
 abbrev pub window : Window → CartWindow
@@ -88,3 +89,28 @@ cart c = record {
   rom = c.rom; cart_type = c.header.cart_type; ram_size_code = c.header.ram_size_code;
   mbc = board c.mbc; ram = c.ram; battery = c.battery; rtc_stamp = c.rtc_stamp;
 }
+
+-- What totality needs of the RAM. A window's offset is inside a RAM of `len` bytes.
+abbrev pub window_fits : Window → ℕ → Type 0
+window_fits (Window.Ram i) len = i < len
+window_fits (Window.RamRo i) len = i < len
+window_fits (Window.Nibble i) len = i < len
+window_fits Window.Open len = ⊤
+window_fits (Window.Rtc reg) len = ⊤
+window_fits Window.Ir len = ⊤
+window_fits Window.Huc3 len = ⊤
+
+-- MBC2's cells are part of the chip: a cartridge with one has at least these.
+abbrev pub mbc2_cells : Bool → ℕ
+mbc2_cells true = 0
+mbc2_cells false = 512
+
+abbrev pub cell_count : Mbc → ℕ
+cell_count (Mbc.Mbc2 m) = mbc2_cells m.r717
+cell_count (Mbc.Plain m) = 0
+cell_count (Mbc.Mbc1 m) = 0
+cell_count (Mbc.Mbc3 m) = 0
+cell_count (Mbc.Mbc5 m) = 0
+cell_count (Mbc.Huc1 m) = 0
+cell_count (Mbc.Huc3 m) = 0
+cell_count (Mbc.Mmm01 m) = 0

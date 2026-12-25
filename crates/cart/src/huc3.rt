@@ -98,6 +98,7 @@ impl Huc3 {
 
     pub fn window(&self, ram_len: usize, addr: u16) -> Window
         ensures { self.now.r717 ≡ false → specs.abs.window result ≡ specs.huc3.huc3_window (specs.abs.huc3 self.now) ram_len addr }
+        ensures fits { specs.abs.window_fits result ram_len }
     {
         if self.r717 {
             return self.window_r717(ram_len, addr);
@@ -196,6 +197,7 @@ impl Huc3 {
     }
 
     pub(crate) fn field(&self, at: usize) -> u64
+        requires inside { at < 254 }
         ensures { result ≡ specs.huc3.huc3_field self.now.io at }
     {
         ((self.io[at] & 0x0F) as u64)
@@ -204,6 +206,7 @@ impl Huc3 {
     }
 
     pub(crate) fn set_field(&mut self, at: usize, v: u64)
+        requires inside { at < 254 }
         ensures {
             (specs.abs.huc3 self.new ≡ specs.huc3.huc3_set_field (specs.abs.huc3 self.old) at v)
             × (self.new.r717 ≡ self.old.r717)

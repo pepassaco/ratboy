@@ -31,6 +31,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 CRATES = {
     "cpu": ["Alu", "Regs", "Step"],
     "cart": ["CartBoard"],
+    "gb": ["GbTimer", "GbDma", "GbConsole"],
 }
 
 SKIPPED_MODULE_SUFFIXES = ("Facts",)

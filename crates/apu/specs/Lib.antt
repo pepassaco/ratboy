@@ -1,0 +1,10 @@
+-- What the contracts of crates/apu name. SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleGenerated.Prelude use ⊤
+from std.Option use Option, none, some
+
+-- Where `Gsr::wave_ram_index` can land: inside the 48 registers.
+abbrev pub wave_at_fits : Option ℕ → Type 0
+wave_at_fits none = ⊤
+wave_at_fits (some at) = at < 48

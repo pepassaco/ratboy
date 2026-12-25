@@ -50,12 +50,12 @@ impl Rtc {
         let n = v as u64;
         match reg {
             0 => {
-                self.total = t - t % 60 + n;
+                self.total = (t - t % 60).wrapping_add(n);
                 self.sub = 0;
             }
-            1 => self.total = t - ((t / 60) % 60) * 60 + n * 60,
-            2 => self.total = t - ((t / 3600) % 24) * 3600 + n * 3600,
-            3 => self.total = t - ((t / DAY) & 0xFF) * DAY + n * DAY,
+            1 => self.total = (t - ((t / 60) % 60) * 60).wrapping_add(n * 60),
+            2 => self.total = (t - ((t / 3600) % 24) * 3600).wrapping_add(n * 3600),
+            3 => self.total = (t - ((t / DAY) & 0xFF) * DAY).wrapping_add(n * DAY),
             _ => self.write_high_r717(t, v),
         }
         self.latched[(reg as usize) % 5] = v;
@@ -63,7 +63,7 @@ impl Rtc {
 
     fn write_high_r717(&mut self, t: u64, v: u8) {
         let without = t - ((t / DAY) & 0x100) * DAY;
-        let seconds = without + ((v & 0x01) as u64) * 256 * DAY;
+        let seconds = without.wrapping_add(((v & 0x01) as u64) * 256 * DAY);
         self.total = seconds;
         if ((self.latched[4] ^ v) & 0x40) != 0 {
             if (v & 0x40) != 0 {

@@ -12,6 +12,7 @@
 //! - [`Apu::read`] for $FF10-$FF3F, [`Apu::write`] for $FF10-$FF3F.
 #![dialect(Rust)]
 #![targets("x86_64-linux")]
+#![total]
 
 pub mod gsr;
 pub mod state;
@@ -100,7 +101,8 @@ impl Levels {
         let mut sum = 0i16;
         for i in 0..4 {
             if (self.dacs >> i) & (route >> i) & 1 != 0 {
-                sum += (2 * (self.ch[i] as i16) - 15) * volume;
+                // At most 4 * 3960: it cannot wrap.
+                sum = sum.wrapping_add((2 * (self.ch[i] as i16) - 15) * volume);
             }
         }
         sum

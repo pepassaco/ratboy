@@ -42,25 +42,59 @@ state and every step written down exactly, with nothing hidden or left to chance
 For that search, ratboy also takes scripted input with exact timing and runs without a screen, and
 it is meant to become very fast at it.
 
-## Proofs, not just tests
+## Formal verification
 
-Most emulators are checked by running test programs. ratboy is also being described, piece by piece, as
-mathematics in [Lean](https://lean-lang.org), a language whose proofs a computer checks. The Lean model lives
-in [`lean/`](lean) and builds with one command (`lake build`). What it covers today:
+ratboy is specified, not only tested. Its machine is a single transition function,
 
-| Part | Lean model | Checked against the emulator | Proved |
-| --- | --- | --- | --- |
-| Processor (SM83) | Every instruction, cycle by cycle | All 500,000 SingleStepTests cases pass on the Lean model too | Exact cycle count of every instruction; interrupt entry takes 5 cycles; `EI` takes effect one instruction late; HALT rules; `DAA` is correct for every input |
-| Timer and interrupt flags | Complete | 3,000 random programs, 1.8 million cycles, identical | When a timer overflow raises its interrupt, and how writes in that window change it |
-| Cartridge chips (MBC1/2/3/5, HuC1/3, MMM01, real-time clock) | Complete | 3,000 random operation sequences, identical | The ROM can never be changed; battery-backed save memory and the clock survive power loss; a save write survives a power cut exactly when it finished before the cut |
+```
+cycle : Gb × Input → Gb × Output
+```
 
-**From tested to proved.** For the processor the link is now formal end to end: the emulator's own
-processor code (`Cpu::clock`: every instruction, interrupt entry and both HALT variants) is proved inside
-Rattle to compute a written specification, the specification is exported to Lean, and Lean proves its
-model equal to it. So the processor theorems above are theorems about the code that actually runs, and the
-processor crate is also proved total: it cannot crash or hang for any input. The same chain is being
-extended to the cartridge chips and the timer, then the rest of the console. Every proof relies only on
-Lean's two standard axioms, and an audit file checks that.
+and the [Lean](https://lean-lang.org) development in [`lean/`](lean) models that same function, composed from
+models of every component (`Ratboy.Machine.cycle`). Each component is related to the Rattle code that runs in
+three increasingly strong ways:
+
+1. **Differential testing.** Random programs and operation sequences run through the Rattle code and the
+   Lean model side by side; every observable value must agree.
+2. **Formal link.** The Rattle function is proved, inside Rattle, to compute a written specification
+   (`ensures`); the specification is exported to Lean; Lean proves the model equal to it. Theorems about the
+   model are then theorems about the code.
+3. **Totality.** The Rattle crate is proved `#![total]`: for every input it terminates without panicking,
+   overflowing or indexing out of bounds.
+
+All Lean proofs use only the standard axioms `propext` and `Quot.sound`, checked by the audit files in
+`lean/RatboyCheck/Axioms*.lean`.
+
+| Component | Lean model | Differential test | Formal link | Total |
+| --- | :---: | --- | :---: | :---: |
+| Processor (SM83) | ✅ | 500,000 SingleStepTests cases | ✅ | ✅ |
+| Cartridge chips (MBC1/2/3/5, HuC1/3, MMM01, RTC) | ✅ | 3,000 sequences | ✅ | ✅ |
+| Timer, interrupt flags | ✅ | 3,000 programs, 1.8 M cycles | ✅ timer · 🔄 flags | 🔄 |
+| DMA, HDMA, HALT, STOP, speed switch | ✅ | 3,000 programs, 4.46 M cycles | 🔄 (pure functions linked) | 🔄 |
+| Sound unit | 🔄 | 🔄 | — | ✅ |
+| Console: bus, serial, joypad, boot ROM, power | 🔄 | 🔄 | — | 🔄 |
+| Display unit (timing core and pixel FIFO) | 🔄 | 🔄 | — | 🔄 |
+| Whole machine (`Machine.cycle`) | ✅ composed | 🔄 test ROMs and movies | — | — |
+| Fast engine equals reference (`quick = cycle`) | 🔄 | all 6,197 suite ROMs, bit-identical | 🔄 proof in progress | 🔄 |
+
+✅ done · 🔄 in progress · — not started
+
+**Theorems proved so far** (statements paraphrased; the Lean names are in [Lean model](docs/lean.md)):
+
+- *Processor.* Every opcode takes exactly its tabulated number of M-cycles for every state and input;
+  interrupt dispatch takes 5 M-cycles and pushes `PC` high byte first; `EI` enables interrupts after exactly
+  one further instruction; `DAA` yields the correct BCD result and carry for all inputs; the state after
+  *n* steps depends only on the first *n* inputs.
+- *Cartridge.* No bus write, clock tick, power cycle or save load changes the ROM; battery-backed RAM and
+  the real-time clock survive power loss on every board; in any run of writes and ticks cut by a power loss
+  after *k* operations, a write is present in battery RAM if and only if it precedes the cut.
+- *Timer.* With no register write, an overflow requests its interrupt on the fourth T-cycle after the
+  overflowing one; a `DIV` write in that window requests it immediately and a `TIMA` write cancels it.
+
+**Release criterion.** The first release is published when every row above is complete: the whole machine
+modelled as one system, every component formally linked and total, and the system-level theorems
+(determinism, hard reset, save survival across power loss, frame structure, state-key soundness and
+`quick = cycle`) proved.
 
 Why it matters: a recorded speedrun shows that a time is possible; a proof about the machine can show that
 nothing faster exists. See [Lean model](docs/lean.md) for the details and how to check the proofs yourself.

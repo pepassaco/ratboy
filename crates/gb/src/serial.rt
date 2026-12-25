@@ -32,16 +32,22 @@ pub struct Serial {
 }
 
 impl Serial {
-    pub fn idle() -> Serial {
+    pub fn idle() -> Serial
+        ensures { specs.consoleabs.serial result ≡ specs.console.serial_idle }
+    {
         Serial { sb: 0, sc: 0, active: false, left: 0, cnt: 8, fast: false }
     }
 
-    fn period(&self) -> u32 {
+    fn period(&self) -> u32
+        ensures { result ≡ specs.console.period (specs.consoleabs.serial self.now) }
+    {
         if self.fast { 16 } else { 512 }
     }
 
     /// Bits that should remain with `left` T-cycles to go (r717 `serialCntFrom`).
-    fn cnt_for(&self, left: u32) -> u8 {
+    fn cnt_for(&self, left: u32) -> u8
+        ensures { result ≡ specs.console.cnt_for (specs.consoleabs.serial self.now) left }
+    {
         let p = self.period();
         ((left + p - 1) / p) as u8
     }
@@ -66,13 +72,17 @@ impl Serial {
     }
 
     /// SC as read.
-    pub fn read_sc(&self, cgb: bool) -> u8 {
+    pub fn read_sc(&self, cgb: bool) -> u8
+        ensures { result ≡ specs.console.read_sc (specs.consoleabs.serial self.now) cgb }
+    {
         if cgb { self.sc | 0x7C } else { self.sc | 0x7E }
     }
 
     /// A write to SC with the system counter at `counter`. Returns the byte sent when an
     /// internal-clock transfer starts (for the host's capture).
-    pub fn write_sc(&mut self, v: u8, cgb: bool, counter: u16) -> Option<u8> {
+    pub fn write_sc(&mut self, v: u8, cgb: bool, counter: u16) -> Option<u8>
+        ensures { specs.consoleabs.serial self.new ≡ specs.console.write_sc (specs.consoleabs.serial self.old) v cgb counter }
+    {
         self.sc = v & (if cgb { 0x83 } else { 0x81 });
         self.cnt = 8;
         if (v & 0x81) != 0x81 {
@@ -88,7 +98,9 @@ impl Serial {
     }
 
     /// The system counter was cleared by a DIV write (r717 `case 0x04`).
-    pub fn div_reset(&mut self) {
+    pub fn div_reset(&mut self)
+        ensures { specs.consoleabs.serial self.new ≡ specs.console.div_reset (specs.consoleabs.serial self.old) }
+    {
         if !self.active || self.left == 0 {
             return;
         }

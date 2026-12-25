@@ -1,0 +1,18 @@
+-- Formal specification of parts of the console (crates/gb). SPDX-License-Identifier: GPL-2.0-only.
+--
+-- So far the timer. tools/lean/export.py translates `GbTimer` to Lean; `GbAbs` names the
+-- compiler's types and is not exported.
+
+pub mod GbAbs
+pub mod GbConsole
+pub mod GbConsoleAbs
+pub mod GbDma
+pub mod GbDmaAbs
+pub mod GbTimer
+
+pub use Rattle.gb.specs.GbAbs as abs
+pub use Rattle.gb.specs.GbConsole as console
+pub use Rattle.gb.specs.GbConsoleAbs as consoleabs
+pub use Rattle.gb.specs.GbTimer as timer
+pub use Rattle.gb.specs.GbDma as dma
+pub use Rattle.gb.specs.GbDmaAbs as dmaabs

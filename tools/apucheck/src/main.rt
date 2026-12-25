@@ -1,0 +1,172 @@
+//! apucheck: runs random operation sequences against the sound unit and prints a trace, for the
+//! differential test against the Lean model (lean/RatboyApuMain.lean, tests/test_apucheck.py,
+//! which generates the input).
+//!
+//! Input, little-endian. Magic "APU0", then cases until the end, each
+//!   kind: u8 (0 `with_model`, 1 `post_boot`, 2 `power_on`), model: u8 (0 DMG, 1-4 CGB B-E),
+//!   wave RAM: 16 bytes, count: u16, then `count` operations { code: u8, arguments }:
+//!     0 write          lo: u8 (address $FF00 + lo), value: u8
+//!     1 tick           n: u32, `tick` n times
+//!     2 run            n: u32, `run(n)`
+//!     3 div_reset
+//!     4 set_double_speed  a: u8
+//!     5 read           addr: u16
+//!     6 save/load      at: u16, byte: u8, len: u16: the saved state with `bytes[at] = byte` (if at
+//!                      is inside it), cut to `len` bytes (if shorter), is loaded into a fresh DMG unit
+//! Output: one line per operation: its result, the saved state, PCM12, PCM34, the levels and mix,
+//! and the reads of $FF10-$FF3F.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+use apu::{Apu, ApuModel};
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+struct Cursor {
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+fn read_u8(cur: &mut Cursor) -> u8 {
+    if cur.pos >= cur.buf.len() {
+        return 0;
+    }
+    let b = cur.buf[cur.pos];
+    cur.pos += 1;
+    b
+}
+
+fn read_u16(cur: &mut Cursor) -> u16 {
+    let lo = read_u8(cur);
+    let hi = read_u8(cur);
+    (lo as u16) | ((hi as u16) << 8)
+}
+
+fn read_u32(cur: &mut Cursor) -> u32 {
+    let lo = read_u16(cur);
+    let hi = read_u16(cur);
+    (lo as u32) | ((hi as u32) << 16)
+}
+
+fn model_of(m: u8) -> ApuModel {
+    match m {
+        0 => ApuModel::Dmg,
+        1 => ApuModel::CgbB,
+        2 => ApuModel::CgbC,
+        3 => ApuModel::CgbD,
+        _ => ApuModel::CgbE,
+    }
+}
+
+fn hex(out: &mut String, b: u8) {
+    out.push_str(&format!("{:02x}", b));
+}
+
+fn saved(out: &mut String, a: &Apu) {
+    let mut bytes: Vec<u8> = Vec::new();
+    a.save_state(&mut bytes);
+    for i in 0..bytes.len() {
+        hex(out, bytes[i]);
+    }
+}
+
+fn state(out: &mut String, a: &Apu) {
+    out.push(' ');
+    saved(out, a);
+    let l = a.levels();
+    out.push_str(&format!(
+        " {} {} {} {} {} {} {} {} {} {} {} ",
+        a.pcm12(), a.pcm34(), l.ch[0], l.ch[1], l.ch[2], l.ch[3], l.nr50, l.nr51, l.dacs,
+        l.mix(true), l.mix(false)
+    ));
+    for i in 0..0x30u16 {
+        hex(out, a.read(0xFF10 + i));
+    }
+    out.push('\n');
+}
+
+fn save_load(cur: &mut Cursor, out: &mut String, a: &Apu) {
+    let at = read_u16(cur) as usize;
+    let byte = read_u8(cur);
+    let len = read_u16(cur) as usize;
+    let mut bytes: Vec<u8> = Vec::new();
+    a.save_state(&mut bytes);
+    if at < bytes.len() {
+        bytes[at] = byte;
+    }
+    while bytes.len() > len {
+        let _ = bytes.pop();
+    }
+    let mut other = Apu::power_on(false);
+    let mut pos = 0usize;
+    let ok = other.load_state(&bytes, &mut pos);
+    out.push_str(&format!("{} {} ", if ok { 1 } else { 0 }, pos));
+    saved(out, &other);
+}
+
+fn op(cur: &mut Cursor, out: &mut String, a: &mut Apu) {
+    let code = read_u8(cur);
+    match code {
+        0 => {
+            let lo = read_u8(cur);
+            let value = read_u8(cur);
+            a.write(0xFF00 + (lo as u16), value);
+        }
+        1 => {
+            let n = read_u32(cur);
+            for _ in 0..n {
+                a.tick();
+            }
+        }
+        2 => {
+            let n = read_u32(cur);
+            a.run(n as u64);
+        }
+        3 => a.div_reset(),
+        4 => {
+            let ds = read_u8(cur) != 0;
+            a.set_double_speed(ds);
+        }
+        5 => {
+            let addr = read_u16(cur);
+            out.push_str(&format!("{}", a.read(addr)));
+        }
+        _ => save_load(cur, out, a),
+    }
+}
+
+fn start(cur: &mut Cursor) -> Apu {
+    let kind = read_u8(cur);
+    let model = model_of(read_u8(cur));
+    let mut wave = [0u8; 16];
+    for i in 0..16 {
+        wave[i] = read_u8(cur);
+    }
+    match kind {
+        0 => Apu::with_model(model, wave),
+        1 => Apu::post_boot(model.is_cgb()),
+        _ => Apu::power_on(model.is_cgb()),
+    }
+}
+
+fn main() -> ExitCode {
+    let mut buf: Vec<u8> = Vec::new();
+    if io::stdin().read_to_end(&mut buf).is_err() || buf.len() < 4 {
+        return ExitCode::from(2);
+    }
+    let mut cur = Cursor { buf, pos: 4 };
+    let mut out = String::new();
+    while cur.pos < cur.buf.len() {
+        let mut a = start(&mut cur);
+        let count = read_u16(&mut cur);
+        for _ in 0..(count as u32) {
+            op(&mut cur, &mut out, &mut a);
+            state(&mut out, &a);
+        }
+        if io::stdout().write_all(out.as_bytes()).is_err() {
+            return ExitCode::from(2);
+        }
+        out.clear();
+    }
+    ExitCode::SUCCESS
+}

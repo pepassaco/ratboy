@@ -138,6 +138,7 @@ impl Mmm01 {
 
     pub fn window(&self, ram_len: usize, addr: u16) -> Window
         ensures { specs.abs.window result ≡ specs.mbc.mmm01_window (specs.abs.mmm01 self.now) ram_len addr }
+        ensures fits { specs.abs.window_fits result ram_len }
     {
         if (self.r0 & 0x0F) != 0x0A {
             return Window::Open;

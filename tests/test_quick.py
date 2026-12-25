@@ -222,7 +222,7 @@ class QuickGame(unittest.TestCase):
     def test_game_movie(self):
         spec = os.environ.get("RATBOY_QUICK_GAME")
         if not spec:
-            self.skipTest("RATBOY_QUICK_GAME not set")
+            missing(self, "RATBOY_QUICK_GAME not set (\"<rom> --boot <boot> --movie <rbm> --frames N\")")
         need_ratboy(self)
         game, *args = spec.split()
         diffs = both(game, *args, *OUTPUTS)

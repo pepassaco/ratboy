@@ -60,13 +60,13 @@ impl Square {
 
     /// Takes effect at the next duty position.
     pub fn set_freq(&mut self, freq: u16) {
-        self.period = 2048u16.wrapping_sub(freq) * 2;
+        self.period = 2048u16.wrapping_sub(freq).wrapping_mul(2);
         self.reloaded = false;
     }
 
     /// The duty counter reloaded less than `steps` APU steps ago.
     fn fresh(&self, steps: i32) -> bool {
-        self.reloaded && self.cd > (self.period as i32) - steps
+        self.reloaded && self.cd > (self.period as i32).wrapping_sub(steps)
     }
 
     /// A frequency written by the CPU up to two steps after the duty counter
@@ -78,16 +78,16 @@ impl Square {
             self.set_freq(freq);
             return;
         }
-        let age = (self.period as i32) - self.cd;
+        let age = (self.period as i32).wrapping_sub(self.cd);
         self.set_freq(freq);
-        self.cd = (self.period as i32) - age;
+        self.cd = (self.period as i32).wrapping_sub(age);
         self.reloaded = true;
     }
 
     /// What PCM12 shows on CGB-C: 0 for two steps after the output rises. SameSuite
     /// apu/README (the CGB-C and older read glitch), same test as above.
     pub fn pcm(&self) -> u8 {
-        if self.fresh(2) && self.pos == RISE[self.duty as usize] {
+        if self.fresh(2) && self.pos == RISE[(self.duty & 3) as usize] {
             0
         } else {
             self.output()
@@ -113,8 +113,9 @@ impl Square {
 
     /// The next duty position.
     pub fn advance(&mut self) {
-        self.pos = (self.pos + 1) & 7;
-        self.high = (DUTIES >> (self.duty * 8 + self.pos)) & 1 != 0;
+        self.pos = self.pos.wrapping_add(1) & 7;
+        // `duty` is two bits: the mask only matters to a forged state.
+        self.high = (DUTIES >> ((self.duty & 3) * 8 + self.pos)) & 1 != 0;
     }
 
     pub fn step_envelope_and_length(&mut self) {

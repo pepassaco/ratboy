@@ -1,0 +1,25 @@
+-- The implementation's DMA types as the specification's. SPDX-License-Identifier: GPL-2.0-only.
+-- Not exported to Lean: it names the compiler's types and only renames constructors and fields.
+
+from Rattle.gb.types use dma-DmaSrc as DmaSrc, dma-OamDma as OamDma, Model-Type as Model
+from Rattle.gb.types use Cgb, Dmg, Invalid, Off, Rom, Sram, Vram, Wram
+from Rattle.gb.specs.GbDma use GbDmaSrc, SOff, SRom, SSram, SVram, SWram, SInvalid, GbDmaCore
+from std.Bool use Bool, false, true
+
+abbrev pub src : DmaSrc → GbDmaSrc
+src Off = SOff
+src Rom = SRom
+src Sram = SSram
+src Vram = SVram
+src Wram = SWram
+src Invalid = SInvalid
+
+abbrev pub dma : OamDma → GbDmaCore
+dma d = record {
+  reg = d.reg; pos = d.pos; start_pos = d.start_pos; running = d.running; src = src d.src;
+  halted_before = d.halted_before;
+}
+
+abbrev pub cgb : Model → Bool
+cgb Dmg = false
+cgb Cgb = true

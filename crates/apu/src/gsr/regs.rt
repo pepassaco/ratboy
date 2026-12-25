@@ -70,7 +70,9 @@ impl Gsr {
         }
     }
 
-    fn write_on(&mut self, reg: usize, value: u8) {
+    fn write_on(&mut self, reg: usize, value: u8)
+        requires in_regs { reg < 48 }
+    {
         if reg < 0x0A {
             self.write_square(reg, value);
         } else if reg < 0x0F {

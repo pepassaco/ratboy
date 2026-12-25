@@ -47,12 +47,16 @@ pub const ACCESS_T: u8 = 0;
 pub const IRQ_SAMPLE: u8 = 0;
 
 /// Ticks per CPU T-cycle.
-pub fn ticks_per_t(gb: &Gb) -> u8 {
+pub fn ticks_per_t(gb: &Gb) -> u8
+    ensures { result ≡ specs.dma.ticks_per_t gb.now.double_speed }
+{
     if gb.double_speed { 1 } else { 2 }
 }
 
 /// Normal-speed T-cycles to M-cycles (the reset stall is given in T-cycles at single speed).
-pub fn stall_cycles(t: u32) -> u32 {
+pub fn stall_cycles(t: u32) -> u32
+    ensures { result ≡ specs.dma.stall_cycles t }
+{
     t / (M_T as u32)
 }
 

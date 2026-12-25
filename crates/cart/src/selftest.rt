@@ -12,7 +12,10 @@ fn hw(rom: Vec<u8>) -> Result<Cart, CartError> {
 }
 
 /// An image of `banks` 16 KiB banks whose byte 0 and 1 of each bank hold the bank number.
-fn image(kind: u8, banks: usize, ram_code: u8) -> Vec<u8> {
+fn image(kind: u8, banks: usize, ram_code: u8) -> Vec<u8>
+    requires some_banks { (1 ≤ banks) × (banks ≤ 512) }
+    ensures sized { length result ≡ banks * 16384 }
+{
     let mut rom = vec![0u8; banks * 0x4000];
     for b in 0..banks {
         rom[b * 0x4000] = (b & 0xFF) as u8;
@@ -132,7 +135,10 @@ fn clock() -> u32 {
 }
 
 /// Gives the bank at `base` a valid header checksum.
-fn seal(rom: &mut Vec<u8>, base: usize) {
+fn seal(rom: &mut Vec<u8>, base: usize)
+    requires holds { base + 336 ≤ length rom.old }
+    ensures same_length { length rom.new ≡ length rom.old }
+{
     let mut sum: u8 = 0;
     for i in 0x134..0x14Dusize {
         sum = sum.wrapping_sub(rom[base + i]).wrapping_sub(1);

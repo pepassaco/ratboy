@@ -4,6 +4,7 @@
 //! See docs/design.md and docs/semantics-cart.md.
 #![dialect(Rust)]
 #![targets("x86_64-linux")]
+#![total]
 
 pub mod header;
 pub mod huc1;
@@ -57,6 +58,10 @@ pub enum Mbc {
 /// A cartridge in the slot.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Cart {
+    /// The image holds at least the two banks that `pad` makes, so bank arithmetic is defined.
+    pub ghost rom_min: { 32768 ≤ length rom },
+    /// MBC2's 512 cells are all there.
+    pub ghost cells: { specs.abs.cell_count mbc ≤ length ram },
     /// The image, padded with $FF to a power of two of at least 32 KiB. Nothing writes it,
     /// and every clone of the cartridge shares it.
     pub rom: Arc<Vec<u8>>,
@@ -72,7 +77,10 @@ pub struct Cart {
 }
 
 /// Pads the image as Gambatte does: whole banks, a power of two, at least two.
-fn pad(mut rom: Vec<u8>) -> Vec<u8> {
+fn pad(mut rom: Vec<u8>) -> Vec<u8>
+    requires fits { length rom ≤ 8388608 }
+    ensures two_banks { 32768 ≤ length result }
+{
     let mut size: usize = 2 * BANK;
     while size < rom.len() {
         size = size * 2;
@@ -85,7 +93,9 @@ fn pad(mut rom: Vec<u8>) -> Vec<u8> {
 
 /// An MMM01 image has its menu, with the MMM01 type byte, in the last 32 KiB.
 /// https://gbdev.io/pandocs/MMM01.html
-fn mmm01_at_end(rom: &[u8]) -> bool {
+fn mmm01_at_end(rom: &[u8]) -> bool
+    ensures longer { result ≡ true → 32768 < length rom.now }
+{
     if rom.len() <= 2 * BANK || !header::header_checksum_ok(rom, 0) {
         return false;
     }
@@ -98,41 +108,14 @@ fn mmm01_at_end(rom: &[u8]) -> bool {
 }
 
 /// Some dumps put the menu first; moves the first 32 KiB to the end.
-fn menu_to_end(rom: &[u8]) -> Vec<u8> {
+fn menu_to_end(rom: &[u8]) -> Vec<u8>
+    requires two_banks { 32768 ≤ length rom.now }
+    ensures same_length { length result ≡ length rom.now }
+{
     let cut = 2 * BANK;
     let mut out: Vec<u8> = Vec::new();
     out.extend_from_slice(&rom[cut..rom.len()]);
     out.extend_from_slice(&rom[0..cut]);
-    out
-}
-
-/// Moves a clock into a freshly built chip of the other profile.
-fn carry_clock(old: &Mbc, new: &mut Mbc) {
-    match old {
-        Mbc::Mbc3(a) => {
-            if let Mbc::Mbc3(b) = new {
-                let mut rtc = a.rtc;
-                rtc.set_r717(b.r717);
-                b.rtc = rtc;
-            }
-        }
-        Mbc::Huc3(a) => {
-            if let Mbc::Huc3(b) = new {
-                b.io = a.io;
-                b.sub = a.sub;
-            }
-        }
-        _ => {}
-    }
-}
-
-/// MBC2 RAM between its 512 cells and r717's `len` plain bytes.
-fn reshape_mbc2(ram: &[u8], len: usize) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::new();
-    for i in 0..len {
-        let cell = ram[i % 512] & 0x0F;
-        out.push(if len == 512 { cell } else { 0xF0 | cell });
-    }
     out
 }
 
@@ -192,7 +175,8 @@ fn mbc1_of(rom: &[u8], old: bool) -> Mbc {
 
 /// Bytes of RAM the board has, and what a byte of it holds with no save data.
 fn ram_shape(header: &Header, mbc: &Mbc) -> (usize, u8)
-    ensures { specs.abs.hardware mbc.now → result.1 ≡ specs.cart.fill_of (specs.abs.board mbc.now) }
+    ensures fill { specs.abs.hardware mbc.now → result.1 ≡ specs.cart.fill_of (specs.abs.board mbc.now) }
+    ensures cells { specs.abs.cell_count mbc.now ≤ result.0 }
 {
     let banks = header::ram_banks(header.ram_size_code);
     match mbc {
@@ -263,6 +247,7 @@ impl Cart {
     /// are not connected.
     pub fn rom_offset(&self, addr: u16) -> usize
         ensures { specs.abs.hardware self.now.mbc → result ≡ specs.cart.rom_offset (specs.abs.cart self.now) addr }
+        ensures in_rom { result < length self.now.rom }
     {
         let bank = if addr < 0x4000 { self.rom_bank_low() } else { self.rom_bank_high() };
         let banks = self.rom.len() / BANK;
@@ -272,6 +257,7 @@ impl Cart {
     /// What is at $A000-$BFFF now.
     pub fn window(&self, addr: u16) -> Window
         ensures { specs.abs.hardware self.now.mbc → specs.abs.window result ≡ specs.cart.window (specs.abs.cart self.now) addr }
+        ensures fits { specs.abs.window_fits result (length self.now.ram) }
     {
         let len = self.ram.len();
         match &self.mbc {
@@ -312,6 +298,7 @@ impl Cart {
     }
 
     fn read_window(&self, w: Window) -> Option<u8>
+        requires fits { specs.abs.window_fits w (length self.now.ram) }
         ensures { specs.abs.hardware self.now.mbc → result ≡ specs.cart.read_window (specs.abs.cart self.now) (specs.abs.window w) }
     {
         match w {
@@ -370,6 +357,7 @@ impl Cart {
     }
 
     fn write_window(&mut self, w: Window, v: u8)
+        requires fits { specs.abs.window_fits w (length self.old.ram) }
         ensures {
             specs.abs.hardware self.old.mbc → 
             (specs.abs.cart self.new ≡ specs.cart.write_window (specs.abs.cart self.old) (specs.abs.window w) v)
@@ -460,6 +448,7 @@ impl Cart {
     }
 
     fn reset_registers(&mut self)
+        ensures ram_kept { self.new.ram ≡ self.old.ram }
         ensures {
             specs.abs.hardware self.old.mbc → 
             (specs.abs.cart self.new ≡ record (specs.abs.cart self.old) { mbc = specs.cart.reset_board (specs.abs.board self.old.mbc) })

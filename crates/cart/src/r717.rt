@@ -35,6 +35,7 @@ impl Plain {
 
     pub fn window(&self, ram_len: usize, addr: u16) -> Window
         ensures { self.now.gated ≡ false → specs.abs.window result ≡ specs.mbc.ram_window ram_len 0 addr }
+        ensures fits { specs.abs.window_fits result ram_len }
     {
         if self.gated && !self.enable {
             Window::Open
@@ -75,7 +76,9 @@ impl Mbc1 {
 
 impl Mbc2 {
     /// Address bits 14, 13 and 8 are decoded: RAMG at $0000, ROMB at $2100. Bank 0 stays 0.
-    pub(crate) fn write_r717(&mut self, addr: u16, v: u8) {
+    pub(crate) fn write_r717(&mut self, addr: u16, v: u8)
+        ensures same_wiring { self.new.r717 ≡ self.old.r717 }
+    {
         let decoded = addr & 0x6100;
         if decoded == 0x0000 {
             self.ram_enable = (v & 0x0F) == 0x0A;
@@ -85,7 +88,9 @@ impl Mbc2 {
     }
 
     /// The RAM is an ordinary 8 KiB bank of whole bytes.
-    pub(crate) fn window_r717(&self, ram_len: usize, addr: u16) -> Window {
+    pub(crate) fn window_r717(&self, ram_len: usize, addr: u16) -> Window
+        ensures fits { specs.abs.window_fits result ram_len }
+    {
         if self.ram_enable {
             ram_window(ram_len, 0, addr)
         } else {
@@ -97,12 +102,15 @@ impl Mbc2 {
 impl Mbc3 {
     /// The bank is cut to the ROM's size first, and only then is 0 turned into 1.
     pub(crate) fn bank_high_r717(&self, banks: usize) -> usize {
-        let b = ((self.bank & 0x7F) as usize) % banks;
+        // `banks` is never 0 (the cartridge's ROM has two or more).
+        let b = if banks == 0 { 0 } else { ((self.bank & 0x7F) as usize) % banks };
         if b == 0 { 1 } else { b }
     }
 
     /// RAM bank selects beyond the RAM mirror it.
-    pub(crate) fn window_r717(&self, ram_len: usize, addr: u16) -> Window {
+    pub(crate) fn window_r717(&self, ram_len: usize, addr: u16) -> Window
+        ensures fits { specs.abs.window_fits result ram_len }
+    {
         if !self.ram_enable {
             return Window::Open;
         }
@@ -153,7 +161,9 @@ impl Huc1 {
     }
 
     /// The RAM is always readable; writes need $0A. There is no infrared port.
-    pub(crate) fn window_r717(&self, ram_len: usize, addr: u16) -> Window {
+    pub(crate) fn window_r717(&self, ram_len: usize, addr: u16) -> Window
+        ensures fits { specs.abs.window_fits result ram_len }
+    {
         let bank = if self.mode { self.ram_bank as usize } else { 0 };
         match ram_window(ram_len, bank, addr) {
             Window::Ram(i) => if self.ram_enable { Window::Ram(i) } else { Window::RamRo(i) },
@@ -173,11 +183,13 @@ impl Huc3 {
     }
 
     pub(crate) fn bank_high_r717(&self, banks: usize) -> usize {
-        let b = (self.bank as usize) % banks;
+        let b = if banks == 0 { 0 } else { (self.bank as usize) % banks };
         if b == 0 { 1 } else { b }
     }
 
-    pub(crate) fn window_r717(&self, ram_len: usize, addr: u16) -> Window {
+    pub(crate) fn window_r717(&self, ram_len: usize, addr: u16) -> Window
+        ensures fits { specs.abs.window_fits result ram_len }
+    {
         if self.mode >= 0x0B && self.mode < 0x0F {
             return Window::Huc3;
         }
@@ -228,7 +240,8 @@ impl Huc3 {
             return;
         }
         let now = (self.field(0x13) << 12) | self.field(0x10);
-        self.value = ((now >> self.shift) & 0x0F) as u8;
+        // `shift` is at most 24 here; the mask is for a loaded state that says otherwise.
+        self.value = ((now >> (self.shift & 63)) & 0x0F) as u8;
         self.shift = self.shift.wrapping_add(4);
         if self.shift > 24 {
             self.shift = 0;

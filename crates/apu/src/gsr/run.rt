@@ -17,7 +17,9 @@ use super::units::OFF;
 use super::{Gsr, WAVE_RAM};
 
 /// Steps until a countdown's event: the step that brings it to 0 or below.
-fn until(cd: i32) -> u64 {
+fn until(cd: i32) -> u64
+    ensures at_least_one { 1 ≤ result }
+{
     if cd == OFF {
         0xFFFF_FFFF
     } else if cd < 1 {
@@ -41,9 +43,11 @@ fn events(cd: i32, period: i32, k: u64) -> (u64, i32, bool) {
     if k < c {
         return (0, (c - k) as i32, false);
     }
-    let p = period as u64;
-    let count = 1 + (k - c) / p;
-    let rest = c + count * p - k;
+    // A period is never 0 (a forged state could say so).
+    let p = if period == 0 { 1 } else { period as u64 };
+    // `k` is half a number of dots at most, so none of this wraps.
+    let count = ((k - c) / p).wrapping_add(1);
+    let rest = c.wrapping_add(count.wrapping_mul(p)).wrapping_sub(k);
     (count, rest as i32, (k - c) % p == 0)
 }
 
@@ -56,7 +60,7 @@ fn skip_duty(s: &mut Square, k: u64) {
     if count > 0 {
         // All but the last position change only move `pos`; `advance` does
         // the last and reads the waveform.
-        s.pos = ((s.pos as u64 + count - 1) & 7) as u8;
+        s.pos = ((s.pos as u64).wrapping_add(count).wrapping_sub(1) & 7) as u8;
         s.advance();
         s.reloaded = true;
     }
@@ -82,7 +86,9 @@ impl Gsr {
 
     /// How many steps (at most `most`) can go by before a rare event; 0 if a
     /// generator is in a state the closed form does not cover.
-    fn quiet_steps(&self, most: u64) -> u64 {
+    fn quiet_steps(&self, most: u64) -> u64
+        ensures bounded { result ≤ most }
+    {
         if (self.ch1.cd != OFF && self.ch1.cd < 1) || (self.ch2.cd != OFF && self.ch2.cd < 1) {
             return 0;
         }
@@ -140,7 +146,7 @@ impl Gsr {
         let (count, cd, last) = events(self.ch3.cd, self.ch3.period(), k);
         self.ch3.cd = cd;
         if count > 0 {
-            self.ch3.pos = ((self.ch3.pos as u64 + count) & 0x1F) as u8;
+            self.ch3.pos = ((self.ch3.pos as u64).wrapping_add(count) & 0x1F) as u8;
             self.ch3.buf = self.regs[WAVE_RAM + ((self.ch3.pos >> 1) as usize)];
         }
         self.ch3.just_read = last;

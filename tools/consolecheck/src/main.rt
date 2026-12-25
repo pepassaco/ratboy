@@ -1,0 +1,414 @@
+//! consolecheck: runs random bus traffic, power cycles, joypad and serial activity against
+//! crates/gb and prints a trace, for the differential test against the Lean model of the console
+//! glue (lean/RatboyConsoleMain.lean, tests/test_consolecheck.py, which generates the input).
+//!
+//! The PPU and APU are not modelled in Lean. Before each operation the tool asks a copy of them
+//! (and HDMA, not modelled by this replay, for its FF55) what the operation's address would answer and prints it ("oracle" values); the test hands
+//! those to the Lean side, which routes to them or not as its own decode says.
+//!
+//! Input, little-endian: the magic "CON0", then cases until the end:
+//!   model: u8 (1 = CGB), counter: u16, header: { cart_type, ram_code, cgb_flag: u8 },
+//!   rom_seed: u8, init_seed: u8, boot_len: u16, boot_seed: u8, count: u16,
+//!   then `count` operations, each { code: u8, addr: u16, value: u8 }:
+//!    0 bus write                 6 hard_reset
+//!    1 bus read                  7 `value` M-cycles with the power off (buttons = addr)
+//!    2 peek                      8 power on (`power::settle`)
+//!    3 joypad: buttons = value   9 at_boundary with CPU phase/IME/stall/IE/IF from addr, value
+//!    4 `addr` serial T-cycles   10 bus access during OAM DMA at $FE00 | (addr & $FF)
+//!      (the counter advances)      (value odd: write value, else read)
+//!    5 `value` timer T-cycles   11 set double_speed = value & 1
+//! Output: per case one line for power-on, then one per operation:
+//!   "pread apuread pcm12 pcm34 rblocked wblocked ff55 | result state".
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+use cart::Cart;
+use cpu::{Access, Phase};
+use gb::timer::Reload;
+use gb::{Gb, InitData, Input, Model, Output, PowerOn};
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+struct Cursor {
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+fn read_u8(cur: &mut Cursor) -> u8 {
+    if cur.pos >= cur.buf.len() {
+        cur.pos += 1;
+        return 0;
+    }
+    let b = cur.buf[cur.pos];
+    cur.pos += 1;
+    b
+}
+
+fn read_u16(cur: &mut Cursor) -> u16 {
+    let lo = read_u8(cur);
+    let hi = read_u8(cur);
+    (lo as u16) | ((hi as u16) << 8)
+}
+
+/// The byte pattern both sides fill memories with.
+fn pattern(seed: u8, len: usize) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::new();
+    for i in 0..len {
+        v.push((((seed as usize) + i * 13 + i / 256) & 0xFF) as u8);
+    }
+    v
+}
+
+fn image(cart_type: u8, ram_code: u8, cgb_flag: u8, seed: u8) -> Vec<u8> {
+    let mut rom = pattern(seed, 0x8000);
+    rom[0x143] = cgb_flag;
+    rom[0x147] = cart_type;
+    rom[0x149] = ram_code;
+    rom
+}
+
+fn init_data(seed: u8) -> InitData {
+    InitData {
+        wram: pattern(seed, 0x8000),
+        vram: pattern(seed.wrapping_add(1), 0x4000),
+        fe00: pattern(seed.wrapping_add(2), 0x100),
+        io: pattern(seed.wrapping_add(3), 0x100),
+        bg_pal: pattern(seed.wrapping_add(4), 0x40),
+        obj_pal: pattern(seed.wrapping_add(5), 0x40),
+    }
+}
+
+fn put(out: &mut Vec<u8>, v: u64, bytes: u32) {
+    for i in 0..bytes {
+        out.push(((v >> (i * 8)) & 0xFF) as u8);
+    }
+}
+
+fn flag(out: &mut Vec<u8>, v: bool) {
+    out.push(if v { 1 } else { 0 });
+}
+
+fn append(out: &mut Vec<u8>, data: &[u8]) {
+    for i in 0..data.len() {
+        out.push(data[i]);
+    }
+}
+
+fn phase_number(p: Phase) -> u8 {
+    match p {
+        Phase::Fetch => 0,
+        Phase::Exec => 1,
+        Phase::Interrupt => 2,
+        Phase::Halted => 3,
+        Phase::Stopped => 4,
+        Phase::Locked => 5,
+    }
+}
+
+fn cpu_bytes(out: &mut Vec<u8>, gb: &Gb) {
+    let c = &gb.cpu;
+    let regs: [u8; 8] = [c.a, c.f, c.b, c.c, c.d, c.e, c.h, c.l];
+    append(out, &regs);
+    put(out, c.sp as u64, 2);
+    put(out, c.pc as u64, 2);
+    flag(out, c.ime);
+    flag(out, c.ime_scheduled);
+    flag(out, c.halt_bug);
+    out.push(phase_number(c.phase));
+    match c.next {
+        Access::Read(a) => {
+            out.push(0);
+            put(out, a as u64, 2);
+        }
+        Access::Write(a, v) => {
+            out.push(1);
+            put(out, a as u64, 2);
+            out.push(v);
+        }
+        Access::Idle => out.push(2),
+    }
+    let latches: [u8; 6] = [c.opcode, c.cb_opcode, c.step, c.z, c.w, c.irq_latch];
+    append(out, &latches);
+    match c.irq_ack {
+        Some(v) => {
+            out.push(1);
+            out.push(v);
+        }
+        None => out.push(0),
+    }
+    flag(out, c.joypad_held);
+    match c.idu_addr {
+        Some(a) => {
+            out.push(1);
+            put(out, a as u64, 2);
+        }
+        None => out.push(0),
+    }
+    flag(out, c.gambatte_halt);
+}
+
+fn memory_bytes(out: &mut Vec<u8>, gb: &Gb) {
+    append(out, &gb.wram);
+    append(out, &gb.hram);
+    append(out, &gb.fea0);
+}
+
+fn device_bytes(out: &mut Vec<u8>, gb: &Gb) {
+    let t = &gb.timer;
+    put(out, t.counter as u64, 2);
+    let timer: [u8; 3] = [t.tima, t.tma, t.tac];
+    append(out, &timer);
+    out.push(match t.reload {
+        Reload::Idle => 0,
+        Reload::Overflowed => 1,
+        Reload::Reloaded => 2,
+    });
+    out.push(t.reload_t);
+    flag(out, t.irq_sent);
+    out.push(gb.dma.reg);
+    let s = &gb.serial;
+    out.push(s.sb);
+    out.push(s.sc);
+    flag(out, s.active);
+    put(out, s.left as u64, 4);
+    out.push(s.cnt);
+    flag(out, s.fast);
+    let joypad: [u8; 3] = [gb.joypad.select, gb.joypad.buttons, gb.joypad.lines];
+    append(out, &joypad);
+}
+
+fn console_bytes(out: &mut Vec<u8>, gb: &Gb) {
+    let regs: [u8; 4] = [gb.ie, gb.iflag, gb.svbk, gb.key0];
+    append(out, &regs);
+    flag(out, gb.double_speed);
+    flag(out, gb.speed_armed);
+    put(out, gb.switch_pause as u64, 4);
+    flag(out, gb.counter_reset_due);
+    flag(out, gb.stop_mode);
+    put(out, gb.stall as u64, 4);
+    flag(out, gb.boot_mapped);
+    flag(out, gb.cgb_mode);
+    let misc: [u8; 5] = [gb.ff72, gb.ff73, gb.ff74, gb.ff75, gb.rp];
+    append(out, &misc);
+    flag(out, gb.powered);
+    out.push(gb.tick_phase);
+    put(out, gb.lcd_off_dots as u64, 4);
+    flag(out, gb.blank_lcd);
+    put(out, gb.counters.ticks, 8);
+    put(out, gb.counters.cycles, 8);
+    put(out, gb.counters.frames, 8);
+    put(out, gb.counters.resets, 8);
+}
+
+fn fnv(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for i in 0..data.len() {
+        h = (h ^ (data[i] as u64)).wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn hash_of(gb: &Gb, part: u8) -> u64 {
+    let mut b: Vec<u8> = Vec::new();
+    match part {
+        0 => cpu_bytes(&mut b, gb),
+        1 => memory_bytes(&mut b, gb),
+        2 => device_bytes(&mut b, gb),
+        3 => console_bytes(&mut b, gb),
+        _ => gb.cart.key(&mut b),
+    }
+    fnv(&b)
+}
+
+fn state_line(out: &mut String, gb: &Gb) {
+    for part in 0..5u8 {
+        out.push_str(&format!(" {}", hash_of(gb, part)));
+    }
+    out.push_str(&format!(" {} {} {}", gb.boot_mapped, gb.cgb_mode, gb.iflag));
+}
+
+/// What the PPU's VRAM, OAM and compatibility latch hold (checked right after power-on).
+fn ppu_line(out: &mut String, gb: &Gb) {
+    out.push_str(&format!(" {} {} {}", fnv(&gb.ppu.vram), fnv(&gb.ppu.oam), gb.ppu.cgb_dmg));
+}
+
+fn oracle(out: &mut String, gb: &Gb, addr: u16) {
+    let mut ppu = gb.ppu.clone();
+    let pread = ppu.read(addr);
+    let mut p2 = gb.ppu.clone();
+    let rb = p2.oam_read_blocked();
+    let mut p3 = gb.ppu.clone();
+    let wb = p3.oam_write_blocked();
+    out.push_str(&format!(
+        "{} {} {} {} {} {} {} |",
+        pread,
+        gb.apu.read(addr),
+        gb.apu.pcm12(),
+        gb.apu.pcm34(),
+        if rb { 1 } else { 0 },
+        if wb { 1 } else { 0 },
+        gb.hdma.ff55
+    ));
+}
+
+fn bus_access(out: &mut String, gb: &mut Gb, addr: u16, v: u8, write: bool) {
+    if write {
+        let mut o = Output::new();
+        gb::bus::cpu_write(gb, addr, v, &mut o);
+        out.push_str(" w");
+        for i in 0..o.serial.len() {
+            out.push_str(&format!(" s{}", o.serial[i]));
+        }
+    } else {
+        let r = gb::bus::cpu_read(gb, addr);
+        out.push_str(&format!(" r{}", r));
+    }
+}
+
+fn run_serial(out: &mut String, gb: &mut Gb, n: u16) {
+    let mut done: u32 = 0;
+    for _ in 0..n {
+        gb.timer.counter = gb.timer.counter.wrapping_add(1);
+        if gb.serial.tick() {
+            gb.iflag = gb.iflag | 0x08;
+            done = done + 1;
+        }
+    }
+    out.push_str(&format!(" d{}", done));
+}
+
+fn run_timer(gb: &mut Gb, n: u8) {
+    for _ in 0..n {
+        let edges = gb.timer.tick(gb::timer::apu_bit(gb.double_speed), 0);
+        if edges.irq {
+            gb.iflag = gb.iflag | 0x04;
+        }
+    }
+}
+
+fn boundary(out: &mut String, gb: &mut Gb, a: u16, v: u8) {
+    let phase = gb.cpu.phase;
+    let ime = gb.cpu.ime;
+    let stall = gb.stall;
+    gb.cpu.phase = match v % 6 {
+        0 => Phase::Fetch,
+        1 => Phase::Exec,
+        2 => Phase::Interrupt,
+        3 => Phase::Halted,
+        4 => Phase::Stopped,
+        _ => Phase::Locked,
+    };
+    gb.cpu.ime = (v & 0x80) != 0;
+    gb.stall = ((v >> 6) & 1) as u32;
+    let ie = gb.ie;
+    let iflag = gb.iflag;
+    gb.ie = (a & 0xFF) as u8;
+    gb.iflag = ((a >> 8) & 0x1F) as u8;
+    let b = gb::power::at_boundary(gb);
+    out.push_str(&format!(" b{}", b));
+    gb.cpu.phase = phase;
+    gb.cpu.ime = ime;
+    gb.stall = stall;
+    gb.ie = ie;
+    gb.iflag = iflag;
+}
+
+/// A bus access while an OAM DMA byte is current, at an address the DMA owns.
+fn dma_access(out: &mut String, gb: &mut Gb, addr: u16, v: u8) {
+    let running = gb.dma.running;
+    let pos = gb.dma.pos;
+    gb.dma.running = true;
+    gb.dma.pos = 7;
+    bus_access(out, gb, 0xFE00 | (addr & 0xFF), v, (v & 1) != 0);
+    gb.dma.running = running;
+    gb.dma.pos = pos;
+}
+
+fn power_off(gb: &mut Gb, buttons: u8, n: u8) {
+    let mut o = Output::new();
+    for _ in 0..n {
+        gb.cycle(Input { buttons, power: false }, &mut o);
+    }
+}
+
+fn op(out: &mut String, gb: &mut Gb, code: u8, a: u16, v: u8) {
+    match code {
+        0 => bus_access(out, gb, a, v, true),
+        1 => bus_access(out, gb, a, v, false),
+        2 => out.push_str(&format!(" k{}", gb.peek(a))),
+        3 => {
+            gb.joypad.buttons = v;
+            gb::joypad::update(gb);
+        }
+        4 => run_serial(out, gb, a),
+        5 => run_timer(gb, v),
+        6 => gb.hard_reset(),
+        7 => power_off(gb, a as u8, v),
+        8 => {
+            let ran = gb::power::settle(gb, true);
+            out.push_str(&format!(" p{}", ran));
+        }
+        9 => boundary(out, gb, a, v),
+        10 => dma_access(out, gb, a, v),
+        _ => gb.double_speed = (v & 1) != 0,
+    }
+}
+
+fn case(cur: &mut Cursor, out: &mut String) {
+    let cgb = read_u8(cur) != 0;
+    let counter = read_u16(cur);
+    let cart_type = read_u8(cur);
+    let ram_code = read_u8(cur);
+    let cgb_flag = read_u8(cur);
+    let rom_seed = read_u8(cur);
+    let init_seed = read_u8(cur);
+    let boot_len = read_u16(cur) as usize;
+    let boot_seed = read_u8(cur);
+    let count = read_u16(cur);
+    let mut config = PowerOn::new(if cgb { Model::Cgb } else { Model::Dmg });
+    config.counter = counter;
+    let loaded = Cart::new(image(cart_type, ram_code, cgb_flag, rom_seed));
+    match loaded {
+        Err(_) => {
+            out.push_str("refused\n");
+            cur.pos += (count as usize) * 4;
+        }
+        Ok(cart) => {
+            let mut gb = Gb::power_on(cart, pattern(boot_seed, boot_len), init_data(init_seed), config);
+            out.push('|');
+            state_line(out, &gb);
+            ppu_line(out, &gb);
+            out.push('\n');
+            for _ in 0..(count as u32) {
+                let code = read_u8(cur);
+                let a = read_u16(cur);
+                let v = read_u8(cur);
+                let target = if code == 10 { 0xFE00 | (a & 0xFF) } else { a };
+                oracle(out, &gb, target);
+                let resets = gb.counters.resets;
+                op(out, &mut gb, code, a, v);
+                state_line(out, &gb);
+                if gb.counters.resets != resets {
+                    ppu_line(out, &gb);
+                }
+                out.push('\n');
+            }
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let mut buf: Vec<u8> = Vec::new();
+    if io::stdin().read_to_end(&mut buf).is_err() || buf.len() < 4 {
+        return ExitCode::from(2);
+    }
+    let mut cur = Cursor { buf, pos: 4 };
+    let mut out = String::new();
+    while cur.pos < cur.buf.len() {
+        case(&mut cur, &mut out);
+    }
+    if io::stdout().write_all(out.as_bytes()).is_err() {
+        return ExitCode::from(2);
+    }
+    ExitCode::SUCCESS
+}

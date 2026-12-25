@@ -1,0 +1,72 @@
+-- Loop invariants and measures of crates/movie. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget, ⊤
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌≤◌, ◌<◌
+from std.Logic use ◌⊎◌
+from native.List use length
+from std.Path use ◌≡◌
+from Rattle.movie.crate.given use
+    rbm-parse-given, rbm-split_lines-given, rbm-split_spaces-given, rbm-bytes_eq-given,
+    rbm-check_events-given, rbm-write_events-given, rbm-parse_dec-given,
+    rbm-parse_hex_32-given, rbm-push_hex_bytes-given, time-gcd-given
+
+abbrev pub rbm-parse {𝓁} : rbm-parse-given {𝓁, _}
+rbm-parse = record {
+  loop-idx = λ now. ⊤;
+  loop-idx-measure = λ now. length now.lines - now.idx;
+}
+
+abbrev pub rbm-split_lines {𝓁} : rbm-split_lines-given {𝓁, _}
+rbm-split_lines = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ length now.bytes.now);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub rbm-split_spaces {𝓁} : rbm-split_spaces-given {𝓁, _}
+rbm-split_spaces = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.i ≤ length now.line.now);
+  loop-i-measure = λ now. length now.line - now.i;
+}
+
+abbrev pub rbm-bytes_eq {𝓁} : rbm-bytes_eq-given {𝓁, _}
+rbm-bytes_eq = record {
+  loop-i = λ now. (now.i ≤ length now.a.now) × (length now.a.now ≡ length now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub rbm-check_events {𝓁} : rbm-check_events-given {𝓁, _}
+rbm-check_events = record {
+  loop-i = λ now. now.i ≤ length now.events.now;
+  loop-i-measure = λ now. length now.events - now.i;
+}
+
+abbrev pub rbm-write_events {𝓁} : rbm-write_events-given {𝓁, _}
+rbm-write_events = record {
+  loop-i = λ now. now.i ≤ length now.events.now;
+  loop-i-measure = λ now. length now.events - now.i;
+}
+
+abbrev pub rbm-parse_dec {𝓁} : rbm-parse_dec-given {𝓁, _}
+rbm-parse_dec = record {
+  loop-i = λ now. now.i ≤ length now.text.now;
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub rbm-parse_hex_32 {𝓁} : rbm-parse_hex_32-given {𝓁, _}
+rbm-parse_hex_32 = record {
+  loop-i = λ now. now.i ≤ 32;
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub rbm-push_hex_bytes {𝓁} : rbm-push_hex_bytes-given {𝓁, _}
+rbm-push_hex_bytes = record {
+  loop-i = λ now. now.i ≤ length now.bytes.now;
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub time-gcd {𝓁} : time-gcd-given {𝓁, _}
+time-gcd = record {
+  loop-b = λ now. (0 < now.a) ⊎ (0 < now.b);
+  loop-b-measure = λ now. now.b;
+}

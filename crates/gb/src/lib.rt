@@ -70,8 +70,14 @@ impl PowerOn {
         PowerOn::new(model)
     }
 
-    pub fn is_cgb(&self) -> bool {
-        self.model == Model::Cgb
+    pub fn is_cgb(&self) -> bool
+        ensures { result ≡ specs.dmaabs.cgb self.now.model }
+    {
+        // A `match`, not `==`: the derived comparison has no contract (docs/lean.md).
+        match self.model {
+            Model::Cgb => true,
+            Model::Dmg => false,
+        }
     }
 
     /// The silicon revision: CGB-C (3 on the scale 0..=5 for CGB-0, A, B, C, D, E) or DMG-B.

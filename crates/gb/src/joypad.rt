@@ -22,12 +22,16 @@ pub struct Joypad {
 }
 
 impl Joypad {
-    pub fn power_on() -> Joypad {
+    pub fn power_on() -> Joypad
+        ensures { specs.consoleabs.joypad result ≡ specs.console.joypad_power_on }
+    {
         Joypad { select: 0x30, buttons: 0, lines: 0x0F }
     }
 
     /// P10-P13 now (1 = high = not pressed or not selected).
-    pub fn lines_now(&self) -> u8 {
+    pub fn lines_now(&self) -> u8
+        ensures { result ≡ specs.console.lines_now (specs.consoleabs.joypad self.now) }
+    {
         let mut low: u8 = 0x0F;
         if (self.select & 0x10) == 0 {
             low = low & !(self.buttons >> 4);
@@ -38,7 +42,9 @@ impl Joypad {
         low & 0x0F
     }
 
-    pub fn read(&self) -> u8 {
+    pub fn read(&self) -> u8
+        ensures { result ≡ specs.console.joypad_read (specs.consoleabs.joypad self.now) }
+    {
         0xC0 | (self.select & 0x30) | self.lines_now()
     }
 }

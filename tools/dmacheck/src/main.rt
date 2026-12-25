@@ -1,0 +1,390 @@
+//! dmacheck: runs programs that use OAM DMA, HDMA, HALT and STOP on the real console and writes,
+//! for every M-cycle, what the PPU and the joypad did and a hash of the console's state, for the
+//! differential test against the Lean model (lean/RatboyDmaMain.lean, tests/test_dmacheck.py).
+//!
+//! Input, little-endian: magic "DMA1", then cases until the end, each
+//!   cgb: u8, lcd: u8, verbose: u8, cycles: u32,
+//!   changes: u16, then `changes` of { cycle: u32, buttons: u8 } in order,
+//!   len: u16, then `len` bytes of ROM from address 0 (padded to 32 KiB).
+//! Output: magic "DMT1", then per case
+//!   cgb, lcd, verbose: u8, cycles: u32, the initial state (words, then oam, fea0, wram, vram,
+//!   hram, sram, rom, each with its length as u32), then per M-cycle
+//!   buttons, flags, post_if, post_hold: u8, hash: u64 (with `verbose`, then the state words), and at the
+//!   end the hash of wram, sram and, without the LCD, vram: u64.
+//!
+//! The PPU's answers are asked of a copy of the PPU before the M-cycle, so the console itself is
+//! not disturbed. With the LCD on, VRAM is not compared (mode 3 blocks writes, which the model
+//! does not have).
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+use cart::Cart;
+use cpu::{Access, Cpu, Phase, Regs};
+use gb::dma::DmaSrc;
+use gb::hdma::Request;
+use gb::timer::Reload;
+use gb::{Gb, InitData, Input, Model, Output, PowerOn};
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+struct Cursor {
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+fn read_u8(cur: &mut Cursor) -> u8 {
+    if cur.pos >= cur.buf.len() {
+        return 0;
+    }
+    let b = cur.buf[cur.pos];
+    cur.pos += 1;
+    b
+}
+
+fn read_u16(cur: &mut Cursor) -> u16 {
+    let lo = read_u8(cur);
+    let hi = read_u8(cur);
+    (lo as u16) | ((hi as u16) << 8)
+}
+
+fn read_u32(cur: &mut Cursor) -> u32 {
+    let lo = read_u16(cur);
+    let hi = read_u16(cur);
+    (lo as u32) | ((hi as u32) << 16)
+}
+
+fn put_u32(out: &mut Vec<u8>, v: u32) {
+    for i in 0..4u32 {
+        out.push((v >> (8 * i)) as u8);
+    }
+}
+
+fn put_u64(out: &mut Vec<u8>, v: u64) {
+    put_u32(out, v as u32);
+    put_u32(out, (v >> 32) as u32);
+}
+
+fn put_block(out: &mut Vec<u8>, block: &[u8]) {
+    put_u32(out, block.len() as u32);
+    out.extend_from_slice(block);
+}
+
+fn flag(v: bool) -> u32 {
+    if v { 1 } else { 0 }
+}
+
+fn phase_code(p: Phase) -> u32 {
+    match p {
+        Phase::Fetch => 0,
+        Phase::Exec => 1,
+        Phase::Interrupt => 2,
+        Phase::Halted => 3,
+        Phase::Stopped => 4,
+        Phase::Locked => 5,
+    }
+}
+
+fn cpu_words(w: &mut Vec<u32>, c: &Cpu) {
+    let regs = [c.a, c.f, c.b, c.c, c.d, c.e, c.h, c.l];
+    for i in 0..8usize {
+        w.push(regs[i] as u32);
+    }
+    w.push(c.sp as u32);
+    w.push(c.pc as u32);
+    w.push(flag(c.ime));
+    w.push(flag(c.ime_scheduled));
+    w.push(flag(c.halt_bug));
+    w.push(phase_code(c.phase));
+    let next: [u32; 3] = match c.next {
+        Access::Read(a) => [0, a as u32, 0],
+        Access::Write(a, v) => [1, a as u32, v as u32],
+        Access::Idle => [2, 0, 0],
+    };
+    for i in 0..3usize {
+        w.push(next[i]);
+    }
+    let latches = [c.opcode, c.cb_opcode, c.step, c.z, c.w, c.irq_latch];
+    for i in 0..6usize {
+        w.push(latches[i] as u32);
+    }
+    w.push(match c.irq_ack {
+        Some(x) => 0x100 | (x as u32),
+        None => 0,
+    });
+    w.push(flag(c.joypad_held));
+    w.push(match c.idu_addr {
+        Some(x) => 0x10000 | (x as u32),
+        None => 0,
+    });
+    w.push(flag(c.gambatte_halt));
+}
+
+fn src_code(s: DmaSrc) -> u32 {
+    match s {
+        DmaSrc::Off => 0,
+        DmaSrc::Rom => 1,
+        DmaSrc::Sram => 2,
+        DmaSrc::Vram => 3,
+        DmaSrc::Wram => 4,
+        DmaSrc::Invalid => 5,
+    }
+}
+
+fn dma_words(w: &mut Vec<u32>, gb: &Gb) {
+    let d = &gb.dma;
+    w.push(d.reg as u32);
+    w.push(d.pos as u32);
+    w.push(d.start_pos as u32);
+    w.push(flag(d.running));
+    w.push(src_code(d.src));
+    w.push(flag(d.halted_before));
+    let h = &gb.hdma;
+    w.push(h.src as u32);
+    w.push(h.dst as u32);
+    w.push(h.ff55 as u32);
+    w.push(match h.request {
+        Request::None => 0,
+        Request::Hblank => 1,
+        Request::General => 2,
+    });
+    w.push(flag(h.copying));
+    w.push(h.bytes_left as u32);
+    w.push(h.after_len as u32);
+    w.push(flag(h.tail));
+    w.push(flag(h.resume));
+    w.push(h.fetched as u32);
+    w.push(flag(h.was_halted));
+    w.push(h.halt_state as u32);
+    w.push(h.halt_snapshot as u32);
+    w.push(flag(h.short));
+    w.push(flag(h.no_irq));
+    w.push(h.halt_opcode as u32);
+    w.push(flag(h.prefetched));
+    w.push(flag(h.off_active));
+}
+
+/// Eight bytes to a word pair, little-endian.
+fn byte_words(w: &mut Vec<u32>, b: &[u8]) {
+    let mut v: u32 = 0;
+    for i in 0..b.len() {
+        v = v | ((b[i] as u32) << (8 * ((i as u32) & 3)));
+        if (i & 3) == 3 || i + 1 == b.len() {
+            w.push(v);
+            v = 0;
+        }
+    }
+}
+
+/// The state the model has, in the order of `Ratboy.Gb.DmaCheck.words`.
+fn words(gb: &Gb) -> Vec<u32> {
+    let mut w: Vec<u32> = Vec::new();
+    cpu_words(&mut w, &gb.cpu);
+    w.push(gb.ie as u32);
+    w.push(gb.iflag as u32);
+    let t = &gb.timer;
+    w.push(t.counter as u32);
+    w.push(t.tima as u32);
+    w.push(t.tma as u32);
+    w.push(t.tac as u32);
+    w.push(match t.reload {
+        Reload::Idle => 0,
+        Reload::Overflowed => 1,
+        Reload::Reloaded => 2,
+    });
+    w.push(t.reload_t as u32);
+    w.push(flag(t.irq_sent));
+    dma_words(&mut w, gb);
+    w.push(flag(gb.ppu.lcd_on()));
+    w.push(flag(gb.ppu.hdma_enabled()));
+    w.push(flag(gb.ppu.hdma_request));
+    w.push(flag(gb.ppu.oam_dma));
+    w.push(gb.ppu.vram_bank as u32);
+    w.push(gb.svbk as u32);
+    w.push(flag(gb.double_speed));
+    w.push(flag(gb.speed_armed));
+    w.push(gb.switch_pause);
+    w.push(flag(gb.counter_reset_due));
+    w.push(flag(gb.stop_mode));
+    w.push(gb.stall);
+    w.push(gb.ppu_irq_hold as u32);
+    w.push(gb.halt_cycles);
+    w.push(gb.counters.instructions as u32);
+    w.push(flag(gb.cgb_mode));
+    let s = &gb.serial;
+    w.push(s.sb as u32);
+    w.push(s.sc as u32);
+    w.push(flag(s.active));
+    w.push(s.left);
+    w.push(s.cnt as u32);
+    w.push(flag(s.fast));
+    w.push(gb.joypad.select as u32);
+    w.push(gb.joypad.lines as u32);
+    w.push(gb.tick_phase as u32);
+    w.push(gb.counters.cycles as u32);
+    w.push(gb.counters.ticks as u32);
+    byte_words(&mut w, &gb.ppu.oam);
+    byte_words(&mut w, &gb.hram);
+    byte_words(&mut w, &gb.fea0);
+    w
+}
+
+fn mix(h: u64, v: u64) -> u64 {
+    (h ^ v).wrapping_mul(0x100000001b3)
+}
+
+const HASH0: u64 = 0xcbf29ce484222325;
+
+fn hash_words(w: &Vec<u32>) -> u64 {
+    let mut h = HASH0;
+    for i in 0..w.len() {
+        h = mix(h, w[i] as u64);
+    }
+    h
+}
+
+fn hash_bytes(mut h: u64, b: &[u8]) -> u64 {
+    for i in 0..b.len() {
+        h = mix(h, b[i] as u64);
+    }
+    h
+}
+
+/// The post-boot console at $0100. Without `lcd` the program turns the LCD off at once.
+fn console(rom: Vec<u8>, cgb: bool) -> Option<Gb> {
+    let cart = match Cart::new(rom) {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    let model = if cgb { Model::Cgb } else { Model::Dmg };
+    let mut g = Gb::power_on(cart, Vec::new(), InitData::builtin(model), PowerOn::new(model));
+    let regs = Regs { a: 0x11, f: 0x80, b: 0, c: 0, d: 0xFF, e: 0x56, h: 0, l: 0x0D, sp: 0xDFF0, pc: 0x0100, ime: false };
+    g.cpu = Cpu::with_regs(regs);
+    g.cpu.gambatte_halt = true;
+    g.ie = 0;
+    g.iflag = 0;
+    Some(g)
+}
+
+/// The PPU's part of the event, asked before the M-cycle: bit 0 `hdma_period`, bit 1 whether
+/// `enable_hdma` would raise a request, bit 2 a PPU interrupt 2 or 3 T-cycles ago (DMG wake).
+fn pre_flags(gb: &mut Gb) -> u8 {
+    let mut a = gb.ppu.clone();
+    let period = a.hdma_period();
+    let mut b = gb.ppu.clone();
+    if let Access::Write(addr, v) = gb.cpu.pins() {
+        if addr == 0xFF40 && (v & 0x80) != 0 {
+            b.write(addr, v);
+        }
+    }
+    let _ = b.take_hdma_request();
+    // Only a console with CGB features asks for this (and the DMG's PPU must not be asked).
+    if gb.cgb_mode {
+        b.enable_hdma();
+    }
+    let enable_req = b.take_hdma_request();
+    let age = gb.ppu.cc().wrapping_sub(gb.irq_time);
+    let age_ok = age >= 2 && age < 4;
+    (flag(period) | (flag(enable_req) << 1) | (flag(age_ok) << 2)) as u8
+}
+
+fn put_initial(out: &mut Vec<u8>, gb: &Gb, rom: &[u8]) {
+    let w = words(gb);
+    put_u32(out, w.len() as u32);
+    for i in 0..w.len() {
+        put_u32(out, w[i]);
+    }
+    put_block(out, &gb.ppu.oam);
+    put_block(out, &gb.fea0);
+    put_block(out, &gb.wram);
+    put_block(out, &gb.ppu.vram);
+    put_block(out, &gb.hram);
+    put_block(out, &gb.cart.sram());
+    put_block(out, rom);
+}
+
+fn run_case(cur: &mut Cursor, out: &mut Vec<u8>) -> bool {
+    let cgb = read_u8(cur) != 0;
+    let lcd = read_u8(cur) != 0;
+    let verbose = read_u8(cur) != 0;
+    let cycles = read_u32(cur);
+    let changes = read_u16(cur);
+    let mut at: Vec<u32> = Vec::new();
+    let mut held: Vec<u8> = Vec::new();
+    for _ in 0..(changes as u32) {
+        at.push(read_u32(cur));
+        held.push(read_u8(cur));
+    }
+    let len = read_u16(cur) as usize;
+    let mut rom = vec![0u8; 0x8000];
+    for i in 0..len {
+        rom[i] = read_u8(cur);
+    }
+    let image = rom.clone();
+    let mut g = match console(rom, cgb) {
+        Some(g) => g,
+        None => return false,
+    };
+    out.push(if cgb { 1 } else { 0 });
+    out.push(if lcd { 1 } else { 0 });
+    out.push(if verbose { 1 } else { 0 });
+    put_u32(out, cycles);
+    put_initial(out, &g, &image);
+    let mut o = Output::new();
+    o.want_video = false;
+    let mut next: usize = 0;
+    let mut buttons: u8 = 0;
+    for n in 0..cycles {
+        while next < at.len() && at[next] <= n {
+            buttons = held[next];
+            next += 1;
+        }
+        let pre = pre_flags(&mut g);
+        g.cycle(Input { buttons, power: true }, &mut o);
+        let flags = pre
+            | ((flag(g.ppu.hdma_request) as u8) << 3)
+            | ((flag(g.ppu.hdma_enabled()) as u8) << 4);
+        out.push(buttons);
+        out.push(flags);
+        out.push(g.iflag & 0x03);
+        out.push(g.ppu_irq_hold);
+        let w = words(&g);
+        put_u64(out, hash_words(&w));
+        if verbose {
+            put_u32(out, w.len() as u32);
+            for i in 0..w.len() {
+                put_u32(out, w[i]);
+            }
+        }
+    }
+    let mut h = hash_bytes(HASH0, &g.wram);
+    h = hash_bytes(h, &g.cart.sram());
+    if !lcd {
+        h = hash_bytes(h, &g.ppu.vram);
+    }
+    put_u64(out, h);
+    true
+}
+
+fn main() -> ExitCode {
+    let mut buf: Vec<u8> = Vec::new();
+    if io::stdin().read_to_end(&mut buf).is_err() || buf.len() < 4 {
+        return ExitCode::from(2);
+    }
+    let mut cur = Cursor { buf, pos: 4 };
+    let mut stdout = io::stdout();
+    let mut magic: Vec<u8> = Vec::new();
+    magic.push(b'D');
+    magic.push(b'M');
+    magic.push(b'T');
+    magic.push(b'1');
+    if stdout.write_all(&magic).is_err() {
+        return ExitCode::from(2);
+    }
+    while cur.pos < cur.buf.len() {
+        let mut out: Vec<u8> = Vec::new();
+        if !run_case(&mut cur, &mut out) || stdout.write_all(&out).is_err() {
+            return ExitCode::from(2);
+        }
+    }
+    ExitCode::SUCCESS
+}

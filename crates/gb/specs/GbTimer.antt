@@ -1,0 +1,213 @@
+-- The system counter and the timer (crates/gb/src/timer.rt, derived from Gambatte-Speedrun r717
+-- libgambatte/src/tima.cpp; sources cited there). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+
+pub data GbReload : Type 0 where
+  RIdle ROverflowed RReloaded : GbReload
+
+pub record TimerCore : Type 0 where
+  pub counter : ℕ
+  pub tima : ℕ
+  pub tma : ℕ
+  pub tac : ℕ
+  pub reload : GbReload
+  pub reload_t : ℕ
+  pub irq_sent : Bool
+
+pub record EdgesCore : Type 0 where
+  pub irq : Bool
+  pub apu_fall : Bool
+  pub apu_rise : Bool
+  pub serial_fall : Bool
+
+abbrev pub tac_bit : ℕ → ℕ
+tac_bit tac =
+    cond (eqb (bit_and tac 3) 0) 512
+    (cond (eqb (bit_and tac 3) 1) 8
+    (cond (eqb (bit_and tac 3) 2) 32
+    128))
+
+abbrev pub apu_bit : Bool → ℕ
+apu_bit double_speed = cond double_speed 8192 4096
+
+abbrev pub serial_bit : Bool → ℕ
+serial_bit fast = cond fast 8 256
+
+-- The input of the timer's falling-edge detector.
+abbrev pub signal : ℕ → ℕ → Bool
+signal counter tac = not (eqb (bit_and tac 4) 0) && not (eqb (bit_and counter (tac_bit tac)) 0)
+
+abbrev pub overflowed : GbReload → Bool
+overflowed ROverflowed = true
+overflowed RIdle = false
+overflowed RReloaded = false
+
+abbrev pub reloaded : GbReload → Bool
+reloaded RReloaded = true
+reloaded RIdle = false
+reloaded ROverflowed = false
+
+abbrev pub increment : TimerCore → TimerCore
+increment t =
+    cond (eqb t.tima 255)
+        (record t { tima = 0; reload = ROverflowed; reload_t = 4; irq_sent = false })
+        (record t { tima = (t.tima + 1) % 256 })
+
+abbrev pub left : TimerCore → ℕ
+left t = (t.reload_t + 255) % 256
+
+-- The overflow sequence's part of one T-cycle.
+abbrev pub step_reload : TimerCore → TimerCore
+step_reload t =
+    cond (overflowed t.reload)
+        (cond (eqb (left t) 0)
+            (record t { tima = t.tma; reload = RReloaded; reload_t = 4 })
+            (record t { reload_t = left t }))
+    (cond (reloaded t.reload)
+        (cond (eqb (left t) 0)
+            (record t { reload = RIdle; reload_t = left t })
+            (record t { reload_t = left t }))
+    t)
+
+abbrev pub reload_irq : TimerCore → Bool
+reload_irq t = overflowed t.reload && eqb (left t) 0 && not t.irq_sent
+
+abbrev pub advanced : TimerCore → ℕ
+advanced t = (t.counter + 1) % 65536
+
+-- The counter's part of one T-cycle: it advances and TIMA follows the falling edge.
+abbrev pub step_count : TimerCore → TimerCore
+step_count t =
+    cond (signal t.counter t.tac && not (signal (advanced t) t.tac))
+        (increment (record t { counter = advanced t }))
+        (record t { counter = advanced t })
+
+abbrev pub tick : TimerCore → TimerCore
+tick t = step_count (step_reload t)
+
+-- The 16-bit complement.
+abbrev pub inv16 : ℕ → ℕ
+inv16 v = 65535 - v
+
+abbrev pub tick_edges : TimerCore → ℕ → ℕ → EdgesCore
+tick_edges t apu_mask serial_mask =
+    record {
+        irq = reload_irq t;
+        apu_fall = not (eqb (bit_and (bit_and t.counter (inv16 (advanced t))) apu_mask) 0);
+        apu_rise = not (eqb (bit_and (bit_and (advanced t) (inv16 t.counter)) apu_mask) 0);
+        serial_fall = not (eqb (bit_and (bit_and t.counter (inv16 (advanced t))) serial_mask) 0);
+    }
+
+-- An increment caused by a register write, and whether it requests the interrupt.
+abbrev pub glitch : TimerCore → TimerCore
+glitch t =
+    cond (eqb t.tima 255)
+        (record t { tima = t.tma; reload = RIdle })
+        (record t { tima = (t.tima + 1) % 256 })
+
+abbrev pub glitch_irq : TimerCore → Bool
+glitch_irq t = eqb t.tima 255
+
+abbrev pub enabled : TimerCore → Bool
+enabled t = not (eqb (bit_and t.tac 4) 0)
+
+abbrev pub owed : TimerCore → Bool
+owed t = overflowed t.reload && not t.irq_sent
+
+abbrev pub selected : TimerCore → ℕ → Bool
+selected t tac = not (eqb (bit_and t.counter (tac_bit tac)) 0)
+
+abbrev pub div_marked : TimerCore → TimerCore
+div_marked t = cond (enabled t && owed t) (record t { irq_sent = true }) t
+
+abbrev pub div_ticked : TimerCore → TimerCore
+div_ticked t =
+    cond (enabled t && selected t t.tac) (glitch (div_marked t)) (div_marked t)
+
+abbrev pub write_div : TimerCore → TimerCore
+write_div t = record (div_ticked t) { counter = 0 }
+
+abbrev pub write_div_edges : TimerCore → ℕ → ℕ → EdgesCore
+write_div_edges t apu_mask serial_mask =
+    record {
+        irq = enabled t && (owed t || (selected t t.tac && glitch_irq (div_marked t)));
+        apu_fall = not (eqb (bit_and t.counter apu_mask) 0);
+        apu_rise = false;
+        serial_fall = not (eqb (bit_and t.counter serial_mask) 0);
+    }
+
+abbrev pub switch_extra : TimerCore → Bool
+switch_extra t =
+    leb 5 (bit_and t.tac 7)
+        && eqb (bit_and t.counter ((tac_bit t.tac * 2) % 65536 - 1)) (tac_bit t.tac - 4)
+
+abbrev pub switch_ticked : TimerCore → TimerCore
+switch_ticked t = cond (switch_extra t) (glitch t) t
+
+abbrev pub speed_switch_reset : TimerCore → TimerCore
+speed_switch_reset t = write_div (switch_ticked t)
+
+abbrev pub speed_switch_edges : TimerCore → ℕ → ℕ → EdgesCore
+speed_switch_edges t apu_mask serial_mask =
+    record (write_div_edges (switch_ticked t) apu_mask serial_mask) {
+        irq =
+            (switch_extra t && glitch_irq t)
+                || (write_div_edges (switch_ticked t) apu_mask serial_mask).irq;
+    }
+
+abbrev pub cancel : TimerCore → TimerCore
+cancel t = record t { reload = RIdle }
+
+abbrev pub tac_falls : TimerCore → ℕ → Bool
+tac_falls t new =
+    selected t t.tac && not (not (eqb (bit_and new 4) 0) && selected t new)
+
+abbrev pub tac_disabled_old : TimerCore → ℕ → TimerCore
+tac_disabled_old t new =
+    cond (enabled t)
+        (cond (tac_falls t new) (glitch (cancel t)) (cancel t))
+        t
+
+-- The Game Boy Player quirk (r717 "timer quirk").
+abbrev pub tac_quirk : TimerCore → ℕ → Bool → Bool
+tac_quirk t new agb =
+    not (eqb (bit_and new 4) 0) && agb && selected t t.tac && not (selected t new)
+
+abbrev pub tac_changed : TimerCore → ℕ → Bool → TimerCore
+tac_changed t new agb =
+    cond (tac_quirk t new agb)
+        (record (tac_disabled_old t new) {
+            tima = ((tac_disabled_old t new).tima + 1) % 256;
+            tac = new;
+        })
+        (record (tac_disabled_old t new) { tac = new })
+
+abbrev pub write_tac : TimerCore → ℕ → Bool → TimerCore
+write_tac t v agb =
+    cond (eqb (bit_and v 7) t.tac)
+        (record t { tac = bit_and v 7 })
+        (tac_changed t (bit_and v 7) agb)
+
+abbrev pub write_tac_irq : TimerCore → ℕ → Bool
+write_tac_irq t v =
+    not (eqb (bit_and v 7) t.tac) && enabled t
+        && (owed t || (tac_falls t (bit_and v 7) && glitch_irq t))
+
+abbrev pub write_tima : TimerCore → ℕ → TimerCore
+write_tima t v =
+    cond (overflowed t.reload) (record t { tima = v; reload = RIdle })
+    (cond (reloaded t.reload) t
+    (record t { tima = v }))
+
+abbrev pub write_tma : TimerCore → ℕ → TimerCore
+write_tma t v =
+    cond (reloaded t.reload) (record t { tma = v; tima = v }) (record t { tma = v })
+
+abbrev pub read_tac : TimerCore → ℕ
+read_tac t = bit_or 248 t.tac
+
+abbrev pub div : TimerCore → ℕ
+div t = t.counter / 256

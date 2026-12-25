@@ -295,7 +295,9 @@ fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
 }
 
 /// Splits a line on single spaces. An empty field (double space) stays empty and fails to parse.
-fn split_spaces(line: &[u8]) -> Vec<&[u8]> {
+fn split_spaces(line: &[u8]) -> Vec<&[u8]>
+    ensures has_key { 1 ≤ length result }
+{
     let mut fields: Vec<&[u8]> = Vec::new();
     let mut start = 0;
     let mut i = 0;

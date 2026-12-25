@@ -17,3 +17,6 @@ import RatboyModel.Timer
 import RatboyModel.Timer.Theorems
 import RatboyModel.Gb.Irq
 import RatboyModel.Cart.Link
+import RatboyModel.Gb.ConsoleTheorems
+import RatboyModel.Gb.SerialTheorems
+import RatboyModel.Timer.Link

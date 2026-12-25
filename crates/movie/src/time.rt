@@ -58,7 +58,10 @@ pub fn frame_of(ticks: u64) -> (u64, u64) {
 
 /// Euclid's algorithm. `gcd(0, n) == n`.
 #[total]
-fn gcd(mut a: u64, mut b: u64) -> u64 {
+fn gcd(mut a: u64, mut b: u64) -> u64
+    requires nonzero { 0 < b }
+    ensures positive { 0 < result }
+{
     while b != 0 {
         let t = a % b;
         a = b;

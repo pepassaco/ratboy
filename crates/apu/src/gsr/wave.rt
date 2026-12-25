@@ -54,7 +54,8 @@ impl Wave {
             return 0;
         }
         let nibble = if self.pos & 1 != 0 { self.buf & 0x0F } else { self.buf >> 4 };
-        nibble >> self.shift
+        // `shift` is at most 4.
+        nibble >> (self.shift & 7)
     }
 }
 
@@ -63,7 +64,7 @@ impl Gsr {
         self.ch3.just_read = false;
         if due(&mut self.ch3.cd) {
             self.ch3.cd = self.ch3.cd.wrapping_add(self.ch3.period());
-            self.ch3.pos = (self.ch3.pos + 1) & 0x1F;
+            self.ch3.pos = self.ch3.pos.wrapping_add(1) & 0x1F;
             self.ch3.buf = self.regs[WAVE_RAM + ((self.ch3.pos >> 1) as usize)];
             self.ch3.just_read = true;
         }
@@ -74,24 +75,26 @@ impl Gsr {
 
     /// Where an access to $FF30+`offset` lands in `regs`; `None` when the
     /// DMG's channel is on and not reading at that moment.
-    pub fn wave_ram_index(&self, offset: usize) -> Option<usize> {
+    pub fn wave_ram_index(&self, offset: usize) -> Option<usize>
+        ensures in_regs { specs.wave_at_fits result }
+    {
         if !self.ch3.master {
             return Some(WAVE_RAM + (offset & 0x0F));
         }
         if !self.cgb && !self.ch3.just_read {
             return None;
         }
-        Some(WAVE_RAM + ((self.ch3.pos >> 1) as usize))
+        Some(WAVE_RAM + (((self.ch3.pos >> 1) & 0x0F) as usize))
     }
 
     /// DMG: retriggering one step before a read overwrites the start of wave
     /// RAM.
     fn corrupt_wave_ram(&mut self) {
-        let at = (((self.ch3.pos + 1) >> 1) & 0x0F) as usize;
+        let at = ((self.ch3.pos.wrapping_add(1) >> 1) & 0x0F) as usize;
         if at < 4 {
             self.regs[WAVE_RAM] = self.regs[WAVE_RAM + at];
         } else {
-            let block = at & !3usize;
+            let block = at & 12usize;
             for k in 0..4 {
                 self.regs[WAVE_RAM + k] = self.regs[WAVE_RAM + block + k];
             }

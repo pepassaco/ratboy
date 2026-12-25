@@ -1,0 +1,21 @@
+-- The implementation's types as the specification's. SPDX-License-Identifier: GPL-2.0-only.
+-- Not exported to Lean: it names the compiler's types and only renames constructors and fields.
+
+from Rattle.gb.types use timer-Edges as Edges, timer-Reload as Reload, timer-Timer as Timer
+from Rattle.gb.specs.GbTimer use EdgesCore, GbReload, RIdle, ROverflowed, RReloaded, TimerCore
+
+abbrev pub reload : Reload → GbReload
+reload Reload.Idle = RIdle
+reload Reload.Overflowed = ROverflowed
+reload Reload.Reloaded = RReloaded
+
+abbrev pub timer : Timer → TimerCore
+timer t = record {
+  counter = t.counter; tima = t.tima; tma = t.tma; tac = t.tac; reload = reload t.reload;
+  reload_t = t.reload_t; irq_sent = t.irq_sent;
+}
+
+abbrev pub edges : Edges → EdgesCore
+edges e = record {
+  irq = e.irq; apu_fall = e.apu_fall; apu_rise = e.apu_rise; serial_fall = e.serial_fall;
+}

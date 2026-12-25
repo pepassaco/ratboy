@@ -118,14 +118,18 @@ impl Length {
     }
 
     /// NRx1 write; `mask` is $3F, or $FF for the wave channel.
-    pub fn write_nr1(&mut self, value: u8, mask: u16, nr4: u8, cc: u16) {
+    pub fn write_nr1(&mut self, value: u8, mask: u16, nr4: u8, cc: u16)
+        requires byte_mask { mask ≤ 255 }
+    {
         self.count = (!(value as u16) & mask) + 1;
         self.cd = if nr4 & 0x40 != 0 { Length::until(self.count, cc) } else { OFF };
     }
 
     /// NRx4 write. Returns whether the extra length clock turns the channel
     /// off (r717 `LengthCounter::nr4Change`).
-    pub fn write_nr4(&mut self, old: u8, new: u8, mask: u16, cc: u16) -> bool {
+    pub fn write_nr4(&mut self, old: u8, new: u8, mask: u16, cc: u16) -> bool
+        requires byte_mask { mask ≤ 255 }
+    {
         if self.cd != OFF {
             self.count = (self.cd.wrapping_add((cc & 0x1FFF) as i32) >> 13) as u16;
         }

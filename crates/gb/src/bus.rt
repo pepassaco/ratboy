@@ -11,7 +11,9 @@ use crate::{dma, hdma, joypad, speed, Gb, Model, Output};
 
 /// The PPU's registers ($FF40-$FF4B but DMA $FF46, $FF4F, $FF68-$FF6C): writes to these may land
 /// at another T-cycle than the access point (`Ppu::write_offset`).
-pub fn is_ppu_register(addr: u16) -> bool {
+pub fn is_ppu_register(addr: u16) -> bool
+    ensures { result ≡ specs.console.is_ppu_register addr }
+{
     (addr >= 0xFF40 && addr <= 0xFF4B && addr != 0xFF46) || addr == 0xFF4F || (addr >= 0xFF68 && addr <= 0xFF6C)
 }
 
@@ -70,7 +72,9 @@ pub fn wram_index(gb: &Gb, addr: u16) -> usize {
 }
 
 /// Whether the PPU answers a read of `addr` (VRAM, OAM, its registers).
-fn ppu_owned(addr: u16) -> bool {
+fn ppu_owned(addr: u16) -> bool
+    ensures { result ≡ specs.console.ppu_owned addr }
+{
     (addr >= 0x8000 && addr < 0xA000) || (addr >= 0xFE00 && addr < 0xFEA0) || is_ppu_register(addr)
 }
 
@@ -146,7 +150,9 @@ fn read_unusable(gb: &Gb, addr: u16) -> u8 {
 }
 
 /// The byte of `fea0` that a CGB-C access to `addr` in $FEA0-$FEFF reaches (bits 3-4 ignored).
-fn unusable_index(addr: u16) -> usize {
+fn unusable_index(addr: u16) -> usize
+    ensures { result ≡ specs.console.unusable_index addr }
+{
     ((addr & 0xFFE7) - 0xFEA0) as usize
 }
 

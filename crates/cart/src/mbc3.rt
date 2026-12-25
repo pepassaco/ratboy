@@ -81,6 +81,7 @@ impl Mbc3 {
 
     pub fn window(&self, ram_len: usize, addr: u16) -> Window
         ensures { self.now.r717 ≡ false → specs.abs.window result ≡ specs.mbc.mbc3_window (specs.abs.mbc3 self.now) ram_len addr }
+        ensures fits { specs.abs.window_fits result ram_len }
     {
         if !self.ram_enable {
             return Window::Open;

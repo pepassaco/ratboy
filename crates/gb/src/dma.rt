@@ -53,18 +53,24 @@ pub struct OamDma {
 pub const OAM_SIZE: u8 = 160;
 
 impl OamDma {
-    pub fn idle() -> OamDma {
+    pub fn idle() -> OamDma
+        ensures { specs.dmaabs.dma result ≡ specs.dma.idle }
+    {
         OamDma { reg: 0xFF, pos: 0xFE, start_pos: 0, running: false, src: DmaSrc::Off, halted_before: false }
     }
 
     /// A byte position is current: CPU accesses conflict, OAM is the DMA's.
-    pub fn busy(&self) -> bool {
+    pub fn busy(&self) -> bool
+        ensures { result ≡ specs.dma.busy (specs.dmaabs.dma self.now) }
+    {
         self.running && self.pos < OAM_SIZE
     }
 }
 
 /// The source of a value written to $FF46 (r717 `oamDmaInitSetup`).
-pub fn source_of(v: u8, cgb: bool) -> DmaSrc {
+pub fn source_of(v: u8, cgb: bool) -> DmaSrc
+    ensures { specs.dmaabs.src result ≡ specs.dma.source_of v cgb }
+{
     if v < 0xA0 {
         if v < 0x80 { DmaSrc::Rom } else { DmaSrc::Vram }
     } else if !cgb || v < 0xE0 {
@@ -78,7 +84,9 @@ pub fn source_of(v: u8, cgb: bool) -> DmaSrc {
 /// per 4 KiB page. ROM and cartridge RAM sources: everything but VRAM. VRAM source: VRAM. WRAM
 /// source: $C000-$FDFF on CGB, everything but VRAM on DMG. Invalid: everything but VRAM on CGB,
 /// nothing on DMG.
-pub fn in_conflict_area(src: DmaSrc, cgb: bool, addr: u16) -> bool {
+pub fn in_conflict_area(src: DmaSrc, cgb: bool, addr: u16) -> bool
+    ensures { result ≡ specs.dma.in_conflict_area (specs.dmaabs.src src) cgb addr }
+{
     if addr >= 0xFE00 {
         return false;
     }
@@ -194,7 +202,13 @@ fn source_byte(gb: &Gb, i: u8) -> u8 {
 }
 
 /// The CPU writes $FF46 (r717: the restart is two steps away, the source changes now).
-pub fn write(gb: &mut Gb, v: u8) {
+pub fn write(gb: &mut Gb, v: u8)
+    ensures {
+        specs.dmaabs.dma gb.new.dma
+            ≡ specs.dma.write (specs.dmaabs.dma gb.old.dma) v (specs.dmaabs.cgb gb.old.config.model)
+    }
+    ensures { gb.new ≡ record gb.old { dma = gb.new.dma } }
+{
     gb.dma.reg = v;
     gb.dma.running = true;
     gb.dma.start_pos = gb.dma.pos.wrapping_add(2);

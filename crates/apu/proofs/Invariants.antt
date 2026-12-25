@@ -1,0 +1,26 @@
+-- Loop invariants of crates/apu. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from RattleGenerated.Prelude use ⊤
+from Rattle.apu.crate.given use
+    gsr-run-impl-Gsr-run-given, gsr-run-impl-Gsr-quiet_steps-given,
+    gsr-run-impl-Gsr-skip_noise-given
+
+abbrev pub gsr-run-impl-Gsr-run {𝓁} : gsr-run-impl-Gsr-run-given {𝓁, _}
+gsr-run-impl-Gsr-run = record {
+  loop-left = λ now. ⊤;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub gsr-run-impl-Gsr-quiet_steps {𝓁} : gsr-run-impl-Gsr-quiet_steps-given {𝓁, _}
+gsr-run-impl-Gsr-quiet_steps = record {
+  loop-i = λ now. 1 ≤ now.first;
+}
+
+abbrev pub gsr-run-impl-Gsr-skip_noise {𝓁} : gsr-run-impl-Gsr-skip_noise-given {𝓁, _}
+gsr-run-impl-Gsr-skip_noise = record {
+  loop-i = λ now. now.i ≤ now.count;
+  loop-i-measure = λ now. now.count - now.i;
+}

@@ -11,7 +11,9 @@ use super::{Cart, Mbc};
 /// MBC2's `.sav` is one whole 8 KiB bank in Gambatte.
 const MBC2_SAV: usize = 0x2000;
 
-fn push_be(out: &mut Vec<u8>, v: u64, bytes: u32) {
+fn push_be(out: &mut Vec<u8>, v: u64, bytes: u32)
+    requires fits { bytes ≤ 8 }
+{
     for i in 0..bytes {
         let shift = (bytes - 1 - i) * 8;
         out.push(((v >> shift) & 0xFF) as u8);
@@ -21,7 +23,7 @@ fn push_be(out: &mut Vec<u8>, v: u64, bytes: u32) {
 fn be(data: &[u8], at: usize, bytes: usize) -> u64 {
     let mut v: u64 = 0;
     for i in 0..bytes {
-        let b: u8 = if at + i < data.len() { data[at + i] } else { 0 };
+        let b: u8 = if at < data.len() && i < data.len() - at { data[at + i] } else { 0 };
         v = (v << 8) | (b as u64);
     }
     v
@@ -125,7 +127,10 @@ impl Cart {
                 if m.has_rtc { Some((m.rtc.seconds_counted(), m.rtc.sub)) } else { None }
             }
             Mbc::Huc3(m) => {
-                let secs = m.field(0x13) * 86400 + m.field(0x10) * 60 + ((m.sub / 32768) as u64);
+                // Each field is 12 bits, so nothing here wraps.
+                let secs = m.field(0x13).wrapping_mul(86400)
+                    .wrapping_add(m.field(0x10).wrapping_mul(60))
+                    .wrapping_add((m.sub / 32768) as u64);
                 Some((secs, m.sub % 32768))
             }
             _ => None,
@@ -143,7 +148,8 @@ impl Cart {
             let borrow: u64 = if part > 0 { 1 } else { 0 };
             let base = now.wrapping_sub(secs).wrapping_sub(borrow);
             push_be(&mut out, base & 0xFFFFFFFF, 4);
-            push_be(&mut out, if part > 0 { 1000000 - part } else { 0 }, 4);
+            // `part` is below a million: `sub` is below 32768 (only a forged state says otherwise).
+            push_be(&mut out, if part > 0 { 1000000u64.wrapping_sub(part) } else { 0 }, 4);
         }
         out
     }

@@ -23,6 +23,7 @@ pub enum Window {
 /// a power of two), or `Open` if there is no RAM.
 pub fn ram_window(len: usize, bank: usize, addr: u16) -> Window
     ensures { specs.abs.window result ≡ specs.mbc.ram_window len bank addr }
+    ensures fits { specs.abs.window_fits result len }
 {
     if len == 0 {
         Window::Open

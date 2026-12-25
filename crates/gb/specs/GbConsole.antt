@@ -1,0 +1,109 @@
+-- The serial port, the joypad register and the pure parts of the bus decode (crates/gb/src/
+-- serial.rt, joypad.rt, bus.rt, derived from Gambatte-Speedrun r717 libgambatte/src/memory.cpp;
+-- sources cited there). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+
+pub record GbSerialCore : Type 0 where
+  pub sb : ℕ
+  pub sc : ℕ
+  pub active : Bool
+  pub left : ℕ
+  pub cnt : ℕ
+  pub fast : Bool
+
+abbrev pub serial_idle : GbSerialCore
+serial_idle = record { sb = 0; sc = 0; active = false; left = 0; cnt = 8; fast = false }
+
+abbrev pub period : GbSerialCore → ℕ
+period s = cond s.fast 16 512
+
+abbrev pub cnt_for : GbSerialCore → ℕ → ℕ
+cnt_for s left = ((left + period s - 1) / period s) % 256
+
+abbrev pub read_sc : GbSerialCore → Bool → ℕ
+read_sc s cgb = cond cgb (bit_or s.sc 124) (bit_or s.sc 126)
+
+-- A write of SC stores bits 7, 1 (CGB) and 0 and restarts the bit count.
+abbrev pub sc_stored : GbSerialCore → ℕ → Bool → GbSerialCore
+sc_stored s v cgb = record s { sc = bit_and v (cond cgb 131 129); cnt = 8 }
+
+abbrev pub starts : ℕ → Bool
+starts v = eqb (bit_and v 129) 129
+
+abbrev pub fast_of : ℕ → Bool → Bool
+fast_of v cgb = cgb && not (eqb (bit_and v 2) 0)
+
+-- T-cycles to the end: eight serial clocks, less the phase of the system counter.
+abbrev pub duration : Bool → ℕ → ℕ
+duration fast counter = cond fast (128 - counter % 8) (4096 - counter % 256)
+
+abbrev pub write_sc : GbSerialCore → ℕ → Bool → ℕ → GbSerialCore
+write_sc s v cgb counter =
+    cond (starts v)
+        (record (sc_stored s v cgb) {
+            fast = fast_of v cgb;
+            left = duration (fast_of v cgb) counter;
+            active = true;
+        })
+        (record (sc_stored s v cgb) { active = false })
+
+abbrev pub align : GbSerialCore → ℕ
+align s = cond s.fast 8 256
+
+abbrev pub off_phase : GbSerialCore → ℕ
+off_phase s = (align s - s.left % align s) % align s
+
+-- The end moved to the nearest point in phase with a cleared counter, half rounding down.
+abbrev pub realigned : GbSerialCore → ℕ
+realigned s =
+    cond (not (leb (align s / 2) (off_phase s)))
+        ((s.left + off_phase s) % 4294967296)
+        ((s.left + off_phase s - align s) % 4294967296)
+
+abbrev pub at_least_one : ℕ → ℕ
+at_least_one n = cond (eqb n 0) 1 n
+
+abbrev pub div_reset : GbSerialCore → GbSerialCore
+div_reset s =
+    cond (not s.active || eqb s.left 0) s (record s { left = at_least_one (realigned s) })
+
+pub record GbJoypadCore : Type 0 where
+  pub select : ℕ
+  pub buttons : ℕ
+  pub lines : ℕ
+
+abbrev pub joypad_power_on : GbJoypadCore
+joypad_power_on = record { select = 48; buttons = 0; lines = 15 }
+
+abbrev pub dpad_low : GbJoypadCore → ℕ
+dpad_low j =
+    cond (eqb (bit_and j.select 16) 0) (bit_and 15 (255 - j.buttons / 16)) 15
+
+abbrev pub both_low : GbJoypadCore → ℕ
+both_low j =
+    cond (eqb (bit_and j.select 32) 0)
+        (bit_and (dpad_low j) (255 - bit_and j.buttons 15))
+        (dpad_low j)
+
+abbrev pub lines_now : GbJoypadCore → ℕ
+lines_now j = bit_and (both_low j) 15
+
+abbrev pub joypad_read : GbJoypadCore → ℕ
+joypad_read j = bit_or (bit_or 192 (bit_and j.select 48)) (lines_now j)
+
+abbrev pub is_ppu_register : ℕ → Bool
+is_ppu_register addr =
+    (leb 65344 addr && leb addr 65355 && not (eqb addr 65350)) || eqb addr 65359
+        || (leb 65384 addr && leb addr 65388)
+
+abbrev pub ppu_owned : ℕ → Bool
+ppu_owned addr =
+    (leb 32768 addr && not (leb 40960 addr)) || (leb 65024 addr && not (leb 65184 addr))
+        || is_ppu_register addr
+
+-- The byte of the 24 the CGB-C keeps at $FEA0-$FEFF: address bits 3 and 4 are ignored.
+abbrev pub unusable_index : ℕ → ℕ
+unusable_index addr = bit_and addr 65511 - 65184

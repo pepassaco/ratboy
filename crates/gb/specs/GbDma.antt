@@ -1,0 +1,85 @@
+-- OAM DMA, the HDMA registers, KEY1 and the M-cycle's tick counts (crates/gb/src/dma.rt, hdma.rt,
+-- speed.rt, clock.rt, derived from Gambatte-Speedrun r717 libgambatte/src/memory.cpp; sources
+-- cited there). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+
+pub data GbDmaSrc : Type 0 where
+  SOff SRom SSram SVram SWram SInvalid : GbDmaSrc
+
+pub record GbDmaCore : Type 0 where
+  pub reg : ℕ
+  pub pos : ℕ
+  pub start_pos : ℕ
+  pub running : Bool
+  pub src : GbDmaSrc
+  pub halted_before : Bool
+
+abbrev pub idle : GbDmaCore
+idle = record { reg = 255; pos = 254; start_pos = 0; running = false; src = SOff; halted_before = false }
+
+abbrev pub busy : GbDmaCore → Bool
+busy d = d.running && not (leb 160 d.pos)
+
+abbrev pub source_of : ℕ → Bool → GbDmaSrc
+source_of v cgb =
+    cond (not (leb 160 v))
+        (cond (not (leb 128 v)) SRom SVram)
+    (cond (not cgb || not (leb 224 v))
+        (cond (not (leb 192 v)) SSram SWram)
+        SInvalid)
+
+-- One bit per 4 KiB page: whether a CPU access to the page meets the DMA.
+abbrev pub conflict_map : GbDmaSrc → Bool → ℕ
+conflict_map SOff cgb = 0
+conflict_map SRom cgb = 64767
+conflict_map SSram cgb = 64767
+conflict_map SVram cgb = 768
+conflict_map SWram cgb = cond cgb 61440 64767
+conflict_map SInvalid cgb = cond cgb 64767 0
+
+-- 2 to the page number.
+abbrev pub page_size : ℕ → ℕ
+page_size p =
+    cond (eqb p 0) 1
+    (cond (eqb p 1) 2
+    (cond (eqb p 2) 4
+    (cond (eqb p 3) 8
+    (cond (eqb p 4) 16
+    (cond (eqb p 5) 32
+    (cond (eqb p 6) 64
+    (cond (eqb p 7) 128
+    (cond (eqb p 8) 256
+    (cond (eqb p 9) 512
+    (cond (eqb p 10) 1024
+    (cond (eqb p 11) 2048
+    (cond (eqb p 12) 4096
+    (cond (eqb p 13) 8192
+    (cond (eqb p 14) 16384
+    32768))))))))))))))
+
+abbrev pub in_conflict_area : GbDmaSrc → Bool → ℕ → Bool
+in_conflict_area src cgb addr =
+    cond (leb 65024 addr) false
+        (not (eqb (bit_and (conflict_map src cgb / page_size (addr / 4096)) 1) 0))
+
+-- A write of $FF46: the restart is two steps away, the source changes now.
+abbrev pub write : GbDmaCore → ℕ → Bool → GbDmaCore
+write d v cgb =
+    record d { reg = v; running = true; start_pos = (d.pos + 2) % 256; src = source_of v cgb }
+
+-- KEY1 as read.
+abbrev pub read_key1 : Bool → Bool → Bool → ℕ
+read_key1 cgb double_speed armed =
+    cond cgb
+        (bit_or (bit_or 126 (cond double_speed 128 0)) (cond armed 1 0))
+        255
+
+-- Ticks per CPU T-cycle.
+abbrev pub ticks_per_t : Bool → ℕ
+ticks_per_t double_speed = cond double_speed 1 2
+
+abbrev pub stall_cycles : ℕ → ℕ
+stall_cycles t = t / 4

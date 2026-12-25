@@ -123,7 +123,12 @@ pub fn stop_wake(gb: &mut Gb) {
 
 /// KEY1 as read: bit 7 the speed, bit 0 armed, the rest 1 ($7E in DMG compatibility mode, where
 /// it cannot be armed: r717 keeps the stored byte); $FF on a DMG.
-pub fn read_key1(gb: &Gb) -> u8 {
+pub fn read_key1(gb: &Gb) -> u8
+    ensures {
+        result
+            ≡ specs.dma.read_key1 (specs.dmaabs.cgb gb.now.config.model) gb.now.double_speed gb.now.speed_armed
+    }
+{
     if !gb.config.is_cgb() {
         return 0xFF;
     }

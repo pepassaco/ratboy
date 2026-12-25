@@ -28,8 +28,10 @@ pub struct Header {
 }
 
 /// The header checksum of the 32 KiB image starting at `base`, or false if it is too short.
-pub fn header_checksum_ok(rom: &[u8], base: usize) -> bool {
-    if rom.len() < base + 0x150 {
+pub fn header_checksum_ok(rom: &[u8], base: usize) -> bool
+    ensures holds { result ≡ true → base + 336 ≤ length rom.now }
+{
+    if rom.len() < 0x150 || base > rom.len() - 0x150 {
         return false;
     }
     let mut sum: u8 = 0;
@@ -39,7 +41,9 @@ pub fn header_checksum_ok(rom: &[u8], base: usize) -> bool {
     sum == rom[base + 0x14D]
 }
 
-fn global_sum(rom: &[u8], base: usize) -> u16 {
+fn global_sum(rom: &[u8], base: usize) -> u16
+    requires holds { base + 336 ≤ length rom.now }
+{
     let mut sum: u16 = 0;
     for i in 0..rom.len() {
         if i != base + 0x14E && i != base + 0x14F {
@@ -50,7 +54,9 @@ fn global_sum(rom: &[u8], base: usize) -> u16 {
 }
 
 /// Parses the header of the bank at `base`. The image must hold `base + 0x150` bytes.
-pub fn parse_at(rom: &[u8], base: usize) -> Header {
+pub fn parse_at(rom: &[u8], base: usize) -> Header
+    requires holds { base + 336 ≤ length rom.now }
+{
     let mut title = [0u8; 16];
     for i in 0..16usize {
         title[i] = rom[base + 0x134 + i];
@@ -71,7 +77,10 @@ pub fn parse_at(rom: &[u8], base: usize) -> Header {
 }
 
 /// Whether the logo bytes ($0104-$0133) of the headers at `a` and `b` are the same.
-pub fn same_logo(rom: &[u8], a: usize, b: usize) -> bool {
+pub fn same_logo(rom: &[u8], a: usize, b: usize) -> bool
+    requires holds_a { a + 336 ≤ length rom.now }
+    requires holds_b { b + 336 ≤ length rom.now }
+{
     let mut same = true;
     for i in 0x104..0x134usize {
         if rom[a + i] != rom[b + i] {

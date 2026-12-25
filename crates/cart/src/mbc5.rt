@@ -79,6 +79,7 @@ impl Mbc5 {
 
     pub fn window(&self, ram_len: usize, addr: u16) -> Window
         ensures { specs.abs.window result ≡ specs.mbc.mbc5_window (specs.abs.mbc5 self.now) ram_len addr }
+        ensures fits { specs.abs.window_fits result ram_len }
     {
         if !self.ram_enable {
             return Window::Open;
