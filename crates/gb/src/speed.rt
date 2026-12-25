@@ -39,6 +39,10 @@ fn count_reset(gb: &mut Gb) -> bool
             counter_reset_due = specs.hdma.due_left gb.old.counter_reset_due result;
         })
     }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.dmamachine.count_reset (specs.machineabs.gb gb.old)
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
     if gb.switch_pause > 0 && gb.counter_reset_due {
         gb.switch_pause = gb.switch_pause - 1;
@@ -64,6 +68,7 @@ fn pause_step(gb: &mut Gb, pending: u8) -> bool
             switch_pause = specs.hdma.paused_pause gb.old.switch_pause pending gb.old.counter_reset_due;
         })
     }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
     let first = gb.switch_pause == SWITCH_PAUSE_M;
     gb.switch_pause = gb.switch_pause - 1;
@@ -76,7 +81,14 @@ fn pause_step(gb: &mut Gb, pending: u8) -> bool
 
 /// After the CPU's `clock`: acts on a STOP that just executed, and runs a speed switch's pause.
 #[total]
-pub fn after_clock(gb: &mut Gb) {
+pub fn after_clock(gb: &mut Gb)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.machineabs.gb gb.new ≡ specs.dmamachine.after_clock specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.busmachine.reads specs.machineabs.timing specs.machineabs.apu_ops) (specs.machineabs.gb gb.old)
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+{
     if !gb.cpu.stopped() {
         // An interrupt pending at the switch: the counter reset comes M-cycles after the CPU
         // resumed (see `switch_speed`).
@@ -118,7 +130,13 @@ pub const RESET_AFTER_WAKE_M: u32 = 2;
 /// reset happens now, or after the wake-up when an interrupt is already pending
 /// (`RESET_AFTER_WAKE_M`).
 #[total]
-fn switch_speed(gb: &mut Gb) {
+fn switch_speed(gb: &mut Gb)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.machineabs.gb gb.new ≡ specs.dmamachine.switch_speed specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.busmachine.reads specs.machineabs.timing specs.machineabs.apu_ops) (specs.machineabs.gb gb.old)
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+{
     if gb.ie & gb.iflag & 0x1F != 0 {
         gb.counter_reset_due = true;
     } else {
@@ -143,6 +161,10 @@ fn flip_speed(gb: &mut Gb)
             ppu = gb.new.ppu;
         })
     }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.dmamachine.flip_speed specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
     gb.speed_armed = false;
     gb.double_speed = !gb.double_speed;
@@ -171,6 +193,10 @@ fn reset_counter(gb: &mut Gb, switching: bool)
                 4;
         })
     }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.dmamachine.counter_reset specs.machineabs.apu_ops (specs.machineabs.gb gb.old) switching
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
     let apu_mask = crate::timer::apu_bit(gb.double_speed);
     let edges = if switching {
@@ -187,7 +213,13 @@ fn reset_counter(gb: &mut Gb, switching: bool)
 
 /// STOP mode ends when a selected joypad line is low (Pan Docs). Not with `stop_freezes`.
 #[total]
-pub fn stop_wake(gb: &mut Gb) {
+pub fn stop_wake(gb: &mut Gb)
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.dmamachine.stop_wake specs.machineabs.port (specs.machineabs.gb gb.old)
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+{
     if gb.stop_mode && gb.joypad.lines != 0x0F {
         gb.stop_mode = false;
         gb.ppu.set_stopped(false);

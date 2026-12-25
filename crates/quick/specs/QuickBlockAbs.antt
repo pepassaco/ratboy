@@ -1,7 +1,22 @@
 -- The block executor's `Plan` and `Mem` as the specification's. SPDX-License-Identifier: GPL-2.0-only.
 -- Not exported to Lean: it names the compiler's types and only renames fields.
 
-from Rattle.quick.types use block-Mem as Mem, block-Plan as Plan
+from Rattle.quick.types use Quick
+from Rattle.gb.types use Gb
+from Rattle.cpu.types use Exec, Fetch, Halted, Interrupt, Locked, Phase, Stopped
+from Prim.Native.Nat use ℕ
+from native.Bool use ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use []
+from Rattle.gb.specs.GbDmaAbs use cgb
+from Rattle.ppu.specs.PpuAbs use core as ppu_core
+from Rattle.ppu.specs.PpuLcd use vram_index
+from Rattle.quick.specs.QuickLib use vram_until, wake
+from Rattle.quick.types use block-Ctx as Ctx, block-Mem as Mem, block-Plan as Plan, block-Sums as Sums
+from Rattle.cpu.types use Cpu
+from Rattle.cpu.specs.Abs use core
+from Rattle.quick.specs.QuickBlockRun use RunCtx, RunSt
 from Rattle.quick.specs.QuickBlock use BMem, BPlan
 
 abbrev pub plan : Plan → BPlan
@@ -12,4 +27,49 @@ mem m = record {
   rom = m.rom.now; rom_lo = m.rom_lo; rom_hi = m.rom_hi; boot = m.boot.now; boot_split = m.boot_split;
   wram = m.wram.old; wram_hi = m.wram_hi; hram = m.hram.old; vram = m.vram.old; vram_base = m.vram_base;
   ie = m.ie;
+}
+
+abbrev pub ctx : Ctx → RunCtx
+ctx x = record {
+  mt = x.mt; limit = x.limit; room = x.room; pending = x.pending; single = x.single;
+  dmg = x.dmg; vram_until = x.vram_until;
+}
+
+abbrev pub state : Cpu → Mem → Sums → RunSt
+state c m s = record {
+  cpu = core c; mem = mem m; ticks = s.ticks; cycles = s.cycles; count = s.count;
+}
+
+-- The console as `run` finds it.
+abbrev pub fetching : Phase → Bool
+fetching Fetch = true
+fetching Exec = false
+fetching Interrupt = false
+fetching Halted = false
+fetching Stopped = false
+fetching Locked = false
+
+abbrev pub enters : Gb → Bool
+enters g = not g.cpu.halt_bug && fetching g.cpu.phase
+
+abbrev pub run_ctx : Quick → Gb → ℕ → ℕ → ℕ → ℕ → Bool → RunCtx
+run_ctx q g mt limit room pending single = record {
+  mt = mt; limit = limit; room = room; pending = pending; single = single;
+  dmg = not (cgb g.config.model);
+  vram_until = vram_until q.synced g.tick_phase g.ppu.render (ppu_core g.ppu).lcdc
+      (ppu_core g.ppu).ly (ppu_core g.ppu).ly_time (ppu_core g.ppu).cc (ppu_core g.ppu).ds
+      (wake (ppu_core g.ppu).now (ppu_core g.ppu).cycles (ppu_core g.ppu).ds);
+}
+
+abbrev pub run_mem : Quick → Gb → BMem
+run_mem q g = record {
+  rom = g.cart.rom; rom_lo = q.rom_lo; rom_hi = q.rom_hi;
+  boot = cond q.boot g.boot []; boot_split = ltb 256 (length g.boot);
+  wram = g.wram; wram_hi = q.wram_hi; hram = g.hram; vram = g.ppu.vram;
+  vram_base = vram_index (ppu_core g.ppu) 32768; ie = g.ie;
+}
+
+abbrev pub run_st : Quick → Gb → RunSt
+run_st q g = record {
+  cpu = core g.cpu; mem = run_mem q g; ticks = g.counters.ticks; cycles = 0; count = 0;
 }

@@ -167,6 +167,17 @@ PROGRAMS = [
      "ld a,($c000)\ninc a\nld ($c000),a\njr loop\n"
      "routine: db $3e,$c1,$e0,$46,$00,$00,$00,$00,$76,$00,$c9",
      {}, {"cgb": 0x80}, ("cgb",)),
+    # A DMG CPU halted with PC in the I/O registers wakes early (clock.rt `dmg_early_wake`) and reads
+    # its opcode in that same M-cycle: here NR52, after channel 1's length has run out during the
+    # HALT (quick once read it without catching the APU up). Code runs at $FF25 (NR51 = HALT).
+    ("early_wake_apu",
+     "di\nld sp,$cff0\nld a,$80\nldh ($26),a\nld a,$76\nldh ($25),a\nld a,$08\nldh ($41),a\n"
+     "ld a,$02\nld ($ffff),a\nloop: ld sp,$cff0\nld a,$f0\nldh ($12),a\nld a,$3f\nldh ($11),a\n"
+     "ld a,$c0\nldh ($14),a\nld a,($c000)\ninc a\nld ($c000),a\nld b,a\nd1: ld c,3\nd2: dec c\n"
+     "jr nz,d2\ndec b\njr nz,d1\nld hl,cont\nxor a\nldh ($0f),a\njp $ff25\n"
+     "cont: push af\npop de\nld a,($c001)\nld l,a\nld h,$c1\nld (hl),d\ninc l\nld (hl),e\ninc l\n"
+     "ld a,l\nld ($c001),a\njp loop",
+     {0x38: "jp hl"}, {}, ("dmg",)),
     # The halt flag the sprite scan reads during OAM DMA changes at the end of an M-cycle, after
     # that M-cycle's dots (quick once set it before running them, when HALT or a speed switch in
     # ROM went behind with the DMA running). Found by quickfuzz's sweeps.
@@ -192,6 +203,15 @@ PROGRAMS = [
      "loop: ld a,$04\nldh ($0f),a\nld a,$0c\ncall $ff88\nld a,$80\ncall $ff80\njr loop\n"
      "routines: db $e0,$46,$3e,$30,$3d,$20,$fd,$c9,$e0,$46,$3e,$01,$e0,$4d,$10,$00,$3e,$2a,$3d,$20,$fd,$c9",
      {}, {"cgb": 0x80}, ("cgb",)),
+    # An interrupt dispatched while OAM DMA runs, with code and stack in HRAM: the dispatch's
+    # fifth M-cycle acknowledges, so `dma_cycle` must leave it (`runnable`: step < 4). The DMA
+    # source is all $D9 (RETI), which is what a DMG fetches from the vector during the transfer.
+    ("dma_irq_hram",
+     "ld sp,$fffe\nld hl,$ff80\nld de,routine\nld b,23\ncp: ld a,(de)\nld (hl+),a\ninc de\ndec b\njr nz,cp\n"
+     "ld hl,$c000\nld b,160\nld a,$d9\nfl: ld (hl+),a\ndec b\njr nz,fl\n"
+     "ld a,$04\nld ($ffff),a\nloop: xor a\nldh ($0f),a\nei\ncall $ff80\ndi\nldh a,($0f)\nld ($c100),a\njr loop\n"
+     "routine: db $3e,$c0,$e0,$46,$06,$04,$05,$20,$fd,$3e,$04,$e0,$0f,$00,$00,$00,$00,$06,$30,$05,$20,$fd,$c9",
+     {0x50: "push af\nldh a,($f0)\ninc a\nldh ($f0),a\npop af\nreti"}, {}, ("dmg", "cgb")),
 ]
 
 

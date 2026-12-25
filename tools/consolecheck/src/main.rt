@@ -524,13 +524,44 @@ fn case(cur: &mut Cursor, out: &mut String) {
     }
 }
 
+/// "FRM0", a model byte and a ROM image: one `run_frame` from power-on without a boot ROM, then
+/// "cycles frames" as far as it went.
+fn frame_case(buf: &[u8], out: &mut String) {
+    let model = if buf.len() > 4 && buf[4] == 1 { Model::Cgb } else { Model::Dmg };
+    let mut rom: Vec<u8> = Vec::new();
+    for i in 5..buf.len() {
+        rom.push(buf[i]);
+    }
+    let cart = match Cart::new(rom) {
+        Ok(c) => c,
+        Err(_) => {
+            out.push_str("refused\n");
+            return;
+        }
+    };
+    let config = PowerOn { model, counter: 0 };
+    let mut gb = Gb::power_on(cart, Vec::new(), InitData::builtin(model), config);
+    let mut o = Output::new();
+    let frames = gb.counters.frames;
+    let cycles = gb.counters.cycles;
+    gb.run_frame(Input { buttons: 0, power: true }, &mut o);
+    out.push_str(&format!("{} {}\n", gb.counters.cycles - cycles, gb.counters.frames - frames));
+}
+
 fn main() -> ExitCode {
     let mut buf: Vec<u8> = Vec::new();
     if io::stdin().read_to_end(&mut buf).is_err() || buf.len() < 4 {
         return ExitCode::from(2);
     }
-    let mut cur = Cursor { buf, pos: 4 };
     let mut out = String::new();
+    if buf[0] == b'F' {
+        frame_case(&buf, &mut out);
+        if io::stdout().write_all(out.as_bytes()).is_err() {
+            return ExitCode::from(2);
+        }
+        return ExitCode::SUCCESS;
+    }
+    let mut cur = Cursor { buf, pos: 4 };
     while cur.pos < cur.buf.len() {
         case(&mut cur, &mut out);
     }

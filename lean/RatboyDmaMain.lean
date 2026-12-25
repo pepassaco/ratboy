@@ -87,6 +87,7 @@ instance : PpuPort OPpu where
   load_extra_oam p _ := p
   load_palettes p _ _ := p
   set_compat p _ := p
+  boot_lcd p _ := p
   sync_ahead p _ := p
   carry_output fresh _ := fresh
 
@@ -115,7 +116,7 @@ instance : DmaPpu OPpu where
 instance : ClockApu Unit where
   power_on _ _ := ()
   post_boot _ := ()
-  boot_handover a := a
+  boot_handover_after a _ _ := a
   read _ _ := 0xFF
   write a _ _ := a
   pcm12 _ := 0xFF

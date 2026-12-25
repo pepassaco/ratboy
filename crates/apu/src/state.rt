@@ -11,18 +11,24 @@ use crate::gsr::wave::Wave;
 use crate::gsr::Gsr;
 use crate::Apu;
 
-fn u16_(out: &mut Vec<u8>, v: u16) {
+fn u16_(out: &mut Vec<u8>, v: u16)
+    ensures { out.new ≡ specs.flat.apu_put16 out.old v }
+{
     out.push(v as u8);
     out.push((v >> 8) as u8);
 }
 
-fn i32_(out: &mut Vec<u8>, v: i32) {
+fn i32_(out: &mut Vec<u8>, v: i32)
+    ensures { out.new ≡ specs.flat.apu_put32 out.old v }
+{
     let u = v as u32;
     u16_(out, u as u16);
     u16_(out, (u >> 16) as u16);
 }
 
-fn b_(out: &mut Vec<u8>, v: bool) {
+fn b_(out: &mut Vec<u8>, v: bool)
+    ensures { out.new ≡ specs.flat.apu_putb out.old v }
+{
     out.push(if v { 1 } else { 0 });
 }
 
@@ -32,7 +38,10 @@ struct R<'a> {
 }
 
 impl<'a> R<'a> {
-    fn u8(&mut self) -> Option<u8> {
+    fn u8(&mut self) -> Option<u8>
+        ensures { specs.abs.seen result self.new.at ≡ specs.flat.apu_rd8 self.old.b.now self.old.at }
+        ensures bytes { self.new.b ≡ self.old.b }
+    {
         if self.at >= self.b.len() {
             return None;
         }
@@ -40,17 +49,26 @@ impl<'a> R<'a> {
         self.at = self.at + 1;
         Some(v)
     }
-    fn u16(&mut self) -> Option<u16> {
+    fn u16(&mut self) -> Option<u16>
+        ensures { specs.abs.seen result self.new.at ≡ specs.flat.apu_rd16 self.old.b.now self.old.at }
+        ensures bytes { self.new.b ≡ self.old.b }
+    {
         let lo = self.u8()? as u16;
         let hi = self.u8()? as u16;
         Some(lo | (hi << 8))
     }
-    fn i32(&mut self) -> Option<i32> {
+    fn i32(&mut self) -> Option<i32>
+        ensures { specs.abs.seen result self.new.at ≡ specs.flat.apu_rd32 self.old.b.now self.old.at }
+        ensures bytes { self.new.b ≡ self.old.b }
+    {
         let lo = self.u16()? as u32;
         let hi = self.u16()? as u32;
         Some((lo | (hi << 16)) as i32)
     }
-    fn b(&mut self) -> Option<bool> {
+    fn b(&mut self) -> Option<bool>
+        ensures { specs.abs.seen result self.new.at ≡ specs.flat.apu_rdb self.old.b.now self.old.at }
+        ensures bytes { self.new.b ≡ self.old.b }
+    {
         match self.u8()? {
             0 => Some(false),
             1 => Some(true),
@@ -59,31 +77,43 @@ impl<'a> R<'a> {
     }
 }
 
-fn put_env(out: &mut Vec<u8>, e: &Envelope) {
+fn put_env(out: &mut Vec<u8>, e: &Envelope)
+    ensures { out.new ≡ specs.flat.apu_put_env out.old (specs.abs.env e.now) }
+{
     i32_(out, e.cd);
     out.push(e.nr2);
     out.push(e.volume);
 }
 
-fn get_env(r: &mut R, e: &mut Envelope) -> Option<()> {
+fn get_env(r: &mut R, e: &mut Envelope) -> Option<()>
+    ensures { specs.abs.into result (specs.abs.env e.new) r.new.at ≡ specs.flat.apu_get_env r.old.b.now r.old.at }
+    ensures bytes { r.new.b ≡ r.old.b }
+{
     e.cd = r.i32()?;
     e.nr2 = r.u8()?;
     e.volume = r.u8()?;
     Some(())
 }
 
-fn put_len(out: &mut Vec<u8>, l: &Length) {
+fn put_len(out: &mut Vec<u8>, l: &Length)
+    ensures { out.new ≡ specs.flat.apu_put_len out.old (specs.abs.len l.now) }
+{
     i32_(out, l.cd);
     u16_(out, l.count);
 }
 
-fn get_len(r: &mut R, l: &mut Length) -> Option<()> {
+fn get_len(r: &mut R, l: &mut Length) -> Option<()>
+    ensures { specs.abs.into result (specs.abs.len l.new) r.new.at ≡ specs.flat.apu_get_len r.old.b.now r.old.at }
+    ensures bytes { r.new.b ≡ r.old.b }
+{
     l.cd = r.i32()?;
     l.count = r.u16()?;
     Some(())
 }
 
-fn put_square(out: &mut Vec<u8>, s: &Square) {
+fn put_square(out: &mut Vec<u8>, s: &Square)
+    ensures { out.new ≡ specs.flat.apu_put_square out.old (specs.abs.square s.now) }
+{
     i32_(out, s.cd);
     u16_(out, s.period);
     out.push(s.pos);
@@ -96,7 +126,10 @@ fn put_square(out: &mut Vec<u8>, s: &Square) {
     b_(out, s.reloaded);
 }
 
-fn get_square(r: &mut R, s: &mut Square) -> Option<()> {
+fn get_square(r: &mut R, s: &mut Square) -> Option<()>
+    ensures { specs.abs.into result (specs.abs.square s.new) r.new.at ≡ specs.flat.apu_get_square r.old.b.now r.old.at }
+    ensures bytes { r.new.b ≡ r.old.b }
+{
     s.cd = r.i32()?;
     s.period = r.u16()?;
     s.pos = r.u8()?;
@@ -110,14 +143,19 @@ fn get_square(r: &mut R, s: &mut Square) -> Option<()> {
     Some(())
 }
 
-fn put_sweep(out: &mut Vec<u8>, s: &Sweep) {
+fn put_sweep(out: &mut Vec<u8>, s: &Sweep)
+    ensures { out.new ≡ specs.flat.apu_put_sweep out.old (specs.abs.sweep s.now) }
+{
     i32_(out, s.cd);
     u16_(out, s.shadow);
     out.push(s.nr0);
     b_(out, s.neg);
 }
 
-fn get_sweep(r: &mut R, s: &mut Sweep) -> Option<()> {
+fn get_sweep(r: &mut R, s: &mut Sweep) -> Option<()>
+    ensures { specs.abs.into result (specs.abs.sweep s.new) r.new.at ≡ specs.flat.apu_get_sweep r.old.b.now r.old.at }
+    ensures bytes { r.new.b ≡ r.old.b }
+{
     s.cd = r.i32()?;
     s.shadow = r.u16()?;
     s.nr0 = r.u8()?;
@@ -125,7 +163,9 @@ fn get_sweep(r: &mut R, s: &mut Sweep) -> Option<()> {
     Some(())
 }
 
-fn put_wave(out: &mut Vec<u8>, w: &Wave) {
+fn put_wave(out: &mut Vec<u8>, w: &Wave)
+    ensures { out.new ≡ specs.flat.apu_put_wave out.old (specs.abs.wave w.now) }
+{
     b_(out, w.dac);
     out.push(w.nr3);
     out.push(w.nr4);
@@ -138,7 +178,10 @@ fn put_wave(out: &mut Vec<u8>, w: &Wave) {
     b_(out, w.master);
 }
 
-fn get_wave(r: &mut R, w: &mut Wave) -> Option<()> {
+fn get_wave(r: &mut R, w: &mut Wave) -> Option<()>
+    ensures { specs.abs.into result (specs.abs.wave w.new) r.new.at ≡ specs.flat.apu_get_wave r.old.b.now r.old.at }
+    ensures bytes { r.new.b ≡ r.old.b }
+{
     w.dac = r.b()?;
     w.nr3 = r.u8()?;
     w.nr4 = r.u8()?;
@@ -152,7 +195,9 @@ fn get_wave(r: &mut R, w: &mut Wave) -> Option<()> {
     Some(())
 }
 
-fn put_noise(out: &mut Vec<u8>, n: &Noise) {
+fn put_noise(out: &mut Vec<u8>, n: &Noise)
+    ensures { out.new ≡ specs.flat.apu_put_noise out.old (specs.abs.noise n.now) }
+{
     put_env(out, &n.env);
     put_len(out, &n.length);
     out.push(n.nr3);
@@ -164,7 +209,10 @@ fn put_noise(out: &mut Vec<u8>, n: &Noise) {
     b_(out, n.master);
 }
 
-fn get_noise(r: &mut R, n: &mut Noise) -> Option<()> {
+fn get_noise(r: &mut R, n: &mut Noise) -> Option<()>
+    ensures { specs.abs.into result (specs.abs.noise n.new) r.new.at ≡ specs.flat.apu_get_noise r.old.b.now r.old.at }
+    ensures bytes { r.new.b ≡ r.old.b }
+{
     get_env(r, &mut n.env)?;
     get_len(r, &mut n.length)?;
     n.nr3 = r.u8()?;
@@ -177,7 +225,31 @@ fn get_noise(r: &mut R, n: &mut Noise) -> Option<()> {
     Some(())
 }
 
-fn put_gsr(out: &mut Vec<u8>, g: &Gsr) {
+fn put_regs(out: &mut Vec<u8>, regs: &[u8; 0x30])
+    ensures { out.new ≡ specs.flat.apu_put_regs 48 0 regs.now out.old }
+{
+    let mut i = 0usize;
+    while i < 0x30 {
+        out.push(regs[i]);
+        i = i + 1;
+    }
+}
+
+fn get_regs(r: &mut R, regs: &mut [u8; 0x30]) -> Option<()>
+    ensures { specs.abs.into result regs.new r.new.at ≡ specs.flat.apu_get_regs 48 0 r.old.b.now r.old.at regs.old }
+    ensures bytes { r.new.b ≡ r.old.b }
+{
+    let mut i = 0usize;
+    while i < 0x30 {
+        regs[i] = r.u8()?;
+        i = i + 1;
+    }
+    Some(())
+}
+
+fn put_gsr(out: &mut Vec<u8>, g: &Gsr)
+    ensures { out.new ≡ specs.flat.apu_put_core out.old (specs.abs.core g.now) }
+{
     b_(out, g.cgb);
     b_(out, g.double_speed);
     b_(out, g.lu_odd);
@@ -185,7 +257,7 @@ fn put_gsr(out: &mut Vec<u8>, g: &Gsr) {
     out.push(g.skip);
     u16_(out, g.cc);
     b_(out, g.enabled);
-    out.extend_from_slice(&g.regs);
+    put_regs(out, &g.regs);
     put_square(out, &g.ch1);
     put_square(out, &g.ch2);
     put_sweep(out, &g.sweep);
@@ -193,7 +265,10 @@ fn put_gsr(out: &mut Vec<u8>, g: &Gsr) {
     put_noise(out, &g.ch4);
 }
 
-fn get_gsr(r: &mut R, g: &mut Gsr) -> Option<()> {
+fn get_gsr(r: &mut R, g: &mut Gsr) -> Option<()>
+    ensures { specs.abs.into result (specs.abs.core g.new) r.new.at ≡ specs.flat.apu_get_core g.old.regs r.old.b.now r.old.at }
+    ensures bytes { r.new.b ≡ r.old.b }
+{
     g.cgb = r.b()?;
     g.double_speed = r.b()?;
     g.lu_odd = r.b()?;
@@ -201,9 +276,7 @@ fn get_gsr(r: &mut R, g: &mut Gsr) -> Option<()> {
     g.skip = r.u8()?;
     g.cc = r.u16()?;
     g.enabled = r.b()?;
-    for i in 0..g.regs.len() {
-        g.regs[i] = r.u8()?;
-    }
+    get_regs(r, &mut g.regs)?;
     get_square(r, &mut g.ch1)?;
     get_square(r, &mut g.ch2)?;
     get_sweep(r, &mut g.sweep)?;
@@ -214,7 +287,9 @@ fn get_gsr(r: &mut R, g: &mut Gsr) -> Option<()> {
 
 impl Apu {
     /// Every field, flat (docs/interfaces.md "State encoding").
-    pub fn save_state(&self, out: &mut Vec<u8>) {
+    pub fn save_state(&self, out: &mut Vec<u8>)
+        ensures { out.new ≡ specs.flat.apu_save (specs.abs.apu self.now) out.old }
+    {
         match self {
             Apu::Gambatte(g) => {
                 out.push(1);
@@ -225,7 +300,12 @@ impl Apu {
 
     /// Reads what `save_state` wrote at `bytes[*at]`; false (and `self` unchanged) on malformed
     /// input.
-    pub fn load_state(&mut self, bytes: &[u8], at: &mut usize) -> bool {
+    pub fn load_state(&mut self, bytes: &[u8], at: &mut usize) -> bool
+        ensures {
+            record { unit = specs.abs.apu self.new; at = at.new; ok = result }
+                ≡ specs.flat.apu_load (specs.abs.apu self.old) bytes.now at.old
+        }
+    {
         let mut r = R { b: bytes, at: *at };
         let mut copy = *self;
         let ok = match r.u8() {
@@ -242,7 +322,9 @@ impl Apu {
     }
 
     /// The bytes that decide future behaviour: all of them (no absolute times, no output).
-    pub fn key(&self, out: &mut Vec<u8>) {
+    pub fn key(&self, out: &mut Vec<u8>)
+        ensures { out.new ≡ specs.flat.apu_save (specs.abs.apu self.now) out.old }
+    {
         self.save_state(out);
     }
 }

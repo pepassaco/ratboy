@@ -4,18 +4,19 @@ mod Sprites ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from native.Bool use ltb
-from native.List use set
+from native.List use set, get_elem?, get_elem?-eq-none, set_of_length-le
 from std.Bool use cond, false
 from std.Path use ◌≡◌, ap, refl, sym
 from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same
 from Rattle.ppu.specs.PpuAbs use core
 from Rattle.ppu.specs.PpuState use PpuCore
-from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuPalette use at, byte
 from Rattle.ppu.specs.PpuSprites use map_entry, map_run, map_lines, sort_run, sort_shift, sort_down, ensure_sorted
 from Rattle.ppu.crate.needs use
     sprites-map_sprites-entries-init-goal, sprites-map_sprites-entries-preserved-goal,
     sprites-map_sprites-returns-goal, sprites-ensure_sorted-sort-init-goal,
-    sprites-ensure_sorted-returns-goal, sprites-sort_down-returns-goal
+    sprites-ensure_sorted-returns-goal, sprites-sort_down-returns-goal,
+    sprites-map_at-returns-goal, sprites-buf_at-returns-goal, sprites-map_set-returns-goal
 
 pub map_run_step : (n i : ℕ) (p : PpuCore) → 0 < n → map_run n i p ≡ map_run (n - 1) (i + 1) (map_entry p i)
 map_run_step zero _ _ h = absurd (omega only (h))
@@ -31,7 +32,7 @@ sort_run_done zero _ _ _ _ = refl
 sort_run_done (suc n) _ _ _ h = absurd (omega only (h))
 
 pub sprites-map_sprites-entries-init {𝓁} : sprites-map_sprites-entries-init-goal {𝓁}
-sprites-map_sprites-entries-init known = (refl, refl)
+sprites-map_sprites-entries-init known = (refl, refl, refl, refl)
 
 pub sprites-map_sprites-entries-preserved {𝓁} : sprites-map_sprites-entries-preserved-goal {𝓁}
 sprites-map_sprites-entries-preserved known = grind (map_run_step known.entries.left known.entries.i, known.map_entry.ensures.value, known.entries.invariant)
@@ -61,7 +62,7 @@ sprites-ensure_sorted-sort-init known =
             at_set_same known.args.p.old.sprite_num known.args.ly v (grind (known.ranges.p-sprite_num-length))) in
     (ap (λ w. sort_run (known.n.result - 1) 1 known.args.ly
             (record (core known.args.p.old) { sprite_num = set (core known.args.p.old).sprite_num known.args.ly w }))
-        (sym n_is), omega)
+        (sym n_is), omega, refl, refl, refl)
 
 pub sprites-ensure_sorted-returns {𝓁} : sprites-ensure_sorted-returns-goal {𝓁}
 sprites-ensure_sorted-returns known =
@@ -74,4 +75,15 @@ sprites-ensure_sorted-returns known =
         sort_run_done)
 
 pub sprites-sort_down-returns {𝓁} : sprites-sort_down-returns-goal {𝓁}
-sprites-sort_down-returns known = grind (sort_shift_stop, known.shift.invariant, known.end-p)
+sprites-sort_down-returns known = grind (sort_shift_stop, known.shift.invariant, known.map_set-2.ensures.value)
+
+pub sprites-map_at-returns {𝓁} : sprites-map_at-returns-goal {𝓁}
+unfolding at byte
+sprites-map_at-returns known = grind (get_elem?-eq-none)
+
+pub sprites-buf_at-returns {𝓁} : sprites-buf_at-returns-goal {𝓁}
+unfolding at byte
+sprites-buf_at-returns known = grind (get_elem?-eq-none)
+
+pub sprites-map_set-returns {𝓁} : sprites-map_set-returns-goal {𝓁}
+sprites-map_set-returns known = grind (set_of_length-le)

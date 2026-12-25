@@ -65,6 +65,11 @@ pub fn update(gb: &mut Gb)
         specs.consoleabs.joypad gb.new.joypad
             ≡ specs.console.joypad_seen (specs.consoleabs.joypad gb.old.joypad)
     }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.busmachine.joypad_update (specs.machineabs.gb gb.old)
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
     let now = gb.joypad.lines_now();
     if gb.joypad.lines == 0x0F && now != 0x0F {
@@ -85,6 +90,11 @@ pub fn write(gb: &mut Gb, v: u8)
         specs.consoleabs.joypad gb.new.joypad
             ≡ specs.console.joypad_seen (specs.console.joypad_selected (specs.consoleabs.joypad gb.old.joypad) v)
     }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.busmachine.joypad_write (specs.machineabs.gb gb.old) v
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
     gb.joypad.select = v & 0x30;
     update(gb);

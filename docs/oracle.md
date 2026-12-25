@@ -45,11 +45,11 @@ For a DMG cartridge, use `--model dmg` in ratboy and `--model dmg --bios $DMG` i
 
 ## Known expected differences
 
+These differ by design. A mismatch in one of them is not a ratboy bug.
+
 - **An object at X=0 with SCX&7 ≠ 0** lengthens mode 3 (pinned on CPU CGB C by AGE `stat-mode-sprites-*`);
   r717 does not model this. On a commercial MBC5 game this moves one STAT interrupt by one M-cycle around
   frame 976, after which the stack contents briefly differ. Expected; not a bug.
-These differ by design. A mismatch in one of them is not a ratboy bug.
-
 - **DMG length counters across NR52 power-off.** On a DMG ratboy keeps the four length counters
   when NR52 turns the APU off; r717 refills them to the maximum (it writes 0 to NR10-NR51 and counts
   NRx1 = 0 as a load). Pan Docs, "Audio Registers", NR52 (the length timers on monochrome models are
@@ -61,6 +61,14 @@ These differ by design. A mismatch in one of them is not a ratboy bug.
   r717 refills them to the maximum. gbdev wiki, "Gameboy sound hardware", "Differences" (CGB-02/04/05:
   "Always zero at power on"). Visible only under the extra length clock of an NRx4 write
   (tests/test_hw_apu.py, `LengthZeroOnCgbPowerOn`).
+- **Noise channel and NR43.** ratboy clocks the noise register from a free-running 14-bit ripple counter
+  that only APU power resets: a prescaler loaded from NR43 bits 0-2 steps it, and the register shifts
+  when the bit NR43 bits 4-7 select rises (the DMG-CPU B netlist, https://github.com/msinger/dmg-sim,
+  dmg_cpu_b.sv). A trigger reloads the prescaler, not the counter. r717 instead restarts the period and
+  clocks the register at every NR43 write. On a CGB the same model is used; LIJI reports extra clocks on
+  CGB-C when the upper NR43 bits change, varying between consoles (SameBoy issue 397). Those are not
+  modelled (UNPINNED). Visible as different noise samples and PCM34 values after NR43 writes or
+  retriggers.
 - **$FF76 and $FF77 (PCM12 / PCM34).** On hardware these are live registers that show the channel
   outputs. r717 reads a constant there. ratboy returns the live outputs.
 - **Power cut.** r717 cuts at an instruction boundary; ratboy cuts at the next M-cycle
@@ -82,6 +90,13 @@ These differ by design. A mismatch in one of them is not a ratboy bug.
   Game Boy Docs", 9.6.3). r717 reads echo WRAM below $FE00 and $FF from $FE00 up.
 - **MBC3 clock latch.** Only a $00 write to $6000-$7FFF followed by $01 latches (Pan Docs, "MBC3";
   TCAGBD, MBC3). r717 also latches on a first $01 with no $00 before it.
+- **Starting without a boot ROM.** r717 has no such start: it always runs a boot ROM, so compare with a
+  boot ROM on both sides. Without `--boot`, ratboy starts in the state the DMG-B or CGB boot ROM leaves
+  at $0100 (Pan Docs, "Power Up Sequence"; compared with a run of each boot ROM by
+  tests/test_boot_state.py). Two parts are the boot ROM's own data, which this repository does not hold,
+  and differ from a run with the boot ROM:
+  - VRAM tile $19 ($8190-$819F), the registered mark;
+  - on a CGB, the boot ROM's work data in WRAM bank 2 ($D000-$DCFC, zero without a boot ROM).
 
 The rest of sound, and HALT, are not on this list: ratboy's sound core is derived from r717, and its HALT follows
 the Gambatte hardware tests, so they should agree.

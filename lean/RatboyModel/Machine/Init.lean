@@ -48,18 +48,20 @@ def builtin_regs : List (Nat × UInt8) :=
    (0x4A, 0x00), (0x4B, 0x00), (0x4D, 0x7E), (0x4F, 0xFE), (0x56, 0x3E), (0x70, 0xF8), (0x72, 0x8F),
    (0x73, 0x00)]
 
-def builtin_io : ByteArray :=
+def builtin_io (model : Model) : ByteArray :=
   let io := builtin_regs.foldl (fun io (a, v) => io.set! a v) (filled 0x100 0xFF)
   let io := io.set! 0x72 0x00
   let io := io.set! 0x74 0x00
   let io := io.set! 0x75 0x8F
+  -- OAM DMA register: $00 on a CGB, $FF on a DMG (Pan Docs "Power Up Sequence").
+  let io := io.set! 0x46 (match model with | .Cgb => 0x00 | .Dmg => 0xFF)
   let io := (List.range 0x80).foldl (fun io i => io.set! (0x80 + i) 0) io
   (List.range 0x10).foldl (fun io i => io.set! (0x30 + i) (if i % 2 == 0 then 0x00 else 0xFF)) io
 
 /-- `InitData::builtin`. -/
 def InitData.builtin (model : Model) : InitData :=
   { wram := match model with | .Cgb => cgb_wram | .Dmg => dmg_wram
-    vram := filled 0x4000 0, fe00 := filled 0x100 0, io := builtin_io
+    vram := filled 0x4000 0, fe00 := filled 0x100 0, io := builtin_io model
     bg_pal := ⟨Array.ofFn (n := 0x40) fun k => if k.val % 2 == 0 then 0xFF else 0x7F⟩
     obj_pal := filled 0x40 0 }
 

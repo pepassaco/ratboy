@@ -766,7 +766,7 @@ writes VRAM, which `Assembly.lean` does not prove. -/
 structure StepAt (chunk : Bool) (Good Idle : Gb P A → Prop) (q : Loop.Quick) (vbase : Nat)
     (cart0 : Cart.Cart) (g : Gb P A) (n : Nat) : Prop where
   cond : PlainCond g (data q g)
-  room : g.counters.ticks.toNat + 8 < 2 ^ 64
+  room : g.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18
   owed : q.lag.apu_owed.toNat + hits g.tick_phase.toNat ((n + 4) * ticks_per_t g) 2 < 2 ^ 64
   pend : g.ie &&& (flushed chunk q.lag g).iflag &&& 0x1F = g.ie &&& g.iflag &&& 0x1F
   en : DmaPpu.hdma_enabled (flushed chunk q.lag g).ppu = false

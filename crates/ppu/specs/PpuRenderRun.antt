@@ -1,0 +1,139 @@
+-- The renderer's driver (crates/ppu/src/render.rt `dispatch`, `run`, `update`), and the states that
+-- use the sprite mapper (`M3Start::f1`, `setLcdc`): kept apart from PpuRender, which PpuSprites and
+-- PpuFast import (Gambatte-Speedrun r717 video/ppu.cpp, GPL-2.0-only, Copyright (C) 2007 sinamas and
+-- contributors). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use suc, zero, bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from RattleIntegers.Integer use floor_div, modulo, neg_ℤ, pos, ℤ, eqb_ℤ, leb_ℤ, ltb_ℤ, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, set
+from std.List use List, ◌∷◌, []
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.ppu.specs.PpuState use PpuCore, PpuPState, PsM2Ly0, PsM2LyNon0F0, PsM2LyNon0F1,
+    PsM3StartF0, PsM3StartF1, PsTile0, PsTile1, PsTile2, PsTile3, PsTile4, PsTile5, PsLoad0, PsLoad1,
+    PsLoad2, PsLoad3, PsLoad4, PsLoad5, PsWin0, PsWin1, PsWin2, PsWin3, PsWin4, PsWin5
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuLycnt use w64, sub64, shl_ds, line_time, reset
+from Rattle.ppu.specs.PpuSprites use ensure_sorted, num_sprites, enable_display, change
+from Rattle.ppu.specs.PpuRender use next_call, win_en, obj_en, m3_start_line_cycle, x0_sprite_wait,
+    m3_start_loop, m3_start_left, tile_state_for, signed64, m2_ly0, m2_lynon0_f0, m2_lynon0_f1,
+    m3_start_f0, tile_f0, tile_simple, tile_f2, tile_f4, tile_f5, load_f0, load_f1, load_byte, load_f3,
+    load_f5, win_f0, win_inc, win_f2, win_f4
+from Rattle.ppu.specs.PpuFast use tile_state, tile_state_result
+
+-- One entry of the line's sprite list.
+abbrev pub load_sprite_entry : PpuCore → ℕ → ℕ → PpuCore
+load_sprite_entry p ly i =
+    let pos_ = at p.sprite_map (ly * 10 + i) in
+    let spy = at p.oam_buf pos_ in
+    record p {
+        sp_x = set p.sp_x i (at p.oam_buf (pos_ + 1));
+        sp_line = set p.sp_line i (((p.ly + 16) % 256 + 256 - spy) % 256);
+        sp_oampos = set p.sp_oampos i ((pos_ * 2) % 256);
+        sp_word = set p.sp_word i 0;
+    }
+
+abbrev pub load_sprites_upto : ℕ → PpuCore → ℕ → PpuCore
+load_sprites_upto zero p ly = p
+load_sprites_upto (suc k) p ly = load_sprite_entry (load_sprites_upto k p ly) ly k
+
+-- The line's sprites from the sprite mapper, sorted by X, with a 0xFF terminator.
+abbrev pub load_sprite_list : PpuCore → PpuCore
+load_sprite_list p =
+    let q = ensure_sorted p p.ly in
+    let n = num_sprites q p.ly in
+    let r = load_sprites_upto n q p.ly in
+    record r { sp_x = set r.sp_x n 255; next_sprite = 0 }
+
+-- After `M3Start::f1`'s loop: the line's sprites, and on to the tile loop.
+abbrev pub m3_start_finish : PpuCore → PpuCore
+m3_start_finish p =
+    let q = load_sprite_list p in
+    let r = record q { xpos = 0; endx = 8 - bit_and q.scx 7 } in
+    next_call r (cond r.cgb (pos 0) (pos 1) +ℤ pos (x0_sprite_wait r (at r.sp_x 0)))
+        (tile_state_for (bit_and r.scx 7))
+
+-- `M3Start::f1`.
+abbrev pub m3_start_f1 : PpuCore → PpuCore
+m3_start_f1 p =
+    let r = m3_start_loop (m3_start_left p) p in
+    cond r.1 r.0 (m3_start_finish r.0)
+
+-- ---- LCDC ----
+
+-- `PPU::setLcdc` at time `t`.
+abbrev pub set_lcdc : PpuCore → ℕ → ℕ → PpuCore
+set_lcdc p lcdc t =
+    let q = cond (not (eqb (bit_and (bit_and (bit_xor p.lcdc lcdc) lcdc) 128) 0))
+        (let a = record p { now = t; last_m0_time = 0 } in
+         let b = enable_display (reset a 0 t) t in
+         let c = record b { we_master = not (eqb (bit_and lcdc 32) 0) && eqb b.wy 0; win_draw_state = 0;
+                            state = PsM3StartF0 } in
+         record c { cycles = neg_ℤ (m3_start_line_cycle c +ℤ pos 2) })
+        (cond (not (eqb (bit_and (bit_xor p.lcdc lcdc) 32) 0))
+            (cond (eqb (bit_and lcdc 32) 0)
+                (cond (eqb p.win_draw_state 2 || eqb p.xpos 168)
+                    (record p { win_draw_state = bit_and p.win_draw_state 253 }) p)
+                (cond (eqb p.win_draw_state 1)
+                    (record p { win_draw_state = bit_or p.win_draw_state 2; win_ypos = (p.win_ypos + 1) % 256 })
+                    p))
+            p) in
+    let r = cond (not (eqb (bit_and (bit_xor q.lcdc lcdc) 4) 0))
+        (let s = cond (not (eqb (bit_and (bit_and q.lcdc lcdc) 128) 0)) (change q t) q in
+         record s { large_sprites_src = not (eqb (bit_and lcdc 4) 0) })
+        q in
+    record r { lcdc = lcdc }
+
+-- ---- The driver ----
+
+abbrev pub dispatch_on : PpuPState → PpuCore → PpuCore
+dispatch_on PsM2Ly0 p = m2_ly0 p
+dispatch_on PsM2LyNon0F0 p = m2_lynon0_f0 p
+dispatch_on PsM2LyNon0F1 p = m2_lynon0_f1 p
+dispatch_on PsM3StartF0 p = m3_start_f0 p
+dispatch_on PsM3StartF1 p = m3_start_f1 p
+dispatch_on PsTile0 p = tile_f0 p
+dispatch_on PsTile1 p = tile_simple p PsTile2
+dispatch_on PsTile2 p = tile_f2 p
+dispatch_on PsTile3 p = tile_simple p PsTile4
+dispatch_on PsTile4 p = tile_f4 p
+dispatch_on PsTile5 p = tile_f5 p
+dispatch_on PsLoad0 p = load_f0 p
+dispatch_on PsLoad1 p = load_f1 p
+dispatch_on PsLoad2 p = load_byte p false
+dispatch_on PsLoad3 p = load_f3 p
+dispatch_on PsLoad4 p = load_byte p true
+dispatch_on PsLoad5 p = load_f5 p
+dispatch_on PsWin0 p = win_f0 p
+dispatch_on PsWin1 p = win_inc p PsWin2
+dispatch_on PsWin2 p = win_f2 p
+dispatch_on PsWin3 p = win_inc p PsWin4
+dispatch_on PsWin4 p = win_f4 p
+dispatch_on PsWin5 p = win_inc p PsTile0
+
+-- One state: the fast path when it applies (no r717 pixels), else the state itself.
+abbrev pub dispatch : PpuCore → PpuCore
+dispatch p =
+    cond (not p.r717_pixels && tile_state_result p) (tile_state p)
+        (let q = cond p.r717_pixels p (tile_state p) in dispatch_on q.state q)
+
+-- `run`'s loop with `k` turns left.
+abbrev pub run_upto : ℕ → PpuCore → PpuCore
+run_upto zero p = p
+run_upto (suc k) p = cond (leb_ℤ (pos 0) p.cycles) (run_upto k (dispatch p)) p
+
+abbrev pub run : PpuCore → PpuCore
+run p = run_upto 100000 p
+
+-- An `i64` from a wrapped sum.
+abbrev pub wrap64 : ℤ → ℤ
+wrap64 n = signed64 (modulo n 18446744073709551616)
+
+-- `PPU::update(cc)` at time `t`: the cycles up to `t`, and run.
+abbrev pub update : PpuCore → ℕ → PpuCore
+update p t =
+    let diff = signed64 (sub64 t p.now) in
+    let cycles = cond p.ds (floor_div diff 2) diff in
+    let q = record p { now = w64 (p.now + shl_ds p (modulo cycles 18446744073709551616)) } in
+    let r = record q { cycles = wrap64 (q.cycles +ℤ cycles) } in
+    cond (leb_ℤ (pos 0) r.cycles) (run (record r { fb_line = r.ly })) r

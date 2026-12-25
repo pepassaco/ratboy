@@ -135,6 +135,9 @@ class PpuPort (P : Type) where
   load_extra_oam : P → ByteArray → P
   load_palettes : P → ByteArray → ByteArray → P
   set_compat : P → Bool → P
+  /-- `power.rt` `boot_ppu` from `set_render(false)` on: the LCD switched on (LCDC = $91) and
+  run for `dots` dots, the picture thrown away, pending interrupt and HDMA requests dropped. -/
+  boot_lcd : P → (dots : Nat) → P
   sync_ahead : P → UInt8 → P
   /-- What a power cycle keeps of the old unit: the picture, which in Rattle is the host's
   `Output`, not the PPU. A PPU without one keeps nothing. -/
@@ -145,8 +148,9 @@ class ApuPort (A : Type) where
   /-- `Apu::with_model(apu_model(config), wave)`. -/
   power_on : PowerOn → ByteArray → A
   post_boot : (cgb : Bool) → A
-  /-- `Apu::boot_handover`: from power-on to what the boot ROM hands over. -/
-  boot_handover : A → A
+  /-- `Apu::boot_handover_after`: from power-on to what the boot ROM hands over, `extra`
+  T-cycles later than the plain case, channel 1 as `chime` of them leave it. -/
+  boot_handover_after : A → (extra chime : UInt32) → A
   read : A → UInt16 → UInt8
   write : A → UInt16 → UInt8 → A
   pcm12 : A → UInt8

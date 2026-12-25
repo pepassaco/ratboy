@@ -1,0 +1,1489 @@
+-- The flat save encoding of the PPU (crates/ppu/src/state.rt): save mode, and the
+-- key.
+-- Every `_onto` function appends to the bytes already written, in the writer's order.
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, ◌^◌, ◌+◌, ◌-◌, suc, zero, ℕ, ◌%◌, ◌/◌, ◌*◌
+from RattleIntegers.Integer use ℤ, modulo, pos, difference
+from std.Bool use Bool, cond, false
+from std.List use List, [], ◌∷◌, ◌++◌
+from native.List use length
+from native.Bool use eqb, leb, ltb
+from std.Option use Option, none, some
+from std.Bool use not, true, ◌&&◌, ◌||◌
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuState use
+    PpuChip, PpuPState, PpuFifo, PpuCore, PpuState, ChipDmgB, ChipCgbC, ChipCgbD, ChipCgbE,
+    PsM2Ly0, PsM2LyNon0F0, PsM2LyNon0F1, PsM3StartF0, PsM3StartF1, PsTile0, PsTile1, PsTile2, PsTile3, PsTile4, PsTile5, PsLoad0, PsLoad1, PsLoad2, PsLoad3, PsLoad4, PsLoad5, PsWin0, PsWin1, PsWin2, PsWin3, PsWin4, PsWin5
+
+abbrev pub push_onto : List ℕ → ℕ → List ℕ
+push_onto o v = o ++ (v ∷ [])
+
+abbrev pub b_onto : List ℕ → Bool → List ℕ
+b_onto o v = o ++ (cond v 1 0 ∷ [])
+
+abbrev pub shift : ℕ → ℕ → ℕ
+shift v zero = v
+shift v (suc i) = shift v i / 256
+
+-- The `n` low bytes of `v`, least significant first.
+abbrev pub le_onto : List ℕ → ℕ → ℕ → List ℕ
+le_onto o zero v = o
+le_onto o (suc i) v = le_onto o i v ++ ((shift v i % 256) ∷ [])
+
+abbrev pub i64_onto : List ℕ → ℤ → List ℕ
+i64_onto o v = le_onto o 8 (modulo v 18446744073709551616)
+
+abbrev pub bytes_onto : List ℕ → List ℕ → ℕ → List ℕ
+bytes_onto o v zero = o
+bytes_onto o v (suc i) = bytes_onto o v i ++ (at v i ∷ [])
+
+abbrev pub bit_at : List Bool → ℕ → Bool
+bit_at [] i = false
+bit_at (x ∷ xs) zero = x
+bit_at (x ∷ xs) (suc i) = bit_at xs i
+
+abbrev pub bools_onto : List ℕ → List Bool → ℕ → List ℕ
+bools_onto o v zero = o
+bools_onto o v (suc i) = bools_onto o v i ++ (cond (bit_at v i) 1 0 ∷ [])
+
+-- The first `n` numbers of `v`, each as `w` bytes.
+abbrev pub words_onto : List ℕ → ℕ → List ℕ → ℕ → List ℕ
+words_onto o w v zero = o
+words_onto o w v (suc i) = le_onto (words_onto o w v i) w (at v i)
+
+abbrev pub chip_code : PpuChip → ℕ
+chip_code ChipDmgB = 0
+chip_code ChipCgbC = 1
+chip_code ChipCgbD = 2
+chip_code ChipCgbE = 3
+
+abbrev pub pstate_code : PpuPState → ℕ
+pstate_code PsM2Ly0 = 0
+pstate_code PsM2LyNon0F0 = 1
+pstate_code PsM2LyNon0F1 = 2
+pstate_code PsM3StartF0 = 3
+pstate_code PsM3StartF1 = 4
+pstate_code PsTile0 = 5
+pstate_code PsTile1 = 6
+pstate_code PsTile2 = 7
+pstate_code PsTile3 = 8
+pstate_code PsTile4 = 9
+pstate_code PsTile5 = 10
+pstate_code PsLoad0 = 11
+pstate_code PsLoad1 = 12
+pstate_code PsLoad2 = 13
+pstate_code PsLoad3 = 14
+pstate_code PsLoad4 = 15
+pstate_code PsLoad5 = 16
+pstate_code PsWin0 = 17
+pstate_code PsWin1 = 18
+pstate_code PsWin2 = 19
+pstate_code PsWin3 = 20
+pstate_code PsWin4 = 21
+pstate_code PsWin5 = 22
+
+abbrev pub memories_tail_onto : List ℕ → PpuCore → List ℕ
+memories_tail_onto o p =
+    words_onto (words_onto (words_onto (bytes_onto (bytes_onto (bytes_onto (bytes_onto (bytes_onto o p.vram (length p.vram)) p.oam (length p.oam)) p.extra_oam (length p.extra_oam)) p.bg_pal (length p.bg_pal)) p.obj_pal (length p.obj_pal)) 2 p.dmg_colors (length p.dmg_colors)) 2 p.bg_palette (length p.bg_palette)) 2 p.sp_palette (length p.sp_palette)
+
+abbrev pub memories_onto : List ℕ → PpuCore → List ℕ
+memories_onto o p = memories_tail_onto (le_onto o 4 (length p.vram % 4294967296)) p
+
+abbrev pub registers_onto : List ℕ → PpuCore → List ℕ
+registers_onto o p =
+    push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto o p.io_lcdc) p.io_stat) p.io_scy) p.io_scx) p.io_lyc) p.io_dma) p.io_bgp) p.io_obp0) p.io_obp1) p.io_wy) p.io_wx) p.io_vbk) p.io_bcps) p.io_ocps) p.io_opri) p.vram_bank
+
+abbrev pub lcd_onto : List ℕ → PpuCore → List ℕ
+lcd_onto o p =
+    b_onto (le_onto (push_onto (push_onto (push_onto (push_onto (push_onto (le_onto (push_onto (push_onto (le_onto (le_onto (le_onto (words_onto (push_onto o p.stat_reg) 8 p.ev (length p.ev)) 8 p.ev_ly) 8 p.ev_next) 8 p.next_m0_time) p.ms_lyc) p.ms_stat) 8 p.lyc_time) p.lyc_src) p.lyc_stat_src) p.lyc_cur) p.lyc_stat_cur) p.ly) 8 p.ly_time) p.ds
+
+abbrev pub state_onto : List ℕ → PpuCore → List ℕ
+state_onto o p = push_onto o (pstate_code p.state)
+
+abbrev pub render_tail_onto : List ℕ → PpuCore → List ℕ
+render_tail_onto o p =
+    b_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (le_onto (le_onto (i64_onto (le_onto (le_onto o 8 p.now) 8 p.last_m0_time) p.cycles) 4 p.tileword) 4 p.ntileword) p.lcdc) p.scy) p.scx) p.wy) p.wy2) p.wx) p.win_draw_state) p.wscx) p.win_ypos) p.reg0) p.reg1) p.attrib) p.nattrib) p.xpos) p.endx) p.we_master
+
+abbrev pub render_onto : List ℕ → PpuCore → List ℕ
+render_onto o p = render_tail_onto (state_onto o p) p
+
+abbrev pub sprites_onto : List ℕ → PpuCore → List ℕ
+sprites_onto o p =
+    bytes_onto (bytes_onto (b_onto (push_onto (le_onto (bools_onto (bytes_onto (push_onto (push_onto (push_onto (words_onto (bytes_onto (bytes_onto (bytes_onto (bytes_onto o p.sp_x (length p.sp_x)) p.sp_oampos (length p.sp_oampos)) p.sp_line (length p.sp_line)) p.sp_attrib (length p.sp_attrib)) 4 p.sp_word (length p.sp_word)) p.next_sprite) p.current_sprite) p.fb_line) p.oam_buf (length p.oam_buf)) p.oam_lsbuf (length p.oam_lsbuf)) 8 p.oam_lu) p.oam_last_change) p.large_sprites_src) p.sprite_map (length p.sprite_map)) p.sprite_num (length p.sprite_num)
+
+abbrev pub window_onto : List ℕ → PpuFifo → List ℕ
+window_onto o f =
+    b_onto (b_onto (bytes_onto (le_onto (push_onto (push_onto (bytes_onto (bytes_onto (bytes_onto (push_onto (b_onto (push_onto (b_onto (b_onto (b_onto (b_onto (push_onto (push_onto (b_onto (b_onto o f.wy_triggered) f.wx_triggered) f.window_y) f.window_tile_x) f.window_is_being_fetched) f.cgb_wx_glitch) f.disable_window_pixel_insertion_glitch) f.insert_bg_pixel) f.win_pending) f.win_start_req) f.n_vis) f.vis_idx (length f.vis_idx)) f.vis_x (length f.vis_x)) f.vis_y (length f.vis_y)) f.obj_tile) f.obj_flags) 2 f.obj_addr) f.obj_data (length f.obj_data)) f.during_object_fetch) f.object_fetch_aborted
+
+abbrev pub pipeline_onto : List ℕ → PpuFifo → List ℕ
+pipeline_onto o f =
+    le_onto (le_onto (b_onto (push_onto (push_onto (le_onto (push_onto (b_onto (push_onto (push_onto (bytes_onto (bools_onto (bytes_onto (bytes_onto (push_onto (push_onto (bools_onto (bytes_onto (bytes_onto (push_onto (push_onto (bytes_onto (le_onto (push_onto (b_onto (bytes_onto (push_onto (push_onto (le_onto (le_onto (push_onto o f.fetcher_state) 2 f.tile_index_addr) 2 f.tile_data_addr) f.cur_tile) f.cur_attr) f.cur_data (length f.cur_data)) f.last_tileset) f.data_for_sel_glitch) 8 f.dma_t0) f.oam_old (length f.oam_old)) f.scan_y) f.scan_x) f.bg_px (length f.bg_px)) f.bg_pal (length f.bg_pal)) f.bg_pri (length f.bg_pri)) f.bg_read) f.bg_size) f.ob_px (length f.ob_px)) f.ob_pal (length f.ob_pal)) f.ob_pri (length f.ob_pri)) f.ob_order (length f.ob_order)) f.ob_read) f.ob_size) f.m3) f.step) 2 f.wait) f.position_in_line) f.lcd_x) f.line_has_fractional_scrolling) 2 f.last_color) 2 f.m3_end
+
+abbrev pub fifo_head_onto : List ℕ → PpuFifo → List ℕ
+fifo_head_onto o f =
+    b_onto (b_onto (b_onto (b_onto (b_onto (push_onto (push_onto (bytes_onto (bytes_onto (words_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (b_onto (le_onto (push_onto (le_onto o 8 f.cc) f.line) 2 f.dot) f.synced) f.lcdc) f.scx) f.scy) f.bgp) f.obp0) f.obp1) f.wy) f.wx) 8 f.q_due 16) f.q_kind (length f.q_kind)) f.q_val (length f.q_val)) f.q_n) f.lcdc_conflict_old) f.wx_just_changed) f.tile_sel_glitch) f.wy_check_pending) f.wy_just_checked) f.first_line
+
+abbrev pub fifo_onto : List ℕ → PpuFifo → List ℕ
+fifo_onto o f = pipeline_onto (window_onto (fifo_head_onto o f) f) f
+
+abbrev pub head_tail_onto : List ℕ → PpuCore → List ℕ
+head_tail_onto o p =
+    push_onto o p.accessed_oam_row
+
+abbrev pub head_onto : List ℕ → PpuState → List ℕ
+head_onto o s =
+    head_tail_onto
+      (le_onto (b_onto (b_onto (b_onto (b_onto (b_onto (b_onto (push_onto o (chip_code s.core.chip))
+        s.core.cgb) s.core.cgb_dmg) s.core.cpu_halted) s.core.oam_dma) s.render) s.core.r717_pixels) 8 s.core.cc)
+      s.core
+
+abbrev pub flags_onto : List ℕ → PpuCore → List ℕ
+flags_onto o p =
+    le_onto (b_onto (b_onto (b_onto (le_onto (push_onto o p.irq) 8 p.irq_time) p.hdma_request) p.hblank_edge) p.vblank_edge) 8 p.off_cycles
+
+abbrev pub pending_onto : List ℕ → PpuCore → List ℕ
+pending_onto o p =
+    push_onto (words_onto o 8 p.pend_px 32) p.pend_n
+
+abbrev pub ppu_onto : List ℕ → PpuState → List ℕ
+ppu_onto o s =
+    fifo_onto
+      (pending_onto
+        (flags_onto
+          (sprites_onto
+            (render_onto
+              (lcd_onto (registers_onto (memories_onto (head_onto o s) s.core) s.core) s.core)
+              s.core)
+            s.core)
+          s.core)
+        s.core)
+      s.fifo
+
+-- The key (`key`): absolute times as offsets from `base`, with "disabled" and "zero" apart.
+abbrev pub time_onto : List ℕ → ℕ → ℕ → List ℕ
+time_onto o t base =
+    cond (eqb t 18446744073709551615) (push_onto o 0)
+        (cond (eqb t 0) (push_onto o 1)
+            (le_onto (push_onto o 2) 8 ((t + 18446744073709551616 - base) % 18446744073709551616)))
+
+abbrev pub times_key_onto : List ℕ → List ℕ → ℕ → ℕ → List ℕ
+times_key_onto o v base zero = o
+times_key_onto o v base (suc i) = time_onto (times_key_onto o v base i) (at v i) base
+
+abbrev pub lcd_key_onto : List ℕ → PpuCore → ℕ → List ℕ
+lcd_key_onto o p base =
+    b_onto (time_onto (push_onto (push_onto (push_onto (push_onto (push_onto (time_onto (push_onto (push_onto (time_onto (time_onto (time_onto (times_key_onto (push_onto o p.stat_reg) p.ev base (length p.ev)) p.ev_ly base) p.ev_next base) p.next_m0_time base) p.ms_lyc) p.ms_stat) p.lyc_time base) p.lyc_src) p.lyc_stat_src) p.lyc_cur) p.lyc_stat_cur) p.ly) p.ly_time base) p.ds
+
+abbrev pub render_key_tail_onto : List ℕ → PpuCore → ℕ → List ℕ
+render_key_tail_onto o p base =
+    b_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (push_onto (le_onto (le_onto (i64_onto (time_onto (time_onto o p.now base) p.last_m0_time base) p.cycles) 4 p.tileword) 4 p.ntileword) p.lcdc) p.scy) p.scx) p.wy) p.wy2) p.wx) p.win_draw_state) p.wscx) p.win_ypos) p.reg0) p.reg1) p.attrib) p.nattrib) p.xpos) p.endx) p.we_master
+
+abbrev pub render_key_onto : List ℕ → PpuCore → ℕ → List ℕ
+render_key_onto o p base = render_key_tail_onto (state_onto o p) p base
+
+abbrev pub sprites_key_onto : List ℕ → PpuCore → ℕ → List ℕ
+sprites_key_onto o p base =
+    bytes_onto (bytes_onto (b_onto (push_onto (time_onto (bools_onto (bytes_onto (push_onto (push_onto (push_onto (words_onto (bytes_onto (bytes_onto (bytes_onto (bytes_onto o p.sp_x (length p.sp_x)) p.sp_oampos (length p.sp_oampos)) p.sp_line (length p.sp_line)) p.sp_attrib (length p.sp_attrib)) 4 p.sp_word (length p.sp_word)) p.next_sprite) p.current_sprite) p.fb_line) p.oam_buf (length p.oam_buf)) p.oam_lsbuf (length p.oam_lsbuf)) p.oam_lu base) p.oam_last_change) p.large_sprites_src) p.sprite_map (length p.sprite_map)) p.sprite_num (length p.sprite_num)
+
+abbrev pub head_key_onto : List ℕ → PpuState → List ℕ
+head_key_onto o s =
+    head_tail_onto
+      (b_onto (b_onto (b_onto (b_onto (push_onto o (chip_code s.core.chip))
+        s.core.cgb) s.core.cgb_dmg) s.core.cpu_halted) s.core.oam_dma)
+      s.core
+
+abbrev pub flags_key_onto : List ℕ → PpuCore → ℕ → List ℕ
+flags_key_onto o p base =
+    le_onto (b_onto (b_onto (b_onto (time_onto (push_onto o p.irq) p.irq_time base) p.hdma_request) p.hblank_edge) p.vblank_edge) 8 p.off_cycles
+
+abbrev pub key_onto : List ℕ → PpuState → ℕ → List ℕ
+key_onto o s base =
+    flags_key_onto
+      (sprites_key_onto
+        (render_key_onto
+          (lcd_key_onto (registers_onto (memories_onto (head_key_onto o s) s.core) s.core) s.core base)
+          s.core base)
+        s.core base)
+      s.core base
+
+-- Loading: the reader's position and flag, and what one byte read does to them.
+pub record Rd : Type 0 where
+  pub at : ℕ
+  pub ok : Bool
+
+abbrev pub rd_step : List ℕ → Rd → Rd
+rd_step inp r =
+    cond (ltb r.at (length inp)) (record { at = suc r.at; ok = r.ok }) (record { at = r.at; ok = false })
+
+abbrev pub rd_skip : List ℕ → Rd → ℕ → Rd
+rd_skip inp r zero = r
+rd_skip inp r (suc i) = rd_step inp (rd_skip inp r i)
+
+abbrev pub rd_byte : List ℕ → Rd → ℕ → ℕ
+rd_byte inp r k = at inp (rd_skip inp r k).at
+
+-- A bool: one byte, 0 or 1.
+abbrev pub rd_bool : List ℕ → Rd → Bool
+rd_bool inp r = eqb (at inp r.at) 1
+
+abbrev pub rd_bool_end : List ℕ → Rd → Rd
+rd_bool_end inp r =
+    record { at = (rd_step inp r).at; ok = cond (ltb 1 (at inp r.at)) false (rd_step inp r).ok }
+
+-- The `n` bytes from here, least significant first.
+abbrev pub rd_le : List ℕ → Rd → ℕ → ℕ
+rd_le inp r zero = 0
+rd_le inp r (suc i) = bit_or (rd_le inp r i) ((rd_byte inp r i * 2 ^ (8 * i)) % 18446744073709551616)
+
+abbrev pub rd_i64 : ℕ → ℤ
+rd_i64 v = cond (ltb v 9223372036854775808) (pos v) (difference v 18446744073709551616)
+
+abbrev pub rd_seg : List ℕ → Rd → ℕ → List ℕ
+rd_seg inp r zero = []
+rd_seg inp r (suc i) = rd_seg inp r i ++ (rd_byte inp r i ∷ [])
+
+abbrev pub rd_bools_end : List ℕ → Rd → ℕ → Rd
+rd_bools_end inp r zero = r
+rd_bools_end inp r (suc i) = rd_bool_end inp (rd_bools_end inp r i)
+
+abbrev pub rd_bools : List ℕ → Rd → ℕ → List Bool
+rd_bools inp r zero = []
+rd_bools inp r (suc i) = rd_bools inp r i ++ (rd_bool inp (rd_bools_end inp r i) ∷ [])
+
+-- `n` numbers of `w` bytes each.
+abbrev pub rd_words_end : List ℕ → Rd → ℕ → ℕ → Rd
+rd_words_end inp r w zero = r
+rd_words_end inp r w (suc i) = rd_skip inp (rd_words_end inp r w i) w
+
+-- One of them, as the number's type holds it.
+abbrev pub rd_word : List ℕ → Rd → ℕ → ℕ
+rd_word inp r w =
+    cond (eqb w 2) (rd_le inp r w % 65536) (cond (eqb w 4) (rd_le inp r w % 4294967296) (rd_le inp r w))
+
+abbrev pub rd_words : List ℕ → Rd → ℕ → ℕ → List ℕ
+rd_words inp r w zero = []
+rd_words inp r w (suc i) = rd_words inp r w i ++ (rd_word inp (rd_words_end inp r w i) w ∷ [])
+
+-- Loading, walk by walk: `X_p`/`X_r` are the fields and the reader after each step.
+abbrev pub mem_r1 : List ℕ → Rd → PpuCore → Rd
+mem_r1 inp r p = rd_skip inp ((rd_skip inp r 4)) (rd_le inp r 4 % 4294967296)
+
+abbrev pub mem_p1 : List ℕ → Rd → PpuCore → PpuCore
+mem_p1 inp r p = record p { vram = rd_seg inp ((rd_skip inp r 4)) (rd_le inp r 4 % 4294967296) }
+
+abbrev pub mem_r2 : List ℕ → Rd → PpuCore → Rd
+mem_r2 inp r p = rd_skip inp ((mem_r1 inp r p)) (length p.oam)
+
+abbrev pub mem_p2 : List ℕ → Rd → PpuCore → PpuCore
+mem_p2 inp r p = record (mem_p1 inp r p) { oam = rd_seg inp ((mem_r1 inp r p)) (length p.oam) }
+
+abbrev pub mem_r3 : List ℕ → Rd → PpuCore → Rd
+mem_r3 inp r p = rd_skip inp ((mem_r2 inp r p)) (length p.extra_oam)
+
+abbrev pub mem_p3 : List ℕ → Rd → PpuCore → PpuCore
+mem_p3 inp r p = record (mem_p2 inp r p) { extra_oam = rd_seg inp ((mem_r2 inp r p)) (length p.extra_oam) }
+
+abbrev pub mem_r4 : List ℕ → Rd → PpuCore → Rd
+mem_r4 inp r p = rd_skip inp ((mem_r3 inp r p)) (length p.bg_pal)
+
+abbrev pub mem_p4 : List ℕ → Rd → PpuCore → PpuCore
+mem_p4 inp r p = record (mem_p3 inp r p) { bg_pal = rd_seg inp ((mem_r3 inp r p)) (length p.bg_pal) }
+
+abbrev pub mem_r5 : List ℕ → Rd → PpuCore → Rd
+mem_r5 inp r p = rd_skip inp ((mem_r4 inp r p)) (length p.obj_pal)
+
+abbrev pub mem_p5 : List ℕ → Rd → PpuCore → PpuCore
+mem_p5 inp r p = record (mem_p4 inp r p) { obj_pal = rd_seg inp ((mem_r4 inp r p)) (length p.obj_pal) }
+
+abbrev pub mem_r6 : List ℕ → Rd → PpuCore → Rd
+mem_r6 inp r p = rd_words_end inp ((mem_r5 inp r p)) 2 (length p.dmg_colors)
+
+abbrev pub mem_p6 : List ℕ → Rd → PpuCore → PpuCore
+mem_p6 inp r p = record (mem_p5 inp r p) { dmg_colors = rd_words inp ((mem_r5 inp r p)) 2 (length p.dmg_colors) }
+
+abbrev pub mem_r7 : List ℕ → Rd → PpuCore → Rd
+mem_r7 inp r p = rd_words_end inp ((mem_r6 inp r p)) 2 (length p.bg_palette)
+
+abbrev pub mem_p7 : List ℕ → Rd → PpuCore → PpuCore
+mem_p7 inp r p = record (mem_p6 inp r p) { bg_palette = rd_words inp ((mem_r6 inp r p)) 2 (length p.bg_palette) }
+
+abbrev pub mem_r8 : List ℕ → Rd → PpuCore → Rd
+mem_r8 inp r p = rd_words_end inp ((mem_r7 inp r p)) 2 (length p.sp_palette)
+
+abbrev pub mem_p8 : List ℕ → Rd → PpuCore → PpuCore
+mem_p8 inp r p = record (mem_p7 inp r p) { sp_palette = rd_words inp ((mem_r7 inp r p)) 2 (length p.sp_palette) }
+
+abbrev pub vram_fits : ℕ → Bool
+vram_fits n = eqb n 8192 || eqb n 16384
+
+abbrev pub memories_get : List ℕ → Rd → PpuCore → PpuCore
+memories_get inp r p = cond (vram_fits (rd_le inp r 4 % 4294967296)) (mem_p8 inp r p) p
+
+abbrev pub memories_end : List ℕ → Rd → PpuCore → Rd
+memories_end inp r p =
+    cond (vram_fits (rd_le inp r 4 % 4294967296)) (mem_r8 inp r p)
+        (record { at = (rd_skip inp r 4).at; ok = false })
+
+abbrev pub registers_r1 : List ℕ → Rd → PpuCore → Rd
+registers_r1 inp r p = rd_step inp (r)
+
+abbrev pub registers_p1 : List ℕ → Rd → PpuCore → PpuCore
+registers_p1 inp r p = record p { io_lcdc = at inp (r).at }
+
+abbrev pub registers_r2 : List ℕ → Rd → PpuCore → Rd
+registers_r2 inp r p = rd_step inp ((registers_r1 inp r p))
+
+abbrev pub registers_p2 : List ℕ → Rd → PpuCore → PpuCore
+registers_p2 inp r p = record (registers_p1 inp r p) { io_stat = at inp ((registers_r1 inp r p)).at }
+
+abbrev pub registers_r3 : List ℕ → Rd → PpuCore → Rd
+registers_r3 inp r p = rd_step inp ((registers_r2 inp r p))
+
+abbrev pub registers_p3 : List ℕ → Rd → PpuCore → PpuCore
+registers_p3 inp r p = record (registers_p2 inp r p) { io_scy = at inp ((registers_r2 inp r p)).at }
+
+abbrev pub registers_r4 : List ℕ → Rd → PpuCore → Rd
+registers_r4 inp r p = rd_step inp ((registers_r3 inp r p))
+
+abbrev pub registers_p4 : List ℕ → Rd → PpuCore → PpuCore
+registers_p4 inp r p = record (registers_p3 inp r p) { io_scx = at inp ((registers_r3 inp r p)).at }
+
+abbrev pub registers_r5 : List ℕ → Rd → PpuCore → Rd
+registers_r5 inp r p = rd_step inp ((registers_r4 inp r p))
+
+abbrev pub registers_p5 : List ℕ → Rd → PpuCore → PpuCore
+registers_p5 inp r p = record (registers_p4 inp r p) { io_lyc = at inp ((registers_r4 inp r p)).at }
+
+abbrev pub registers_r6 : List ℕ → Rd → PpuCore → Rd
+registers_r6 inp r p = rd_step inp ((registers_r5 inp r p))
+
+abbrev pub registers_p6 : List ℕ → Rd → PpuCore → PpuCore
+registers_p6 inp r p = record (registers_p5 inp r p) { io_dma = at inp ((registers_r5 inp r p)).at }
+
+abbrev pub registers_r7 : List ℕ → Rd → PpuCore → Rd
+registers_r7 inp r p = rd_step inp ((registers_r6 inp r p))
+
+abbrev pub registers_p7 : List ℕ → Rd → PpuCore → PpuCore
+registers_p7 inp r p = record (registers_p6 inp r p) { io_bgp = at inp ((registers_r6 inp r p)).at }
+
+abbrev pub registers_r8 : List ℕ → Rd → PpuCore → Rd
+registers_r8 inp r p = rd_step inp ((registers_r7 inp r p))
+
+abbrev pub registers_p8 : List ℕ → Rd → PpuCore → PpuCore
+registers_p8 inp r p = record (registers_p7 inp r p) { io_obp0 = at inp ((registers_r7 inp r p)).at }
+
+abbrev pub registers_r9 : List ℕ → Rd → PpuCore → Rd
+registers_r9 inp r p = rd_step inp ((registers_r8 inp r p))
+
+abbrev pub registers_p9 : List ℕ → Rd → PpuCore → PpuCore
+registers_p9 inp r p = record (registers_p8 inp r p) { io_obp1 = at inp ((registers_r8 inp r p)).at }
+
+abbrev pub registers_r10 : List ℕ → Rd → PpuCore → Rd
+registers_r10 inp r p = rd_step inp ((registers_r9 inp r p))
+
+abbrev pub registers_p10 : List ℕ → Rd → PpuCore → PpuCore
+registers_p10 inp r p = record (registers_p9 inp r p) { io_wy = at inp ((registers_r9 inp r p)).at }
+
+abbrev pub registers_r11 : List ℕ → Rd → PpuCore → Rd
+registers_r11 inp r p = rd_step inp ((registers_r10 inp r p))
+
+abbrev pub registers_p11 : List ℕ → Rd → PpuCore → PpuCore
+registers_p11 inp r p = record (registers_p10 inp r p) { io_wx = at inp ((registers_r10 inp r p)).at }
+
+abbrev pub registers_r12 : List ℕ → Rd → PpuCore → Rd
+registers_r12 inp r p = rd_step inp ((registers_r11 inp r p))
+
+abbrev pub registers_p12 : List ℕ → Rd → PpuCore → PpuCore
+registers_p12 inp r p = record (registers_p11 inp r p) { io_vbk = at inp ((registers_r11 inp r p)).at }
+
+abbrev pub registers_r13 : List ℕ → Rd → PpuCore → Rd
+registers_r13 inp r p = rd_step inp ((registers_r12 inp r p))
+
+abbrev pub registers_p13 : List ℕ → Rd → PpuCore → PpuCore
+registers_p13 inp r p = record (registers_p12 inp r p) { io_bcps = at inp ((registers_r12 inp r p)).at }
+
+abbrev pub registers_r14 : List ℕ → Rd → PpuCore → Rd
+registers_r14 inp r p = rd_step inp ((registers_r13 inp r p))
+
+abbrev pub registers_p14 : List ℕ → Rd → PpuCore → PpuCore
+registers_p14 inp r p = record (registers_p13 inp r p) { io_ocps = at inp ((registers_r13 inp r p)).at }
+
+abbrev pub registers_r15 : List ℕ → Rd → PpuCore → Rd
+registers_r15 inp r p = rd_step inp ((registers_r14 inp r p))
+
+abbrev pub registers_p15 : List ℕ → Rd → PpuCore → PpuCore
+registers_p15 inp r p = record (registers_p14 inp r p) { io_opri = at inp ((registers_r14 inp r p)).at }
+
+abbrev pub registers_r16 : List ℕ → Rd → PpuCore → Rd
+registers_r16 inp r p = rd_step inp ((registers_r15 inp r p))
+
+abbrev pub registers_p16 : List ℕ → Rd → PpuCore → PpuCore
+registers_p16 inp r p = record (registers_p15 inp r p) { vram_bank = at inp ((registers_r15 inp r p)).at }
+
+abbrev pub registers_get : List ℕ → Rd → PpuCore → PpuCore
+registers_get inp r p = (registers_p16 inp r p)
+
+abbrev pub registers_end : List ℕ → Rd → PpuCore → Rd
+registers_end inp r p = (registers_r16 inp r p)
+
+abbrev pub lcd_r1 : List ℕ → Rd → PpuCore → Rd
+lcd_r1 inp r p = rd_step inp (r)
+
+abbrev pub lcd_p1 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p1 inp r p = record p { stat_reg = at inp (r).at }
+
+abbrev pub lcd_r2 : List ℕ → Rd → PpuCore → Rd
+lcd_r2 inp r p = rd_words_end inp ((lcd_r1 inp r p)) 8 (length p.ev)
+
+abbrev pub lcd_p2 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p2 inp r p = record (lcd_p1 inp r p) { ev = rd_words inp ((lcd_r1 inp r p)) 8 (length p.ev) }
+
+abbrev pub lcd_r3 : List ℕ → Rd → PpuCore → Rd
+lcd_r3 inp r p = rd_skip inp ((lcd_r2 inp r p)) 8
+
+abbrev pub lcd_p3 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p3 inp r p = record (lcd_p2 inp r p) { ev_ly = rd_le inp ((lcd_r2 inp r p)) 8 }
+
+abbrev pub lcd_r4 : List ℕ → Rd → PpuCore → Rd
+lcd_r4 inp r p = rd_skip inp ((lcd_r3 inp r p)) 8
+
+abbrev pub lcd_p4 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p4 inp r p = record (lcd_p3 inp r p) { ev_next = rd_le inp ((lcd_r3 inp r p)) 8 }
+
+abbrev pub lcd_r5 : List ℕ → Rd → PpuCore → Rd
+lcd_r5 inp r p = rd_skip inp ((lcd_r4 inp r p)) 8
+
+abbrev pub lcd_p5 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p5 inp r p = record (lcd_p4 inp r p) { next_m0_time = rd_le inp ((lcd_r4 inp r p)) 8 }
+
+abbrev pub lcd_r6 : List ℕ → Rd → PpuCore → Rd
+lcd_r6 inp r p = rd_step inp ((lcd_r5 inp r p))
+
+abbrev pub lcd_p6 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p6 inp r p = record (lcd_p5 inp r p) { ms_lyc = at inp ((lcd_r5 inp r p)).at }
+
+abbrev pub lcd_r7 : List ℕ → Rd → PpuCore → Rd
+lcd_r7 inp r p = rd_step inp ((lcd_r6 inp r p))
+
+abbrev pub lcd_p7 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p7 inp r p = record (lcd_p6 inp r p) { ms_stat = at inp ((lcd_r6 inp r p)).at }
+
+abbrev pub lcd_r8 : List ℕ → Rd → PpuCore → Rd
+lcd_r8 inp r p = rd_skip inp ((lcd_r7 inp r p)) 8
+
+abbrev pub lcd_p8 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p8 inp r p = record (lcd_p7 inp r p) { lyc_time = rd_le inp ((lcd_r7 inp r p)) 8 }
+
+abbrev pub lcd_r9 : List ℕ → Rd → PpuCore → Rd
+lcd_r9 inp r p = rd_step inp ((lcd_r8 inp r p))
+
+abbrev pub lcd_p9 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p9 inp r p = record (lcd_p8 inp r p) { lyc_src = at inp ((lcd_r8 inp r p)).at }
+
+abbrev pub lcd_r10 : List ℕ → Rd → PpuCore → Rd
+lcd_r10 inp r p = rd_step inp ((lcd_r9 inp r p))
+
+abbrev pub lcd_p10 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p10 inp r p = record (lcd_p9 inp r p) { lyc_stat_src = at inp ((lcd_r9 inp r p)).at }
+
+abbrev pub lcd_r11 : List ℕ → Rd → PpuCore → Rd
+lcd_r11 inp r p = rd_step inp ((lcd_r10 inp r p))
+
+abbrev pub lcd_p11 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p11 inp r p = record (lcd_p10 inp r p) { lyc_cur = at inp ((lcd_r10 inp r p)).at }
+
+abbrev pub lcd_r12 : List ℕ → Rd → PpuCore → Rd
+lcd_r12 inp r p = rd_step inp ((lcd_r11 inp r p))
+
+abbrev pub lcd_p12 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p12 inp r p = record (lcd_p11 inp r p) { lyc_stat_cur = at inp ((lcd_r11 inp r p)).at }
+
+abbrev pub lcd_r13 : List ℕ → Rd → PpuCore → Rd
+lcd_r13 inp r p = rd_step inp ((lcd_r12 inp r p))
+
+abbrev pub lcd_p13 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p13 inp r p = record (lcd_p12 inp r p) { ly = at inp ((lcd_r12 inp r p)).at }
+
+abbrev pub lcd_r14 : List ℕ → Rd → PpuCore → Rd
+lcd_r14 inp r p = rd_skip inp ((lcd_r13 inp r p)) 8
+
+abbrev pub lcd_p14 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p14 inp r p = record (lcd_p13 inp r p) { ly_time = rd_le inp ((lcd_r13 inp r p)) 8 }
+
+abbrev pub lcd_r15 : List ℕ → Rd → PpuCore → Rd
+lcd_r15 inp r p = rd_bool_end inp ((lcd_r14 inp r p))
+
+abbrev pub lcd_p15 : List ℕ → Rd → PpuCore → PpuCore
+lcd_p15 inp r p = record (lcd_p14 inp r p) { ds = rd_bool inp ((lcd_r14 inp r p)) }
+
+abbrev pub lcd_get : List ℕ → Rd → PpuCore → PpuCore
+lcd_get inp r p = (lcd_p15 inp r p)
+
+abbrev pub lcd_end : List ℕ → Rd → PpuCore → Rd
+lcd_end inp r p = (lcd_r15 inp r p)
+
+abbrev pub rd_pstate : ℕ → PpuPState → PpuPState
+rd_pstate n old = cond (eqb n 0) PsM2Ly0 (cond (eqb n 1) PsM2LyNon0F0 (cond (eqb n 2) PsM2LyNon0F1 (cond (eqb n 3) PsM3StartF0 (cond (eqb n 4) PsM3StartF1 (cond (eqb n 5) PsTile0 (cond (eqb n 6) PsTile1 (cond (eqb n 7) PsTile2 (cond (eqb n 8) PsTile3 (cond (eqb n 9) PsTile4 (cond (eqb n 10) PsTile5 (cond (eqb n 11) PsLoad0 (cond (eqb n 12) PsLoad1 (cond (eqb n 13) PsLoad2 (cond (eqb n 14) PsLoad3 (cond (eqb n 15) PsLoad4 (cond (eqb n 16) PsLoad5 (cond (eqb n 17) PsWin0 (cond (eqb n 18) PsWin1 (cond (eqb n 19) PsWin2 (cond (eqb n 20) PsWin3 (cond (eqb n 21) PsWin4 (cond (eqb n 22) PsWin5 (old)))))))))))))))))))))))
+
+abbrev pub render_r1 : List ℕ → Rd → PpuCore → Rd
+render_r1 inp r p = record { at = (rd_step inp (r)).at; ok = cond (ltb 22 (at inp (r).at)) false (rd_step inp (r)).ok }
+
+abbrev pub render_p1 : List ℕ → Rd → PpuCore → PpuCore
+render_p1 inp r p = record p { state = rd_pstate (at inp (r).at) p.state }
+
+abbrev pub render_r2 : List ℕ → Rd → PpuCore → Rd
+render_r2 inp r p = rd_skip inp ((render_r1 inp r p)) 8
+
+abbrev pub render_p2 : List ℕ → Rd → PpuCore → PpuCore
+render_p2 inp r p = record (render_p1 inp r p) { now = rd_le inp ((render_r1 inp r p)) 8 }
+
+abbrev pub render_r3 : List ℕ → Rd → PpuCore → Rd
+render_r3 inp r p = rd_skip inp ((render_r2 inp r p)) 8
+
+abbrev pub render_p3 : List ℕ → Rd → PpuCore → PpuCore
+render_p3 inp r p = record (render_p2 inp r p) { last_m0_time = rd_le inp ((render_r2 inp r p)) 8 }
+
+abbrev pub render_r4 : List ℕ → Rd → PpuCore → Rd
+render_r4 inp r p = rd_skip inp ((render_r3 inp r p)) 8
+
+abbrev pub render_p4 : List ℕ → Rd → PpuCore → PpuCore
+render_p4 inp r p = record (render_p3 inp r p) { cycles = rd_i64 (rd_le inp ((render_r3 inp r p)) 8) }
+
+abbrev pub render_r5 : List ℕ → Rd → PpuCore → Rd
+render_r5 inp r p = rd_skip inp ((render_r4 inp r p)) 4
+
+abbrev pub render_p5 : List ℕ → Rd → PpuCore → PpuCore
+render_p5 inp r p = record (render_p4 inp r p) { tileword = rd_le inp ((render_r4 inp r p)) 4 % 4294967296 }
+
+abbrev pub render_r6 : List ℕ → Rd → PpuCore → Rd
+render_r6 inp r p = rd_skip inp ((render_r5 inp r p)) 4
+
+abbrev pub render_p6 : List ℕ → Rd → PpuCore → PpuCore
+render_p6 inp r p = record (render_p5 inp r p) { ntileword = rd_le inp ((render_r5 inp r p)) 4 % 4294967296 }
+
+abbrev pub render_r7 : List ℕ → Rd → PpuCore → Rd
+render_r7 inp r p = rd_step inp ((render_r6 inp r p))
+
+abbrev pub render_p7 : List ℕ → Rd → PpuCore → PpuCore
+render_p7 inp r p = record (render_p6 inp r p) { lcdc = at inp ((render_r6 inp r p)).at }
+
+abbrev pub render_r8 : List ℕ → Rd → PpuCore → Rd
+render_r8 inp r p = rd_step inp ((render_r7 inp r p))
+
+abbrev pub render_p8 : List ℕ → Rd → PpuCore → PpuCore
+render_p8 inp r p = record (render_p7 inp r p) { scy = at inp ((render_r7 inp r p)).at }
+
+abbrev pub render_r9 : List ℕ → Rd → PpuCore → Rd
+render_r9 inp r p = rd_step inp ((render_r8 inp r p))
+
+abbrev pub render_p9 : List ℕ → Rd → PpuCore → PpuCore
+render_p9 inp r p = record (render_p8 inp r p) { scx = at inp ((render_r8 inp r p)).at }
+
+abbrev pub render_r10 : List ℕ → Rd → PpuCore → Rd
+render_r10 inp r p = rd_step inp ((render_r9 inp r p))
+
+abbrev pub render_p10 : List ℕ → Rd → PpuCore → PpuCore
+render_p10 inp r p = record (render_p9 inp r p) { wy = at inp ((render_r9 inp r p)).at }
+
+abbrev pub render_r11 : List ℕ → Rd → PpuCore → Rd
+render_r11 inp r p = rd_step inp ((render_r10 inp r p))
+
+abbrev pub render_p11 : List ℕ → Rd → PpuCore → PpuCore
+render_p11 inp r p = record (render_p10 inp r p) { wy2 = at inp ((render_r10 inp r p)).at }
+
+abbrev pub render_r12 : List ℕ → Rd → PpuCore → Rd
+render_r12 inp r p = rd_step inp ((render_r11 inp r p))
+
+abbrev pub render_p12 : List ℕ → Rd → PpuCore → PpuCore
+render_p12 inp r p = record (render_p11 inp r p) { wx = at inp ((render_r11 inp r p)).at }
+
+abbrev pub render_r13 : List ℕ → Rd → PpuCore → Rd
+render_r13 inp r p = rd_step inp ((render_r12 inp r p))
+
+abbrev pub render_p13 : List ℕ → Rd → PpuCore → PpuCore
+render_p13 inp r p = record (render_p12 inp r p) { win_draw_state = at inp ((render_r12 inp r p)).at }
+
+abbrev pub render_r14 : List ℕ → Rd → PpuCore → Rd
+render_r14 inp r p = rd_step inp ((render_r13 inp r p))
+
+abbrev pub render_p14 : List ℕ → Rd → PpuCore → PpuCore
+render_p14 inp r p = record (render_p13 inp r p) { wscx = at inp ((render_r13 inp r p)).at }
+
+abbrev pub render_r15 : List ℕ → Rd → PpuCore → Rd
+render_r15 inp r p = rd_step inp ((render_r14 inp r p))
+
+abbrev pub render_p15 : List ℕ → Rd → PpuCore → PpuCore
+render_p15 inp r p = record (render_p14 inp r p) { win_ypos = at inp ((render_r14 inp r p)).at }
+
+abbrev pub render_r16 : List ℕ → Rd → PpuCore → Rd
+render_r16 inp r p = rd_step inp ((render_r15 inp r p))
+
+abbrev pub render_p16 : List ℕ → Rd → PpuCore → PpuCore
+render_p16 inp r p = record (render_p15 inp r p) { reg0 = at inp ((render_r15 inp r p)).at }
+
+abbrev pub render_r17 : List ℕ → Rd → PpuCore → Rd
+render_r17 inp r p = rd_step inp ((render_r16 inp r p))
+
+abbrev pub render_p17 : List ℕ → Rd → PpuCore → PpuCore
+render_p17 inp r p = record (render_p16 inp r p) { reg1 = at inp ((render_r16 inp r p)).at }
+
+abbrev pub render_r18 : List ℕ → Rd → PpuCore → Rd
+render_r18 inp r p = rd_step inp ((render_r17 inp r p))
+
+abbrev pub render_p18 : List ℕ → Rd → PpuCore → PpuCore
+render_p18 inp r p = record (render_p17 inp r p) { attrib = at inp ((render_r17 inp r p)).at }
+
+abbrev pub render_r19 : List ℕ → Rd → PpuCore → Rd
+render_r19 inp r p = rd_step inp ((render_r18 inp r p))
+
+abbrev pub render_p19 : List ℕ → Rd → PpuCore → PpuCore
+render_p19 inp r p = record (render_p18 inp r p) { nattrib = at inp ((render_r18 inp r p)).at }
+
+abbrev pub render_r20 : List ℕ → Rd → PpuCore → Rd
+render_r20 inp r p = rd_step inp ((render_r19 inp r p))
+
+abbrev pub render_p20 : List ℕ → Rd → PpuCore → PpuCore
+render_p20 inp r p = record (render_p19 inp r p) { xpos = at inp ((render_r19 inp r p)).at }
+
+abbrev pub render_r21 : List ℕ → Rd → PpuCore → Rd
+render_r21 inp r p = rd_step inp ((render_r20 inp r p))
+
+abbrev pub render_p21 : List ℕ → Rd → PpuCore → PpuCore
+render_p21 inp r p = record (render_p20 inp r p) { endx = at inp ((render_r20 inp r p)).at }
+
+abbrev pub render_r22 : List ℕ → Rd → PpuCore → Rd
+render_r22 inp r p = rd_bool_end inp ((render_r21 inp r p))
+
+abbrev pub render_p22 : List ℕ → Rd → PpuCore → PpuCore
+render_p22 inp r p = record (render_p21 inp r p) { we_master = rd_bool inp ((render_r21 inp r p)) }
+
+abbrev pub render_get : List ℕ → Rd → PpuCore → PpuCore
+render_get inp r p = (render_p22 inp r p)
+
+abbrev pub render_end : List ℕ → Rd → PpuCore → Rd
+render_end inp r p = (render_r22 inp r p)
+
+abbrev pub sprites_r1 : List ℕ → Rd → PpuCore → Rd
+sprites_r1 inp r p = rd_skip inp (r) (length p.sp_x)
+
+abbrev pub sprites_p1 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p1 inp r p = record p { sp_x = rd_seg inp (r) (length p.sp_x) }
+
+abbrev pub sprites_r2 : List ℕ → Rd → PpuCore → Rd
+sprites_r2 inp r p = rd_skip inp ((sprites_r1 inp r p)) (length p.sp_oampos)
+
+abbrev pub sprites_p2 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p2 inp r p = record (sprites_p1 inp r p) { sp_oampos = rd_seg inp ((sprites_r1 inp r p)) (length p.sp_oampos) }
+
+abbrev pub sprites_r3 : List ℕ → Rd → PpuCore → Rd
+sprites_r3 inp r p = rd_skip inp ((sprites_r2 inp r p)) (length p.sp_line)
+
+abbrev pub sprites_p3 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p3 inp r p = record (sprites_p2 inp r p) { sp_line = rd_seg inp ((sprites_r2 inp r p)) (length p.sp_line) }
+
+abbrev pub sprites_r4 : List ℕ → Rd → PpuCore → Rd
+sprites_r4 inp r p = rd_skip inp ((sprites_r3 inp r p)) (length p.sp_attrib)
+
+abbrev pub sprites_p4 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p4 inp r p = record (sprites_p3 inp r p) { sp_attrib = rd_seg inp ((sprites_r3 inp r p)) (length p.sp_attrib) }
+
+abbrev pub sprites_r5 : List ℕ → Rd → PpuCore → Rd
+sprites_r5 inp r p = rd_words_end inp ((sprites_r4 inp r p)) 4 (length p.sp_word)
+
+abbrev pub sprites_p5 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p5 inp r p = record (sprites_p4 inp r p) { sp_word = rd_words inp ((sprites_r4 inp r p)) 4 (length p.sp_word) }
+
+abbrev pub sprites_r6 : List ℕ → Rd → PpuCore → Rd
+sprites_r6 inp r p = rd_step inp ((sprites_r5 inp r p))
+
+abbrev pub sprites_p6 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p6 inp r p = record (sprites_p5 inp r p) { next_sprite = at inp ((sprites_r5 inp r p)).at }
+
+abbrev pub sprites_r7 : List ℕ → Rd → PpuCore → Rd
+sprites_r7 inp r p = rd_step inp ((sprites_r6 inp r p))
+
+abbrev pub sprites_p7 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p7 inp r p = record (sprites_p6 inp r p) { current_sprite = at inp ((sprites_r6 inp r p)).at }
+
+abbrev pub sprites_r8 : List ℕ → Rd → PpuCore → Rd
+sprites_r8 inp r p = rd_step inp ((sprites_r7 inp r p))
+
+abbrev pub sprites_p8 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p8 inp r p = record (sprites_p7 inp r p) { fb_line = at inp ((sprites_r7 inp r p)).at }
+
+abbrev pub sprites_r9 : List ℕ → Rd → PpuCore → Rd
+sprites_r9 inp r p = rd_skip inp ((sprites_r8 inp r p)) (length p.oam_buf)
+
+abbrev pub sprites_p9 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p9 inp r p = record (sprites_p8 inp r p) { oam_buf = rd_seg inp ((sprites_r8 inp r p)) (length p.oam_buf) }
+
+abbrev pub sprites_r10 : List ℕ → Rd → PpuCore → Rd
+sprites_r10 inp r p = rd_bools_end inp ((sprites_r9 inp r p)) (length p.oam_lsbuf)
+
+abbrev pub sprites_p10 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p10 inp r p = record (sprites_p9 inp r p) { oam_lsbuf = rd_bools inp ((sprites_r9 inp r p)) (length p.oam_lsbuf) }
+
+abbrev pub sprites_r11 : List ℕ → Rd → PpuCore → Rd
+sprites_r11 inp r p = rd_skip inp ((sprites_r10 inp r p)) 8
+
+abbrev pub sprites_p11 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p11 inp r p = record (sprites_p10 inp r p) { oam_lu = rd_le inp ((sprites_r10 inp r p)) 8 }
+
+abbrev pub sprites_r12 : List ℕ → Rd → PpuCore → Rd
+sprites_r12 inp r p = rd_step inp ((sprites_r11 inp r p))
+
+abbrev pub sprites_p12 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p12 inp r p = record (sprites_p11 inp r p) { oam_last_change = at inp ((sprites_r11 inp r p)).at }
+
+abbrev pub sprites_r13 : List ℕ → Rd → PpuCore → Rd
+sprites_r13 inp r p = rd_bool_end inp ((sprites_r12 inp r p))
+
+abbrev pub sprites_p13 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p13 inp r p = record (sprites_p12 inp r p) { large_sprites_src = rd_bool inp ((sprites_r12 inp r p)) }
+
+abbrev pub sprites_r14 : List ℕ → Rd → PpuCore → Rd
+sprites_r14 inp r p = rd_skip inp ((sprites_r13 inp r p)) (length p.sprite_map)
+
+abbrev pub sprites_p14 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p14 inp r p = record (sprites_p13 inp r p) { sprite_map = rd_seg inp ((sprites_r13 inp r p)) (length p.sprite_map) }
+
+abbrev pub sprites_r15 : List ℕ → Rd → PpuCore → Rd
+sprites_r15 inp r p = rd_skip inp ((sprites_r14 inp r p)) (length p.sprite_num)
+
+abbrev pub sprites_p15 : List ℕ → Rd → PpuCore → PpuCore
+sprites_p15 inp r p = record (sprites_p14 inp r p) { sprite_num = rd_seg inp ((sprites_r14 inp r p)) (length p.sprite_num) }
+
+abbrev pub sprites_get : List ℕ → Rd → PpuCore → PpuCore
+sprites_get inp r p = (sprites_p15 inp r p)
+
+abbrev pub sprites_end : List ℕ → Rd → PpuCore → Rd
+sprites_end inp r p = (sprites_r15 inp r p)
+
+abbrev pub window_r1 : List ℕ → Rd → PpuFifo → Rd
+window_r1 inp r p = rd_bool_end inp (r)
+
+abbrev pub window_p1 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p1 inp r p = record p { wy_triggered = rd_bool inp (r) }
+
+abbrev pub window_r2 : List ℕ → Rd → PpuFifo → Rd
+window_r2 inp r p = rd_bool_end inp ((window_r1 inp r p))
+
+abbrev pub window_p2 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p2 inp r p = record (window_p1 inp r p) { wx_triggered = rd_bool inp ((window_r1 inp r p)) }
+
+abbrev pub window_r3 : List ℕ → Rd → PpuFifo → Rd
+window_r3 inp r p = rd_step inp ((window_r2 inp r p))
+
+abbrev pub window_p3 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p3 inp r p = record (window_p2 inp r p) { window_y = at inp ((window_r2 inp r p)).at }
+
+abbrev pub window_r4 : List ℕ → Rd → PpuFifo → Rd
+window_r4 inp r p = rd_step inp ((window_r3 inp r p))
+
+abbrev pub window_p4 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p4 inp r p = record (window_p3 inp r p) { window_tile_x = at inp ((window_r3 inp r p)).at }
+
+abbrev pub window_r5 : List ℕ → Rd → PpuFifo → Rd
+window_r5 inp r p = rd_bool_end inp ((window_r4 inp r p))
+
+abbrev pub window_p5 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p5 inp r p = record (window_p4 inp r p) { window_is_being_fetched = rd_bool inp ((window_r4 inp r p)) }
+
+abbrev pub window_r6 : List ℕ → Rd → PpuFifo → Rd
+window_r6 inp r p = rd_bool_end inp ((window_r5 inp r p))
+
+abbrev pub window_p6 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p6 inp r p = record (window_p5 inp r p) { cgb_wx_glitch = rd_bool inp ((window_r5 inp r p)) }
+
+abbrev pub window_r7 : List ℕ → Rd → PpuFifo → Rd
+window_r7 inp r p = rd_bool_end inp ((window_r6 inp r p))
+
+abbrev pub window_p7 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p7 inp r p = record (window_p6 inp r p) { disable_window_pixel_insertion_glitch = rd_bool inp ((window_r6 inp r p)) }
+
+abbrev pub window_r8 : List ℕ → Rd → PpuFifo → Rd
+window_r8 inp r p = rd_bool_end inp ((window_r7 inp r p))
+
+abbrev pub window_p8 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p8 inp r p = record (window_p7 inp r p) { insert_bg_pixel = rd_bool inp ((window_r7 inp r p)) }
+
+abbrev pub window_r9 : List ℕ → Rd → PpuFifo → Rd
+window_r9 inp r p = rd_step inp ((window_r8 inp r p))
+
+abbrev pub window_p9 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p9 inp r p = record (window_p8 inp r p) { win_pending = at inp ((window_r8 inp r p)).at }
+
+abbrev pub window_r10 : List ℕ → Rd → PpuFifo → Rd
+window_r10 inp r p = rd_bool_end inp ((window_r9 inp r p))
+
+abbrev pub window_p10 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p10 inp r p = record (window_p9 inp r p) { win_start_req = rd_bool inp ((window_r9 inp r p)) }
+
+abbrev pub window_r11 : List ℕ → Rd → PpuFifo → Rd
+window_r11 inp r p = rd_step inp ((window_r10 inp r p))
+
+abbrev pub window_p11 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p11 inp r p = record (window_p10 inp r p) { n_vis = at inp ((window_r10 inp r p)).at }
+
+abbrev pub window_r12 : List ℕ → Rd → PpuFifo → Rd
+window_r12 inp r p = record { at = ((window_r11 inp r p)).at; ok = cond (ltb 10 (window_p11 inp r p).n_vis) false ((window_r11 inp r p)).ok }
+
+abbrev pub window_p12 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p12 inp r p = (window_p11 inp r p)
+
+abbrev pub window_r13 : List ℕ → Rd → PpuFifo → Rd
+window_r13 inp r p = rd_skip inp ((window_r12 inp r p)) (length p.vis_idx)
+
+abbrev pub window_p13 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p13 inp r p = record (window_p12 inp r p) { vis_idx = rd_seg inp ((window_r12 inp r p)) (length p.vis_idx) }
+
+abbrev pub window_r14 : List ℕ → Rd → PpuFifo → Rd
+window_r14 inp r p = rd_skip inp ((window_r13 inp r p)) (length p.vis_x)
+
+abbrev pub window_p14 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p14 inp r p = record (window_p13 inp r p) { vis_x = rd_seg inp ((window_r13 inp r p)) (length p.vis_x) }
+
+abbrev pub window_r15 : List ℕ → Rd → PpuFifo → Rd
+window_r15 inp r p = rd_skip inp ((window_r14 inp r p)) (length p.vis_y)
+
+abbrev pub window_p15 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p15 inp r p = record (window_p14 inp r p) { vis_y = rd_seg inp ((window_r14 inp r p)) (length p.vis_y) }
+
+abbrev pub window_r16 : List ℕ → Rd → PpuFifo → Rd
+window_r16 inp r p = rd_step inp ((window_r15 inp r p))
+
+abbrev pub window_p16 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p16 inp r p = record (window_p15 inp r p) { obj_tile = at inp ((window_r15 inp r p)).at }
+
+abbrev pub window_r17 : List ℕ → Rd → PpuFifo → Rd
+window_r17 inp r p = rd_step inp ((window_r16 inp r p))
+
+abbrev pub window_p17 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p17 inp r p = record (window_p16 inp r p) { obj_flags = at inp ((window_r16 inp r p)).at }
+
+abbrev pub window_r18 : List ℕ → Rd → PpuFifo → Rd
+window_r18 inp r p = rd_skip inp ((window_r17 inp r p)) 2
+
+abbrev pub window_p18 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p18 inp r p = record (window_p17 inp r p) { obj_addr = rd_le inp ((window_r17 inp r p)) 2 % 65536 }
+
+abbrev pub window_r19 : List ℕ → Rd → PpuFifo → Rd
+window_r19 inp r p = rd_skip inp ((window_r18 inp r p)) (length p.obj_data)
+
+abbrev pub window_p19 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p19 inp r p = record (window_p18 inp r p) { obj_data = rd_seg inp ((window_r18 inp r p)) (length p.obj_data) }
+
+abbrev pub window_r20 : List ℕ → Rd → PpuFifo → Rd
+window_r20 inp r p = rd_bool_end inp ((window_r19 inp r p))
+
+abbrev pub window_p20 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p20 inp r p = record (window_p19 inp r p) { during_object_fetch = rd_bool inp ((window_r19 inp r p)) }
+
+abbrev pub window_r21 : List ℕ → Rd → PpuFifo → Rd
+window_r21 inp r p = rd_bool_end inp ((window_r20 inp r p))
+
+abbrev pub window_p21 : List ℕ → Rd → PpuFifo → PpuFifo
+window_p21 inp r p = record (window_p20 inp r p) { object_fetch_aborted = rd_bool inp ((window_r20 inp r p)) }
+
+abbrev pub window_get : List ℕ → Rd → PpuFifo → PpuFifo
+window_get inp r p = (window_p21 inp r p)
+
+abbrev pub window_end : List ℕ → Rd → PpuFifo → Rd
+window_end inp r p = (window_r21 inp r p)
+
+abbrev pub pipeline_r1 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r1 inp r p = rd_step inp (r)
+
+abbrev pub pipeline_p1 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p1 inp r p = record p { fetcher_state = at inp (r).at }
+
+abbrev pub pipeline_r2 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r2 inp r p = rd_skip inp ((pipeline_r1 inp r p)) 2
+
+abbrev pub pipeline_p2 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p2 inp r p = record (pipeline_p1 inp r p) { tile_index_addr = rd_le inp ((pipeline_r1 inp r p)) 2 % 65536 }
+
+abbrev pub pipeline_r3 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r3 inp r p = rd_skip inp ((pipeline_r2 inp r p)) 2
+
+abbrev pub pipeline_p3 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p3 inp r p = record (pipeline_p2 inp r p) { tile_data_addr = rd_le inp ((pipeline_r2 inp r p)) 2 % 65536 }
+
+abbrev pub pipeline_r4 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r4 inp r p = rd_step inp ((pipeline_r3 inp r p))
+
+abbrev pub pipeline_p4 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p4 inp r p = record (pipeline_p3 inp r p) { cur_tile = at inp ((pipeline_r3 inp r p)).at }
+
+abbrev pub pipeline_r5 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r5 inp r p = rd_step inp ((pipeline_r4 inp r p))
+
+abbrev pub pipeline_p5 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p5 inp r p = record (pipeline_p4 inp r p) { cur_attr = at inp ((pipeline_r4 inp r p)).at }
+
+abbrev pub pipeline_r6 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r6 inp r p = rd_skip inp ((pipeline_r5 inp r p)) (length p.cur_data)
+
+abbrev pub pipeline_p6 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p6 inp r p = record (pipeline_p5 inp r p) { cur_data = rd_seg inp ((pipeline_r5 inp r p)) (length p.cur_data) }
+
+abbrev pub pipeline_r7 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r7 inp r p = rd_bool_end inp ((pipeline_r6 inp r p))
+
+abbrev pub pipeline_p7 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p7 inp r p = record (pipeline_p6 inp r p) { last_tileset = rd_bool inp ((pipeline_r6 inp r p)) }
+
+abbrev pub pipeline_r8 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r8 inp r p = rd_step inp ((pipeline_r7 inp r p))
+
+abbrev pub pipeline_p8 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p8 inp r p = record (pipeline_p7 inp r p) { data_for_sel_glitch = at inp ((pipeline_r7 inp r p)).at }
+
+abbrev pub pipeline_r9 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r9 inp r p = rd_skip inp ((pipeline_r8 inp r p)) 8
+
+abbrev pub pipeline_p9 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p9 inp r p = record (pipeline_p8 inp r p) { dma_t0 = rd_le inp ((pipeline_r8 inp r p)) 8 }
+
+abbrev pub pipeline_r10 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r10 inp r p = rd_skip inp ((pipeline_r9 inp r p)) (length p.oam_old)
+
+abbrev pub pipeline_p10 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p10 inp r p = record (pipeline_p9 inp r p) { oam_old = rd_seg inp ((pipeline_r9 inp r p)) (length p.oam_old) }
+
+abbrev pub pipeline_r11 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r11 inp r p = rd_step inp ((pipeline_r10 inp r p))
+
+abbrev pub pipeline_p11 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p11 inp r p = record (pipeline_p10 inp r p) { scan_y = at inp ((pipeline_r10 inp r p)).at }
+
+abbrev pub pipeline_r12 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r12 inp r p = rd_step inp ((pipeline_r11 inp r p))
+
+abbrev pub pipeline_p12 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p12 inp r p = record (pipeline_p11 inp r p) { scan_x = at inp ((pipeline_r11 inp r p)).at }
+
+abbrev pub pipeline_r13 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r13 inp r p = rd_skip inp ((pipeline_r12 inp r p)) (length p.bg_px)
+
+abbrev pub pipeline_p13 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p13 inp r p = record (pipeline_p12 inp r p) { bg_px = rd_seg inp ((pipeline_r12 inp r p)) (length p.bg_px) }
+
+abbrev pub pipeline_r14 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r14 inp r p = rd_skip inp ((pipeline_r13 inp r p)) (length p.bg_pal)
+
+abbrev pub pipeline_p14 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p14 inp r p = record (pipeline_p13 inp r p) { bg_pal = rd_seg inp ((pipeline_r13 inp r p)) (length p.bg_pal) }
+
+abbrev pub pipeline_r15 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r15 inp r p = rd_bools_end inp ((pipeline_r14 inp r p)) (length p.bg_pri)
+
+abbrev pub pipeline_p15 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p15 inp r p = record (pipeline_p14 inp r p) { bg_pri = rd_bools inp ((pipeline_r14 inp r p)) (length p.bg_pri) }
+
+abbrev pub pipeline_r16 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r16 inp r p = rd_step inp ((pipeline_r15 inp r p))
+
+abbrev pub pipeline_p16 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p16 inp r p = record (pipeline_p15 inp r p) { bg_read = at inp ((pipeline_r15 inp r p)).at }
+
+abbrev pub pipeline_r17 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r17 inp r p = rd_step inp ((pipeline_r16 inp r p))
+
+abbrev pub pipeline_p17 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p17 inp r p = record (pipeline_p16 inp r p) { bg_size = at inp ((pipeline_r16 inp r p)).at }
+
+abbrev pub pipeline_r18 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r18 inp r p = rd_skip inp ((pipeline_r17 inp r p)) (length p.ob_px)
+
+abbrev pub pipeline_p18 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p18 inp r p = record (pipeline_p17 inp r p) { ob_px = rd_seg inp ((pipeline_r17 inp r p)) (length p.ob_px) }
+
+abbrev pub pipeline_r19 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r19 inp r p = rd_skip inp ((pipeline_r18 inp r p)) (length p.ob_pal)
+
+abbrev pub pipeline_p19 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p19 inp r p = record (pipeline_p18 inp r p) { ob_pal = rd_seg inp ((pipeline_r18 inp r p)) (length p.ob_pal) }
+
+abbrev pub pipeline_r20 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r20 inp r p = rd_bools_end inp ((pipeline_r19 inp r p)) (length p.ob_pri)
+
+abbrev pub pipeline_p20 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p20 inp r p = record (pipeline_p19 inp r p) { ob_pri = rd_bools inp ((pipeline_r19 inp r p)) (length p.ob_pri) }
+
+abbrev pub pipeline_r21 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r21 inp r p = rd_skip inp ((pipeline_r20 inp r p)) (length p.ob_order)
+
+abbrev pub pipeline_p21 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p21 inp r p = record (pipeline_p20 inp r p) { ob_order = rd_seg inp ((pipeline_r20 inp r p)) (length p.ob_order) }
+
+abbrev pub pipeline_r22 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r22 inp r p = rd_step inp ((pipeline_r21 inp r p))
+
+abbrev pub pipeline_p22 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p22 inp r p = record (pipeline_p21 inp r p) { ob_read = at inp ((pipeline_r21 inp r p)).at }
+
+abbrev pub pipeline_r23 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r23 inp r p = rd_step inp ((pipeline_r22 inp r p))
+
+abbrev pub pipeline_p23 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p23 inp r p = record (pipeline_p22 inp r p) { ob_size = at inp ((pipeline_r22 inp r p)).at }
+
+abbrev pub pipeline_r24 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r24 inp r p = rd_bool_end inp ((pipeline_r23 inp r p))
+
+abbrev pub pipeline_p24 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p24 inp r p = record (pipeline_p23 inp r p) { m3 = rd_bool inp ((pipeline_r23 inp r p)) }
+
+abbrev pub pipeline_r25 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r25 inp r p = rd_step inp ((pipeline_r24 inp r p))
+
+abbrev pub pipeline_p25 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p25 inp r p = record (pipeline_p24 inp r p) { step = at inp ((pipeline_r24 inp r p)).at }
+
+abbrev pub pipeline_r26 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r26 inp r p = rd_skip inp ((pipeline_r25 inp r p)) 2
+
+abbrev pub pipeline_p26 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p26 inp r p = record (pipeline_p25 inp r p) { wait = rd_le inp ((pipeline_r25 inp r p)) 2 % 65536 }
+
+abbrev pub pipeline_r27 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r27 inp r p = rd_step inp ((pipeline_r26 inp r p))
+
+abbrev pub pipeline_p27 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p27 inp r p = record (pipeline_p26 inp r p) { position_in_line = at inp ((pipeline_r26 inp r p)).at }
+
+abbrev pub pipeline_r28 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r28 inp r p = rd_step inp ((pipeline_r27 inp r p))
+
+abbrev pub pipeline_p28 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p28 inp r p = record (pipeline_p27 inp r p) { lcd_x = at inp ((pipeline_r27 inp r p)).at }
+
+abbrev pub pipeline_r29 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r29 inp r p = rd_bool_end inp ((pipeline_r28 inp r p))
+
+abbrev pub pipeline_p29 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p29 inp r p = record (pipeline_p28 inp r p) { line_has_fractional_scrolling = rd_bool inp ((pipeline_r28 inp r p)) }
+
+abbrev pub pipeline_r30 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r30 inp r p = rd_skip inp ((pipeline_r29 inp r p)) 2
+
+abbrev pub pipeline_p30 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p30 inp r p = record (pipeline_p29 inp r p) { last_color = rd_le inp ((pipeline_r29 inp r p)) 2 % 65536 }
+
+abbrev pub pipeline_r31 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r31 inp r p = rd_skip inp ((pipeline_r30 inp r p)) 2
+
+abbrev pub pipeline_p31 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p31 inp r p = record (pipeline_p30 inp r p) { m3_end = rd_le inp ((pipeline_r30 inp r p)) 2 % 65536 }
+
+abbrev pub pipeline_r32 : List ℕ → Rd → PpuFifo → Rd
+pipeline_r32 inp r p = record { at = ((pipeline_r31 inp r p)).at; ok = cond (ltb 7 (pipeline_p31 inp r p).bg_read || ltb 8 (pipeline_p31 inp r p).bg_size || ltb 7 (pipeline_p31 inp r p).ob_read || ltb 8 (pipeline_p31 inp r p).ob_size) false ((pipeline_r31 inp r p)).ok }
+
+abbrev pub pipeline_p32 : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_p32 inp r p = (pipeline_p31 inp r p)
+
+abbrev pub pipeline_get : List ℕ → Rd → PpuFifo → PpuFifo
+pipeline_get inp r p = (pipeline_p32 inp r p)
+
+abbrev pub pipeline_end : List ℕ → Rd → PpuFifo → Rd
+pipeline_end inp r p = (pipeline_r32 inp r p)
+
+abbrev pub fifo_r1 : List ℕ → Rd → PpuFifo → Rd
+fifo_r1 inp r p = rd_skip inp (r) 8
+
+abbrev pub fifo_p1 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p1 inp r p = record p { cc = rd_le inp (r) 8 }
+
+abbrev pub fifo_r2 : List ℕ → Rd → PpuFifo → Rd
+fifo_r2 inp r p = rd_step inp ((fifo_r1 inp r p))
+
+abbrev pub fifo_p2 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p2 inp r p = record (fifo_p1 inp r p) { line = at inp ((fifo_r1 inp r p)).at }
+
+abbrev pub fifo_r3 : List ℕ → Rd → PpuFifo → Rd
+fifo_r3 inp r p = rd_skip inp ((fifo_r2 inp r p)) 2
+
+abbrev pub fifo_p3 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p3 inp r p = record (fifo_p2 inp r p) { dot = rd_le inp ((fifo_r2 inp r p)) 2 % 65536 }
+
+abbrev pub fifo_r4 : List ℕ → Rd → PpuFifo → Rd
+fifo_r4 inp r p = rd_bool_end inp ((fifo_r3 inp r p))
+
+abbrev pub fifo_p4 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p4 inp r p = record (fifo_p3 inp r p) { synced = rd_bool inp ((fifo_r3 inp r p)) }
+
+abbrev pub fifo_r5 : List ℕ → Rd → PpuFifo → Rd
+fifo_r5 inp r p = rd_step inp ((fifo_r4 inp r p))
+
+abbrev pub fifo_p5 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p5 inp r p = record (fifo_p4 inp r p) { lcdc = at inp ((fifo_r4 inp r p)).at }
+
+abbrev pub fifo_r6 : List ℕ → Rd → PpuFifo → Rd
+fifo_r6 inp r p = rd_step inp ((fifo_r5 inp r p))
+
+abbrev pub fifo_p6 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p6 inp r p = record (fifo_p5 inp r p) { scx = at inp ((fifo_r5 inp r p)).at }
+
+abbrev pub fifo_r7 : List ℕ → Rd → PpuFifo → Rd
+fifo_r7 inp r p = rd_step inp ((fifo_r6 inp r p))
+
+abbrev pub fifo_p7 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p7 inp r p = record (fifo_p6 inp r p) { scy = at inp ((fifo_r6 inp r p)).at }
+
+abbrev pub fifo_r8 : List ℕ → Rd → PpuFifo → Rd
+fifo_r8 inp r p = rd_step inp ((fifo_r7 inp r p))
+
+abbrev pub fifo_p8 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p8 inp r p = record (fifo_p7 inp r p) { bgp = at inp ((fifo_r7 inp r p)).at }
+
+abbrev pub fifo_r9 : List ℕ → Rd → PpuFifo → Rd
+fifo_r9 inp r p = rd_step inp ((fifo_r8 inp r p))
+
+abbrev pub fifo_p9 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p9 inp r p = record (fifo_p8 inp r p) { obp0 = at inp ((fifo_r8 inp r p)).at }
+
+abbrev pub fifo_r10 : List ℕ → Rd → PpuFifo → Rd
+fifo_r10 inp r p = rd_step inp ((fifo_r9 inp r p))
+
+abbrev pub fifo_p10 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p10 inp r p = record (fifo_p9 inp r p) { obp1 = at inp ((fifo_r9 inp r p)).at }
+
+abbrev pub fifo_r11 : List ℕ → Rd → PpuFifo → Rd
+fifo_r11 inp r p = rd_step inp ((fifo_r10 inp r p))
+
+abbrev pub fifo_p11 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p11 inp r p = record (fifo_p10 inp r p) { wy = at inp ((fifo_r10 inp r p)).at }
+
+abbrev pub fifo_r12 : List ℕ → Rd → PpuFifo → Rd
+fifo_r12 inp r p = rd_step inp ((fifo_r11 inp r p))
+
+abbrev pub fifo_p12 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p12 inp r p = record (fifo_p11 inp r p) { wx = at inp ((fifo_r11 inp r p)).at }
+
+abbrev pub fifo_r13 : List ℕ → Rd → PpuFifo → Rd
+fifo_r13 inp r p = rd_words_end inp ((fifo_r12 inp r p)) 8 (length p.q_due)
+
+abbrev pub fifo_p13 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p13 inp r p = record (fifo_p12 inp r p) { q_due = rd_words inp ((fifo_r12 inp r p)) 8 (length p.q_due) }
+
+abbrev pub fifo_r14 : List ℕ → Rd → PpuFifo → Rd
+fifo_r14 inp r p = rd_skip inp ((fifo_r13 inp r p)) (length p.q_kind)
+
+abbrev pub fifo_p14 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p14 inp r p = record (fifo_p13 inp r p) { q_kind = rd_seg inp ((fifo_r13 inp r p)) (length p.q_kind) }
+
+abbrev pub fifo_r15 : List ℕ → Rd → PpuFifo → Rd
+fifo_r15 inp r p = rd_skip inp ((fifo_r14 inp r p)) (length p.q_val)
+
+abbrev pub fifo_p15 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p15 inp r p = record (fifo_p14 inp r p) { q_val = rd_seg inp ((fifo_r14 inp r p)) (length p.q_val) }
+
+abbrev pub fifo_r16 : List ℕ → Rd → PpuFifo → Rd
+fifo_r16 inp r p = rd_step inp ((fifo_r15 inp r p))
+
+abbrev pub fifo_p16 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p16 inp r p = record (fifo_p15 inp r p) { q_n = at inp ((fifo_r15 inp r p)).at }
+
+abbrev pub fifo_r17 : List ℕ → Rd → PpuFifo → Rd
+fifo_r17 inp r p = record { at = ((fifo_r16 inp r p)).at; ok = cond (ltb 16 (fifo_p16 inp r p).q_n) false ((fifo_r16 inp r p)).ok }
+
+abbrev pub fifo_p17 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p17 inp r p = (fifo_p16 inp r p)
+
+abbrev pub fifo_r18 : List ℕ → Rd → PpuFifo → Rd
+fifo_r18 inp r p = rd_step inp ((fifo_r17 inp r p))
+
+abbrev pub fifo_p18 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p18 inp r p = record (fifo_p17 inp r p) { lcdc_conflict_old = at inp ((fifo_r17 inp r p)).at }
+
+abbrev pub fifo_r19 : List ℕ → Rd → PpuFifo → Rd
+fifo_r19 inp r p = rd_bool_end inp ((fifo_r18 inp r p))
+
+abbrev pub fifo_p19 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p19 inp r p = record (fifo_p18 inp r p) { wx_just_changed = rd_bool inp ((fifo_r18 inp r p)) }
+
+abbrev pub fifo_r20 : List ℕ → Rd → PpuFifo → Rd
+fifo_r20 inp r p = rd_bool_end inp ((fifo_r19 inp r p))
+
+abbrev pub fifo_p20 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p20 inp r p = record (fifo_p19 inp r p) { tile_sel_glitch = rd_bool inp ((fifo_r19 inp r p)) }
+
+abbrev pub fifo_r21 : List ℕ → Rd → PpuFifo → Rd
+fifo_r21 inp r p = rd_bool_end inp ((fifo_r20 inp r p))
+
+abbrev pub fifo_p21 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p21 inp r p = record (fifo_p20 inp r p) { wy_check_pending = rd_bool inp ((fifo_r20 inp r p)) }
+
+abbrev pub fifo_r22 : List ℕ → Rd → PpuFifo → Rd
+fifo_r22 inp r p = rd_bool_end inp ((fifo_r21 inp r p))
+
+abbrev pub fifo_p22 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p22 inp r p = record (fifo_p21 inp r p) { wy_just_checked = rd_bool inp ((fifo_r21 inp r p)) }
+
+abbrev pub fifo_r23 : List ℕ → Rd → PpuFifo → Rd
+fifo_r23 inp r p = rd_bool_end inp ((fifo_r22 inp r p))
+
+abbrev pub fifo_p23 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p23 inp r p = record (fifo_p22 inp r p) { first_line = rd_bool inp ((fifo_r22 inp r p)) }
+
+abbrev pub fifo_r24 : List ℕ → Rd → PpuFifo → Rd
+fifo_r24 inp r p = window_end inp ((fifo_r23 inp r p)) (fifo_p23 inp r p)
+
+abbrev pub fifo_p24 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p24 inp r p = window_get inp ((fifo_r23 inp r p)) (fifo_p23 inp r p)
+
+abbrev pub fifo_r25 : List ℕ → Rd → PpuFifo → Rd
+fifo_r25 inp r p = pipeline_end inp ((fifo_r24 inp r p)) (fifo_p24 inp r p)
+
+abbrev pub fifo_p25 : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_p25 inp r p = pipeline_get inp ((fifo_r24 inp r p)) (fifo_p24 inp r p)
+
+abbrev pub fifo_get : List ℕ → Rd → PpuFifo → PpuFifo
+fifo_get inp r p = (fifo_p25 inp r p)
+
+abbrev pub fifo_end : List ℕ → Rd → PpuFifo → Rd
+fifo_end inp r p = (fifo_r25 inp r p)
+
+abbrev pub chip_of : ℕ → Option PpuChip
+chip_of n =
+    cond (eqb n 0) (some ChipDmgB) (cond (eqb n 1) (some ChipCgbC) (cond (eqb n 2) (some ChipCgbD) (cond (eqb n 3) (some ChipCgbE) none)))
+
+abbrev pub rd_chip : ℕ → PpuChip → PpuChip
+rd_chip n old =
+    cond (eqb n 0) ChipDmgB (cond (eqb n 1) ChipCgbC (cond (eqb n 2) ChipCgbD (cond (eqb n 3) ChipCgbE old)))
+
+abbrev pub head_r1 : List ℕ → Rd → PpuState → Rd
+head_r1 inp r p = record { at = (rd_step inp (r)).at; ok = cond (ltb 3 (at inp (r).at)) false (rd_step inp (r)).ok }
+
+abbrev pub head_p1 : List ℕ → Rd → PpuState → PpuState
+head_p1 inp r p = record p { core = record p.core { chip = rd_chip (at inp (r).at) p.core.chip } }
+
+abbrev pub head_r2 : List ℕ → Rd → PpuState → Rd
+head_r2 inp r p = rd_bool_end inp ((head_r1 inp r p))
+
+abbrev pub head_p2 : List ℕ → Rd → PpuState → PpuState
+head_p2 inp r p = record (head_p1 inp r p) { core = record (head_p1 inp r p).core { cgb = rd_bool inp ((head_r1 inp r p)) } }
+
+abbrev pub head_r3 : List ℕ → Rd → PpuState → Rd
+head_r3 inp r p = rd_bool_end inp ((head_r2 inp r p))
+
+abbrev pub head_p3 : List ℕ → Rd → PpuState → PpuState
+head_p3 inp r p = record (head_p2 inp r p) { core = record (head_p2 inp r p).core { cgb_dmg = rd_bool inp ((head_r2 inp r p)) } }
+
+abbrev pub head_r4 : List ℕ → Rd → PpuState → Rd
+head_r4 inp r p = rd_bool_end inp ((head_r3 inp r p))
+
+abbrev pub head_p4 : List ℕ → Rd → PpuState → PpuState
+head_p4 inp r p = record (head_p3 inp r p) { core = record (head_p3 inp r p).core { cpu_halted = rd_bool inp ((head_r3 inp r p)) } }
+
+abbrev pub head_r5 : List ℕ → Rd → PpuState → Rd
+head_r5 inp r p = rd_bool_end inp ((head_r4 inp r p))
+
+abbrev pub head_p5 : List ℕ → Rd → PpuState → PpuState
+head_p5 inp r p = record (head_p4 inp r p) { core = record (head_p4 inp r p).core { oam_dma = rd_bool inp ((head_r4 inp r p)) } }
+
+abbrev pub head_r6 : List ℕ → Rd → PpuState → Rd
+head_r6 inp r p = rd_bool_end inp ((head_r5 inp r p))
+
+abbrev pub head_p6 : List ℕ → Rd → PpuState → PpuState
+head_p6 inp r p = record (head_p5 inp r p) { render = rd_bool inp ((head_r5 inp r p)) }
+
+abbrev pub head_r7 : List ℕ → Rd → PpuState → Rd
+head_r7 inp r p = rd_bool_end inp ((head_r6 inp r p))
+
+abbrev pub head_p7 : List ℕ → Rd → PpuState → PpuState
+head_p7 inp r p = record (head_p6 inp r p) { core = record (head_p6 inp r p).core { r717_pixels = rd_bool inp ((head_r6 inp r p)) } }
+
+abbrev pub head_r8 : List ℕ → Rd → PpuState → Rd
+head_r8 inp r p = rd_skip inp ((head_r7 inp r p)) 8
+
+abbrev pub head_p8 : List ℕ → Rd → PpuState → PpuState
+head_p8 inp r p = record (head_p7 inp r p) { core = record (head_p7 inp r p).core { cc = rd_le inp ((head_r7 inp r p)) 8 } }
+
+abbrev pub head_r9 : List ℕ → Rd → PpuState → Rd
+head_r9 inp r p = rd_step inp ((head_r8 inp r p))
+
+abbrev pub head_p9 : List ℕ → Rd → PpuState → PpuState
+head_p9 inp r p = record (head_p8 inp r p) { core = record (head_p8 inp r p).core { accessed_oam_row = at inp ((head_r8 inp r p)).at } }
+
+abbrev pub head_get : List ℕ → Rd → PpuState → PpuState
+head_get inp r p = (head_p9 inp r p)
+
+abbrev pub head_end : List ℕ → Rd → PpuState → Rd
+head_end inp r p = (head_r9 inp r p)
+
+abbrev pub flags_r1 : List ℕ → Rd → PpuCore → Rd
+flags_r1 inp r p = rd_step inp (r)
+
+abbrev pub flags_p1 : List ℕ → Rd → PpuCore → PpuCore
+flags_p1 inp r p = record p { irq = at inp (r).at }
+
+abbrev pub flags_r2 : List ℕ → Rd → PpuCore → Rd
+flags_r2 inp r p = rd_skip inp ((flags_r1 inp r p)) 8
+
+abbrev pub flags_p2 : List ℕ → Rd → PpuCore → PpuCore
+flags_p2 inp r p = record (flags_p1 inp r p) { irq_time = rd_le inp ((flags_r1 inp r p)) 8 }
+
+abbrev pub flags_r3 : List ℕ → Rd → PpuCore → Rd
+flags_r3 inp r p = rd_bool_end inp ((flags_r2 inp r p))
+
+abbrev pub flags_p3 : List ℕ → Rd → PpuCore → PpuCore
+flags_p3 inp r p = record (flags_p2 inp r p) { hdma_request = rd_bool inp ((flags_r2 inp r p)) }
+
+abbrev pub flags_r4 : List ℕ → Rd → PpuCore → Rd
+flags_r4 inp r p = rd_bool_end inp ((flags_r3 inp r p))
+
+abbrev pub flags_p4 : List ℕ → Rd → PpuCore → PpuCore
+flags_p4 inp r p = record (flags_p3 inp r p) { hblank_edge = rd_bool inp ((flags_r3 inp r p)) }
+
+abbrev pub flags_r5 : List ℕ → Rd → PpuCore → Rd
+flags_r5 inp r p = rd_bool_end inp ((flags_r4 inp r p))
+
+abbrev pub flags_p5 : List ℕ → Rd → PpuCore → PpuCore
+flags_p5 inp r p = record (flags_p4 inp r p) { vblank_edge = rd_bool inp ((flags_r4 inp r p)) }
+
+abbrev pub flags_r6 : List ℕ → Rd → PpuCore → Rd
+flags_r6 inp r p = rd_skip inp ((flags_r5 inp r p)) 8
+
+abbrev pub flags_p6 : List ℕ → Rd → PpuCore → PpuCore
+flags_p6 inp r p = record (flags_p5 inp r p) { off_cycles = rd_le inp ((flags_r5 inp r p)) 8 }
+
+abbrev pub flags_get : List ℕ → Rd → PpuCore → PpuCore
+flags_get inp r p = (flags_p6 inp r p)
+
+abbrev pub flags_end : List ℕ → Rd → PpuCore → Rd
+flags_end inp r p = (flags_r6 inp r p)
+
+abbrev pub ppu_r1 : List ℕ → Rd → PpuState → Rd
+ppu_r1 inp r p = head_end inp (r) p
+
+abbrev pub ppu_p1 : List ℕ → Rd → PpuState → PpuState
+ppu_p1 inp r p = head_get inp (r) p
+
+abbrev pub ppu_r2 : List ℕ → Rd → PpuState → Rd
+ppu_r2 inp r p = memories_end inp ((ppu_r1 inp r p)) (ppu_p1 inp r p).core
+
+abbrev pub ppu_p2 : List ℕ → Rd → PpuState → PpuState
+ppu_p2 inp r p = record (ppu_p1 inp r p) { core = memories_get inp ((ppu_r1 inp r p)) (ppu_p1 inp r p).core }
+
+abbrev pub ppu_r3 : List ℕ → Rd → PpuState → Rd
+ppu_r3 inp r p = registers_end inp ((ppu_r2 inp r p)) (ppu_p2 inp r p).core
+
+abbrev pub ppu_p3 : List ℕ → Rd → PpuState → PpuState
+ppu_p3 inp r p = record (ppu_p2 inp r p) { core = registers_get inp ((ppu_r2 inp r p)) (ppu_p2 inp r p).core }
+
+abbrev pub ppu_r4 : List ℕ → Rd → PpuState → Rd
+ppu_r4 inp r p = lcd_end inp ((ppu_r3 inp r p)) (ppu_p3 inp r p).core
+
+abbrev pub ppu_p4 : List ℕ → Rd → PpuState → PpuState
+ppu_p4 inp r p = record (ppu_p3 inp r p) { core = lcd_get inp ((ppu_r3 inp r p)) (ppu_p3 inp r p).core }
+
+abbrev pub ppu_r5 : List ℕ → Rd → PpuState → Rd
+ppu_r5 inp r p = render_end inp ((ppu_r4 inp r p)) (ppu_p4 inp r p).core
+
+abbrev pub ppu_p5 : List ℕ → Rd → PpuState → PpuState
+ppu_p5 inp r p = record (ppu_p4 inp r p) { core = render_get inp ((ppu_r4 inp r p)) (ppu_p4 inp r p).core }
+
+abbrev pub ppu_r6 : List ℕ → Rd → PpuState → Rd
+ppu_r6 inp r p = sprites_end inp ((ppu_r5 inp r p)) (ppu_p5 inp r p).core
+
+abbrev pub ppu_p6 : List ℕ → Rd → PpuState → PpuState
+ppu_p6 inp r p = record (ppu_p5 inp r p) { core = sprites_get inp ((ppu_r5 inp r p)) (ppu_p5 inp r p).core }
+
+abbrev pub ppu_r7 : List ℕ → Rd → PpuState → Rd
+ppu_r7 inp r p = flags_end inp ((ppu_r6 inp r p)) (ppu_p6 inp r p).core
+
+abbrev pub ppu_p7 : List ℕ → Rd → PpuState → PpuState
+ppu_p7 inp r p = record (ppu_p6 inp r p) { core = flags_get inp ((ppu_r6 inp r p)) (ppu_p6 inp r p).core }
+
+abbrev pub ppu_r8 : List ℕ → Rd → PpuState → Rd
+ppu_r8 inp r p = rd_words_end inp ((ppu_r7 inp r p)) 8 (length p.core.pend_px)
+
+abbrev pub ppu_p8 : List ℕ → Rd → PpuState → PpuState
+ppu_p8 inp r p = record (ppu_p7 inp r p) { core = record (ppu_p7 inp r p).core { pend_px = rd_words inp ((ppu_r7 inp r p)) 8 (length p.core.pend_px) } }
+
+abbrev pub ppu_r9 : List ℕ → Rd → PpuState → Rd
+ppu_r9 inp r p = rd_step inp ((ppu_r8 inp r p))
+
+abbrev pub ppu_p9 : List ℕ → Rd → PpuState → PpuState
+ppu_p9 inp r p = record (ppu_p8 inp r p) { core = record (ppu_p8 inp r p).core { pend_n = at inp ((ppu_r8 inp r p)).at } }
+
+abbrev pub ppu_r10 : List ℕ → Rd → PpuState → Rd
+ppu_r10 inp r p = fifo_end inp ((ppu_r9 inp r p)) (ppu_p9 inp r p).fifo
+
+abbrev pub ppu_p10 : List ℕ → Rd → PpuState → PpuState
+ppu_p10 inp r p = record (ppu_p9 inp r p) { fifo = fifo_get inp ((ppu_r9 inp r p)) (ppu_p9 inp r p).fifo }
+
+abbrev pub ppu_get : List ℕ → Rd → PpuState → PpuState
+ppu_get inp r p = (ppu_p10 inp r p)
+
+abbrev pub ppu_end : List ℕ → Rd → PpuState → Rd
+ppu_end inp r p = (ppu_r10 inp r p)
+
+-- The times a loaded state may hold (`state::times_ok`): `u64` values are numbers below 2^64.
+abbrev pub close : ℕ → ℕ → Bool
+close t clk = leb ((t + 18446744073709551616 - clk + 524288) % 18446744073709551616) 1048576
+
+abbrev pub close_or_off : ℕ → ℕ → Bool
+close_or_off t clk = eqb t 18446744073709551615 || close t clk
+
+abbrev pub not_ahead : ℕ → ℕ → Bool
+not_ahead t clk = eqb t 18446744073709551615 || leb t clk || leb (t - clk) 524288
+
+abbrev pub ly_close : ℕ → ℕ → ℕ → Bool
+ly_close ev_ly ly_time clk =
+    eqb ev_ly ly_time && leb ((ly_time + 18446744073709551616 - clk + 1024) % 18446744073709551616) 2048
+
+abbrev pub lcd_times_ok : PpuCore → Bool
+lcd_times_ok p =
+    close p.now p.cc && ly_close p.ev_ly p.ly_time p.cc && close_or_off p.ev_next p.cc
+        && close_or_off (at p.ev 0) p.cc && close_or_off (at p.ev 1) p.cc
+        && close_or_off (at p.ev 2) p.cc && close_or_off (at p.ev 3) p.cc
+        && close_or_off (at p.ev 4) p.cc && close_or_off (at p.ev 5) p.cc
+        && close_or_off (at p.ev 6) p.cc && close_or_off (at p.ev 7) p.cc
+        && not_ahead p.next_m0_time p.cc && not_ahead p.lyc_time p.cc && not_ahead p.irq_time p.cc
+
+-- `render` is the render switch, `fcc` the pipeline's clock.
+abbrev pub times_ok : PpuCore → Bool → ℕ → Bool
+times_ok p render fcc =
+    cond (leb 4611686018427387904 p.cc || ltb 140448 p.off_cycles) false
+        (cond (render && not (close fcc p.cc)) false
+            (cond (eqb (bit_and p.lcdc 128) 0) true (lcd_times_ok p)))
+
+-- `state::in_bounds`: the values the code indexes and subtracts with are in range.
+abbrev pub nums_ok : List ℕ → ℕ → Bool
+nums_ok l zero = true
+nums_ok l (suc i) = nums_ok l i && leb (bit_and (at l i) 127) 10
+
+abbrev pub map_ok : List ℕ → ℕ → Bool
+map_ok l zero = true
+map_ok l (suc i) = map_ok l i && leb (at l i) 78
+
+abbrev pub in_bounds : PpuCore → PpuFifo → Bool
+in_bounds p f =
+    ltb p.ly 154 && ltb f.line 154 && ltb f.dot 456 && nums_ok p.sprite_num 144 && map_ok p.sprite_map 1440
+
+-- `load_state`: the walk, then the checks. A refused state leaves the PPU and the offset.
+pub record Loaded : Type 0 where
+  pub state : PpuState
+  pub at : ℕ
+  pub ok : Bool
+
+abbrev pub accepts : Rd → PpuState → Bool
+accepts e q =
+    e.ok && not q.core.r717_pixels && leb q.core.pend_n 32 && in_bounds q.core q.fifo
+        && times_ok q.core q.render q.fifo.cc
+
+abbrev pub load_end : List ℕ → ℕ → PpuState → Rd
+load_end inp a s = ppu_end inp (record { at = a; ok = true }) s
+
+abbrev pub load_get : List ℕ → ℕ → PpuState → PpuState
+load_get inp a s = ppu_get inp (record { at = a; ok = true }) s
+
+abbrev pub load : List ℕ → ℕ → PpuState → Loaded
+load inp a s =
+    cond (accepts (load_end inp a s) (load_get inp a s))
+        (record { state = load_get inp a s; at = (load_end inp a s).at; ok = true })
+        (record { state = s; at = a; ok = false })

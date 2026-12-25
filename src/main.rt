@@ -480,6 +480,47 @@ struct Run {
     next_event: usize,
     serial_len: usize,
     trace: String,
+    clock: FrameClock,
+}
+
+/// The frames of a run, as `Gb::run_frame` ends them: at the console's frame boundary, or after
+/// `RUN_FRAME_MAX_CYCLES` M-cycles without one (software that keeps switching the LCD off has no
+/// boundary), so that `--frames` always ends.
+struct FrameClock {
+    /// `counters.frames` at the last boundary.
+    seen: u64,
+    /// `counters.cycles` at the last boundary.
+    since: u64,
+    /// Frames ended by the cap.
+    capped: u64,
+}
+
+impl FrameClock {
+    fn new(gb: &Gb) -> FrameClock {
+        FrameClock { seen: gb.counters.frames, since: gb.counters.cycles, capped: 0 }
+    }
+
+    fn frames(&self, gb: &Gb) -> u64 {
+        gb.counters.frames + self.capped
+    }
+
+    /// The cycle count by which this frame ends at the latest.
+    fn deadline(&self) -> u64 {
+        self.since.saturating_add(gb::RUN_FRAME_MAX_CYCLES as u64)
+    }
+
+    /// Looks at the console after some cycles: true when a frame has ended.
+    fn ended(&mut self, gb: &Gb) -> bool {
+        if gb.counters.frames != self.seen {
+            self.seen = gb.counters.frames;
+        } else if gb.counters.cycles >= self.deadline() {
+            self.capped += 1;
+        } else {
+            return false;
+        }
+        self.since = gb.counters.cycles;
+        true
+    }
 }
 
 /// Whether the run should stop before the next cycle, and why.
@@ -490,7 +531,7 @@ fn should_stop(o: &Options, gb: &Gb, out: &Output, st: &mut Run, limits: &Limits
         }
     }
     if let Some(n) = limits.frames {
-        if gb.counters.frames >= n {
+        if st.clock.frames(gb) >= n {
             return Some(End::Limit);
         }
     }
@@ -590,11 +631,16 @@ fn run(o: &Options) -> ExitCode {
     if o.cycles.is_none() && limits.frames.is_none() && limits.ticks.is_none() {
         limits.frames = Some(600);
     }
-    let mut st = Run { input: Input { buttons: 0, power: true }, next_event: 0, serial_len: 0, trace: String::new() };
+    let mut st = Run {
+        input: Input { buttons: 0, power: true },
+        next_event: 0,
+        serial_len: 0,
+        trace: String::new(),
+        clock: FrameClock::new(&gb),
+    };
     let mut end = End::Limit;
     let mut last_frame: Vec<u16> = Vec::new();
     last_frame.resize(160 * 144, 0);
-    let mut vblanks = gb.counters.frames;
     let mut ok = true;
     loop {
         let at_boundary = dump::boundary(&gb);
@@ -614,14 +660,11 @@ fn run(o: &Options) -> ExitCode {
             break;
         }
         advance(o, &mut gb, &mut out, &events, &st, &limits, &dumper);
-        if gb.counters.frames != vblanks {
-            vblanks = gb.counters.frames;
-            if !headless {
-                last_frame.copy_from_slice(&out.video.frame);
-            }
+        if st.clock.ended(&gb) && !headless {
+            last_frame.copy_from_slice(&out.video.frame);
         }
         if o.audio_silence {
-            track_audio(&mut audio, &mut out, gb.counters.frames);
+            track_audio(&mut audio, &mut out, st.clock.frames(&gb));
         }
     }
     say(&st.trace);
@@ -637,7 +680,7 @@ fn run(o: &Options) -> ExitCode {
     // A run that ends on a tick count shows the last completed frame (as the oracle's --png and
     // r717's frame buffer do); other runs show the picture as drawn so far.
     let picture: &[u16] = if o.ticks.is_some() { &last_frame } else { &out.video.frame };
-    report(o, &gb, picture, &out, &audio, end)
+    report(o, &gb, st.clock.frames(&gb), picture, &out, &audio, end)
 }
 
 fn track_audio(audio: &mut Audio, out: &mut Output, frames: u64) {
@@ -671,7 +714,7 @@ fn write_out(path: &str, bytes: Vec<u8>) -> bool {
     true
 }
 
-fn report(o: &Options, gb: &Gb, picture: &[u16], out: &Output, audio: &Audio, end: End) -> ExitCode {
+fn report(o: &Options, gb: &Gb, frames: u64, picture: &[u16], out: &Output, audio: &Audio, end: End) -> ExitCode {
     let mut text = String::new();
     if o.serial_out {
         text.push_str(&format!("serial: {}\n", escape(&out.serial)));
@@ -701,7 +744,7 @@ fn report(o: &Options, gb: &Gb, picture: &[u16], out: &Output, audio: &Audio, en
     }
     text.push_str(&format!(
         "ticks: {}\ncycles: {}\nframes: {}\n",
-        gb.counters.ticks, gb.counters.cycles, gb.counters.frames
+        gb.counters.ticks, gb.counters.cycles, frames
     ));
     print(&text);
     let mut ok = true;
@@ -742,16 +785,22 @@ fn bench(o: &Options) -> ExitCode {
     let mut out = Output::new();
     out.want_video = false;
     let start = std::time::Instant::now();
-    while slow.counters.frames < frames {
+    let mut clock = FrameClock::new(&slow);
+    while clock.frames(&slow) < frames {
         slow.cycle(input, &mut out);
+        clock.ended(&slow);
     }
     let cycle_secs = start.elapsed().as_secs_f64();
     let mut qout = Output::new();
     qout.want_video = false;
     let mut q = quick::Quick::new();
     let start = std::time::Instant::now();
-    while fast.counters.frames < frames {
-        quick::run(&mut q, &mut fast, input, &mut qout, quick::Stop::frame());
+    let mut clock = FrameClock::new(&fast);
+    while clock.frames(&fast) < frames {
+        let mut stop = quick::Stop::frame();
+        stop.cycles = clock.deadline();
+        quick::run(&mut q, &mut fast, input, &mut qout, stop);
+        clock.ended(&fast);
     }
     let quick_secs = start.elapsed().as_secs_f64();
     let mut a: Vec<u8> = Vec::new();
@@ -826,6 +875,7 @@ fn advance(o: &Options, gb: &mut Gb, out: &mut Output, events: &[movie::Event], 
         return;
     }
     let mut stop = quick::Stop::frame();
+    stop.cycles = st.clock.deadline();
     if st.next_event < events.len() {
         stop.ticks = events[st.next_event].tick;
     }
@@ -840,7 +890,9 @@ fn advance(o: &Options, gb: &mut Gb, out: &mut Output, events: &[movie::Event], 
         }
     }
     if let Some(n) = o.cycles {
-        stop.cycles = n;
+        if n < stop.cycles {
+            stop.cycles = n;
+        }
     }
     stop.on_serial = !o.until_serial.is_empty();
     if let Some(pc) = o.until_pc {

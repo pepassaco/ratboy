@@ -149,6 +149,7 @@ pub struct Fifo {
 }
 
 impl Fifo {
+    #[total]
     pub fn new() -> Fifo {
         Fifo {
             cc: 0,
@@ -230,6 +231,7 @@ impl Fifo {
 
 /// Copies the registers the pipeline uses from the timing core (power-on, start without a boot
 /// ROM) and forgets any pending write.
+#[total]
 pub fn load_registers(p: &mut Ppu)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_b.load_registers (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) } }
 {
@@ -247,7 +249,11 @@ pub fn load_registers(p: &mut Ppu)
 }
 
 /// Runs the pipeline up to `LAG` behind the clock. With rendering off it only follows the clock.
-pub fn run(p: &mut Ppu, video: &mut Video) {
+#[total]
+pub fn run(p: &mut Ppu, video: &mut Video)
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = (specs.fifo_b.run (specs.ppu_abs.core p.old) p.old.render (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).fifo } }
+    ensures picture { specs.video_abs.video video.new ≡ (specs.fifo_b.run (specs.ppu_abs.core p.old) p.old.render (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).video }
+{
     let target = p.cc.saturating_sub(LAG);
     if !p.render {
         follow(p);
@@ -261,13 +267,16 @@ pub fn run(p: &mut Ppu, video: &mut Video) {
         p.fifo.synced = false;
         return;
     }
-    while p.fifo.cc + step <= target {
+    // Every turn moves `cc` on by at least `step`, so this many bound the loop.
+    let mut n = target.saturating_sub(p.fifo.cc) / step;
+    while n > 0 && p.fifo.cc.wrapping_add(step) <= target {
+        n = n - 1;
         if p.fifo.q_n == 0 && p.fifo.lcdc & 0x80 != 0 {
             let idle = line::idle_dots(p) as u64;
-            let room = (target - p.fifo.cc) / step - 1;
+            let room = (target.wrapping_sub(p.fifo.cc) / step).saturating_sub(1);
             let k = if idle < room { idle } else { room };
             if k > 0 {
-                p.fifo.cc = p.fifo.cc + k * step;
+                p.fifo.cc = p.fifo.cc.wrapping_add(k.wrapping_mul(step));
                 line::skip(p, k as u16);
             }
         }
@@ -275,7 +284,7 @@ pub fn run(p: &mut Ppu, video: &mut Video) {
         if p.fifo.q_n != 0 {
             queue::apply_due(p, start);
         }
-        p.fifo.cc = start + step;
+        p.fifo.cc = start.wrapping_add(step);
         if p.fifo.lcdc & 0x80 != 0 {
             line::dot(p, start, video);
         } else {
@@ -285,7 +294,10 @@ pub fn run(p: &mut Ppu, video: &mut Video) {
 }
 
 /// Rendering is off (or the clock jumped): apply what is queued and stand at the clock.
-pub fn follow(p: &mut Ppu) {
+#[total]
+pub fn follow(p: &mut Ppu)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_b.follow (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) } }
+{
     queue::apply_all(p);
     p.fifo.cc = p.cc;
     p.fifo.synced = false;

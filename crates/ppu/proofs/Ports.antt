@@ -1,0 +1,158 @@
+-- Proofs of lib.rt's dot contracts. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod Ports ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, bit_and
+from native.Bool use eqb, ltb
+from RattleGenerated.Prelude use inl, inr, refl
+from std.Bool use Bool, cond, false, true
+from std.Path use ◌≡◌, ap, sym
+from Rattle.ppu.specs.PpuAbs use core, fifo
+from Rattle.ppu.specs.PpuVideoAbs use video
+from Rattle.ppu.specs.PpuState use PpuCore, PpuFifo
+from Rattle.ppu.specs.PpuVideo use PpuVideo
+from Rattle.ppu.specs.PpuPort use refresh_ev_next, flush, flush_result
+from Rattle.ppu.specs.PpuLcd use lcd_off, catch_up
+from Rattle.ppu.specs.PpuRenderRun use update
+from Rattle.ppu.specs.PpuPortLcd use dot_run, dot_core, dot_video, dot_clock, dot_off_at,
+    off_next, draw_fifo, draw_picture, dot_fifo, dot_picture
+from Rattle.ppu.crate.needs use
+    impl-Ppu-dot_run-returns-goal, impl-Ppu-dot_run-returns-clause-unnamed-2-goal,
+    impl-Ppu-dot_timing-returns-goal, impl-Ppu-dot_timing-returns-clause-unnamed-2-goal,
+    impl-Ppu-dot_timing-returns-clause-unnamed-3-goal,
+    impl-Ppu-dot-returns-goal, impl-Ppu-dot-returns-clause-unnamed-2-goal,
+    impl-Ppu-dot-returns-clause-unnamed-3-goal
+
+pub ports-tr : {A : Type 0} {x y z : A} → x ≡ y → y ≡ z → x ≡ z
+ports-tr h1 h2 = grind only (h1, h2)
+
+pub ports-pick_true : {A : Type 0} → (b : Bool) → (x y : A) → b ≡ true → cond b x y ≡ x
+ports-pick_true true x y _ = refl
+ports-pick_true false x y h = grind only (h)
+
+pub ports-pick_false : {A : Type 0} → (b : Bool) → (x y : A) → b ≡ false → cond b x y ≡ y
+ports-pick_false false x y _ = refl
+ports-pick_false true x y h = grind only (h)
+
+-- ---- The renderer, and the events if one is due.
+
+pub impl-Ppu-dot_run-returns {𝓁} : impl-Ppu-dot_run-returns-goal {𝓁}
+impl-Ppu-dot_run-returns known =
+  let o : PpuCore = core known.args.self.old in
+  let early : PpuCore = update o o.cc in
+  let late : PpuCore = refresh_ev_next (catch_up o o.cc) in
+  elim known.if-cc-ev_next.branch [
+      inl way ↦
+        let h : ltb o.cc o.ev_next ≡ true = grind only (way.if-cc-ev_next.is) in
+        ports-tr way.update.ensures.value (sym (ports-pick_true (ltb o.cc o.ev_next) early late h))
+    | inr way ↦
+        let h : ltb o.cc o.ev_next ≡ false = grind only (way.if-cc-ev_next.is) in
+        let e : core known.args.self.new ≡ late =
+          ports-tr (ap (λ s. s.core) way.refresh_ev_next.ensures.value)
+            (ap refresh_ev_next way.update-else-cc-ev_next.ensures.value) in
+        ports-tr e (sym (ports-pick_false (ltb o.cc o.ev_next) early late h))
+  ]
+
+pub impl-Ppu-dot_run-returns-clause-unnamed-2 {𝓁} : impl-Ppu-dot_run-returns-clause-unnamed-2-goal {𝓁}
+impl-Ppu-dot_run-returns-clause-unnamed-2 known =
+  elim known.if-cc-ev_next.branch [
+      inl way ↦ way.update.ensures.unnamed-2
+    | inr way ↦ grind (way.update-else-cc-ev_next.ensures.unnamed-2, way.refresh_ev_next.ensures.value)
+  ]
+
+-- ---- dot: the timing part, then the pixel engine on what it left.
+
+pub impl-Ppu-dot-returns {𝓁} : impl-Ppu-dot-returns-goal {𝓁}
+impl-Ppu-dot-returns known =
+  ports-tr known.dot_draw.ensures.value known.dot_timing.ensures.value
+
+pub impl-Ppu-dot-returns-clause-unnamed-2 {𝓁} : impl-Ppu-dot-returns-clause-unnamed-2-goal {𝓁}
+impl-Ppu-dot-returns-clause-unnamed-2 known =
+  let o : PpuCore = core known.args.self.old in
+  let v : PpuVideo = video known.args.video.old in
+  let f : PpuFifo = fifo known.args.self.old.fifo in
+  let r : Bool = known.args.self.old.render in
+  let mid = known.borrow-dot_timing-2.new in
+  let mv = video known.borrow-dot_timing.new in
+  let ec : core mid ≡ dot_core o = known.dot_timing.ensures.value in
+  let ev : mv ≡ dot_video o v = known.dot_timing.ensures.unnamed-2 in
+  let er : mid.render ≡ r = known.dot_timing.ensures.unnamed-3.0 in
+  let ef : fifo mid.fifo ≡ f = ap fifo known.dot_timing.ensures.unnamed-3.1 in
+  ports-tr known.dot_draw.ensures.unnamed-2
+    (ports-tr (ap (λ c. draw_fifo c mid.render (fifo mid.fifo) mv) ec)
+      (ports-tr (ap (λ x. draw_fifo (dot_core o) x (fifo mid.fifo) mv) er)
+        (ports-tr (ap (λ x. draw_fifo (dot_core o) r x mv) ef)
+          (ap (λ x. draw_fifo (dot_core o) r f x) ev))))
+
+pub impl-Ppu-dot-returns-clause-unnamed-3 {𝓁} : impl-Ppu-dot-returns-clause-unnamed-3-goal {𝓁}
+impl-Ppu-dot-returns-clause-unnamed-3 known =
+  let o : PpuCore = core known.args.self.old in
+  let v : PpuVideo = video known.args.video.old in
+  let f : PpuFifo = fifo known.args.self.old.fifo in
+  let r : Bool = known.args.self.old.render in
+  let mid = known.borrow-dot_timing-2.new in
+  let mv = video known.borrow-dot_timing.new in
+  let ec : core mid ≡ dot_core o = known.dot_timing.ensures.value in
+  let ev : mv ≡ dot_video o v = known.dot_timing.ensures.unnamed-2 in
+  let er : mid.render ≡ r = known.dot_timing.ensures.unnamed-3.0 in
+  let ef : fifo mid.fifo ≡ f = ap fifo known.dot_timing.ensures.unnamed-3.1 in
+  ports-tr known.dot_draw.ensures.unnamed-3
+    (ports-tr (ap (λ c. draw_picture c mid.render (fifo mid.fifo) mv) ec)
+      (ports-tr (ap (λ x. draw_picture (dot_core o) x (fifo mid.fifo) mv) er)
+        (ports-tr (ap (λ x. draw_picture (dot_core o) r x mv) ef)
+          (ap (λ x. draw_picture (dot_core o) r f x) ev))))
+
+-- ---- The dot up to the pixel engine.
+
+pub impl-Ppu-dot_timing-returns {𝓁} : impl-Ppu-dot_timing-returns-goal {𝓁}
+impl-Ppu-dot_timing-returns known =
+  let q : PpuCore = dot_clock (core known.args.self.old) in
+  let e0 : core known.borrow-dot_clock.new ≡ q = known.dot_clock.ensures.value in
+  let off : PpuCore = dot_off_at q (off_next q) in
+  let on : PpuCore = flush (dot_run q) in
+  elim known.if-lcdc-eq0.branch [
+      inl way ↦
+        let h0 : lcd_off (core known.borrow-dot_clock.new) ≡ true = grind only (lcd_off, way.if-lcdc-eq0.is) in
+        let h : lcd_off q ≡ true = ports-tr (ap lcd_off (sym e0)) h0 in
+        let e : core known.args.self.new ≡ off =
+          ports-tr way.dot_off.ensures.value (ap (λ x. dot_off_at x (off_next x)) e0) in
+        ports-tr e (sym (ports-pick_true (lcd_off q) off on h))
+    | inr way ↦
+        let h0 : lcd_off (core known.borrow-dot_clock.new) ≡ false = grind only (lcd_off, way.if-lcdc-eq0.is) in
+        let h : lcd_off q ≡ false = ports-tr (ap lcd_off (sym e0)) h0 in
+        let e1 : core way.borrow-dot_run.new ≡ dot_run q =
+          ports-tr way.dot_run.ensures.value (ap dot_run e0) in
+        let e : core known.args.self.new ≡ on =
+          ports-tr (ap (λ s. s.core) way.flush.ensures.value.0) (ap flush e1) in
+        ports-tr e (sym (ports-pick_false (lcd_off q) off on h))
+  ]
+
+pub impl-Ppu-dot_timing-returns-clause-unnamed-2 {𝓁} : impl-Ppu-dot_timing-returns-clause-unnamed-2-goal {𝓁}
+impl-Ppu-dot_timing-returns-clause-unnamed-2 known =
+  let q : PpuCore = dot_clock (core known.args.self.old) in
+  let e0 : core known.borrow-dot_clock.new ≡ q = known.dot_clock.ensures.value in
+  let v : PpuVideo = video known.args.video.old in
+  let on : PpuVideo = flush_result (dot_run q) v in
+  elim known.if-lcdc-eq0.branch [
+      inl way ↦
+        let h0 : lcd_off (core known.borrow-dot_clock.new) ≡ true = grind only (lcd_off, way.if-lcdc-eq0.is) in
+        let h : lcd_off q ≡ true = ports-tr (ap lcd_off (sym e0)) h0 in
+        ports-tr (ap video way.end-video) (sym (ports-pick_true (lcd_off q) v on h))
+    | inr way ↦
+        let h0 : lcd_off (core known.borrow-dot_clock.new) ≡ false = grind only (lcd_off, way.if-lcdc-eq0.is) in
+        let h : lcd_off q ≡ false = ports-tr (ap lcd_off (sym e0)) h0 in
+        let e1 : core way.borrow-dot_run.new ≡ dot_run q =
+          ports-tr way.dot_run.ensures.value (ap dot_run e0) in
+        let e : video known.args.video.new ≡ on =
+          ports-tr way.flush.ensures.value.1 (ap (λ x. flush_result x v) e1) in
+        ports-tr e (sym (ports-pick_false (lcd_off q) v on h))
+  ]
+
+pub impl-Ppu-dot_timing-returns-clause-unnamed-3 {𝓁} : impl-Ppu-dot_timing-returns-clause-unnamed-3-goal {𝓁}
+impl-Ppu-dot_timing-returns-clause-unnamed-3 known =
+  elim known.if-lcdc-eq0.branch [
+      inl way ↦
+        (ports-tr way.dot_off.ensures.unnamed-2.0 known.dot_clock.ensures.unnamed-2.0,
+         ports-tr way.dot_off.ensures.unnamed-2.1 known.dot_clock.ensures.unnamed-2.1)
+    | inr way ↦ grind (way.flush.ensures.value, way.dot_run.ensures.unnamed-2, known.dot_clock.ensures.unnamed-2)
+  ]

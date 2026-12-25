@@ -1,0 +1,353 @@
+-- The PPU's pixel engine never reads the picture: its state after a step is the same whatever
+-- picture it draws into. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod Indep ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, bit_and, ◌/◌, bit_and
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, false, true, cond, not, ◌&&◌
+from RattleGenerated.Prelude use refl
+from std.Path use ◌≡◌, subst
+from Rattle.ppu.specs.PpuState use PpuCore, PpuFifo
+from Rattle.ppu.specs.PpuVideo use PpuVideo
+from Rattle.ppu.specs.PpuFifoB use
+    PpuDrawn, drawn, abort_line, fill, end_filled, end, finish_end, finish, obj_check,
+    after_window, top_started, top_window, top, start, obj_a, obj_b, obj_c, obj_d, tick_obj_wait,
+    tick_step, tick, line_cut, line_start, dot_begun, dot_idle, dot_run, dot, run_drawn, run_dot,
+    run_loop, run_on, run
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub record same (a : PpuDrawn) (b : PpuDrawn) : Type 0 where
+  pub eq : a.fifo ≡ b.fifo
+
+pub cond_same : (b : Bool) → (x y x' y' : PpuDrawn) → same x x' → same y y'
+    → same (cond b x y) (cond b x' y')
+cond_same true x y x' y' h k = record { eq = h.eq }
+cond_same false x y x' y' h k = record { eq = k.eq }
+
+pub same_refl : (f : PpuFifo) → (v w : PpuVideo) → same (drawn f v) (drawn f w)
+same_refl f v w = record { eq = refl }
+
+pub fill_same : (k : ℕ) → (c : PpuCore) → (d e : PpuDrawn) → same d e → same (fill k c d) (fill k c e)
+fill_same zero c d e h = record { eq = h.eq }
+fill_same (suc k) c d e h = fill_same k c _ _ (record { eq = grind (h.eq) })
+
+pub end_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (end c f v) (end c f w)
+unfolding end
+end_same c f v w =
+  let k : same (fill (160 - f.lcd_x) c (drawn (Rattle.ppu.specs.PpuFifoB.end_start f) v))
+      (fill (160 - f.lcd_x) c (drawn (Rattle.ppu.specs.PpuFifoB.end_start f) w)) =
+    fill_same (160 - f.lcd_x) c (drawn (Rattle.ppu.specs.PpuFifoB.end_start f) v)
+      (drawn (Rattle.ppu.specs.PpuFifoB.end_start f) w)
+      (same_refl (Rattle.ppu.specs.PpuFifoB.end_start f) v w) in
+  record { eq = grind (k.eq) }
+
+pub finish_end_drawn : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo)
+    → same (finish_end c (drawn f v)) (finish_end c (drawn f w))
+finish_end_drawn c f v w =
+  cond_same (eqb f.position_in_line 160) (end c f v) (drawn (Rattle.ppu.specs.PpuFifoB.sleep f 0 1) v)
+    (end c f w) (drawn (Rattle.ppu.specs.PpuFifoB.sleep f 0 1) w)
+    (end_same c f v w) (same_refl (Rattle.ppu.specs.PpuFifoB.sleep f 0 1) v w)
+
+pub finish_end_same : (c : PpuCore) → (d e : PpuDrawn) → same d e → same (finish_end c d) (finish_end c e)
+finish_end_same c d e h =
+  subst (λ f. same (finish_end c d) (finish_end c (drawn f e.video))) h.eq
+    (finish_end_drawn c d.fifo d.video e.video)
+
+pub finish_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (finish c f v) (finish c f w)
+unfolding finish
+finish_same c f v w =
+  finish_end_drawn c (Rattle.ppu.specs.PpuFifoA.advance c (Rattle.ppu.specs.PpuFifoA.render c (Rattle.ppu.specs.PpuFifoB.finish_clear f)))
+    (Rattle.ppu.specs.PpuFifoA.render_picture c (Rattle.ppu.specs.PpuFifoB.finish_clear f) v) (Rattle.ppu.specs.PpuFifoA.render_picture c (Rattle.ppu.specs.PpuFifoB.finish_clear f) w)
+
+pub obj_check_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (obj_check c f v) (obj_check c f w)
+unfolding obj_check
+obj_check_same c f v w =
+  cond_same (Rattle.ppu.specs.PpuFifoB.object_due c f)
+    (drawn (Rattle.ppu.specs.PpuFifoB.obj_wait c f) v)
+    (finish (c) (f) v)
+    (drawn (Rattle.ppu.specs.PpuFifoB.obj_wait c f) w)
+    (finish (c) (f) w)
+    (same_refl (Rattle.ppu.specs.PpuFifoB.obj_wait c f) v w)
+    (finish_same (c) (f) v w)
+
+pub after_window_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (after_window c f v) (after_window c f w)
+unfolding after_window
+after_window_same c f v w = obj_check_same c (record (Rattle.ppu.specs.PpuFifoB.dropped f) { during_object_fetch = true }) v w
+
+pub top_started_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (top_started c f v) (top_started c f w)
+top_started_same c f v w =
+  cond_same (eqb f.wx 0 && not (eqb (bit_and f.scx 7) 0) && not c.cgb)
+    (drawn (Rattle.ppu.specs.PpuFifoB.sleep f 1 1) v)
+    (after_window (c) (Rattle.ppu.specs.PpuFifoB.window_tail f) v)
+    (drawn (Rattle.ppu.specs.PpuFifoB.sleep f 1 1) w)
+    (after_window (c) (Rattle.ppu.specs.PpuFifoB.window_tail f) w)
+    (same_refl (Rattle.ppu.specs.PpuFifoB.sleep f 1 1) v w)
+    (after_window_same (c) (Rattle.ppu.specs.PpuFifoB.window_tail f) v w)
+
+pub top_window_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (top_window c f v) (top_window c f w)
+top_window_same c f v w =
+  cond_same (Rattle.ppu.specs.PpuFifoB.window_should_start_result c f)
+    (top_started (c) (Rattle.ppu.specs.PpuFifoA.bg_clear (Rattle.ppu.specs.PpuFifoB.window_line (Rattle.ppu.specs.PpuFifoB.window_should_start c f))) v)
+    (after_window (c) (Rattle.ppu.specs.PpuFifoB.top_missed c (Rattle.ppu.specs.PpuFifoB.window_should_start c f)) v)
+    (top_started (c) (Rattle.ppu.specs.PpuFifoA.bg_clear (Rattle.ppu.specs.PpuFifoB.window_line (Rattle.ppu.specs.PpuFifoB.window_should_start c f))) w)
+    (after_window (c) (Rattle.ppu.specs.PpuFifoB.top_missed c (Rattle.ppu.specs.PpuFifoB.window_should_start c f)) w)
+    (top_started_same (c) (Rattle.ppu.specs.PpuFifoA.bg_clear (Rattle.ppu.specs.PpuFifoB.window_line (Rattle.ppu.specs.PpuFifoB.window_should_start c f))) v w)
+    (after_window_same (c) (Rattle.ppu.specs.PpuFifoB.top_missed c (Rattle.ppu.specs.PpuFifoB.window_should_start c f)) v w)
+
+pub top_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (top c f v) (top c f w)
+unfolding top
+top_same c f v w =
+  cond_same (f.wy_just_checked)
+    (after_window (c) (record f { wy_just_checked = false }) v)
+    (cond (f.win_start_req) (after_window (c) (Rattle.ppu.specs.PpuFifoB.top_request f) v) (cond (not f.wx_triggered && f.wy_triggered && Rattle.ppu.specs.PpuFifoA.set_in f.lcdc 32) (top_window (c) (f) v) (after_window (c) (f) v)))
+    (after_window (c) (record f { wy_just_checked = false }) w)
+    (cond (f.win_start_req) (after_window (c) (Rattle.ppu.specs.PpuFifoB.top_request f) w) (cond (not f.wx_triggered && f.wy_triggered && Rattle.ppu.specs.PpuFifoA.set_in f.lcdc 32) (top_window (c) (f) w) (after_window (c) (f) w)))
+    (after_window_same (c) (record f { wy_just_checked = false }) v w)
+    (cond_same (f.win_start_req)
+    (after_window (c) (Rattle.ppu.specs.PpuFifoB.top_request f) v)
+    (cond (not f.wx_triggered && f.wy_triggered && Rattle.ppu.specs.PpuFifoA.set_in f.lcdc 32) (top_window (c) (f) v) (after_window (c) (f) v))
+    (after_window (c) (Rattle.ppu.specs.PpuFifoB.top_request f) w)
+    (cond (not f.wx_triggered && f.wy_triggered && Rattle.ppu.specs.PpuFifoA.set_in f.lcdc 32) (top_window (c) (f) w) (after_window (c) (f) w))
+    (after_window_same (c) (Rattle.ppu.specs.PpuFifoB.top_request f) v w)
+    (cond_same (not f.wx_triggered && f.wy_triggered && Rattle.ppu.specs.PpuFifoA.set_in f.lcdc 32)
+    (top_window (c) (f) v)
+    (after_window (c) (f) v)
+    (top_window (c) (f) w)
+    (after_window (c) (f) w)
+    (top_window_same (c) (f) v w)
+    (after_window_same (c) (f) v w)))
+
+pub start_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (start c f v) (start c f w)
+unfolding start
+start_same c f v w = top_same c (record (Rattle.ppu.specs.PpuFifoB.start_pending (Rattle.ppu.specs.PpuFifoB.start_first (Rattle.ppu.specs.PpuFifoB.start_fifos f))) { m3 = true }) v w
+
+pub obj_a_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (obj_a c f v) (obj_a c f w)
+obj_a_same c f v w =
+  cond_same (f.object_fetch_aborted)
+    (finish (c) (f) v)
+    (drawn (Rattle.ppu.specs.PpuFifoB.sleep (Rattle.ppu.specs.PpuFifoB.obj_read c (Rattle.ppu.specs.PpuFifoA.advance c f)) 4 2) v)
+    (finish (c) (f) w)
+    (drawn (Rattle.ppu.specs.PpuFifoB.sleep (Rattle.ppu.specs.PpuFifoB.obj_read c (Rattle.ppu.specs.PpuFifoA.advance c f)) 4 2) w)
+    (finish_same (c) (f) v w)
+    (same_refl (Rattle.ppu.specs.PpuFifoB.sleep (Rattle.ppu.specs.PpuFifoB.obj_read c (Rattle.ppu.specs.PpuFifoA.advance c f)) 4 2) v w)
+
+pub obj_b_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (obj_b c f v) (obj_b c f w)
+obj_b_same c f v w =
+  cond_same (f.object_fetch_aborted)
+    (finish (c) (f) v)
+    (drawn (Rattle.ppu.specs.PpuFifoB.sleep (Rattle.ppu.specs.PpuFifoB.obj_low c f) 5 2) v)
+    (finish (c) (f) w)
+    (drawn (Rattle.ppu.specs.PpuFifoB.sleep (Rattle.ppu.specs.PpuFifoB.obj_low c f) 5 2) w)
+    (finish_same (c) (f) v w)
+    (same_refl (Rattle.ppu.specs.PpuFifoB.sleep (Rattle.ppu.specs.PpuFifoB.obj_low c f) 5 2) v w)
+
+pub obj_c_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (obj_c c f v) (obj_c c f w)
+obj_c_same c f v w =
+  cond_same (f.object_fetch_aborted)
+    (finish (c) (f) v)
+    (drawn (Rattle.ppu.specs.PpuFifoB.sleep (Rattle.ppu.specs.PpuFifoB.obj_high c (record f { during_object_fetch = false })) 6 1) v)
+    (finish (c) (f) w)
+    (drawn (Rattle.ppu.specs.PpuFifoB.sleep (Rattle.ppu.specs.PpuFifoB.obj_high c (record f { during_object_fetch = false })) 6 1) w)
+    (finish_same (c) (f) v w)
+    (same_refl (Rattle.ppu.specs.PpuFifoB.sleep (Rattle.ppu.specs.PpuFifoB.obj_high c (record f { during_object_fetch = false })) 6 1) v w)
+
+pub obj_d_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (obj_d c f v) (obj_d c f w)
+unfolding obj_d
+obj_d_same c f v w = obj_check_same c (Rattle.ppu.specs.PpuFifoB.obj_done c (Rattle.ppu.specs.PpuFifoB.obj_row c f)) v w
+
+pub tick_obj_wait_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (tick_obj_wait c f v) (tick_obj_wait c f w)
+tick_obj_wait_same c f v w =
+  cond_same (f.object_fetch_aborted)
+    (finish (c) (f) v)
+    (drawn (Rattle.ppu.specs.PpuFifoB.obj_wait c f) v)
+    (finish (c) (f) w)
+    (drawn (Rattle.ppu.specs.PpuFifoB.obj_wait c f) w)
+    (finish_same (c) (f) v w)
+    (same_refl (Rattle.ppu.specs.PpuFifoB.obj_wait c f) v w)
+
+pub tick_step_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (tick_step c f v) (tick_step c f w)
+tick_step_same c f v w =
+  cond_same (eqb f.step 0)
+    (top (c) (f) v)
+    (cond (eqb f.step 1) (after_window (c) (Rattle.ppu.specs.PpuFifoB.window_tail f) v) (cond (eqb f.step 2) (tick_obj_wait (c) (f) v) (cond (eqb f.step 3) (obj_a (c) (f) v) (cond (eqb f.step 4) (obj_b (c) (f) v) (cond (eqb f.step 5) (obj_c (c) (f) v) (obj_d (c) (f) v))))))
+    (top (c) (f) w)
+    (cond (eqb f.step 1) (after_window (c) (Rattle.ppu.specs.PpuFifoB.window_tail f) w) (cond (eqb f.step 2) (tick_obj_wait (c) (f) w) (cond (eqb f.step 3) (obj_a (c) (f) w) (cond (eqb f.step 4) (obj_b (c) (f) w) (cond (eqb f.step 5) (obj_c (c) (f) w) (obj_d (c) (f) w))))))
+    (top_same (c) (f) v w)
+    (cond_same (eqb f.step 1)
+    (after_window (c) (Rattle.ppu.specs.PpuFifoB.window_tail f) v)
+    (cond (eqb f.step 2) (tick_obj_wait (c) (f) v) (cond (eqb f.step 3) (obj_a (c) (f) v) (cond (eqb f.step 4) (obj_b (c) (f) v) (cond (eqb f.step 5) (obj_c (c) (f) v) (obj_d (c) (f) v)))))
+    (after_window (c) (Rattle.ppu.specs.PpuFifoB.window_tail f) w)
+    (cond (eqb f.step 2) (tick_obj_wait (c) (f) w) (cond (eqb f.step 3) (obj_a (c) (f) w) (cond (eqb f.step 4) (obj_b (c) (f) w) (cond (eqb f.step 5) (obj_c (c) (f) w) (obj_d (c) (f) w)))))
+    (after_window_same (c) (Rattle.ppu.specs.PpuFifoB.window_tail f) v w)
+    (cond_same (eqb f.step 2)
+    (tick_obj_wait (c) (f) v)
+    (cond (eqb f.step 3) (obj_a (c) (f) v) (cond (eqb f.step 4) (obj_b (c) (f) v) (cond (eqb f.step 5) (obj_c (c) (f) v) (obj_d (c) (f) v))))
+    (tick_obj_wait (c) (f) w)
+    (cond (eqb f.step 3) (obj_a (c) (f) w) (cond (eqb f.step 4) (obj_b (c) (f) w) (cond (eqb f.step 5) (obj_c (c) (f) w) (obj_d (c) (f) w))))
+    (tick_obj_wait_same (c) (f) v w)
+    (cond_same (eqb f.step 3)
+    (obj_a (c) (f) v)
+    (cond (eqb f.step 4) (obj_b (c) (f) v) (cond (eqb f.step 5) (obj_c (c) (f) v) (obj_d (c) (f) v)))
+    (obj_a (c) (f) w)
+    (cond (eqb f.step 4) (obj_b (c) (f) w) (cond (eqb f.step 5) (obj_c (c) (f) w) (obj_d (c) (f) w)))
+    (obj_a_same (c) (f) v w)
+    (cond_same (eqb f.step 4)
+    (obj_b (c) (f) v)
+    (cond (eqb f.step 5) (obj_c (c) (f) v) (obj_d (c) (f) v))
+    (obj_b (c) (f) w)
+    (cond (eqb f.step 5) (obj_c (c) (f) w) (obj_d (c) (f) w))
+    (obj_b_same (c) (f) v w)
+    (cond_same (eqb f.step 5)
+    (obj_c (c) (f) v)
+    (obj_d (c) (f) v)
+    (obj_c (c) (f) w)
+    (obj_d (c) (f) w)
+    (obj_c_same (c) (f) v w)
+    (obj_d_same (c) (f) v w))))))
+
+pub tick_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (tick c f v) (tick c f w)
+unfolding tick
+tick_same c f v w =
+  cond_same (ltb 1 f.wait)
+    (drawn (record f { wait = f.wait - 1 }) v)
+    (tick_step (c) (record f { wait = 0 }) v)
+    (drawn (record f { wait = f.wait - 1 }) w)
+    (tick_step (c) (record f { wait = 0 }) w)
+    (same_refl (record f { wait = f.wait - 1 }) v w)
+    (tick_step_same (c) (record f { wait = 0 }) v w)
+
+pub abort_same : (c : PpuCore) → (f : PpuFifo) → (line : ℕ) → (v w : PpuVideo)
+    → same (abort_line c f line v) (abort_line c f line w)
+abort_same c f line v w = record { eq = refl }
+
+pub line_cut_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (line_cut c f v) (line_cut c f w)
+line_cut_same c f v w =
+  cond_same (f.m3)
+    (abort_line c f (cond (eqb f.line 0) 153 (f.line - 1)) v)
+    (drawn (f) v)
+    (abort_line c f (cond (eqb f.line 0) 153 (f.line - 1)) w)
+    (drawn (f) w)
+    (abort_same c f (cond (eqb f.line 0) 153 (f.line - 1)) v w)
+    (same_refl (f) v w)
+
+pub line_start_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (line_start c f v) (line_start c f w)
+unfolding line_start
+line_start_same c f v w =
+  let k : same (line_cut c f v) (line_cut c f w) = line_cut_same c f v w in
+  record { eq = grind (k.eq) }
+
+pub dot_begun_same : (c : PpuCore) → (f : PpuFifo) → (v w : PpuVideo) → same (dot_begun c f v) (dot_begun c f w)
+dot_begun_same c f v w =
+  cond_same (eqb f.dot 0)
+    (line_start (c) (f) v)
+    (drawn (f) v)
+    (line_start (c) (f) w)
+    (drawn (f) w)
+    (line_start_same (c) (f) v w)
+    (same_refl (f) v w)
+
+pub dot_idle_same : (c : PpuCore) → (d : ℕ) → (f : PpuFifo) → (v w : PpuVideo)
+    → same (dot_idle c d f v) (dot_idle c d f w)
+dot_idle_same c d f v w =
+  cond_same (eqb d (Rattle.ppu.specs.PpuFifoB.mode3_start_dot c f))
+    (start (c) (f) v)
+    (drawn (f) v)
+    (start (c) (f) w)
+    (drawn (f) w)
+    (start_same (c) (f) v w)
+    (same_refl (f) v w)
+
+pub dot_run_same : (c : PpuCore) → (ln d : ℕ) → (f : PpuFifo) → (v w : PpuVideo)
+    → same (dot_run c ln d f v) (dot_run c ln d f w)
+dot_run_same c ln d f v w =
+  cond_same (leb 144 ln)
+    (drawn (f) v)
+    (cond (f.m3) (tick (c) (f) v) (dot_idle c d (Rattle.ppu.specs.PpuFifoB.dot_scan c d f) v))
+    (drawn (f) w)
+    (cond (f.m3) (tick (c) (f) w) (dot_idle c d (Rattle.ppu.specs.PpuFifoB.dot_scan c d f) w))
+    (same_refl (f) v w)
+    (cond_same (f.m3)
+    (tick (c) (f) v)
+    (dot_idle c d (Rattle.ppu.specs.PpuFifoB.dot_scan c d f) v)
+    (tick (c) (f) w)
+    (dot_idle c d (Rattle.ppu.specs.PpuFifoB.dot_scan c d f) w)
+    (tick_same (c) (f) v w)
+    (dot_idle_same c d (Rattle.ppu.specs.PpuFifoB.dot_scan c d f) v w))
+
+pub dot_run_eq : (c : PpuCore) → (ln d : ℕ) → (f g : PpuFifo) → (v w : PpuVideo) → f ≡ g
+    → same (dot_run c ln d (Rattle.ppu.specs.PpuFifoB.dot_checked c f) v)
+        (dot_run c ln d (Rattle.ppu.specs.PpuFifoB.dot_checked c g) w)
+dot_run_eq c ln d f g v w h =
+  subst (λ x. same (dot_run c ln d (Rattle.ppu.specs.PpuFifoB.dot_checked c f) v)
+      (dot_run c ln d (Rattle.ppu.specs.PpuFifoB.dot_checked c x) w)) h
+    (dot_run_same c ln d (Rattle.ppu.specs.PpuFifoB.dot_checked c f) v w)
+
+pub dot_same : (c : PpuCore) → (f : PpuFifo) → (t : ℕ) → (v w : PpuVideo) → same (dot c f t v) (dot c f t w)
+unfolding dot
+dot_same c f t v w =
+  let ln = Rattle.ppu.specs.PpuFifoB.dot_line c f t in
+  let d = Rattle.ppu.specs.PpuFifoB.dot_dot c f t in
+  let g = Rattle.ppu.specs.PpuFifoB.dot_moved f ln d in
+  dot_run_eq c ln d (dot_begun c g v).fifo (dot_begun c g w).fifo (dot_begun c g v).video
+    (dot_begun c g w).video (dot_begun_same c g v w).eq
+
+pub run_drawn_same : (c : PpuCore) → (g : PpuFifo) → (t : ℕ) → (v w : PpuVideo)
+    → same (run_drawn c g t v) (run_drawn c g t w)
+run_drawn_same c g t v w =
+  cond_same (not (eqb (bit_and g.lcdc 128) 0))
+    (dot (c) (g) (t) v)
+    (drawn (record g { synced = false }) v)
+    (dot (c) (g) (t) w)
+    (drawn (record g { synced = false }) w)
+    (dot_same (c) (g) (t) v w)
+    (same_refl (record g { synced = false }) v w)
+
+pub run_dot_same : (c : PpuCore) → (f : PpuFifo) → (step : ℕ) → (v w : PpuVideo)
+    → same (run_dot c f step v) (run_dot c f step w)
+run_dot_same c f step v w =
+  run_drawn_same c (record (Rattle.ppu.specs.PpuFifoB.run_queued c f) { cc = Rattle.ppu.specs.PpuLycnt.w64 (f.cc + step) }) f.cc v w
+
+pub run_loop_same : (k : ℕ) → (c : PpuCore) → (target step : ℕ) → (f : PpuFifo) → (v w : PpuVideo)
+    → same (run_loop k c target step (drawn f v)) (run_loop k c target step (drawn f w))
+run_loop_same zero c target step f v w = same_refl f v w
+run_loop_same (suc k) c target step f v w =
+  let g = Rattle.ppu.specs.PpuFifoB.run_idle c f target step in
+  let a = run_dot c g step v in
+  let b = run_dot c g step w in
+  let more : same (run_loop k c target step a) (run_loop k c target step b) =
+    subst (λ x. same (run_loop k c target step a) (run_loop k c target step (drawn x b.video)))
+      (run_dot_same c g step v w).eq (run_loop_same k c target step a.fifo a.video b.video) in
+  cond_same (leb (Rattle.ppu.specs.PpuLycnt.w64 (f.cc + step)) target)
+    (run_loop k c target step a) (drawn f v) (run_loop k c target step b) (drawn f w)
+    more (same_refl f v w)
+
+pub run_on_same : (c : PpuCore) → (f : PpuFifo) → (target : ℕ) → (v w : PpuVideo)
+    → same (run_on c f target v) (run_on c f target w)
+run_on_same c f target v w =
+  cond_same (eqb (bit_and f.lcdc 128) 0 && eqb f.q_n 0)
+    (drawn (Rattle.ppu.specs.PpuFifoB.run_off f target) v)
+    (run_loop ((target - f.cc) / Rattle.ppu.specs.PpuFifoB.run_step c) c target (Rattle.ppu.specs.PpuFifoB.run_step c) (drawn f v))
+    (drawn (Rattle.ppu.specs.PpuFifoB.run_off f target) w)
+    (run_loop ((target - f.cc) / Rattle.ppu.specs.PpuFifoB.run_step c) c target (Rattle.ppu.specs.PpuFifoB.run_step c) (drawn f w))
+    (same_refl (Rattle.ppu.specs.PpuFifoB.run_off f target) v w)
+    (run_loop_same ((target - f.cc) / Rattle.ppu.specs.PpuFifoB.run_step c) c target (Rattle.ppu.specs.PpuFifoB.run_step c) f v w)
+
+pub run_same : (c : PpuCore) → (r : Bool) → (f : PpuFifo) → (v w : PpuVideo)
+    → same (run c r f v) (run c r f w)
+run_same c r f v w =
+  cond_same (not r)
+    (drawn (Rattle.ppu.specs.PpuFifoB.follow c f) v)
+    (run_on (c) (f) (c.cc - 4) v)
+    (drawn (Rattle.ppu.specs.PpuFifoB.follow c f) w)
+    (run_on (c) (f) (c.cc - 4) w)
+    (same_refl (Rattle.ppu.specs.PpuFifoB.follow c f) v w)
+    (run_on_same (c) (f) (c.cc - 4) v w)
+
+pub dot_fifo_same : (p : PpuCore) → (r : Bool) → (f : PpuFifo) → (v w : PpuVideo)
+    → Rattle.ppu.specs.PpuPortLcd.dot_fifo p r f v ≡ Rattle.ppu.specs.PpuPortLcd.dot_fifo p r f w
+dot_fifo_same p true f v w =
+  (run_same (Rattle.ppu.specs.PpuPortLcd.dot_core p) true f
+    (Rattle.ppu.specs.PpuPortLcd.dot_video p v) (Rattle.ppu.specs.PpuPortLcd.dot_video p w)).eq
+dot_fifo_same p false f v w = refl

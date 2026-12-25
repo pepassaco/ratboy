@@ -1,0 +1,208 @@
+-- The decisions and jumps of the quick loop (crates/quick/src/lib.rt, derived from
+-- Gambatte-Speedrun r717 libgambatte/src/memory.cpp). SPDX-License-Identifier: GPL-2.0-only.
+--
+-- Each function takes the console's parts it reads; what the PPU answers comes in as arguments.
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option, none, some
+from Rattle.ppu.specs.PpuLcd use ly_value
+from Rattle.ppu.specs.PpuState use PpuCore
+from Rattle.quick.specs.QuickBehind use hits
+from Rattle.cpu.specs.State use ARead, AIdle, AWrite, Access, PExec, PFetch, PHalted, PInterrupt, PLocked, PStopped, Phase
+from Rattle.gb.specs.GbConsole use GbJoypadCore, lines_now
+from Rattle.gb.specs.GbDma use GbDmaCore
+from Rattle.gb.specs.GbHdma use GbHdmaCore, GbReq, RqGeneral, RqHblank, RqNone
+
+-- A PC whose peek reads nothing that is left behind.
+abbrev pub plain_pc : ℕ → Bool
+plain_pc pc =
+    ltb pc 32768 || (leb 49152 pc && ltb pc 65024) || leb 65408 pc
+
+-- M-cycle length in ticks.
+abbrev pub m_ticks : Bool → ℕ
+m_ticks ds = cond ds 4 8
+
+abbrev pub wrap64 : ℕ → ℕ
+wrap64 x = x % 18446744073709551616
+
+abbrev pub smaller : ℕ → ℕ → ℕ
+smaller a b = cond (ltb a b) a b
+
+-- M-cycles from now until the first that starts at or after `d` ticks on.
+abbrev pub whole_cycles : ℕ → ℕ → ℕ
+whole_cycles d m = d / m + cond (eqb (bit_and d (m - 1)) 0) 0 1
+
+abbrev pub capped : ℕ → ℕ → ℕ → ℕ
+capped n cycles stop_cycles =
+    cond (ltb cycles stop_cycles && ltb (stop_cycles - cycles) n) (stop_cycles - cycles) n
+
+-- `cycles_to`: the ticks and cycles now, the speed, `until`, the stop's ticks and cycles.
+abbrev pub cycles_to : ℕ → ℕ → Bool → ℕ → ℕ → ℕ → ℕ
+cycles_to now cycles ds limit stop_ticks stop_cycles =
+    cond (leb (smaller stop_ticks limit) now) 0
+        (capped (whole_cycles (smaller stop_ticks limit - now) (m_ticks ds)) cycles stop_cycles)
+
+-- Fetching, executing, or in an interrupt dispatch before its acknowledgement.
+abbrev pub running : Phase → ℕ → Bool
+running PFetch s = true
+running PExec s = true
+running PInterrupt s = ltb s 4
+running PHalted s = false
+running PStopped s = false
+running PLocked s = false
+
+abbrev pub runnable : Phase → ℕ → ℕ → Bool → Bool → Bool
+runnable p s halt_cycles was_halted halted_before =
+    running p s && eqb halt_cycles 0 && not was_halted && not halted_before
+
+abbrev pub waiting : GbReq → Bool
+waiting RqNone = false
+waiting RqHblank = true
+waiting RqGeneral = true
+
+abbrev pub hdma_on : Bool → Bool → Bool → GbReq → Bool
+hdma_on enabled requested copying r = enabled || requested || copying || waiting r
+
+-- `plain_but_dma`: the HDMA state, the PPU's request flag and HBlank DMA switch, STOP, the
+-- speed switch's pause, a held PPU request, the joypad, and the input's buttons.
+abbrev pub busy : GbHdmaCore → Bool → Bool
+busy h requested = h.copying || waiting h.request || requested
+
+abbrev pub unusual : GbHdmaCore → Bool
+unusual h = h.prefetched || h.short || h.no_irq
+
+abbrev pub joypad_current : GbJoypadCore → Bool → Bool
+joypad_current j held =
+    eqb (lines_now j) j.lines && cond held (not (eqb (lines_now j) 15)) (eqb (lines_now j) 15)
+
+abbrev pub plain_but_dma : GbHdmaCore → Bool → Bool → Bool → ℕ → ℕ → GbJoypadCore → Bool → ℕ → Bool
+plain_but_dma h requested enabled stop_mode pause hold j held buttons =
+    cond (busy h requested) false
+    (cond (unusual h) false
+    (cond (enabled || stop_mode || not (eqb pause 0)) false
+    (cond (not (eqb hold 0)) false
+    (cond (not (eqb j.buttons buttons)) false
+    (joypad_current j held)))))
+
+pub record LeaveHalt : Type 0 where
+  pub ok : Bool
+  pub hdma : GbHdmaCore
+  pub halt_cycles : ℕ
+  pub dma : GbDmaCore
+
+abbrev pub refused : GbHdmaCore → ℕ → GbDmaCore → LeaveHalt
+refused h halt_cycles d = record { ok = false; hdma = h; halt_cycles = halt_cycles; dma = d }
+
+abbrev pub unhalted : GbHdmaCore → GbHdmaCore
+unhalted h = cond h.was_halted (record h { halt_state = 0; was_halted = false }) h
+
+-- `leave_halt`: the phase and step, whether the CPU is held, HDMA, whether HBlank DMA is on,
+-- the halted count and OAM DMA.
+abbrev pub leave_halt : Phase → ℕ → Bool → GbHdmaCore → Bool → ℕ → GbDmaCore → LeaveHalt
+leave_halt p s held h enabled halt_cycles d =
+    cond (not (running p s) || held) (refused h halt_cycles d)
+    (cond (h.was_halted && (eqb h.halt_state 2 || enabled)) (refused h halt_cycles d)
+    (record {
+        ok = true; hdma = unhalted h; halt_cycles = 0;
+        dma = record d { halted_before = false };
+    }))
+
+-- A saturating 32-bit add.
+abbrev pub sat32 : ℕ → ℕ → ℕ
+sat32 a b = smaller (a + b) 4294967295
+
+-- `n` M-cycles jumped over while halted (`skip_halt`).
+abbrev pub skipped_cycles : ℕ → ℕ → ℕ
+skipped_cycles cycles n = wrap64 (cycles + n)
+
+abbrev pub skipped_ticks : ℕ → ℕ → Bool → ℕ
+skipped_ticks ticks n ds = wrap64 (ticks + wrap64 (n * m_ticks ds))
+
+abbrev pub skipped_halt : ℕ → ℕ → ℕ
+skipped_halt halt_cycles n = sat32 halt_cycles (smaller n 4294967295)
+
+-- `skip_stall`'s count of M-cycles.
+abbrev pub stall_n : ℕ → ℕ → ℕ
+stall_n n stall = cond (ltb stall n) stall n
+
+abbrev pub idle : Access → Bool
+idle AIdle = true
+idle (ARead a) = false
+idle (AWrite a v) = false
+
+abbrev pub executing : Phase → Bool
+executing PExec = true
+executing PFetch = false
+executing PInterrupt = false
+executing PHalted = false
+executing PStopped = false
+executing PLocked = false
+
+-- HALT's check M-cycle: executing $76, step 1.
+abbrev pub halt_check_due : Phase → ℕ → ℕ → Bool
+halt_check_due p opcode step = executing p && eqb opcode 118 && eqb step 1
+
+-- IE & IF.
+abbrev pub pending : ℕ → ℕ → ℕ
+pending ie iflag = bit_and (bit_and ie iflag) 31
+
+-- `halted_cycle` does nothing: interrupts held off, a DMG waking, or an access that is not idle.
+abbrev pub halted_refused : Bool → Bool → ℕ → Access → Bool
+halted_refused no_irq cgb waiting_irqs next =
+    no_irq || (not cgb && not (eqb waiting_irqs 0)) || not (idle next)
+
+-- HDMA as a halted M-cycle leaves it (`hdma::track_halt` noting the HALT).
+abbrev pub halted_hdma : GbHdmaCore → GbHdmaCore
+halted_hdma h =
+    record (cond h.was_halted h (record h { halt_state = h.halt_snapshot })) { was_halted = true }
+
+-- The PPU clock of an M-cycle's access: the clock behind, and the dots since `synced`.
+abbrev pub ppu_cc_now : ℕ → ℕ → ℕ → ℕ → Bool → ℕ
+ppu_cc_now clock phase ticks synced ds =
+    wrap64 (clock + wrap64 (cond ds 2 1
+        * hits phase (wrap64 (ticks + 18446744073709551616 - synced)) 2))
+
+-- LY as a read sees it with the PPU left behind, or none if the LY counter has moved.
+abbrev pub ly_now : PpuCore → ℕ → Option ℕ
+ly_now p now =
+    cond (eqb (bit_and p.lcdc 128) 0) (some 0)
+        (cond (leb p.ly_time now) none (some (ly_value p now)))
+
+-- An access of an I/O register ($FF00-$FF7F).
+abbrev pub io_address : ℕ → Bool
+io_address a = leb 65280 a && ltb a 65408
+
+abbrev pub io_access : Access → Bool
+io_access (ARead a) = io_address a
+io_access (AWrite a v) = io_address a
+io_access AIdle = false
+
+abbrev pub halted_or_stopped : Phase → Bool
+halted_or_stopped PHalted = true
+halted_or_stopped PStopped = true
+halted_or_stopped PFetch = false
+halted_or_stopped PExec = false
+halted_or_stopped PInterrupt = false
+halted_or_stopped PLocked = false
+
+-- `touches_apu`: the access, the opcode, the phase and the speed switch's pause.
+abbrev pub touches_apu : Access → ℕ → Phase → ℕ → Bool
+touches_apu next opcode p pause =
+    io_access next || eqb opcode 16 || halted_or_stopped p || not (eqb pause 0)
+
+-- `plain`: no OAM DMA, and `plain_but_dma`.
+abbrev pub without_dma : Bool → Bool → Bool
+without_dma running rest = not running && rest
+
+-- What `halted_cycle` answers.
+abbrev pub taken : Bool → Bool
+taken refused = not refused
+
+-- The IF cache: the value held while it is valid, else the fresh one.
+abbrev pub cached : Bool → ℕ → ℕ → ℕ
+cached valid held fresh = cond valid held fresh
+
+abbrev pub earlier_than : ℕ → ℕ → Bool
+earlier_than a b = ltb a b

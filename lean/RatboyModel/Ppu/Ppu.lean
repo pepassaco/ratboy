@@ -330,10 +330,41 @@ def load_palettes (p : Ppu) (bg obj : ByteArray) : Ppu :=
 def save_state (p : Ppu) (out : ByteArray) : ByteArray :=
   out ++ (State.put { out := .empty, key := false, base := 0 } p).out
 
+/-- `state::in_bounds`: the values the code indexes and subtracts with are in range. -/
+def in_bounds (p : Ppu) : Bool :=
+  decide (p.ly.toNat < 154) && decide (p.fifo.line.toNat < 154) && decide (p.fifo.dot.toNat < 456)
+    && (List.range 144).all (fun i => decide ((p.sprite_num.get! i &&& 0x7F).toNat ≤ 10))
+    && (List.range 1440).all (fun i => decide ((p.sprite_map.get! i).toNat ≤ 78))
+
+/-- `state::close`: `t` at most 2^19 behind or ahead of `cc`. -/
+def close (t cc : UInt64) : Bool := decide (t - cc + 524288 ≤ 1048576)
+
+def close_or_off (t cc : UInt64) : Bool := t == DISABLED || close t cc
+
+def not_ahead (t cc : UInt64) : Bool := t == DISABLED || decide (t ≤ cc) || decide (t - cc ≤ 524288)
+
+/-- `state::ly_close`: the LY event is at its time, within a line of the clock. -/
+def ly_close (ev_ly ly_time cc : UInt64) : Bool :=
+  ev_ly == ly_time && decide (ly_time - cc + 1024 ≤ 2048)
+
+/-- `state::times_ok`: the loaded times fit the clock. -/
+def times_ok (p : Ppu) : Bool :=
+  if decide (4611686018427387904 ≤ p.cc) || decide (2 * FRAME_CYCLES < p.off_cycles) then false
+  else if p.render && !close p.fifo.cc p.cc then false
+  else if p.lcdc &&& 0x80 == 0 then true
+  else close p.now p.cc && ly_close p.ev_ly p.ly_time p.cc
+    && close_or_off p.ev_next p.cc
+    && (List.range 8).all (fun i => close_or_off (p.toCore.evAt i) p.cc)
+    && not_ahead p.next_m0_time p.cc && not_ahead p.lyc_time p.cc && not_ahead p.irq_time p.cc
+
 /-- `load_state`: reads what `save_state` wrote, from `bytes[at]`; the new PPU and offset, or
-`none` (Rattle: `false`, `self` and `at` unchanged) on malformed input. -/
+`none` (Rattle: `false`, `self` and `at` unchanged) on malformed input. A state with
+`r717_pixels` set is malformed (the console never sets it), and so is one with more than 32
+queued pixels or with a value `in_bounds` or a time `times_ok` refuses. -/
 def load_state (p : Ppu) (bytes : ByteArray) (at_ : Nat) : Option (Ppu × Nat) :=
-  State.get p bytes at_
+  match State.get p bytes at_ with
+  | some (q, n) => if q.r717_pixels || decide (q.pend_n > 32) || !in_bounds q || !times_ok q then none else some (q, n)
+  | none => none
 
 /-- `key`: `save_state` without pure output, absolute times relative to `cc`. -/
 def key (p : Ppu) (out : ByteArray) : ByteArray :=

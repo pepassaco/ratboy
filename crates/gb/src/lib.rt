@@ -6,6 +6,7 @@
 //! No IO here. See docs/design.md, docs/interfaces.md, docs/semantics-gb.md and docs/timing.md.
 #![dialect(Rust)]
 #![targets("x86_64-linux")]
+#![total]
 
 pub mod bus;
 pub mod clock;
@@ -86,7 +87,9 @@ impl PowerOn {
 
     /// The silicon revision: CGB-C (3 on the scale 0..=5 for CGB-0, A, B, C, D, E) or DMG-B.
     #[total]
-    pub fn revision(&self) -> u8 {
+    pub fn revision(&self) -> u8
+        ensures old_silicon { result < 5 }
+    {
         match self.model {
             Model::Cgb => 3,
             Model::Dmg => 1,
@@ -231,6 +234,10 @@ pub struct Gb {
     pub halt_cycles: u32,
 }
 
+/// The most M-cycles one `run_frame` runs: 2^24, 16 s of emulated time and some 950 frames, so no
+/// software that reaches VBlank or leaves the LCD off ever gets near it.
+pub const RUN_FRAME_MAX_CYCLES: u32 = 1 << 24;
+
 impl Gb {
     /// The machine as power is first applied, with `cart` in the slot (its battery RAM and RTC
     /// already loaded), `boot` the boot ROM file (empty for none: the post-boot state is set up
@@ -241,7 +248,23 @@ impl Gb {
     }
 
     /// One CPU M-cycle. This is the step function: see `clock.rt` for the order of events.
-    pub fn cycle(&mut self, input: Input, out: &mut Output) {
+    pub fn cycle(&mut self, input: Input, out: &mut Output)
+        ensures machine {
+            specs.cartabs.hardware self.old.cart.mbc → self.old.powered ≡ true →
+                (specs.machineabs.gb self.new ≡ specs.mcycle.cycle_video specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (λ g. g) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video) × (specs.cartabs.hardware self.new.cart.mbc)
+        }
+        // Power comes back: the chips the power-up leaves are some states (the picture stays).
+        ensures rise {
+            specs.cartabs.hardware self.old.cart.mbc → self.old.powered ≡ false → input.power ≡ true →
+                (p : specs.ppustate.PpuState) × (a : specs.apustate.ApuCore) ×
+                (specs.machineabs.gb self.new ≡ specs.mcycle.cycle_video specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (λ g. specs.power.power_up g p a) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video) × (specs.cartabs.hardware self.new.cart.mbc)
+        }
+        ensures dark {
+            specs.cartabs.hardware self.old.cart.mbc → self.old.powered ≡ false → input.power ≡ false →
+                (specs.machineabs.gb self.new ≡ specs.mcycle.cycle_video specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (λ g. g) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video) × (specs.cartabs.hardware self.new.cart.mbc)
+        }
+        ensures video { out.new.want_video ≡ out.old.want_video }
+    {
         self.joypad.buttons = input.buttons;
         if !power::settle(self, input.power) {
             power::off_cycle(self);
@@ -269,16 +292,28 @@ impl Gb {
 
     /// `cycle` until the next frame boundary: the start of VBlank, or every 70224 dots with the
     /// LCD off (also while the power is off).
+    ///
+    /// Software that keeps switching the LCD off before VBlank puts the frame boundary off without
+    /// end, so this returns after `RUN_FRAME_MAX_CYCLES` in any case: the caller sees that
+    /// `counters.frames` has not changed.
     pub fn run_frame(&mut self, input: Input, out: &mut Output) {
         let frame = self.counters.frames;
-        while self.counters.frames == frame {
+        for _ in 0..RUN_FRAME_MAX_CYCLES {
+            if self.counters.frames != frame {
+                break;
+            }
             self.cycle(input, out);
         }
     }
 
     /// What the CPU would read at `addr` now, without side effects (and ignoring OAM DMA's bus
     /// conflicts).
-    pub fn peek(&self, addr: u16) -> u8 {
+    pub fn peek(&self, addr: u16) -> u8
+        ensures answer {
+            specs.cartabs.hardware self.now.cart.mbc →
+                result ≡ specs.busmachine.peek_plain specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb self.now) addr
+        }
+    {
         bus::peek_plain(self, addr)
     }
 

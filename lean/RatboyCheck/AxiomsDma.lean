@@ -3,6 +3,7 @@ import RatboyModel.Gb.DmaTheorems
 import RatboyModel.Gb.ClockTheorems
 import RatboyModel.Gb.DmaLink
 import RatboyModel.Gb.SpeedLink
+import RatboyModel.Machine.LinkDmaOps
 /-! Axiom audit of the DMA, HDMA, HALT and speed-switch theorems: `propext` and `Quot.sound` only. -/
 
 #print axioms Ratboy.Gb.Dma.running_after
@@ -48,3 +49,17 @@ import RatboyModel.Gb.SpeedLink
 #print axioms Ratboy.Gb.Speed.flip_speed_eq
 #print axioms Ratboy.Gb.Clock.shorten_pause_eq
 #print axioms Ratboy.Gb.Hdma.open_source_eq
+#print axioms Ratboy.Machine.Link.dma_begin_link
+#print axioms Ratboy.Machine.Link.step_during_hdma_link
+#print axioms Ratboy.Machine.Link.poll_link
+#print axioms Ratboy.Machine.Link.track_halt_link
+#print axioms Ratboy.Machine.Link.halt_check_link
+#print axioms Ratboy.Machine.Link.hdma_start_link
+#print axioms Ratboy.Machine.Link.read_source_link
+#print axioms Ratboy.Machine.Link.copy_byte_link
+#print axioms Ratboy.Machine.Link.copy_cycle_link
+#print axioms Ratboy.Machine.Link.hdma_finish_link
+#print axioms Ratboy.Machine.Link.stop_wake_link
+#print axioms Ratboy.Machine.Link.counter_reset_link
+#print axioms Ratboy.Machine.Link.switch_speed_link
+#print axioms Ratboy.Machine.Link.after_clock_link

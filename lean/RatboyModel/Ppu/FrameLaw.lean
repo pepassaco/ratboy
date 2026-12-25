@@ -401,7 +401,7 @@ theorem eff_of {q a q' : Core} {idx : Nat} {t v : UInt64} (hi : idx < 8) (h5 : i
 theorem mem_event_eff (q : Core) (idx : Nat) (t : UInt64) (hi : idx < 8) (hsz : q.ev.size = 8)
     (hev : q.evAt idx = t) (hlyc : q.evAt 3 = q.lyc_time) (hly : q.ly.toNat < 154)
     (ht : t.toNat < 13835058055282000000) (h1 : t.toNat < q.ly_time.toNat)
-    (h2 : q.ly_time.toNat ≤ t.toNat + S q * 456) :
+    (h2 : idx = 3 → q.ly_time.toNat ≤ t.toNat + S q * 456) :
     Eff q (mem_event q idx t) idx t := by
   have hS := S_cases q
   have hcases : idx = 0 ∨ idx = 1 ∨ idx = 2 ∨ idx = 3 ∨ idx = 4 ∨ idx = 5 ∨ idx = 6 ∨ idx = 7 := by
@@ -473,7 +473,7 @@ theorem mem_event_eff (q : Core) (idx : Nat) (t : UInt64) (hi : idx < 8) (hsz : 
       unfold Irqs.lyc_do_event
       dsimp only
       rw [hlt]
-      exact lyc_schedule_gt _ _ _ t hly ht h1 h2
+      exact lyc_schedule_gt _ _ _ t hly ht h1 (h2 rfl)
     let r := Irqs.lyc_do_event q
     let a := if r.2 then flag_irq r.1 2 t else r.1
     have hva : view a = view r.1 := by
@@ -915,7 +915,7 @@ theorem mid_mem {a p lo} (ok : StartOK a) (h : Mid a p lo)
   generalize Render.update p t = r at hm hrev hrt hrmin hs ⊢
   have hrs : S r = a.s := hm.s
   have eff : Eff r (mem_event r idx t) idx t := by
-    refine mem_event_eff r idx t hidx hm.size hrev hm.lyc (hm.ly_lt ok) ?_ ?_ ?_
+    refine mem_event_eff r idx t hidx hm.size hrev hm.lyc (hm.ly_lt ok) ?_ ?_ (fun _ => ?_)
     · comega
     · rw [hrt]; exact htly
     · rw [hrs]
@@ -1167,7 +1167,7 @@ theorem quiet_loop {a} (ok : StartOK a) (cc : UInt64) (hcc : cc.toNat = a.C + a.
               (mem_event (Render.update p (next_mem_event p).1) (next_mem_event p).2
                 (next_mem_event p).1) (next_mem_event p).2 (next_mem_event p).1 := by
             refine mem_event_eff _ _ _ hidx hm.size
-              (by rw [evAt_of_view (render_view p _)]; exact hev) hm.lyc (hm.ly_lt ok) ?_ ?_ ?_
+              (by rw [evAt_of_view (render_view p _)]; exact hev) hm.lyc (hm.ly_lt ok) ?_ ?_ (fun _ => ?_)
             · comega
             · rw [hrt]; exact htly
             · rw [show S (Render.update p (next_mem_event p).1) = a.s from hm.s]
@@ -2514,5 +2514,407 @@ theorem lcd_on_base (p : Core) (data : UInt8) (hc : p.cc.toNat < 922337203685477
       · exact h7
   refine ⟨base, o2.lcdc.trans (s1.lcdc.trans elc), zcc, fun d5 st => ?_⟩
   exact q5 d5 st
+
+
+/-! ## The invariant under the console's register writes
+
+`Ppu.write` runs the LCD up to the clock before it changes a register. With `Base` no event is due
+then, so that run is the renderer alone. -/
+
+/-- Only the followed fields decide `Base`. -/
+theorem base_of_view {p q : Core} (h : Base p) (hv : view q = view p) :
+    Base (Ppu.refresh_ev_next q) := by
+  have hs : Same p q := Same.of_view hv
+  have he : ∀ j, q.evAt j = p.evAt j := evAt_of_view hv
+  have hS : S q = S p := by unfold S; rw [hs.ds]
+  have hl : q.lyc_time = p.lyc_time := congrArg View.lyc_time hv
+  have r := refresh_spec q
+  exact
+    { size := hs.size.trans h.size
+      ly := show q.ly.toNat < 154 by rw [hs.ly]; exact h.ly
+      ly1 := show q.cc.toNat < q.ly_time.toNat by rw [hs.cc, hs.ly_time]; exact h.ly1
+      ly2 := show q.ly_time.toNat ≤ q.cc.toNat + S q * 456 by
+        rw [hs.cc, hs.ly_time, hS]; exact h.ly2
+      ev_ly := show q.ev_ly = q.ly_time by rw [hs.ev_ly, hs.ly_time]; exact h.ev_ly
+      ev := fun j hj => show q.cc.toNat < (q.evAt j).toNat by rw [hs.cc, he]; exact h.ev j hj
+      lyc := show q.evAt 3 = q.lyc_time by rw [he, hl]; exact h.lyc
+      m1le := show (q.evAt 2).toNat ≤ q.cc.toNat + S q * 70224 by
+        rw [hs.cc, he, hS]; exact h.m1le
+      m1 := show ((q.evAt 2).toNat + S q * (q.ly.toNat * 456 + 456)) % (S q * 70224)
+          = (q.ly_time.toNat + S q * vb) % (S q * 70224) by
+        rw [he, hs.ly, hs.ly_time, hS]; exact h.m1
+      next_ly := show (Ppu.refresh_ev_next q).ev_next.toNat ≤ q.ly_time.toNat by
+        rw [← show q.ev_ly = q.ly_time by rw [hs.ev_ly, hs.ly_time]; exact h.ev_ly]; exact r.1
+      next_ev := r.2 }
+
+/-- A change of event times (the mode-1 one excepted) that keeps them after the clock. -/
+theorem base_of_events {p q : Core} (h : Base p) (hs : Same p q)
+    (hev : ∀ j, j < 8 → p.cc.toNat < (q.evAt j).toNat) (hlyc : q.evAt 3 = q.lyc_time)
+    (h2 : q.evAt 2 = p.evAt 2) : Base (Ppu.refresh_ev_next q) := by
+  have hS : S q = S p := by unfold S; rw [hs.ds]
+  have r := refresh_spec q
+  have evly : q.ev_ly = q.ly_time := by rw [hs.ev_ly, hs.ly_time]; exact h.ev_ly
+  exact
+    { size := hs.size.trans h.size
+      ly := show q.ly.toNat < 154 by rw [hs.ly]; exact h.ly
+      ly1 := show q.cc.toNat < q.ly_time.toNat by rw [hs.cc, hs.ly_time]; exact h.ly1
+      ly2 := show q.ly_time.toNat ≤ q.cc.toNat + S q * 456 by
+        rw [hs.cc, hs.ly_time, hS]; exact h.ly2
+      ev_ly := evly
+      ev := fun j hj => show q.cc.toNat < (q.evAt j).toNat by rw [hs.cc]; exact hev j hj
+      lyc := hlyc
+      m1le := show (q.evAt 2).toNat ≤ q.cc.toNat + S q * 70224 by
+        rw [hs.cc, h2, hS]; exact h.m1le
+      m1 := show ((q.evAt 2).toNat + S q * (q.ly.toNat * 456 + 456)) % (S q * 70224)
+          = (q.ly_time.toNat + S q * vb) % (S q * 70224) by
+        rw [h2, hs.ly, hs.ly_time, hS]; exact h.m1
+      next_ly := show (Ppu.refresh_ev_next q).ev_next.toNat ≤ q.ly_time.toNat by
+        rw [← evly]; exact r.1
+      next_ev := r.2 }
+
+/-- With `Base`, running the LCD to the clock runs no event. -/
+theorem update_at_clock (p : Core) (cc : UInt64) (hcc : cc = p.cc)
+    (hly : p.cc.toNat < p.ly_time.toNat) (hevly : p.ev_ly = p.ly_time)
+    (hev : ∀ j, j < 8 → p.cc.toNat < (p.evAt j).toNat) :
+    view (Lcd.update p cc) = view p := by
+  subst hcc
+  unfold Lcd.update
+  split
+  · rfl
+  · have due : p.cc < (if p.ev_ly ≤ (next_mem_event p).1 then p.ev_ly
+        else (next_mem_event p).1) := by
+      rw [UInt64.lt_iff_toNat_lt]
+      split
+      · rw [hevly]; exact hly
+      · obtain ⟨hidx, he, _⟩ := next_mem_spec p
+        rw [← he]; exact hev _ hidx
+    have : update_loop 10000 p p.cc = p := loop_stop 9999 p p.cc due
+    rw [this]
+    exact render_view _ _
+
+theorem update_base {p : Core} (h : Base p) : view (Lcd.update p p.cc) = view p :=
+  update_at_clock p p.cc rfl h.ly1 h.ev_ly h.ev
+
+theorem view_dmg_palette {p : Core} (h : Base p) (which v : UInt8) :
+    view (Lcd.write_dmg_palette p which v p.cc) = view p := by
+  have key : view (if (!p.cgb || p.cgb_dmg) = true then
+      Palette.dmg_palette_change (Lcd.update p p.cc) which v else p) = view p := by
+    split
+    · exact (congrArg (fun x => x.1) (regs_palette_change _ _ _) : _).trans (update_base h)
+    · rfl
+  unfold Lcd.write_dmg_palette
+  dsimp only
+  generalize (if (!p.cgb || p.cgb_dmg) = true then
+    Palette.dmg_palette_change (Lcd.update p p.cc) which v else p) = m at key ⊢
+  split <;> exact key
+
+theorem write_toCore (p : Ppu) (addr : UInt16) (v : UInt8) :
+    (Ppu.write p addr v).toCore = Ppu.refresh_ev_next (Lcd.cpu_write p.toCore addr v) := by
+  unfold Ppu.write
+  dsimp only
+  split <;> rfl
+
+theorem cpu_write_bgp (p : Core) (v : UInt8) :
+    Lcd.cpu_write p 0xFF47 v = Lcd.write_dmg_palette p 0 v p.cc := rfl
+theorem cpu_write_obp0 (p : Core) (v : UInt8) :
+    Lcd.cpu_write p 0xFF48 v = Lcd.write_dmg_palette p 1 v p.cc := rfl
+theorem cpu_write_obp1 (p : Core) (v : UInt8) :
+    Lcd.cpu_write p 0xFF49 v = Lcd.write_dmg_palette p 2 v p.cc := rfl
+theorem cpu_write_lyc (p : Core) (v : UInt8) :
+    Lcd.cpu_write p 0xFF45 v = { Lcd.lyc_change p v p.cc with io_lyc := v } := rfl
+theorem cpu_write_stat (p : Core) (v : UInt8) :
+    Lcd.cpu_write p 0xFF41 v = Lcd.write_stat p v p.cc := rfl
+theorem cpu_write_lcdc (p : Core) (v : UInt8) :
+    Lcd.cpu_write p 0xFF40 v = Lcd.write_lcdc p v p.cc := rfl
+
+/-- BGP, OBP0 and OBP1 writes keep the invariant. -/
+theorem write_palette_base (p : Ppu) (addr : UInt16) (v : UInt8)
+    (ha : addr = 0xFF47 ∨ addr = 0xFF48 ∨ addr = 0xFF49) (h : Base p.toCore) :
+    Base (Ppu.write p addr v).toCore ∧
+    (Quiet p.toCore → Quiet (Ppu.write p addr v).toCore) := by
+  rw [write_toCore]
+  have key : view (Lcd.cpu_write p.toCore addr v) = view p.toCore := by
+    rcases ha with e | e | e <;> subst e
+    · rw [cpu_write_bgp]; exact view_dmg_palette h _ _
+    · rw [cpu_write_obp0]; exact view_dmg_palette h _ _
+    · rw [cpu_write_obp1]; exact view_dmg_palette h _ _
+  refine ⟨base_of_view h key, fun q => ?_⟩
+  exact ⟨(evAt_of_view key 5).trans q.1, (evAt_of_view key 7).trans q.2⟩
+
+/-- `LycIrq::regChange` after its `lyc_time` update. -/
+def lyc_tail (time_src : UInt64) (stat lyc : UInt8) (cc : UInt64) (p : Core) : Core :=
+  let ahead := p.lyc_time - cc
+  if p.cgb then
+    let limit : UInt64 := if p.ds then 10 else 6
+    let p := if ahead > limit || (time_src != p.lyc_time && ahead > 2) then
+      { p with lyc_cur := lyc } else p
+    if ahead > 2 then { p with lyc_stat_cur := stat } else p
+  else
+    let p := if ahead > 4 || time_src != p.lyc_time then { p with lyc_cur := lyc } else p
+    { p with lyc_stat_cur := stat }
+
+theorem lyc_reg_change_eq (p : Core) (stat lyc : UInt8) (cc : UInt64) :
+    Irqs.lyc_reg_change p stat lyc cc =
+      lyc_tail (Irqs.schedule p stat lyc cc) stat lyc cc
+        (if Irqs.schedule p stat lyc cc < p.lyc_time then
+          { p with lyc_stat_src := stat, lyc_src := lyc,
+                   lyc_time := Irqs.schedule p stat lyc cc }
+        else { p with lyc_stat_src := stat, lyc_src := lyc }) := by
+  unfold Irqs.lyc_reg_change lyc_tail
+  exact rfl
+
+theorem view_ite {c : Prop} [Decidable c] {a b : Core} {v : View} {x : UInt8}
+    (ha : view a = v ∧ a.stat_reg = x) (hb : view b = v ∧ b.stat_reg = x) :
+    view (if c then a else b) = v ∧ (if c then a else b).stat_reg = x := by
+  split <;> assumption
+
+theorem lyc_tail_view (ts : UInt64) (stat lyc : UInt8) (cc : UInt64) (p : Core) :
+    view (lyc_tail ts stat lyc cc p) = view p ∧ (lyc_tail ts stat lyc cc p).stat_reg = p.stat_reg := by
+  unfold lyc_tail
+  dsimp only
+  refine view_ite (view_ite ?_ ?_) ?_
+  · exact view_ite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
+  · exact view_ite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
+  · have h : ∀ c : Prop, [Decidable c] → view (if c then { p with lyc_cur := lyc } else p) = view p ∧
+        (if c then { p with lyc_cur := lyc } else p).stat_reg = p.stat_reg :=
+      fun c _ => view_ite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
+    exact h _
+
+/-- `LycIrq::regChange` leaves a `lyc_time` after the clock and the events alone. -/
+theorem lyc_reg_change_spec (p : Core) (stat lyc : UInt8) (cc : UInt64)
+    (hc : cc.toNat < 9223372036854775808) (hly : p.ly.toNat < 154)
+    (h1 : cc.toNat < p.ly_time.toNat) (h2 : p.ly_time.toNat ≤ cc.toNat + S p * 456)
+    (h3 : cc.toNat < p.lyc_time.toNat) :
+    let q := Irqs.lyc_reg_change p stat lyc cc
+    Same p q ∧ q.ev = p.ev ∧ cc.toNat < q.lyc_time.toNat ∧ q.stat_reg = p.stat_reg := by
+  intro q
+  have hs := lyc_schedule_gt p stat lyc cc hly (by omega) h1 h2
+  unfold q
+  rw [lyc_reg_change_eq]
+  generalize Irqs.schedule p stat lyc cc = ts at hs ⊢
+  split
+  · have v := lyc_tail_view ts stat lyc cc
+      { p with lyc_stat_src := stat, lyc_src := lyc, lyc_time := ts }
+    generalize lyc_tail ts stat lyc cc
+      { p with lyc_stat_src := stat, lyc_src := lyc, lyc_time := ts } = r at v ⊢
+    obtain ⟨v, st⟩ := v
+    refine ⟨⟨congrArg View.lcdc v, congrArg View.ds v, congrArg View.cc v, congrArg View.ly v,
+      congrArg View.ly_time v, congrArg View.ev_ly v, congrArg (fun w => w.ev.size) v⟩,
+      congrArg View.ev v, ?_, st⟩
+    rw [show r.lyc_time = ts from congrArg View.lyc_time v]; exact hs
+  · have v := lyc_tail_view ts stat lyc cc { p with lyc_stat_src := stat, lyc_src := lyc }
+    generalize lyc_tail ts stat lyc cc { p with lyc_stat_src := stat, lyc_src := lyc } = r at v ⊢
+    obtain ⟨v, st⟩ := v
+    refine ⟨⟨congrArg View.lcdc v, congrArg View.ds v, congrArg View.cc v, congrArg View.ly v,
+      congrArg View.ly_time v, congrArg View.ev_ly v, congrArg (fun w => w.ev.size) v⟩,
+      congrArg View.ev v, ?_, st⟩
+    rw [show r.lyc_time = p.lyc_time from congrArg View.lyc_time v]; exact h3
+
+/-- `Base` without the cache `ev_next`: what the register paths need and keep. -/
+structure Core0 (p : Core) : Prop where
+  cc : p.cc.toNat < 9223372036854775808
+  size : p.ev.size = 8
+  ly : p.ly.toNat < 154
+  ly1 : p.cc.toNat < p.ly_time.toNat
+  ly2 : p.ly_time.toNat ≤ p.cc.toNat + S p * 456
+  ev_ly : p.ev_ly = p.ly_time
+  ev : ∀ j, j < 8 → p.cc.toNat < (p.evAt j).toNat
+  lyc : p.evAt 3 = p.lyc_time
+
+theorem core0_of {p : Core} (h : Base p) (hc : p.cc.toNat < 9223372036854775808) : Core0 p :=
+  ⟨hc, h.size, h.ly, h.ly1, h.ly2, h.ev_ly, h.ev, h.lyc⟩
+
+/-- A `stat`/`lyc` change followed by the LYC slot's new time. -/
+theorem lyc_set_spec {p q : Core} (h : Core0 p) (hv : view q = view p) (stat lyc : UInt8) :
+    let r := Irqs.lyc_reg_change q stat lyc p.cc
+    let z := Lcd.set_ev r EV_LYCIRQ r.lyc_time
+    Same p z ∧ (∀ j, j < 8 → p.cc.toNat < (z.evAt j).toNat) ∧ z.evAt 3 = z.lyc_time ∧
+    (∀ j, j ≠ 3 → z.evAt j = p.evAt j) ∧ z.stat_reg = q.stat_reg := by
+  intro r z
+  have hs : Same p q := Same.of_view hv
+  have he : ∀ j, q.evAt j = p.evAt j := evAt_of_view hv
+  have hS : S q = S p := by unfold S; rw [hs.ds]
+  have hl : q.lyc_time = p.lyc_time := congrArg View.lyc_time hv
+  have h3 := h.ev 3 (by omega)
+  rw [h.lyc] at h3
+  have sp := lyc_reg_change_spec q stat lyc p.cc h.cc (by rw [hs.ly]; exact h.ly)
+    (by rw [hs.ly_time]; exact h.ly1) (by rw [hs.ly_time, hS]; exact h.ly2) (by rw [hl]; exact h3)
+  obtain ⟨a, b, c, d⟩ := sp
+  change Same q r at a
+  change r.ev = q.ev at b
+  change p.cc.toNat < r.lyc_time.toNat at c
+  change r.stat_reg = q.stat_reg at d
+  have sz : r.ev.size = 8 := by rw [b, hs.size]; exact h.size
+  have hat : ∀ j, z.evAt j = if 3 = j ∧ j < 8 then r.lyc_time else p.evAt j := by
+    intro j
+    show (Lcd.set_ev r 3 r.lyc_time).evAt j = _
+    rw [evAt_set, sz]
+    have : r.evAt j = p.evAt j := by
+      rw [← he j]; unfold Core.evAt; rw [b]
+    rw [this]
+  refine ⟨hs.trans (a.trans (set_same _ _ _)), ?_, ?_, ?_, ?_⟩
+  · intro j hj
+    rw [hat]
+    split
+    · exact c
+    · exact h.ev j hj
+  · rw [hat, if_pos ⟨rfl, by omega⟩]
+    show r.lyc_time = z.lyc_time
+    unfold z; rw [set_ev_lyc]
+  · intro j hj
+    rw [hat, if_neg (fun k => hj k.1.symm)]
+  · unfold z; rw [set_ev_stat]; exact d
+
+theorem ms_lyc_change_view (p : Core) (lyc : UInt8) (cc : UInt64) :
+    view (Irqs.ms_lyc_change p lyc cc) = view p ∧
+    (Irqs.ms_lyc_change p lyc cc).stat_reg = p.stat_reg := by
+  have h : ∀ c : Prop, [Decidable c] → view (if c then { p with ms_lyc := lyc } else p) = view p ∧
+      (if c then { p with ms_lyc := lyc } else p).stat_reg = p.stat_reg :=
+    fun c _ => view_ite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
+  unfold Irqs.ms_lyc_change
+  exact h _
+
+theorem ms_stat_change_view (p : Core) (stat : UInt8) (cc : UInt64) :
+    view (Irqs.ms_stat_change p stat cc) = view p := by
+  have h : ∀ c : Prop, [Decidable c] → view (if c then { p with ms_stat := stat } else p) = view p ∧
+      (if c then { p with ms_stat := stat } else p).stat_reg = p.stat_reg :=
+    fun c _ => view_ite ⟨rfl, rfl⟩ ⟨rfl, rfl⟩
+  unfold Irqs.ms_stat_change
+  exact (h _).1
+
+/-- A LYC write keeps the invariant (LCD on). -/
+theorem write_lyc_base (p : Ppu) (v : UInt8) (h : Base p.toCore)
+    (hc : p.cc.toNat < 9223372036854775808) (hl : p.lcdc &&& 0x80 ≠ 0) :
+    Base (Ppu.write p 0xFF45 v).toCore ∧
+    (Quiet p.toCore → Quiet (Ppu.write p 0xFF45 v).toCore) := by
+  rw [write_toCore, cpu_write_lyc]
+  have h0 := core0_of h hc
+  generalize p.toCore = c at h h0 hl ⊢
+  have key : Same c (Lcd.lyc_change c v c.cc) ∧
+      (∀ j, j < 8 → c.cc.toNat < ((Lcd.lyc_change c v c.cc).evAt j).toNat) ∧
+      (Lcd.lyc_change c v c.cc).evAt 3 = (Lcd.lyc_change c v c.cc).lyc_time ∧
+      (∀ j, j ≠ 0 → j ≠ 3 → (Lcd.lyc_change c v c.cc).evAt j = c.evAt j) := by
+    unfold Lcd.lyc_change
+    dsimp only
+    split
+    · exact ⟨Same.refl c, h.ev, h.lyc, fun _ _ _ => rfl⟩
+    · have hu := update_base h
+      generalize Lcd.update c c.cc = u at hu ⊢
+      unfold Irqs.lyc_lyc_change
+      have ls := lyc_set_spec h0 hu u.lyc_stat_src v
+      dsimp only at ls
+      generalize Irqs.lyc_reg_change u u.lyc_stat_src v c.cc = r at ls ⊢
+      obtain ⟨mv, _⟩ := ms_lyc_change_view r v c.cc
+      generalize Irqs.ms_lyc_change r v c.cc = m at mv ⊢
+      have ml : m.lyc_time = r.lyc_time := congrArg View.lyc_time mv
+      have mlc : m.lcdc = c.lcdc :=
+        (congrArg View.lcdc mv : _).trans ((set_same r EV_LYCIRQ r.lyc_time).lcdc.symm.trans ls.1.lcdc)
+      rw [if_pos (by rw [mlc]; exact bne_iff_ne.mpr hl)]
+      have zv : view (Lcd.set_ev m EV_LYCIRQ m.lyc_time)
+          = view (Lcd.set_ev r EV_LYCIRQ r.lyc_time) := by
+        have me : m.ev = r.ev := congrArg View.ev mv
+        rw [ml]
+        unfold view Lcd.set_ev
+        dsimp only
+        rw [show m.lcdc = r.lcdc from congrArg View.lcdc mv,
+          show m.ds = r.ds from congrArg View.ds mv, show m.cc = r.cc from congrArg View.cc mv,
+          show m.ly = r.ly from congrArg View.ly mv,
+          show m.ly_time = r.ly_time from congrArg View.ly_time mv,
+          show m.ev_ly = r.ev_ly from congrArg View.ev_ly mv, me,
+          show m.vblank_edge = r.vblank_edge from congrArg View.vblank_edge mv, ml]
+      generalize Lcd.set_ev m EV_LYCIRQ m.lyc_time = z at zv ⊢
+      have zs : Same (Lcd.set_ev r EV_LYCIRQ r.lyc_time) z := Same.of_view zv
+      have ze : ∀ j, z.evAt j = (Lcd.set_ev r EV_LYCIRQ r.lyc_time).evAt j := evAt_of_view zv
+      obtain ⟨l1, l2, l3, l4, _⟩ := ls
+      have base : Same c z ∧ (∀ j, j < 8 → c.cc.toNat < (z.evAt j).toNat) ∧
+          z.evAt 3 = z.lyc_time ∧ (∀ j, j ≠ 0 → j ≠ 3 → z.evAt j = c.evAt j) := by
+        refine ⟨l1.trans zs, fun j hj => by rw [ze]; exact l2 j hj, ?_, fun j _ h3 => by
+          rw [ze]; exact l4 j h3⟩
+        rw [ze, l3]; exact (congrArg View.lyc_time zv : _).symm
+      split
+      · split
+        · have zsz : z.ev.size = 8 := by rw [base.1.size]; exact h.size
+          refine ⟨base.1.trans (set_same _ _ _), fun j hj => ?_, ?_, fun j h0' h3 => ?_⟩
+          · rw [evAt_set]
+            split
+            · have := h0.cc
+              rw [UInt64.toNat_add, show (5 : UInt64).toNat = 5 from rfl]
+              omega
+            · exact base.2.1 j hj
+          · rw [evAt_set, if_neg (by unfold EV_ONESHOT_STATIRQ; omega), set_ev_lyc]
+            exact base.2.2.1
+          · rw [evAt_set, if_neg (fun k => h0' k.1.symm)]
+            exact base.2.2.2 j h0' h3
+        · exact ⟨base.1.trans (Same.of_view rfl), base.2.1, base.2.2.1, base.2.2.2⟩
+      · exact base
+  obtain ⟨k1, k2, k3, k4⟩ := key
+  generalize Lcd.lyc_change c v c.cc = z at k1 k2 k3 k4 ⊢
+  have vz : view { z with io_lyc := v } = view z := rfl
+  have he : ∀ j, ({ z with io_lyc := v } : Core).evAt j = z.evAt j := fun _ => rfl
+  refine ⟨base_of_events h (k1.trans (Same.of_view vz)) (fun j hj => by rw [he]; exact k2 j hj)
+    k3 (by rw [he]; exact k4 2 (by omega) (by omega)), fun q => ?_⟩
+  exact ⟨(he 5).trans ((k4 5 (by omega) (by omega)).trans q.1),
+    (he 7).trans ((k4 7 (by omega) (by omega)).trans q.2)⟩
+
+/-- The write that switches the LCD on, through `Ppu.write`. -/
+theorem write_lcd_on (p : Ppu) (data : UInt8) (hc : p.cc.toNat < 9223372036854775808)
+    (hio : p.io_lcdc &&& 0x80 = 0) (hl : p.lcdc &&& 0x80 = 0) (hd : data &&& 0x80 ≠ 0)
+    (h5 : p.cc.toNat < ((Lcd.lcdc_change p.toCore data p.cc).evAt 5).toNat)
+    (h7 : p.cc.toNat < ((Lcd.lcdc_change p.toCore data p.cc).evAt 7).toNat) :
+    Base (Ppu.write p 0xFF40 data).toCore ∧ (Ppu.write p 0xFF40 data).lcdc = data ∧
+    (p.evAt 5 = DISABLED → p.stat_reg &&& 0x08 = 0 → Quiet (Ppu.write p 0xFF40 data).toCore) := by
+  have on := lcd_on_base p.toCore data hc hl hd h5 h7
+  dsimp only at on
+  obtain ⟨ob, olc, _, oq⟩ := on
+  have wv : view (Lcd.write_lcdc p.toCore data p.cc) = view (Lcd.lcdc_change p.toCore data p.cc) := by
+    have r := rising_bits p.io_lcdc data hio hd
+    have ne : ¬ (p.io_lcdc == data) = true := by
+      intro k
+      have e : p.io_lcdc = data := eq_of_beq k
+      rw [← e] at hd; exact hd hio
+    have h2 : (data &&& 0x80 != 0) = true := bne_iff_ne.mpr hd
+    unfold Lcd.write_lcdc
+    rw [if_neg ne]
+    dsimp only
+    rw [if_pos r.1]
+    simp only [h2, if_true]
+    generalize Lcd.lcdc_change p.toCore data p.cc = z
+    split <;> rfl
+  rw [show (Ppu.write p 0xFF40 data).lcdc = (Ppu.write p 0xFF40 data).toCore.lcdc from rfl,
+    write_toCore, cpu_write_lcdc]
+  generalize Lcd.write_lcdc p.toCore data p.cc = w at wv ⊢
+  generalize Lcd.lcdc_change p.toCore data p.cc = z at ob olc oq wv
+  have zb : view (Ppu.refresh_ev_next z) = view z := rfl
+  have wb := base_of_view ob (wv.trans zb.symm)
+  refine ⟨wb, (Same.of_view wv).lcdc.trans olc, fun d5 st => ?_⟩
+  have q := oq d5 st
+  exact ⟨(evAt_of_view wv 5).trans q.1, (evAt_of_view wv 7).trans q.2⟩
+
+/-! ## What is left of `GoodDot` -/
+
+/-- A prediction made with budget `-cycles > 0` lies after `t` when `now` is less than a dot
+behind `t` and the states' own count is not 0: what `GoodDot` needs of the renderer (that
+`Render.update p t` leaves `cycles < 0` and `t < now + S`) and of the predictor (a count ≠ 0). -/
+theorem predicted_after (q : Core) (x : UInt32) (t : UInt64)
+    (hnow : t.toNat < (Predict.predicted_next_xpos_time q x).1.now.toNat + S q)
+    (hmax : (Predict.predicted_next_xpos_time q x).1.now.toNat < 4611686018427387904)
+    (hcnt : (Predict.from_state q x.toInt32 (Int64.neg q.cycles).toUInt64.toUInt32).2 ≠ 0) :
+    t.toNat < (Predict.predicted_next_xpos_time q x).2.toNat := by
+  have hds : (Predict.predicted_next_xpos_time q x).1.ds = q.ds :=
+    (congrArg View.ds (predict_view q x) : _)
+  have e : (Predict.predicted_next_xpos_time q x).2
+      = (Predict.predicted_next_xpos_time q x).1.now +
+        Render.shl_ds (Predict.predicted_next_xpos_time q x).1
+          (Predict.from_state q x.toInt32 (Int64.neg q.cycles).toUInt64.toUInt32).2.toUInt64 := by
+    unfold Predict.predicted_next_xpos_time; exact rfl
+  have hS : S (Predict.predicted_next_xpos_time q x).1 = S q := by unfold S; rw [hds]
+  generalize (Predict.from_state q x.toInt32 (Int64.neg q.cycles).toUInt64.toUInt32).2 = n at e hcnt
+  generalize (Predict.predicted_next_xpos_time q x).2 = w at e ⊢
+  generalize (Predict.predicted_next_xpos_time q x).1 = a at e hnow hmax hS
+  have hn : n.toUInt64.toNat = n.toNat := UInt32.toNat_toUInt64 _
+  have hn0 : n.toNat ≠ 0 := fun k => hcnt (UInt32.toNat_inj.mp (by rw [k]; rfl))
+  have hnlt := UInt32.toNat_lt n
+  rw [e, UInt64.toNat_add, shl_toNat a n.toUInt64 (by rw [hn]; omega), hn, hS]
+  rcases S_cases q with s | s <;> rw [s] at hnow ⊢ <;> omega
 
 end Ratboy.Ppu.FrameLaw

@@ -94,6 +94,17 @@ impl Noise {
         self.env.cd = OFF;
     }
 
+    /// `n` calls of `shift` (`Gsr::skip_noise`).
+    pub fn shift_times(&mut self, n: u64)
+        ensures { specs.abs.noise self.new ≡ specs.run.apu_shifts n (specs.abs.noise self.old) }
+    {
+        let mut left = n;
+        while left != 0 {
+            self.shift();
+            left = left.wrapping_sub(1);
+        }
+    }
+
     pub fn shift(&mut self)
         ensures { specs.abs.noise self.new ≡ specs.sq.apu_noise_shift (specs.abs.noise self.old) }
     {

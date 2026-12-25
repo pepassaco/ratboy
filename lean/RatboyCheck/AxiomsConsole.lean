@@ -4,6 +4,7 @@ import RatboyModel.Gb.SerialTheorems
 import RatboyModel.Gb.ConsoleLink
 import RatboyModel.Gb.ConsolePpuLink
 import RatboyModel.Gb.ConsoleCycle
+import RatboyModel.Machine.LinkBoot
 /-! Axiom audit of the console theorems: `propext` and `Quot.sound` only. -/
 
 #print axioms Ratboy.Gb.hard_reset_eq
@@ -52,3 +53,13 @@ import RatboyModel.Gb.ConsoleCycle
 #print axioms Ratboy.Gb.read_other_wram_eq
 #print axioms Ratboy.Gb.write_ff50_idle
 #print axioms Ratboy.Gb.write_ff50_picture
+#print axioms Ratboy.Machine.Link.header_byte_link
+#print axioms Ratboy.Machine.Link.with_regs_link
+#print axioms Ratboy.Machine.Link.licensee_link
+#print axioms Ratboy.Machine.Link.title_row_link
+#print axioms Ratboy.Machine.Link.palette_link
+#print axioms Ratboy.Machine.Link.boot_choice_link
+#print axioms Ratboy.Machine.Link.title_sum_link
+#print axioms Ratboy.Machine.Link.post_boot_link
+#print axioms Ratboy.Machine.Link.io_hram_link
+#print axioms Ratboy.Machine.Link.apply_io_link

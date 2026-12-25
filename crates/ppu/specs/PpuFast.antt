@@ -1,0 +1,246 @@
+-- Speed paths of the PPU timing core (crates/ppu/src/fast.rt; Gambatte-Speedrun r717
+-- video/ppu.cpp, GPL-2.0-only, Copyright (C) 2007 sinamas and contributors). Each function that
+-- may decline is `f p = cond (f_ok p) (…) p` with `f_result p = f_ok p`; the tables and
+-- `fast::tile_word` are PpuRender's `tile_word`. SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from RattleIntegers.Integer use modulo, pos, ℤ, leb_ℤ, ltb_ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌, ◌/ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.ppu.specs.PpuState use PpuCore, PpuPState, PsTile0, PsTile1, PsTile2, PsTile3, PsTile4,
+    PsTile5, PsLoad0, PsM2Ly0, PsM2LyNon0F0, PsM2LyNon0F1, PsM3StartF0, PsM3StartF1, PsLoad1, PsLoad2,
+    PsLoad3, PsLoad4, PsLoad5, PsWin0, PsWin1, PsWin2, PsWin3, PsWin4, PsWin5
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuRender use vram_at, oam_at, win_en, tile_addr, tile_byte, tile_word,
+    tile_map_addr, sprite_row_addr, skip_pixels, xpos_end, end_of_tile_x
+
+-- The map address `Tile::f0` fetches at `xpos == x`, and its attribute byte.
+abbrev pub map_addr : PpuCore → ℕ → ℕ
+map_addr p x = tile_map_addr p x
+
+abbrev pub map_attrib : PpuCore → ℕ → ℕ
+map_attrib p x = vram_at p (map_addr p x + 8192)
+
+abbrev pub wy_hit : PpuCore → Bool
+wy_hit p = p.we_master || (eqb p.wy2 p.ly && not (eqb (bit_and p.lcdc 32) 0))
+
+-- How many tiles `render::whole_tile` would take one after the other (0: none).
+abbrev pub run_length : PpuCore → ℕ
+run_length p =
+    let x0 = p.xpos in
+    cond (ltb_ℤ p.cycles (pos 7) || leb 168 (x0 + 8)) 0
+        (let k1 = (168 - 9 - x0) / 8 + 1 in
+         let kb = modulo ((p.cycles -ℤ pos 7) /ℤ pos 8 +ℤ pos 1) 18446744073709551616 in
+         let k2 = cond (ltb kb k1) (kb % 4294967296) k1 in
+         let spx = at p.sp_x p.next_sprite in
+         cond (ltb spx (x0 + 8)) 0
+            (let ks = (spx - x0 - 8) / 8 + 1 in
+             let k3 = cond (ltb ks k2) ks k2 in
+             let wx = p.wx in
+             cond (wy_hit p && ltb wx 167 && leb x0 wx)
+                (let kw = (wx - x0) / 8 in cond (ltb kw k3) kw k3)
+                k3))
+
+-- A run of `k` whole tiles at once (`whole_tiles`, k ≥ 1).
+abbrev pub whole_tiles_do : PpuCore → ℕ → PpuCore
+whole_tiles_do p k =
+    let last = p.xpos + 8 * (k - 1) in
+    let tileword = cond (leb 2 k) 0 (p.ntileword / 65536) in
+    let q1 = record p { attrib = cond (leb 2 k) (map_attrib p (last - 8)) p.nattrib } in
+    let a = map_addr q1 last in
+    let q2 = record q1 { reg1 = vram_at q1 a } in
+    let q3 = record q2 { nattrib = vram_at q2 (a + 8192) } in
+    let t = tile_addr q3 in
+    let q4 = record q3 { reg0 = vram_at q3 t } in
+    let q5 = record q4 { ntileword = tile_word q4.reg0 (vram_at q4 (t + 1)) q4.nattrib } in
+    let q6 = record q5 { endx = (last + 8) % 256 } in
+    let q7 = skip_pixels q6 (8 * k) in
+    record q7 { tileword = tileword; cycles = q7.cycles -ℤ (pos 8 *ℤ pos k); state = PsTile0 }
+
+abbrev pub whole_tiles : PpuCore → PpuCore
+whole_tiles p = let k = run_length p in cond (eqb k 0) p (whole_tiles_do p k)
+
+abbrev pub whole_tiles_result : PpuCore → Bool
+whole_tiles_result p = not (eqb (run_length p) 0)
+
+abbrev pub is_tile5 : PpuPState → Bool
+is_tile5 PsTile5 = true
+is_tile5 PsM2Ly0 = false
+is_tile5 PsM2LyNon0F0 = false
+is_tile5 PsM2LyNon0F1 = false
+is_tile5 PsM3StartF0 = false
+is_tile5 PsM3StartF1 = false
+is_tile5 PsTile0 = false
+is_tile5 PsTile1 = false
+is_tile5 PsTile2 = false
+is_tile5 PsTile3 = false
+is_tile5 PsTile4 = false
+is_tile5 PsLoad0 = false
+is_tile5 PsLoad1 = false
+is_tile5 PsLoad2 = false
+is_tile5 PsLoad3 = false
+is_tile5 PsLoad4 = false
+is_tile5 PsLoad5 = false
+is_tile5 PsWin0 = false
+is_tile5 PsWin1 = false
+is_tile5 PsWin2 = false
+is_tile5 PsWin3 = false
+is_tile5 PsWin4 = false
+is_tile5 PsWin5 = false
+
+-- A sprite fetch (`LoadSprites::f0` to `f5`) at once.
+abbrev pub sprite_load_ok : PpuCore → Bool
+sprite_load_ok p =
+    let ns = p.next_sprite in
+    not (not (eqb (bit_and p.win_draw_state 1) 0) || ltb_ℤ p.cycles (pos 5) || leb p.endx p.xpos)
+        && not (not (eqb (at p.sp_x ns) p.xpos) || not (not (eqb (bit_and p.lcdc 2) 0) || p.cgb))
+        && not (not (is_tile5 p.state) && not (eqb p.current_sprite ns))
+
+abbrev pub sprite_load_do : PpuCore → PpuCore
+sprite_load_do p =
+    let ns = p.next_sprite in
+    let q1 = record p { current_sprite = ns } in
+    let pos_ = at q1.sp_oampos ns in
+    let q2 = record q1 { reg1 = oam_at q1 (pos_ + 2) } in
+    let q3 = record q2 { sp_attrib = set q2.sp_attrib ns (oam_at q2 (pos_ + 3)) } in
+    let a = sprite_row_addr q3 in
+    let q4 = record q3 { reg0 = vram_at q3 a } in
+    let q5 = record q4 { reg1 = vram_at q4 (a + 1) } in
+    let q6 = record q5 { next_sprite = (q5.next_sprite + 1) % 256 } in
+    let q7 = record q6 { sp_word = set q6.sp_word ns (tile_word q6.reg0 q6.reg1 (at q6.sp_attrib ns)) } in
+    let q8 = record q7 { sp_x = set q7.sp_x ns q7.xpos } in
+    record q8 { cycles = q8.cycles -ℤ pos 6; state = PsTile5 }
+
+abbrev pub sprite_load : PpuCore → PpuCore
+sprite_load p = cond (sprite_load_ok p) (sprite_load_do p) p
+
+abbrev pub sprite_load_result : PpuCore → Bool
+sprite_load_result p = sprite_load_ok p
+
+-- `tile_steps(s)`: the end of the tile, the pixels to plot, and whether it applies.
+abbrev pub steps_e : PpuCore → ℕ → ℕ
+steps_e p s = cond (eqb s 0) (end_of_tile_x p.xpos) p.endx
+
+abbrev pub steps_n : PpuCore → ℕ → ℕ
+steps_n p s =
+    let pixels = steps_e p s - p.xpos in
+    let room = modulo p.cycles 18446744073709551616 + 1 in
+    cond (ltb pixels room) pixels (room % 4294967296)
+
+abbrev pub tile_steps_ok : PpuCore → ℕ → Bool
+tile_steps_ok p s =
+    let x = p.xpos in
+    let e = steps_e p s in
+    let n = steps_n p s in
+    let wx = p.wx in
+    not (not (eqb (bit_and p.win_draw_state 1) 0) || ltb_ℤ p.cycles (pos 0)) && not (leb 168 x)
+        && not (leb e x) && not (ltb (at p.sp_x p.next_sprite) (x + n))
+        && not (wy_hit p && ltb wx 167 && leb x wx && ltb wx (x + n))
+
+abbrev pub steps_state : ℕ → PpuPState
+steps_state k =
+    cond (eqb k 1) PsTile1 (cond (eqb k 2) PsTile2 (cond (eqb k 3) PsTile3 (cond (eqb k 4) PsTile4 PsTile5)))
+
+-- The fetches of the states `s` .. `last` (the tile ends at `e`, starts at `x`).
+abbrev pub steps_fetch : PpuCore → ℕ → ℕ → ℕ → ℕ → PpuCore
+steps_fetch p s e x last =
+    let q1 = cond (eqb s 0)
+        (let a0 = record p { tileword = p.ntileword; attrib = p.nattrib; endx = e % 256 } in
+         let a = map_addr a0 x in
+         let a1 = record a0 { reg1 = vram_at a0 a } in
+         record a1 { nattrib = vram_at a1 (a + 8192) })
+        p in
+    let q2 = cond (leb s 2 && leb 2 last) (record q1 { reg0 = tile_byte q1 false }) q1 in
+    cond (leb s 4 && leb 4 last)
+        (record q2 { ntileword = tile_word q2.reg0 (tile_byte q2 true) q2.nattrib }) q2
+
+-- After the `n` pixels (of the `pixels` left in the tile ending at `e`): cycles and next state.
+abbrev pub steps_finish : PpuCore → ℕ → ℕ → ℕ → ℕ → PpuCore
+steps_finish q4 s n pixels e =
+    cond (eqb n pixels && leb 168 e) (xpos_end (record q4 { cycles = q4.cycles -ℤ (pos n -ℤ pos 1) }))
+        (cond (eqb n pixels) (record q4 { cycles = q4.cycles -ℤ pos n; state = PsTile0 })
+            (record q4 { cycles = q4.cycles -ℤ pos n; state = steps_state (cond (ltb (s + n) 5) (s + n) 5) }))
+
+abbrev pub tile_steps_do : PpuCore → ℕ → PpuCore
+tile_steps_do p s =
+    let x = p.xpos in
+    let e = steps_e p s in
+    let n = steps_n p s in
+    steps_finish (skip_pixels (steps_fetch p s e x (s + n - 1)) n) s n (e - x) e
+
+abbrev pub tile_steps : PpuCore → ℕ → PpuCore
+tile_steps p s = cond (tile_steps_ok p s) (tile_steps_do p s) p
+
+abbrev pub tile_steps_result : PpuCore → ℕ → Bool
+tile_steps_result p s = tile_steps_ok p s
+
+-- `tile_state` from `Tile::f<s>`.
+abbrev pub tile_state_tile : PpuCore → ℕ → PpuCore
+tile_state_tile p s =
+    cond (eqb s 5 && sprite_load_result p) (sprite_load p)
+        (cond (eqb s 0 && eqb (bit_and p.win_draw_state 1) 0 && whole_tiles_result p) (whole_tiles p)
+            (tile_steps p s))
+
+abbrev pub tile_state_tile_result : PpuCore → ℕ → Bool
+tile_state_tile_result p s =
+    (eqb s 5 && sprite_load_result p)
+        || (eqb s 0 && eqb (bit_and p.win_draw_state 1) 0 && whole_tiles_result p)
+        || tile_steps_result p s
+
+abbrev pub tile_state_on : PpuPState → PpuCore → PpuCore
+tile_state_on PsTile0 p = tile_state_tile p 0
+tile_state_on PsTile1 p = tile_state_tile p 1
+tile_state_on PsTile2 p = tile_state_tile p 2
+tile_state_on PsTile3 p = tile_state_tile p 3
+tile_state_on PsTile4 p = tile_state_tile p 4
+tile_state_on PsTile5 p = tile_state_tile p 5
+tile_state_on PsLoad0 p = sprite_load p
+tile_state_on PsM2Ly0 p = p
+tile_state_on PsM2LyNon0F0 p = p
+tile_state_on PsM2LyNon0F1 p = p
+tile_state_on PsM3StartF0 p = p
+tile_state_on PsM3StartF1 p = p
+tile_state_on PsLoad1 p = p
+tile_state_on PsLoad2 p = p
+tile_state_on PsLoad3 p = p
+tile_state_on PsLoad4 p = p
+tile_state_on PsLoad5 p = p
+tile_state_on PsWin0 p = p
+tile_state_on PsWin1 p = p
+tile_state_on PsWin2 p = p
+tile_state_on PsWin3 p = p
+tile_state_on PsWin4 p = p
+tile_state_on PsWin5 p = p
+
+abbrev pub tile_state_result_on : PpuPState → PpuCore → Bool
+tile_state_result_on PsTile0 p = tile_state_tile_result p 0
+tile_state_result_on PsTile1 p = tile_state_tile_result p 1
+tile_state_result_on PsTile2 p = tile_state_tile_result p 2
+tile_state_result_on PsTile3 p = tile_state_tile_result p 3
+tile_state_result_on PsTile4 p = tile_state_tile_result p 4
+tile_state_result_on PsTile5 p = tile_state_tile_result p 5
+tile_state_result_on PsLoad0 p = sprite_load_result p
+tile_state_result_on PsM2Ly0 p = false
+tile_state_result_on PsM2LyNon0F0 p = false
+tile_state_result_on PsM2LyNon0F1 p = false
+tile_state_result_on PsM3StartF0 p = false
+tile_state_result_on PsM3StartF1 p = false
+tile_state_result_on PsLoad1 p = false
+tile_state_result_on PsLoad2 p = false
+tile_state_result_on PsLoad3 p = false
+tile_state_result_on PsLoad4 p = false
+tile_state_result_on PsLoad5 p = false
+tile_state_result_on PsWin0 p = false
+tile_state_result_on PsWin1 p = false
+tile_state_result_on PsWin2 p = false
+tile_state_result_on PsWin3 p = false
+tile_state_result_on PsWin4 p = false
+tile_state_result_on PsWin5 p = false
+
+-- The fast path for the tile states, for a PPU that draws no pixels.
+abbrev pub tile_state : PpuCore → PpuCore
+tile_state p = tile_state_on p.state p
+
+abbrev pub tile_state_result : PpuCore → Bool
+tile_state_result p = tile_state_result_on p.state p

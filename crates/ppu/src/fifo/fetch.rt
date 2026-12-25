@@ -17,6 +17,7 @@ pub const HIGH_T1: u8 = 4;
 pub const HIGH_T2: u8 = 5;
 pub const PUSH: u8 = 6;
 
+#[total]
 fn vram_read(p: &Ppu, addr: u16) -> u8
     ensures { result ≡ specs.fifo_a.vram_read (specs.ppu_abs.core p.now) addr }
 {
@@ -25,6 +26,7 @@ fn vram_read(p: &Ppu, addr: u16) -> u8
 }
 
 /// The y the fetcher uses: the window's line or LY + SCY.
+#[total]
 fn fetcher_y(p: &Ppu) -> u8
     ensures { result ≡ specs.fifo_a.fetcher_y (specs.ppu_abs.fifo p.now.fifo) }
 {
@@ -36,6 +38,7 @@ fn fetcher_y(p: &Ppu) -> u8
 }
 
 /// One dot of the fetcher.
+#[total]
 pub fn advance(p: &mut Ppu)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.advance (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) } }
 {
@@ -50,6 +53,7 @@ pub fn advance(p: &mut Ppu)
     }
 }
 
+#[total]
 fn get_tile_t1(p: &mut Ppu)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.get_tile_t1 (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) } }
 {
@@ -75,6 +79,7 @@ fn get_tile_t1(p: &mut Ppu)
 }
 
 /// The tile number, and on a CGB its attributes from bank 1 in the same dot.
+#[total]
 fn get_tile_t2(p: &mut Ppu)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.get_tile_t2 (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) } }
 {
@@ -86,12 +91,13 @@ fn get_tile_t2(p: &mut Ppu)
     if !p.fifo.cgb_wx_glitch {
         let a = p.fifo.tile_index_addr;
         p.fifo.cur_tile = vram_read(p, a);
-        p.fifo.cur_attr = if p.cgb && !p.cgb_dmg { vram_read(p, a + 0x2000) } else { 0 };
+        p.fifo.cur_attr = if p.cgb && !p.cgb_dmg { vram_read(p, a.wrapping_add(0x2000)) } else { 0 };
     }
     p.fifo.fetcher_state = LOW_T1;
 }
 
 /// The tile data address of the low (`high` false) or high byte.
+#[total]
 fn data_t1(p: &mut Ppu, high: bool)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.data_t1 (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) high } }
 {
@@ -111,6 +117,7 @@ fn data_t1(p: &mut Ppu, high: bool)
 }
 
 /// What the LCDC bit 4 glitch reads instead (CPU CGB C): `(value, use it)`.
+#[total]
 fn tile_sel_glitch_data(p: &Ppu) -> (u8, bool)
     ensures { (result.0 ≡ specs.fifo_a.tile_sel_glitch_data (specs.ppu_abs.fifo p.now.fifo)) × (result.1 ≡ specs.fifo_a.tile_sel_glitch_use (specs.ppu_abs.fifo p.now.fifo)) }
 {
@@ -120,6 +127,7 @@ fn tile_sel_glitch_data(p: &Ppu) -> (u8, bool)
     (p.fifo.data_for_sel_glitch, true)
 }
 
+#[total]
 fn low_t2(p: &mut Ppu)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.low_t2 (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) } }
 {
@@ -143,6 +151,7 @@ fn low_t2(p: &mut Ppu)
     }
 }
 
+#[total]
 fn high_t2(p: &mut Ppu)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.high_t2 (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) } }
 {
@@ -150,7 +159,7 @@ fn high_t2(p: &mut Ppu)
         p.fifo.cur_data[1] = p.fifo.cur_data[0];
         p.fifo.fetcher_state = PUSH;
         if p.fifo.wx_triggered {
-            p.fifo.window_tile_x = (p.fifo.window_tile_x + 1) & 0x1F;
+            p.fifo.window_tile_x = p.fifo.window_tile_x.wrapping_add(1) & 0x1F;
         }
         return;
     }
@@ -175,12 +184,13 @@ fn high_t2(p: &mut Ppu)
         p.fifo.data_for_sel_glitch = vram_read(p, a);
     }
     if p.fifo.wx_triggered {
-        p.fifo.window_tile_x = (p.fifo.window_tile_x + 1) & 0x1F;
+        p.fifo.window_tile_x = p.fifo.window_tile_x.wrapping_add(1) & 0x1F;
     }
     push(p);
 }
 
 /// Pushes the fetched row once the background FIFO is empty; otherwise waits.
+#[total]
 fn push(p: &mut Ppu)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.push (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) } }
 {
@@ -211,6 +221,7 @@ fn push(p: &mut Ppu)
 
 /// CPU CGB: the fetcher reads nothing for a tile when the window starts at the dot WX matches
 /// while a fetch is under way (SameBoy `GB_update_wx_glitch`).
+#[total]
 pub fn update_wx_glitch(p: &mut Ppu)
     ensures value { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.update_wx_glitch (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) } }
     ensures count { p.new.fifo.q_n ≡ p.old.fifo.q_n }
@@ -234,6 +245,7 @@ pub fn update_wx_glitch(p: &mut Ppu)
 
 /// The VRAM address of the low byte of an object's row on the current line (8x16 objects ignore
 /// bit 0 of the tile number; CGB mode takes the bank from flag bit 3). Pan Docs "OAM".
+#[total]
 pub fn object_line_address(p: &Ppu, y: u8, tile: u8, flags: u8) -> u16
     ensures { result ≡ specs.fifo_a.object_line_address (specs.ppu_abs.core p.now) (specs.ppu_abs.fifo p.now.fifo) y tile flags }
 {
@@ -252,6 +264,7 @@ pub fn object_line_address(p: &Ppu, y: u8, tile: u8, flags: u8) -> u16
 }
 
 /// The object pixel row's VRAM byte.
+#[total]
 pub fn vram_byte(p: &Ppu, addr: u16) -> u8
     ensures { result ≡ specs.fifo_a.vram_read (specs.ppu_abs.core p.now) addr }
 {

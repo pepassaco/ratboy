@@ -1,0 +1,240 @@
+-- Formal specification of the flat state encoding of the sound unit (crates/apu/src/state.rt;
+-- docs/interfaces.md "State encoding"): every field, little-endian, fixed order. Bytes are ℕ.
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from RattleIntegers.Integer use modulo, pos, ℤ
+from native.Bool use eqb
+from native.List use get_elem?, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from Rattle.apu.specs.ApuState use ApuCore, ApuEnvelope, ApuLength, ApuNoise, ApuSquare, ApuSweep, ApuWave
+from Rattle.apu.specs.ApuUnits use apu_wrap32
+from Rattle.apu.specs.ApuGsr use apu_byte
+
+-- ---- Writing
+
+abbrev pub apu_put8 : List ℕ → ℕ → List ℕ
+apu_put8 out v = out ++ (v ∷ [])
+
+abbrev pub apu_put16 : List ℕ → ℕ → List ℕ
+apu_put16 out v = apu_put8 (apu_put8 out (v % 256)) (v / 256 % 256)
+
+-- An `i32`, as its two's complement `u32`.
+abbrev pub apu_put32 : List ℕ → ℤ → List ℕ
+apu_put32 out cd =
+    apu_put16 (apu_put16 out (modulo cd 4294967296 % 65536)) (modulo cd 4294967296 / 65536 % 65536)
+
+abbrev pub apu_putb : List ℕ → Bool → List ℕ
+apu_putb out v = apu_put8 out (cond v 1 0)
+
+-- `k` registers from index `i`.
+abbrev pub apu_put_regs : ℕ → ℕ → List ℕ → List ℕ → List ℕ
+apu_put_regs zero i regs out = out
+apu_put_regs (suc k) i regs out = apu_put_regs k (i + 1) regs (apu_put8 out (apu_byte (get_elem? regs i)))
+
+abbrev pub apu_put_env : List ℕ → ApuEnvelope → List ℕ
+apu_put_env out e = apu_put8 (apu_put8 (apu_put32 out e.cd) e.nr2) e.volume
+
+abbrev pub apu_put_len : List ℕ → ApuLength → List ℕ
+apu_put_len out l = apu_put16 (apu_put32 out l.cd) l.count
+
+abbrev pub apu_put_square : List ℕ → ApuSquare → List ℕ
+apu_put_square out s =
+    apu_putb (apu_putb (apu_put8
+        (apu_put_len
+            (apu_put_env (apu_putb (apu_put8 (apu_put8 (apu_put16 (apu_put32 out s.cd) s.period) s.pos) s.duty) s.high) s.env)
+            s.length)
+        s.nr4) s.master) s.reloaded
+
+abbrev pub apu_put_sweep : List ℕ → ApuSweep → List ℕ
+apu_put_sweep out s = apu_putb (apu_put8 (apu_put16 (apu_put32 out s.cd) s.shadow) s.nr0) s.neg
+
+abbrev pub apu_put_wave : List ℕ → ApuWave → List ℕ
+apu_put_wave out w =
+    apu_putb (apu_put8 (apu_put8 (apu_put8
+        (apu_putb (apu_put32 (apu_put_len (apu_put8 (apu_put8 (apu_putb out w.dac) w.nr3) w.nr4) w.length) w.cd) w.just_read)
+        w.pos) w.shift) w.buf) w.master
+
+abbrev pub apu_put_noise : List ℕ → ApuNoise → List ℕ
+apu_put_noise out n =
+    apu_putb (apu_put8 (apu_putb
+        (apu_put32 (apu_put16 (apu_put16 (apu_put8 (apu_put_len (apu_put_env out n.env) n.length) n.nr3) n.counter) n.reg) n.cd)
+        n.live) n.nr4) n.master
+
+abbrev pub apu_put_head : List ℕ → ApuCore → List ℕ
+apu_put_head out g =
+    apu_putb (apu_put16 (apu_put8
+        (apu_putb (apu_putb (apu_putb (apu_putb out g.cgb) g.double_speed) g.lu_odd) g.dot_phase)
+        g.skip) g.clk) g.enabled
+
+abbrev pub apu_put_core : List ℕ → ApuCore → List ℕ
+apu_put_core out g =
+    apu_put_noise
+        (apu_put_wave
+            (apu_put_sweep
+                (apu_put_square (apu_put_square (apu_put_regs 48 0 g.regs (apu_put_head out g)) g.ch1) g.ch2)
+                g.sweep)
+            g.ch3)
+        g.ch4
+
+-- `save_state`: a tag byte, then the unit.
+abbrev pub apu_save : ApuCore → List ℕ → List ℕ
+apu_save g out = apu_put_core (apu_put8 out 1) g
+
+-- ---- Reading
+
+-- A value and the offset after it.
+pub record ApuRd (A : Type 0) : Type 0 where
+  pub val : A
+  pub at : ℕ
+
+abbrev pub apu_then : {A : Type 0} → {B : Type 0} → Option (ApuRd A) → (ApuRd A → Option (ApuRd B)) → Option (ApuRd B)
+apu_then none f = none
+apu_then (some r) f = f r
+
+abbrev pub apu_done : {A : Type 0} → A → ℕ → Option (ApuRd A)
+apu_done v at = some (record { val = v; at = at })
+
+abbrev pub apu_rd_at : Option ℕ → ℕ → Option (ApuRd ℕ)
+apu_rd_at none at = none
+apu_rd_at (some v) at = apu_done v (at + 1)
+
+abbrev pub apu_rd8 : List ℕ → ℕ → Option (ApuRd ℕ)
+apu_rd8 b at = apu_rd_at (get_elem? b at) at
+
+abbrev pub apu_rd16 : List ℕ → ℕ → Option (ApuRd ℕ)
+apu_rd16 b at =
+    apu_then (apu_rd8 b at) λ lo.
+    apu_then (apu_rd8 b lo.at) λ hi.
+    apu_done (bit_or lo.val (hi.val * 256 % 65536)) hi.at
+
+abbrev pub apu_rd32 : List ℕ → ℕ → Option (ApuRd ℤ)
+apu_rd32 b at =
+    apu_then (apu_rd16 b at) λ lo.
+    apu_then (apu_rd16 b lo.at) λ hi.
+    apu_done (apu_wrap32 (pos (bit_or lo.val (hi.val * 65536 % 4294967296)))) hi.at
+
+abbrev pub apu_bool : ℕ → ℕ → Option (ApuRd Bool)
+apu_bool v at = cond (eqb v 0) (apu_done false at) (cond (eqb v 1) (apu_done true at) none)
+
+abbrev pub apu_rdb : List ℕ → ℕ → Option (ApuRd Bool)
+apu_rdb b at = apu_then (apu_rd8 b at) λ v. apu_bool v.val v.at
+
+abbrev pub apu_get_env : List ℕ → ℕ → Option (ApuRd ApuEnvelope)
+apu_get_env b at =
+    apu_then (apu_rd32 b at) λ cd.
+    apu_then (apu_rd8 b cd.at) λ nr2.
+    apu_then (apu_rd8 b nr2.at) λ volume.
+    apu_done (record { cd = cd.val; nr2 = nr2.val; volume = volume.val }) volume.at
+
+abbrev pub apu_get_len : List ℕ → ℕ → Option (ApuRd ApuLength)
+apu_get_len b at =
+    apu_then (apu_rd32 b at) λ cd.
+    apu_then (apu_rd16 b cd.at) λ count.
+    apu_done (record { cd = cd.val; count = count.val }) count.at
+
+abbrev pub apu_get_square : List ℕ → ℕ → Option (ApuRd ApuSquare)
+apu_get_square b at =
+    apu_then (apu_rd32 b at) λ cd.
+    apu_then (apu_rd16 b cd.at) λ period.
+    apu_then (apu_rd8 b period.at) λ posn.
+    apu_then (apu_rd8 b posn.at) λ duty.
+    apu_then (apu_rdb b duty.at) λ high.
+    apu_then (apu_get_env b high.at) λ env.
+    apu_then (apu_get_len b env.at) λ length.
+    apu_then (apu_rd8 b length.at) λ nr4.
+    apu_then (apu_rdb b nr4.at) λ master.
+    apu_then (apu_rdb b master.at) λ reloaded.
+    apu_done (record {
+        cd = cd.val; period = period.val; pos = posn.val; duty = duty.val; high = high.val; env = env.val;
+        length = length.val; nr4 = nr4.val; master = master.val; reloaded = reloaded.val })
+      reloaded.at
+
+abbrev pub apu_get_sweep : List ℕ → ℕ → Option (ApuRd ApuSweep)
+apu_get_sweep b at =
+    apu_then (apu_rd32 b at) λ cd.
+    apu_then (apu_rd16 b cd.at) λ shadow.
+    apu_then (apu_rd8 b shadow.at) λ nr0.
+    apu_then (apu_rdb b nr0.at) λ negate.
+    apu_done (record { cd = cd.val; shadow = shadow.val; nr0 = nr0.val; neg = negate.val }) negate.at
+
+abbrev pub apu_get_wave : List ℕ → ℕ → Option (ApuRd ApuWave)
+apu_get_wave b at =
+    apu_then (apu_rdb b at) λ dac.
+    apu_then (apu_rd8 b dac.at) λ nr3.
+    apu_then (apu_rd8 b nr3.at) λ nr4.
+    apu_then (apu_get_len b nr4.at) λ length.
+    apu_then (apu_rd32 b length.at) λ cd.
+    apu_then (apu_rdb b cd.at) λ just_read.
+    apu_then (apu_rd8 b just_read.at) λ posn.
+    apu_then (apu_rd8 b posn.at) λ shift.
+    apu_then (apu_rd8 b shift.at) λ buf.
+    apu_then (apu_rdb b buf.at) λ master.
+    apu_done (record {
+        dac = dac.val; nr3 = nr3.val; nr4 = nr4.val; length = length.val; cd = cd.val;
+        just_read = just_read.val; pos = posn.val; shift = shift.val; buf = buf.val; master = master.val })
+      master.at
+
+abbrev pub apu_get_noise : List ℕ → ℕ → Option (ApuRd ApuNoise)
+apu_get_noise b at =
+    apu_then (apu_get_env b at) λ env.
+    apu_then (apu_get_len b env.at) λ length.
+    apu_then (apu_rd8 b length.at) λ nr3.
+    apu_then (apu_rd16 b nr3.at) λ counter.
+    apu_then (apu_rd16 b counter.at) λ reg.
+    apu_then (apu_rd32 b reg.at) λ cd.
+    apu_then (apu_rdb b cd.at) λ live.
+    apu_then (apu_rd8 b live.at) λ nr4.
+    apu_then (apu_rdb b nr4.at) λ master.
+    apu_done (record {
+        env = env.val; length = length.val; nr3 = nr3.val; counter = counter.val; reg = reg.val; cd = cd.val;
+        live = live.val; nr4 = nr4.val; master = master.val })
+      master.at
+
+-- `k` registers from index `i`, over `regs`.
+abbrev pub apu_get_regs : ℕ → ℕ → List ℕ → ℕ → List ℕ → Option (ApuRd (List ℕ))
+apu_get_regs zero i b at regs = apu_done regs at
+apu_get_regs (suc k) i b at regs =
+    apu_then (apu_rd8 b at) λ v. apu_get_regs k (i + 1) b v.at (set regs i v.val)
+
+-- Every field is overwritten; `regs` is only the list that is filled.
+abbrev pub apu_get_core : List ℕ → List ℕ → ℕ → Option (ApuRd ApuCore)
+apu_get_core regs0 b at =
+    apu_then (apu_rdb b at) λ cgb.
+    apu_then (apu_rdb b cgb.at) λ double_speed.
+    apu_then (apu_rdb b double_speed.at) λ lu_odd.
+    apu_then (apu_rdb b lu_odd.at) λ dot_phase.
+    apu_then (apu_rd8 b dot_phase.at) λ skip.
+    apu_then (apu_rd16 b skip.at) λ clk.
+    apu_then (apu_rdb b clk.at) λ enabled.
+    apu_then (apu_get_regs 48 0 b enabled.at regs0) λ regs.
+    apu_then (apu_get_square b regs.at) λ ch1.
+    apu_then (apu_get_square b ch1.at) λ ch2.
+    apu_then (apu_get_sweep b ch2.at) λ sweep.
+    apu_then (apu_get_wave b sweep.at) λ ch3.
+    apu_then (apu_get_noise b ch3.at) λ ch4.
+    apu_done (record {
+        cgb = cgb.val; double_speed = double_speed.val; lu_odd = lu_odd.val; dot_phase = dot_phase.val;
+        skip = skip.val; clk = clk.val; enabled = enabled.val; regs = regs.val; ch1 = ch1.val; ch2 = ch2.val;
+        sweep = sweep.val; ch3 = ch3.val; ch4 = ch4.val })
+      ch4.at
+
+-- What `load_state` leaves: the unit, the offset and its answer.
+pub record ApuLoaded : Type 0 where
+  pub unit : ApuCore
+  pub at : ℕ
+  pub ok : Bool
+
+abbrev pub apu_load_done : ApuCore → ℕ → Option (ApuRd ApuCore) → ApuLoaded
+apu_load_done old at none = record { unit = old; at = at; ok = false }
+apu_load_done old at (some r) = record { unit = r.val; at = r.at; ok = true }
+
+abbrev pub apu_load_tag : ApuCore → List ℕ → ℕ → Option (ApuRd ℕ) → ApuLoaded
+apu_load_tag old b at none = record { unit = old; at = at; ok = false }
+apu_load_tag old b at (some t) =
+    cond (eqb t.val 1) (apu_load_done old at (apu_get_core old.regs b t.at)) (record { unit = old; at = at; ok = false })
+
+abbrev pub apu_load : ApuCore → List ℕ → ℕ → ApuLoaded
+apu_load old b at = apu_load_tag old b at (apu_rd8 b at)

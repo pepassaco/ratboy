@@ -50,13 +50,14 @@ instance : PpuPort OPpu where
   load_extra_oam p _ := p
   load_palettes p _ _ := p
   set_compat p on := { p with compat := p.compat || (on && p.cgb) }
+  boot_lcd p _ := p
   sync_ahead p _ := p
   carry_output fresh _ := fresh
 
 instance : ApuPort OApu where
   power_on _ _ := {}
   post_boot _ := {}
-  boot_handover a := a
+  boot_handover_after a _ _ := a
   read a _ := a.rd
   write a _ _ := { a with wrote := true }
   pcm12 a := a.p12

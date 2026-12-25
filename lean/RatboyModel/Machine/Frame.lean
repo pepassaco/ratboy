@@ -235,7 +235,8 @@ theorem settle_keeps_files (x : Gb P A) (pw : Bool) :
       unfold fresh
       dsimp only
       split
-      · simp only [post_boot, apply_io, apply_io_ppu, Cart.Cart.power_cycle_rom, and_self]
+      · simp only [post_boot_boot, post_boot_init, post_boot_config, post_boot_cart, apply_io,
+          apply_io_ppu, Cart.Cart.power_cycle_rom, and_self]
       · simp only [apply_io, apply_io_ppu, Cart.Cart.power_cycle_rom, and_self]
 
 theorem settle_powered (x : Gb P A) (pw : Bool) : (settle x pw).1.powered = pw := by

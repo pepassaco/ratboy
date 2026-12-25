@@ -1,0 +1,40 @@
+-- Helpers of crates/quick/src/lib.rt. SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, ◌||◌
+from Rattle.quick.specs.QuickBehind use div2, dot_tick
+
+-- `near_oam`: an address in $FE00-$FEFF or next to it (the subtraction wraps).
+abbrev pub near_oam : ℕ → Bool
+near_oam v = ltb ((v + 65536 - 65021) % 65536) 261
+
+-- `wram_at`: the WRAM offset of an address in $C000-$FDFF.
+abbrev pub wram_at : ℕ → ℕ → ℕ
+wram_at wram_hi a =
+    cond (ltb (bit_and a 8191) 4096) (bit_and a 8191)
+        ((wram_hi + (bit_and a 8191 - 4096)) % 18446744073709551616)
+
+abbrev pub dot_step : Bool → ℕ
+dot_step ds = cond ds 2 1
+
+-- The first PPU clock at which the timing core runs a state again (0 with budget left): the core's
+-- time `now` and its budget `cycles`.
+abbrev pub wake : ℕ → ℤ → Bool → ℕ
+wake now (pos n) ds = 0
+wake now (negsuc n) ds =
+    (now + (dot_step ds * (n + 1)) % 18446744073709551616) % 18446744073709551616
+
+abbrev pub horizon : ℕ → ℕ → ℕ
+horizon ly_time w = cond (leb ly_time w) ly_time w
+
+-- `vram_until`: the tick up to which the CPU may write VRAM with the PPU left behind. The PPU's
+-- fields are inputs.
+abbrev pub vram_until : ℕ → ℕ → Bool → ℕ → ℕ → ℕ → ℕ → Bool → ℕ → ℕ
+vram_until synced phase render lcdc ly ly_time t ds w =
+    cond render 0
+    (cond (eqb (bit_and lcdc 128) 0) 18446744073709551615
+    (cond (ltb ly 144 || leb (horizon ly_time w) t) 0
+    (dot_tick synced phase
+        (div2 (horizon ly_time w - t + dot_step ds - 1) (dot_step ds)))))

@@ -2,6 +2,11 @@
 -- constructors and fields. Not exported to Lean: it names the compiler's types.
 -- SPDX-License-Identifier: GPL-2.0-only.
 
+from Prim.Native.Nat use ℕ
+from std.List use List
+from Rattle.ppu.specs.PpuState use PpuCore
+from native.List use set
+from std.Option use Option, none, some
 from Rattle.ppu.types use Ppu, Chip, PState, fifo-Fifo as Fifo
 from Rattle.ppu.specs.PpuState use
     PpuChip, PpuPState, PpuFifo, PpuCore, PpuState, ChipDmgB, ChipCgbC, ChipCgbD, ChipCgbE,
@@ -213,3 +218,32 @@ core s = record {
 
 abbrev pub ppu : Ppu → PpuState
 ppu s = record { core = core s; render = s.render; fifo = fifo s.fifo }
+
+-- Sprite-list writes of the index-guarded setters in render.rt (not exported).
+abbrev pub set_sp_x : PpuCore → ℕ → ℕ → PpuCore
+set_sp_x p i v = record p { sp_x = set p.sp_x i v }
+
+abbrev pub set_sp_oampos : PpuCore → ℕ → ℕ → PpuCore
+set_sp_oampos p i v = record p { sp_oampos = set p.sp_oampos i v }
+
+abbrev pub set_sp_line : PpuCore → ℕ → ℕ → PpuCore
+set_sp_line p i v = record p { sp_line = set p.sp_line i v }
+
+abbrev pub set_sp_attrib : PpuCore → ℕ → ℕ → PpuCore
+set_sp_attrib p i v = record p { sp_attrib = set p.sp_attrib i v }
+
+abbrev pub set_sp_word : PpuCore → ℕ → ℕ → PpuCore
+set_sp_word p i v = record p { sp_word = set p.sp_word i v }
+
+abbrev pub chip_opt : Option Chip → Option PpuChip
+chip_opt none = none
+chip_opt (some c) = some (chip c)
+
+abbrev pub set_vram : PpuCore → ℕ → ℕ → PpuCore
+set_vram p i v = record p { vram = set p.vram i v }
+
+abbrev pub set_extra_oam : PpuCore → ℕ → ℕ → PpuCore
+set_extra_oam p i v = record p { extra_oam = set p.extra_oam i v }
+
+abbrev pub list_set : List ℕ → ℕ → ℕ → List ℕ
+list_set l i v = set l i v

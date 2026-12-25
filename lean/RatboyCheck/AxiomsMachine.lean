@@ -1,4 +1,6 @@
 /- ratboy formal model checks. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.Machine.ReachObs
+import RatboyModel.Machine.ReachAll
 import RatboyModel.Machine.Run
 import RatboyModel.Machine.Save
 import RatboyModel.Machine.Key
@@ -7,6 +9,16 @@ import RatboyModel.Machine.Apu
 import RatboyModel.Machine.Init
 import RatboyModel.Machine.Frame
 import RatboyModel.Machine.ConsoleFrame
+import RatboyModel.Machine.MachineLink
+import RatboyModel.Machine.MachineLinkClock
+import RatboyModel.Machine.LinkPowerUp
+import RatboyModel.Machine.LinkApu
+import RatboyModel.Machine.LinkRealApu
+import RatboyModel.Machine.LinkPpuReal
+import RatboyModel.Machine.ReachFetch
+import RatboyModel.Machine.ReachFin
+import RatboyModel.Machine.ReachG
+import RatboyModel.Machine.ReachLeave
 /-! Axiom audit of the whole-machine theorems (`RatboyModel/Machine*.lean`), printed by
 `lake build`. Only `propext` and `Quot.sound` may appear. -/
 
@@ -41,4 +53,73 @@ import RatboyModel.Machine.ConsoleFrame
 #print axioms Ratboy.Machine.cycle_files
 #print axioms Ratboy.Machine.unit_vblank_once_quiet
 #print axioms Ratboy.Machine.unit_vblank_once
-#print axioms Ratboy.Machine.post_boot_vblank_once
+#print axioms Ratboy.Machine.Link.take_ppu_irqs_link
+#print axioms Ratboy.Machine.Link.counter_t_link
+#print axioms Ratboy.Machine.Link.blit_link
+#print axioms Ratboy.Machine.Link.count_frame_link
+#print axioms Ratboy.Machine.Link.held_link
+#print axioms Ratboy.Machine.Link.m_cycle_tail_link
+#print axioms Ratboy.Machine.Link.halt_prefetch_link
+#print axioms Ratboy.Machine.Link.shorten_pause_link
+#print axioms Ratboy.Machine.Link.dmg_early_wake_link
+#print axioms Ratboy.Machine.Link.dot_link
+#print axioms Ratboy.Machine.Link.tick_link
+#print axioms Ratboy.Machine.Link.ticks_n_link
+#print axioms Ratboy.Machine.Link.tick_serial
+#print axioms Ratboy.Machine.Link.tick_serial_bound
+#print axioms Ratboy.Machine.Link.ticks_n_serial
+#print axioms Ratboy.Machine.Link.t_cycle_serial_bound
+#print axioms Ratboy.Machine.Link.run_t_serial_bound
+#print axioms Ratboy.Machine.Link.t_cycle_link
+#print axioms Ratboy.Machine.Link.run_t_link
+#print axioms Ratboy.Machine.Link.ack_irq_link
+#print axioms Ratboy.Machine.Link.cpu_read_link
+#print axioms Ratboy.Machine.Link.cpu_write_link
+#print axioms Ratboy.Machine.Link.m_cycle_link
+#print axioms Ratboy.Machine.Link.m_cycle_sent_link
+#print axioms Ratboy.Machine.Link.off_cycle_link
+#print axioms Ratboy.Machine.Link.cycle_link
+#print axioms Ratboy.Machine.Link.m_cycle_bounded
+#print axioms Ratboy.Machine.Link.cycle_bounded
+#print axioms Ratboy.Machine.Link.run_link_of
+#print axioms Ratboy.Machine.Link.power_up_link_of
+#print axioms Ratboy.Machine.Link.cycle_link_power_of
+#print axioms Ratboy.Machine.Link.power_up_link
+#print axioms Ratboy.Machine.Link.cycle_link_power
+#print axioms Ratboy.Machine.Link.run_link
+#print axioms Ratboy.Machine.Link.apu_agrees
+#print axioms Ratboy.Machine.Link.power_on_bounded
+#print axioms Ratboy.Machine.Link.cycle_link_apu
+#print axioms Ratboy.Machine.Link.run_link_apu
+#print axioms Ratboy.Machine.Link.cycle_link_chips
+#print axioms Ratboy.Machine.Link.cycle_video_model
+#print axioms Ratboy.Machine.Reach.cycle_inv
+#print axioms Ratboy.Machine.Reach.power_on_inv
+#print axioms Ratboy.Machine.Reach.step_ticks
+#print axioms Ratboy.Machine.Reach.cycle_clock
+#print axioms Ratboy.Machine.Reach.power_on_sane
+#print axioms Ratboy.Machine.Reach.cycle_sane
+#print axioms Ratboy.Machine.Reach.cycle_flag
+#print axioms Ratboy.Machine.Reach.power_on_flag
+#print axioms Ratboy.Machine.Reach.cycle_obs
+#print axioms Ratboy.Machine.Reach.power_on_render
+#print axioms Ratboy.Machine.Reach.cycle_render
+#print axioms Ratboy.Machine.Reach.power_on_idle
+#print axioms Ratboy.Machine.Reach.cycle_idle
+#print axioms Ratboy.Ppu.FifoVideo.ppu_dot_fifo
+#print axioms Ratboy.Machine.Link.Real.specPort
+#print axioms Ratboy.Machine.Link.Real.specCore
+#print axioms Ratboy.Machine.Link.Real.cycle_link_real
+#print axioms Ratboy.Machine.FlipKeep.accessed_k
+#print axioms Ratboy.Machine.Link.Flip.access_calm
+#print axioms Ratboy.Machine.Link.Flip.access_noflip
+#print axioms Ratboy.Machine.Link.Flip.body_split
+#print axioms Ratboy.Cpu.enters_stop
+#print axioms Ratboy.Cpu.clock_fok
+#print axioms Ratboy.Machine.Reach.fin_cycle
+#print axioms Ratboy.Machine.Reach.fin_first
+#print axioms Ratboy.Machine.Reach.fin_first_with
+#print axioms Ratboy.Machine.ReachG.run_low
+#print axioms Ratboy.Machine.Reach.sane_cleared
+#print axioms Ratboy.Machine.Reach.finOk_cleared
+#print axioms Ratboy.Machine.Link.peek_plain_link

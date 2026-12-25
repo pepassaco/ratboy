@@ -1,6 +1,7 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
 -- Derived from Gambatte-Speedrun r717 libgambatte/src/initstate.cpp (GPL-2.0-only),
 -- Copyright (C) 2007 sinamas and contributors.
+import RatboyModel.Gb.Boot
 import RatboyModel.Gb.Bus
 /-! Power-on, the post-boot state, power-off and hard reset (`crates/gb/src/power.rt`, and
 `Gb::cycle` / `Gb::hard_reset` of `lib.rt`), one function per Rust function. The AGB boot ROM
@@ -23,14 +24,17 @@ def copy_into (dst src : ByteArray) : ByteArray :=
 
 def Cart_header_byte (c : Cart.Cart) (addr : UInt16) : UInt8 := c.rom.get! (addr.toNat % c.rom.size)
 
-def post_boot_regs (model : Model) (compat : Bool) : Cpu.Cpu :=
+def post_boot_regs (model : Model) (compat : Bool) (checksum title_b : UInt8) : Cpu.Cpu :=
   let r : Cpu.Cpu :=
-    { a := 0x01, f := 0xB0, b := 0x00, c := 0x13, d := 0x00, e := 0xD8, h := 0x01, l := 0x4D,
-      sp := 0xFFFE, pc := 0x0100, ime := false }
+    { a := 0x01, f := if checksum == 0 then 0x80 else 0xB0, b := 0x00, c := 0x13, d := 0x00,
+      e := 0xD8, h := 0x01, l := 0x4D, sp := 0xFFFE, pc := 0x0100, ime := false }
   match model with
   | .Dmg => r
   | .Cgb =>
-    if compat then { r with a := 0x11, f := 0x80, b := 0, c := 0, d := 0x00, e := 0x08, h := 0x00, l := 0x7C }
+    if compat then
+      let logo : Bool := title_b == 0x43 || title_b == 0x58
+      { r with a := 0x11, f := 0x80, b := title_b, c := 0, d := 0x00, e := 0x08,
+               h := if logo then 0x99 else 0x00, l := if logo then 0x1A else 0x7C }
     else { r with a := 0x11, f := 0x80, b := 0, c := 0, d := 0xFF, e := 0x56, h := 0x00, l := 0x0D }
 
 /-- `Cpu::with_regs` on a record holding the registers. -/
@@ -81,43 +85,110 @@ def write_palette (p : P) (spec : UInt16) (index : UInt8) (colours : List UInt16
       PpuPort.write p (spec + 1) (c.1 >>> 8).toUInt8)
     p
 
-/-- The PPU of `post_boot`: the post-boot PPU with the power-on VRAM and OAM kept, and the DMG
-compatibility palettes. -/
-def post_boot_ppu (old : P) (cgb compat : Bool) (ly : UInt8) (dot : UInt16) : P :=
-  let p : P := PpuPort.post_boot cgb compat ly dot
-  let p := PpuPort.set_oam (PpuPort.set_vram p (PpuPort.vram old)) (PpuPort.oam old)
+def zeros (n : Nat) : ByteArray := ⟨Array.replicate n 0⟩
+
+def set_bytes (b : ByteArray) (at_ : Nat) (values : List UInt8) : ByteArray :=
+  values.zipIdx.foldl (fun b (v : UInt8 × Nat) => b.set! (at_ + v.2) v.1) b
+
+/-- OAM, WRAM bank 2 and the background palettes, as a CGB boot ROM clears them. -/
+def boot_clear (gb : Gb P A) : Gb P A :=
+  let oam := zeros (PpuPort.oam gb.ppu).size
+  let wram := (List.range 0x1000).foldl
+    (fun w i => if 0x2000 + i < w.size then w.set! (0x2000 + i) 0 else w) gb.wram
+  let white : ByteArray := ⟨(Array.range 64).map fun i => if i % 2 == 1 then 0x7F else 0xFF⟩
+  { gb with ppu := PpuPort.load_palettes (PpuPort.set_oam gb.ppu oam) white (zeros 1), wram := wram }
+
+def double_bits (n : UInt8) : UInt8 :=
+  (List.range 4).foldl
+    (fun r i => if n &&& ((1 : UInt8) <<< i.toUInt8) != 0 then r ||| ((3 : UInt8) <<< (2 * i.toUInt8)) else r) (0 : UInt8)
+
+/-- HRAM and VRAM as the boot ROM leaves them. -/
+def boot_memory (gb : Gb P A) (dmg_cart : Bool) (title_b : UInt8) : Gb P A :=
+  let cgb := gb.config.is_cgb
+  let logo : Bool := title_b == 0x43 || title_b == 0x58
+  let logo_byte (i : Nat) : UInt8 := Cart_header_byte gb.cart (0x0104 + i.toUInt16)
+  let hram :=
+    if cgb then
+      let h := set_bytes gb.hram 0 ((List.range 48).map logo_byte)
+      let tail : List UInt8 :=
+        if !dmg_cart then [0x71, 0x02, 0x4D, 0x01, 0xC1, 0xFF, 0x0D, 0x00, 0xD3, 0x05, 0xF9, 0x00]
+        else if logo then [0x71, 0x02, 0x4D, 0x01, 0x00, 0xFF, 0x0D, 0x00, 0x03, 0x06, 0xF9, 0x00]
+        else [0x71, 0x02, 0x4D, 0x01, 0x00, 0xFF, 0x0D, 0x00, 0xF5, 0x05, 0xF9, 0x00]
+      set_bytes h 0x72 tail
+    else set_bytes gb.hram 0x7A [0x39, 0x01, 0x2E, 0x00]
+  let vram := zeros (PpuPort.vram gb.ppu).size
+  let vram := (List.range 48).foldl
+    (fun v i =>
+      let b := logo_byte i
+      let hi := double_bits (b >>> 4)
+      let lo := double_bits (b &&& 0x0F)
+      let at_ := 0x10 + i * 8
+      (((v.set! at_ hi).set! (at_ + 2) hi).set! (at_ + 4) lo).set! (at_ + 6) lo)
+    vram
+  let vram :=
+    if !cgb || (dmg_cart && logo) then
+      let v := set_bytes vram 0x1904 ((List.range 12).map fun i => 0x01 + i.toUInt8)
+      let v := set_bytes v 0x1924 ((List.range 12).map fun i => 0x0D + i.toUInt8)
+      v.set! 0x1910 0x19
+    else vram
+  { gb with hram := hram, ppu := PpuPort.set_vram gb.ppu vram }
+
+/-- The palettes the boot ROM writes, then the LCD switched on and run to $0100. -/
+def boot_ppu (gb : Gb P A) (choice : BootChoice) (dmg_cart : Bool) : Gb P A :=
+  let p := PpuPort.write gb.ppu 0xFF47 0xFC
   let p :=
-    if compat then
+    if dmg_cart then
       let p := PpuPort.write p 0xFF6C 0x01
-      let p := write_palette p 0xFF68 0 [0x7FFF, 0x1BEF, 0x6180, 0x0000]
-      let p := write_palette p 0xFF6A 0 [0x7FFF, 0x421F, 0x1CF2, 0x0000]
-      write_palette p 0xFF6A 1 [0x7FFF, 0x421F, 0x1CF2, 0x0000]
+      let p := write_palette p 0xFF68 0 choice.bg
+      let p := write_palette p 0xFF6A 0 choice.obj0
+      let p := write_palette p 0xFF6A 1 choice.obj1
+      let p := PpuPort.write p 0xFF68 0x88
+      PpuPort.write p 0xFF6A 0x90
     else p
-  PpuPort.set_compat p compat
+  { gb with ppu := PpuPort.boot_lcd p choice.lcd_dots.toNat }
+
+def header_sum (c : Cart.Cart) : UInt8 :=
+  (List.range 16).foldl (fun s i => s + Cart_header_byte c (0x0134 + i.toUInt16)) 0
+
+/-- `post_boot` up to the memories: the mode byte, the CPU and the system counter. -/
+def boot_start (gb : Gb P A) (dmg_cart : Bool) (choice : BootChoice) : Gb P A :=
+  let cgb := gb.config.is_cgb
+  let flag := Cart_header_byte gb.cart 0x0143
+  let gb : Gb P A := if cgb then { gb with key0 := if dmg_cart then 0x04 else flag } else gb
+  let compat : Bool := cgb && gb.key0 &&& 0x04 != 0
+  let checksum := Cart_header_byte gb.cart 0x014D
+  let cpu := { cpu_with_regs (post_boot_regs gb.config.model dmg_cart checksum choice.title_b) with
+    gambatte_halt := true }
+  let base : UInt16 := if cgb then 0x1EA0 else 0xABCC
+  { gb with cpu := cpu, boot_mapped := false, cgb_mode := cgb && !compat
+            timer := { gb.timer with counter := base + choice.extra_t.toUInt16 } }
+
+/-- `post_boot` after the PPU ran: the chips' and the console's latches. -/
+def boot_finish (gb : Gb P A) (dmg_cart : Bool) (choice : BootChoice) : Gb P A :=
+  let cgb := gb.config.is_cgb
+  let compat : Bool := cgb && gb.key0 &&& 0x04 != 0
+  let gb : Gb P A :=
+    { gb with ppu := PpuPort.set_compat gb.ppu compat
+              apu := ApuPort.boot_handover_after gb.apu choice.extra_t choice.chime_t
+              iflag := 0x01 }
+  -- the CGB boot ROM's last VRAM DMA
+  let gb : Gb P A := if cgb then { gb with hdma := { gb.hdma with src := 0xD430, dst := 0x99D0 } } else gb
+  let gb : Gb P A := if dmg_cart then { gb with joypad := { gb.joypad with select := 0x30 } } else gb
+  let gb : Gb P A := { gb with speed_armed := false }
+  if cgb then { gb with svbk := 0 } else gb
 
 /-- The state a boot ROM leaves, for a run without one. -/
 def post_boot (gb : Gb P A) : Gb P A :=
   let cgb := gb.config.is_cgb
-  let compat := cgb && Cart_header_byte gb.cart 0x0143 &&& 0x80 == 0
-  let cpu := { cpu_with_regs (post_boot_regs gb.config.model compat) with gambatte_halt := true }
-  let counter : UInt16 := match gb.config.model with | .Dmg => 0xABCC | .Cgb => 0x1EA0
-  let ly : UInt8 := match gb.config.model with | .Dmg => 153 | .Cgb => 144
-  let dot : UInt16 := match gb.config.model with | .Dmg => 396 | .Cgb => 164
-  { gb with
-    cpu := cpu
-    boot_mapped := false
-    cgb_mode := cgb && !compat
-    key0 := if compat then 0x04 else Cart_header_byte gb.cart 0x0143
-    timer := { gb.timer with counter := counter }
-    ppu := post_boot_ppu gb.ppu cgb compat ly dot
-    apu := ApuPort.boot_handover gb.apu
-    iflag := 0x01
-    serial := { gb.serial with sc := if cgb then 0x01 else 0x00 }
-    joypad := { gb.joypad with select := 0x00 }
-    speed_armed := false
-    svbk := 0 }
-
-def zeros (n : Nat) : ByteArray := ⟨Array.replicate n 0⟩
+  let dmg_cart : Bool := cgb && Cart_header_byte gb.cart 0x0143 &&& 0x80 == 0
+  let choice := boot_choice (header_sum gb.cart) (Cart_header_byte gb.cart 0x0137)
+    (Cart_header_byte gb.cart 0x014B) (Cart_header_byte gb.cart 0x0144)
+    (Cart_header_byte gb.cart 0x0145) cgb dmg_cart
+  let gb := boot_start gb dmg_cart choice
+  let gb := if cgb then boot_clear gb else gb
+  let gb := boot_memory gb dmg_cart choice.title_b
+  let gb := boot_ppu gb choice dmg_cart
+  boot_finish gb dmg_cart choice
 
 /-- The PPU as `fresh` builds it before `apply_io`. -/
 def fresh_ppu (cgb : Bool) (init : InitData) : P :=

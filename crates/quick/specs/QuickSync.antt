@@ -1,0 +1,102 @@
+-- Catching the PPU side up over the whole console's record (crates/quick/src/behind.rt `after_dot`,
+-- `ppu_dots`, `sync`; derived from Gambatte-Speedrun r717 libgambatte/src/memory.cpp).
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, not, ◌&&◌
+from Rattle.gb.specs.GbMachine use GbCore, GbPpuCore, GbPpuPort
+from Rattle.gb.specs.GbClock use take_ppu_irqs, frame_dot
+from Rattle.ppu.specs.PpuState use PpuCore, PpuState
+from Rattle.quick.specs.QuickBehind use dot_step, dots_to_event, hits, lcd_off, serial_run
+from Rattle.quick.specs.QuickTimer use run
+
+-- What `clock.rt`'s `dot` does after `Ppu::dot`, but the APU tick.
+abbrev pub after_dot : {A : Type 0} → GbPpuPort PpuState → GbCore PpuState A → GbCore PpuState A
+after_dot port g = frame_dot port (take_ppu_irqs port g)
+
+-- Dots of one step: to the next event, at most `left`, and at most 24 when a picture is wanted.
+abbrev pub capped : Bool → PpuCore → ℕ → ℕ
+capped want p k = cond (want && not (lcd_off p) && ltb 24 k) 24 k
+
+abbrev pub chunk : {A : Type 0} → Bool → GbCore PpuState A → ℕ → ℕ
+chunk want g left =
+    capped want g.ppu.core
+        (cond (ltb left (dots_to_event g.ppu.core g.ppu_irq_hold g.ppu_irq_due)) left
+            (dots_to_event g.ppu.core g.ppu_irq_hold g.ppu_irq_due))
+
+-- The clock moved over `k` dots in which nothing happens.
+abbrev pub skipped : PpuCore → ℕ → PpuCore
+skipped p k =
+    record p {
+        cc = (p.cc + (dot_step p * k) % 18446744073709551616) % 18446744073709551616;
+        off_cycles =
+            cond (lcd_off p)
+                ((p.off_cycles + (dot_step p * k) % 18446744073709551616) % 18446744073709551616)
+                p.off_cycles;
+    }
+
+abbrev pub stepped : {A : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → ℕ → GbCore PpuState A
+    → GbCore PpuState A
+stepped port core k g =
+    after_dot port
+        (record g { ppu = core.dot (record g.ppu { core = skipped g.ppu.core (k - 1) }) })
+
+-- `ppu_dots`; every step takes a dot, so `fuel = left` is enough.
+abbrev pub ppu_dots : {A : Type 0} → ℕ → GbPpuPort PpuState → GbPpuCore PpuState → Bool → ℕ
+    → GbCore PpuState A → GbCore PpuState A
+ppu_dots zero port core want left g = g
+ppu_dots (suc fuel) port core want left g =
+    cond (eqb left 0) g
+        (ppu_dots fuel port core want (left - chunk want g left)
+            (stepped port core (chunk want g left) g))
+
+-- The timer and serial port of `sync`, unless STOP mode stands them still.
+abbrev pub serial_sync : {P A : Type 0} → ℕ → GbCore P A → GbCore P A
+serial_sync nt g =
+    record g {
+        serial = (serial_run nt g.serial g.iflag).serial;
+        iflag = (serial_run nt g.serial g.iflag).iflag;
+    }
+
+abbrev pub timer_sync : {P A : Type 0} → ℕ → GbCore P A → GbCore P A
+timer_sync nt g =
+    record g {
+        timer = (run g.timer nt).timer;
+        iflag = cond (run g.timer nt).irq (bit_or g.iflag 4) g.iflag;
+    }
+
+abbrev pub counters_sync : {P A : Type 0} → ℕ → GbCore P A → GbCore P A
+counters_sync nt g = cond g.stop_mode g (serial_sync nt (timer_sync nt g))
+
+abbrev pub behind_len : ℕ → ℕ → ℕ
+behind_len now synced = (now + 18446744073709551616 - synced) % 18446744073709551616
+
+abbrev pub behind_dots : {P A : Type 0} → ℕ → GbCore P A → ℕ
+behind_dots synced g = hits g.tick_phase (behind_len g.counters.ticks synced) 2
+
+-- The console just before the PPU's dots: the cartridge `c` caught up, the counters too.
+abbrev pub before_dots : {P A : Type 0} → ℕ → GbCore P A → GbCore P A
+before_dots synced g =
+    counters_sync (behind_len g.counters.ticks synced / cond g.double_speed 1 2) g
+
+abbrev pub dots_done : {A : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → Bool → ℕ
+    → GbCore PpuState A → GbCore PpuState A
+dots_done port core want synced g =
+    ppu_dots (behind_dots synced g) port core want (behind_dots synced g) (before_dots synced g)
+
+abbrev pub phased : {P A : Type 0} → ℕ → ℕ → GbCore P A → GbCore P A
+phased phase len g =
+    record g { tick_phase = ((phase + len) % 18446744073709551616) % 256 }
+
+-- `sync` over a console whose cartridge is caught up already (`cart_sync`).
+abbrev pub sync_gb : {A : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → Bool → ℕ
+    → GbCore PpuState A → GbCore PpuState A
+sync_gb port core want synced g =
+    cond (eqb g.counters.ticks synced) g
+        (phased g.tick_phase (behind_len g.counters.ticks synced)
+            (dots_done port core want synced g))
+
+-- The dots owed to the sound unit after `sync`; `stop` is STOP mode after the PPU's dots.
+abbrev pub owed : Bool → ℕ → ℕ → ℕ
+owed stop before dots = cond stop before ((before + dots) % 18446744073709551616)

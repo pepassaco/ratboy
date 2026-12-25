@@ -284,19 +284,10 @@ theorem ppu_owned_eq (a : UInt16) : ppu_owned a = GbConsole.ppu_owned a.toNat :=
   rw [ge16 a 32768 0x8000 rfl, lt16 a 40960 0xA000 rfl, ge16 a 65024 0xFE00 rfl,
     lt16 a 65184 0xFEA0 rfl, is_ppu_register_eq]
 
-/-- In $FEA0-$FEFF, where the Rust function is called (below it the subtraction aborts). -/
-theorem unusable_index_eq (a : UInt16) (h : 0xFEA0 ≤ a) (h' : a < 0xFF00) :
+theorem unusable_index_eq (a : UInt16) :
     unusable_index a = GbConsole.unusable_index a.toNat := by
-  have all : ∀ n : Fin 96, unusable_index (UInt16.ofNat (65184 + n.val)) =
-      GbConsole.unusable_index (65184 + n.val) := by
-    set_option maxRecDepth 10000 in decide
-  rw [UInt16.le_iff_toNat_le] at h
-  rw [UInt16.lt_iff_toNat_lt] at h'
-  simp only [UInt16.reduceToNat] at h h'
-  have k := all ⟨a.toNat - 65184, by omega⟩
-  have e : 65184 + (a.toNat - 65184) = a.toNat := by omega
-  simp only [e, UInt16.ofNat_toNat] at k
-  exact k
+  unfold unusable_index GbConsole.unusable_index
+  rw [UInt16.toNat_and]; rfl
 
 /-! ## `Serial::tick` (`specs/GbIrq.antt`) -/
 
@@ -549,10 +540,24 @@ def absRegs (c : Cpu.Cpu) : GbConsole.GbRegsCore :=
     ime := c.ime }
 
 /-- The model has no AGB (`post_boot` passes `false`). -/
-theorem post_boot_regs_eq (model : Model) (compat : Bool) :
-    absRegs (post_boot_regs model compat) =
-      GbConsole.post_boot_regs (model == .Cgb) false compat := by
-  cases model <;> cases compat <;> rfl
+theorem post_boot_regs_eq (model : Model) (compat : Bool) (checksum title_b : UInt8) :
+    absRegs (post_boot_regs model compat checksum title_b) =
+      GbConsole.post_boot_regs (model == .Cgb) false compat checksum.toNat title_b.toNat := by
+  have z : Nat.beq checksum.toNat 0 = (checksum == 0) := (beq8 checksum 0).symm
+  have t67 : Nat.beq title_b.toNat 67 = (title_b == 0x43) := (beq8 title_b 0x43).symm
+  have t88 : Nat.beq title_b.toNat 88 = (title_b == 0x58) := (beq8 title_b 0x58).symm
+  cases model
+  · unfold post_boot_regs GbConsole.post_boot_regs GbConsole.dmg_regs
+    dsimp only [show (Model.Dmg == Model.Cgb) = false from rfl]
+    rw [z]
+    cases checksum == 0 <;> rfl
+  · cases compat
+    · rfl
+    · unfold post_boot_regs GbConsole.post_boot_regs GbConsole.cgb_regs GbConsole.compat_regs
+        GbConsole.logo_title
+      dsimp only [show (Model.Cgb == Model.Cgb) = true from rfl, GbConsole.agb_regs]
+      rw [t67, t88]
+      cases title_b == 0x43 <;> cases title_b == 0x58 <;> rfl
 
 /-! ## The I/O registers as they read, the register latches, `at_boundary` and `off_cycle` -/
 

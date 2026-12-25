@@ -20,6 +20,7 @@ use super::{Gsr, WAVE_RAM};
 /// Steps until a countdown's event: the step that brings it to 0 or below.
 fn until(cd: i32) -> u64
     ensures at_least_one { 1 ≤ result }
+    ensures value { result ≡ specs.run.apu_until cd }
 {
     if cd == OFF {
         0xFFFF_FFFF
@@ -30,7 +31,30 @@ fn until(cd: i32) -> u64
     }
 }
 
-fn down(cd: &mut i32, k: i32) {
+/// The nearer of `first` steps and a countdown's event.
+fn lower(first: u64, cd: i32) -> u64
+    requires { 1 ≤ first }
+    ensures at_least_one { 1 ≤ result }
+    ensures value { result ≡ specs.run.apu_lower first cd }
+{
+    let u = until(cd);
+    if u < first {
+        u
+    } else {
+        first
+    }
+}
+
+/// A countdown the closed form does not cover.
+fn stuck(cd: i32) -> bool
+    ensures value { result ≡ specs.run.apu_stuck cd }
+{
+    cd != OFF && cd < 1
+}
+
+fn down(cd: &mut i32, k: i32)
+    ensures value { cd.new ≡ specs.gsr.apu_shifted cd.old k }
+{
     if *cd != OFF {
         *cd = cd.wrapping_sub(k);
     }
@@ -39,7 +63,11 @@ fn down(cd: &mut i32, k: i32) {
 /// A generator counting down from `cd` (>= 1) and reloading `period` (>= 1) at
 /// each event, over `k` steps: the number of events, the new countdown, and
 /// whether the last step had one.
-fn events(cd: i32, period: i32, k: u64) -> (u64, i32, bool) {
+fn events(cd: i32, period: i32, k: u64) -> (u64, i32, bool)
+    ensures count { result.0 ≡ specs.run.apu_events_count cd period k }
+    ensures next { result.1 ≡ specs.run.apu_events_cd cd period k }
+    ensures last { result.2 ≡ specs.run.apu_events_last cd period k }
+{
     let c = cd as u64;
     if k < c {
         return (0, (c - k) as i32, false);
@@ -52,13 +80,15 @@ fn events(cd: i32, period: i32, k: u64) -> (u64, i32, bool) {
     (count, rest as i32, (k - c) % p == 0)
 }
 
-fn skip_duty(s: &mut Square, k: u64) {
+fn skip_duty(s: &mut Square, k: u64)
+    ensures { specs.abs.square s.new ≡ specs.run.apu_skip_duty (specs.abs.square s.old) k }
+{
     if s.cd == OFF {
         return;
     }
     let (count, cd, _) = events(s.cd, s.period as i32, k);
     s.cd = cd;
-    if count > 0 {
+    if count != 0 {
         // All but the last position change only move `pos`; `advance` does
         // the last and reads the waveform.
         s.pos = ((s.pos as u64).wrapping_add(count).wrapping_sub(1) & 7) as u8;
@@ -69,50 +99,55 @@ fn skip_duty(s: &mut Square, k: u64) {
 
 impl Gsr {
     /// The same as `dots` calls of `tick`.
-    pub fn run(&mut self, dots: u64) {
+    pub fn run(&mut self, dots: u64)
+        ensures { specs.abs.core self.new ≡ specs.run.apu_run dots (specs.abs.core self.old) }
+    {
         let mut left = dots;
-        while left > 0 {
-            if left >= 4 && self.dot_phase && self.skip == 0 {
-                let k = self.quiet_steps(left / 2);
-                if k > 0 {
-                    self.skip_quiet(k);
-                    left -= 2 * k;
-                    continue;
-                }
-            }
-            self.tick();
-            left -= 1;
+        while left != 0 {
+            left = self.run_round(left);
         }
+    }
+
+    /// One round of `run`: a quiet stretch at once, or one tick. Returns the
+    /// dots still to go.
+    fn run_round(&mut self, left: u64) -> u64
+        requires { 0 < left }
+        ensures fewer { result < left }
+        ensures same {
+            specs.run.apu_run left (specs.abs.core self.old) ≡ specs.run.apu_run result (specs.abs.core self.new)
+        }
+    {
+        if left >= 4 && self.dot_phase && self.skip == 0 {
+            let k = self.quiet_steps(left / 2);
+            if k != 0 {
+                self.skip_quiet(k);
+                return left - 2 * k;
+            }
+        }
+        self.tick();
+        left - 1
     }
 
     /// How many steps (at most `most`) can go by before a rare event; 0 if a
     /// generator is in a state the closed form does not cover.
     fn quiet_steps(&self, most: u64) -> u64
         ensures bounded { result ≤ most }
+        ensures value { result ≡ specs.run.apu_quiet_steps (specs.abs.core self.now) most }
     {
-        if (self.ch1.cd != OFF && self.ch1.cd < 1) || (self.ch2.cd != OFF && self.ch2.cd < 1) {
+        if stuck(self.ch1.cd) || stuck(self.ch2.cd) {
             return 0;
         }
-        if (self.ch3.cd != OFF && self.ch3.cd < 1) || self.ch4.cd < 1 {
+        if stuck(self.ch3.cd) || self.ch4.cd < 1 {
             return 0;
         }
-        let rare: [i32; 8] = [
-            self.ch1.env.cd,
-            self.ch1.length.cd,
-            self.sweep.cd,
-            self.ch2.env.cd,
-            self.ch2.length.cd,
-            self.ch3.length.cd,
-            self.ch4.env.cd,
-            self.ch4.length.cd,
-        ];
-        let mut first = until(rare[0]);
-        for i in 1..8 {
-            let u = until(rare[i]);
-            if u < first {
-                first = u;
-            }
-        }
+        let mut first = until(self.ch1.env.cd);
+        first = lower(first, self.ch1.length.cd);
+        first = lower(first, self.sweep.cd);
+        first = lower(first, self.ch2.env.cd);
+        first = lower(first, self.ch2.length.cd);
+        first = lower(first, self.ch3.length.cd);
+        first = lower(first, self.ch4.env.cd);
+        first = lower(first, self.ch4.length.cd);
         let quiet = first - 1;
         if quiet < most {
             quiet
@@ -122,7 +157,20 @@ impl Gsr {
     }
 
     /// `k` steps without a rare event.
-    fn skip_quiet(&mut self, k: u64) {
+    fn skip_quiet(&mut self, k: u64)
+        ensures { specs.abs.core self.new ≡ specs.run.apu_skip_quiet (specs.abs.core self.old) k }
+    {
+        self.skip_units(k);
+        self.skip_wave(k);
+        self.skip_noise(k);
+    }
+
+    fn skip_units(&mut self, k: u64)
+        ensures {
+            specs.abs.core self.new
+                ≡ specs.run.apu_skip_units (specs.abs.core self.old) k (specs.run.apu_by k)
+        }
+    {
         let by = (k & 0x7FFF_FFFF) as i32;
         self.cc = ((self.cc as u64).wrapping_add(k) & 0x7FFF) as u16;
         skip_duty(&mut self.ch1, k);
@@ -135,25 +183,27 @@ impl Gsr {
         down(&mut self.ch3.length.cd, by);
         down(&mut self.ch4.env.cd, by);
         down(&mut self.ch4.length.cd, by);
-        self.skip_wave(k);
-        self.skip_noise(k);
     }
 
-    fn skip_wave(&mut self, k: u64) {
+    fn skip_wave(&mut self, k: u64)
+        ensures { specs.abs.core self.new ≡ specs.run.apu_skip_wave (specs.abs.core self.old) k }
+    {
         if self.ch3.cd == OFF {
             self.ch3.just_read = false;
             return;
         }
         let (count, cd, last) = events(self.ch3.cd, self.ch3.period(), k);
         self.ch3.cd = cd;
-        if count > 0 {
+        if count != 0 {
             self.ch3.pos = ((self.ch3.pos as u64).wrapping_add(count) & 0x1F) as u8;
             self.ch3.buf = self.regs[WAVE_RAM + ((self.ch3.pos >> 1) as usize)];
         }
         self.ch3.just_read = last;
     }
 
-    fn skip_noise(&mut self, k: u64) {
+    fn skip_noise(&mut self, k: u64)
+        ensures { specs.abs.core self.new ≡ specs.run.apu_skip_noisy (specs.abs.core self.old) k }
+    {
         let (count, cd, _) = events(self.ch4.cd, prescale(self.ch4.nr3), k);
         self.ch4.cd = cd;
         if count == 0 {
@@ -173,11 +223,7 @@ impl Gsr {
                 return;
             }
             let rises = (at.wrapping_add(count) / span).wrapping_sub(at / span);
-            let mut i: u64 = 0;
-            while i < rises {
-                self.ch4.shift();
-                i += 1;
-            }
+            self.ch4.shift_times(rises);
         }
     }
 }

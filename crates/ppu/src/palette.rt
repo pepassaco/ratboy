@@ -13,6 +13,7 @@ use crate::Ppu;
 /// Power-on palette state (Gambatte `setInitState`): BG palette RAM all $7FFF; DMG colours the
 /// identity shades (ratboy outputs shades on DMG). OBJ palette RAM is a power-on dump in Gambatte;
 /// the console loads it (`Ppu::load_palettes`).
+#[total]
 pub fn power_on_palettes(p: &mut Ppu)
     ensures { specs.ppu_abs.core p.new ≡ specs.palette.power_on_palettes (specs.ppu_abs.core p.old) }
     ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
@@ -36,6 +37,7 @@ pub fn power_on_palettes(p: &mut Ppu)
 }
 
 /// `setDmgPalette`: four entries from a DMG palette register and four DMG colours.
+#[total]
 fn set_dmg(p: &mut Ppu, which: u8, data: u8)
     ensures { specs.ppu_abs.core p.new ≡ specs.palette.set_dmg (specs.ppu_abs.core p.old) which «data» }
     ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
@@ -52,13 +54,16 @@ fn set_dmg(p: &mut Ppu, which: u8, data: u8)
     }
 }
 
+#[total]
 fn ram_color(ram: &[u8; 64], i: usize) -> u16
+    requires index { i < 32 }
     ensures { result ≡ specs.palette.ram_color ram.now i }
 {
     ((ram[2 * i] as u16) | ((ram[2 * i + 1] as u16) << 8)) & 0x7FFF
 }
 
 /// `refreshPalettes`.
+#[total]
 pub fn refresh_palettes(p: &mut Ppu)
     ensures { specs.ppu_abs.core p.new ≡ specs.palette.refresh_palettes (specs.ppu_abs.core p.old) }
     ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
@@ -82,6 +87,7 @@ pub fn refresh_palettes(p: &mut Ppu)
 
 /// `copyCgbPalettesToDmg` (at FF50 in compatibility mode): BG colours from CGB BG palette 0,
 /// OBJ colours from CGB OBJ palettes 0 and 1.
+#[total]
 pub fn copy_cgb_palettes_to_dmg(p: &mut Ppu)
     ensures { specs.ppu_abs.core p.new ≡ specs.palette.copy_cgb_palettes_to_dmg (specs.ppu_abs.core p.old) }
     ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
@@ -100,6 +106,7 @@ pub fn copy_cgb_palettes_to_dmg(p: &mut Ppu)
 
 /// A DMG palette register write (`dmgBgPaletteChange`, `dmgSpPalette1Change`, ...): `which` 0 BGP,
 /// 1 OBP0, 2 OBP1.
+#[total]
 pub fn dmg_palette_change(p: &mut Ppu, which: u8, data: u8)
     ensures { specs.ppu_abs.core p.new ≡ specs.palette.dmg_palette_change (specs.ppu_abs.core p.old) which «data» }
     ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
@@ -113,6 +120,7 @@ pub fn dmg_palette_change(p: &mut Ppu, which: u8, data: u8)
 }
 
 /// `doCgbColorChange`: one byte of CGB palette RAM, and the colour it belongs to.
+#[total]
 pub fn cgb_color_change(p: &mut Ppu, bg: bool, index: usize, data: u8)
     ensures { specs.ppu_abs.core p.new ≡ specs.palette.cgb_color_change (specs.ppu_abs.core p.old) bg index «data» }
     ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
@@ -129,7 +137,9 @@ pub fn cgb_color_change(p: &mut Ppu, bg: bool, index: usize, data: u8)
 
 /// `cgbSpPalette`: CGB object colour `spdata` with attributes `attrib` (compatibility mode uses
 /// OBP0/OBP1 by attribute bit 4).
+#[total]
 pub fn cgb_sp_color(p: &Ppu, attrib: u8, spdata: u32) -> u16
+    requires colour { spdata < 4 }
     ensures { result ≡ specs.palette.cgb_sp_color (specs.ppu_abs.core p.now) attrib spdata }
 {
     let base: usize = if !p.cgb_dmg {

@@ -65,7 +65,9 @@ structure IoLaws (Good Idle : Gb P A → Prop) (Caught : P → Prop) : Prop wher
     LibPpu.render gb.ppu = false →
     ((QuickPpu.lcdc gb.ppu &&& 0x80 == 0) = true ∨
       (144 ≤ (LibPpu.ly gb.ppu).toNat ∧
-        (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < (LibPpu.ly_time gb.ppu).toNat)) →
+        (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < (LibPpu.ly_time gb.ppu).toNat ∧
+        (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < (LibPpu.wake gb.ppu).toNat)) →
+    (DmaPpu.cc gb.ppu).toNat + 2 * (n * ticks_per_t gb) < ROOM →
     run_t n { base q gb cart0 with ppu := put (base q gb cart0).ppu i v } =
       { run_t n (base q gb cart0) with ppu := put (run_t n (base q gb cart0)).ppu i v }
   /-- The store and the halt flag are independent; the store keeps HBlank DMA's enable, `Good`
@@ -126,14 +128,37 @@ theorem read_body (R : Gb P A) (out : Output) (a : UInt16) (d : UInt8) (hq : Ste
   simp only [Steps.plain_done, count_fetch, Gc]
   split <;> rfl
 
-/-- **quick's IF read is a reference M-cycle of the real state** (`if_exact`: IF is exact in every
-bit, `hif`). -/
+/-- IF reads back with its top three bits set: only the low five bits matter. -/
+theorem e0_low (x : UInt8) : (0xE0 : UInt8) ||| x = 0xE0 ||| (x &&& 0x1F) := by
+  apply UInt8.toBitVec_inj.mp
+  simp only [UInt8.toBitVec_or, UInt8.toBitVec_and]
+  ext i hi
+  simp only [BitVec.getElem_or, BitVec.getElem_and]
+  match i, hi with
+  | 0, _ => cases x.toBitVec[0] <;> decide +revert
+  | 1, _ => cases x.toBitVec[1] <;> decide +revert
+  | 2, _ => cases x.toBitVec[2] <;> decide +revert
+  | 3, _ => cases x.toBitVec[3] <;> decide +revert
+  | 4, _ => cases x.toBitVec[4] <;> decide +revert
+  | 5, _ => cases x.toBitVec[5] <;> decide +revert
+  | 6, _ => cases x.toBitVec[6] <;> decide +revert
+  | 7, _ => cases x.toBitVec[7] <;> decide +revert
+
+theorem e0_eq {x y : UInt8} (h : x &&& 0x1F = y &&& 0x1F) : (0xE0 : UInt8) ||| x = 0xE0 ||| y := by
+  rw [e0_low x, e0_low y, h]
+
+/-- What a VRAM store needs of `ly_time`: with the LCD on, no wrap two dots past it. -/
+def LytOk (p : P) : Prop :=
+  (QuickPpu.lcdc p &&& 0x80 == 0) = false → (LibPpu.ly_time p).toNat + 2 < 2 ^ 64
+
+/-- **quick's IF read is a reference M-cycle of the real state** (`if_exact`: IF is exact in its
+five interrupt bits, `hif`; the read sets the other three). -/
 theorem if_read_step (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good Idle) {q : Lag}
     {gb : Gb P A} {n : Nat} {cart0 : Cart.Cart} (h : LagOk Good q gb n cart0) (out : Output)
     (hpins : gb.cpu.next = .read 0xFF0F) (c : PlainCond gb (0xE0 ||| gb.iflag))
-    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 64)
+    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18)
     (howed : q.apu_owed.toNat + hits gb.tick_phase.toNat ((n + 4) * ticks_per_t gb) 2 < 2 ^ 64)
-    (hif : (flushed chunk q gb).iflag = gb.iflag)
+    (hif : (flushed chunk q gb).iflag &&& 0x1F = gb.iflag &&& 0x1F)
     (hen : DmaPpu.hdma_enabled (flushed chunk q gb).ppu = false)
     (hrq : DmaPpu.take_hdma_request (real chunk q gb).ppu = ((real chunk q gb).ppu, false))
     (hidle : Idle (base q gb cart0)) :
@@ -141,11 +166,12 @@ theorem if_read_step (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Go
       (real chunk q (adv gb (Cpu.clock gb.cpu (0xE0 ||| gb.iflag) { pending := gb.ie &&& gb.iflag &&& 0x1F })
           gb.wram gb.hram (gb.counters.cycles + 1)
           (if Cpu.at_fetch gb.cpu then gb.counters.instructions + 1 else gb.counters.instructions)), out) := by
-  have hpend : gb.ie &&& (flushed chunk q gb).iflag &&& 0x1F = gb.ie &&& gb.iflag &&& 0x1F := by rw [hif]
+  have hpend : gb.ie &&& (flushed chunk q gb).iflag &&& 0x1F = gb.ie &&& gb.iflag &&& 0x1F := by
+    rw [UInt8.and_assoc, hif, ← UInt8.and_assoc]
   obtain ⟨rr, hp⟩ := real_view chunk law h hpend
-  have hifr : (real chunk q gb).iflag = gb.iflag := hif
+  have hifr : (real chunk q gb).iflag &&& 0x1F = gb.iflag &&& 0x1F := hif
   have cR := c.transfer rr hp
-  have hread : ∀ g : Gb P A, g.iflag = gb.iflag → g.dma = (real chunk q gb).dma →
+  have hread : ∀ g : Gb P A, g.iflag &&& 0x1F = gb.iflag &&& 0x1F → g.dma = (real chunk q gb).dma →
       cpu_read Hdma.hooks g 0xFF0F = (g, 0xE0 ||| gb.iflag) := by
     intro g e1 e2
     have hb : g.dma.busy = false := by rw [e2]; simp only [OamDma.busy, cR.dma]; rfl
@@ -159,10 +185,10 @@ theorem if_read_step (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Go
     unfold read_plain
     rw [if_neg (by rw [hh]; exact Bool.false_ne_true),
       if_neg (by rw [show ppu_owned 0xFF0F = false by decide]; exact Bool.false_ne_true),
-      if_neg (by decide), hro, e1]
+      if_neg (by decide), hro, e0_eq e1]
   have hbody := read_body (real chunk q gb) out 0xFF0F (0xE0 ||| gb.iflag) (cR.quiet hrq) cR.phase
     cR.phase2 cR.was cR.copy cR.stall cR.halt cR.req (by rw [rr.cpu]; exact hpins) (by decide)
-    (fun g _ e2 e3 _ _ _ => hread g (e2.trans hifr) e3) cR.plain
+    (fun g _ e2 e3 _ _ _ => hread g ((congrArg (· &&& 0x1F) e2).trans hifr) e3) cR.plain
   rw [rr.cpu, hp, rr.wram, rr.hram, rr.cycles, rr.instructions] at hbody
   exact plain_core chunk law h out _ _ _ c hroom howed hen hidle hbody
 
@@ -241,7 +267,7 @@ theorem ly_read_step (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P �
     (h : LagOk Good Q.lag gb n cart0) (out : Output) (v : UInt8) (hly : ly_now Q gb = some v)
     (hclk : (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < 2 ^ 64)
     (hpins : gb.cpu.next = .read 0xFF44) (c : PlainCond gb v)
-    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 64)
+    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18)
     (howed : Q.lag.apu_owed.toNat + hits gb.tick_phase.toNat ((n + 4) * ticks_per_t gb) 2 < 2 ^ 64)
     (hpend : gb.ie &&& (flushed chunk Q.lag gb).iflag &&& 0x1F = gb.ie &&& gb.iflag &&& 0x1F)
     (hen : DmaPpu.hdma_enabled (flushed chunk Q.lag gb).ppu = false)
@@ -305,13 +331,14 @@ theorem hits_lt_of_dot_tick (now ticks k : UInt64) (p : Nat) (hle : now.toNat �
   split <;> omega
 
 /-- `vram_until` allows the store only with the pixel pipeline off, and the LCD off or in VBlank
-with every dot behind ending before `ly_time`. -/
+with every dot behind ending before `ly_time` and before the renderer wakes. -/
 theorem vram_until_cases {Good : Gb P A → Prop} {Q : Quick} {gb : Gb P A} {n : Nat} {cart0 : Cart.Cart}
     (h : LagOk Good Q.lag gb n cart0) (hv : gb.counters.ticks < vram_until Q gb)
-    (hlt : (LibPpu.ly_time gb.ppu).toNat + 2 < 2 ^ 64) :
+    (hlt : LytOk gb.ppu) :
     LibPpu.render gb.ppu = false ∧ ((QuickPpu.lcdc gb.ppu &&& 0x80 == 0) = true ∨
       (144 ≤ (LibPpu.ly gb.ppu).toNat ∧
-        (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < (LibPpu.ly_time gb.ppu).toNat)) := by
+        (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < (LibPpu.ly_time gb.ppu).toNat ∧
+        (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < (LibPpu.wake gb.ppu).toNat)) := by
   have no0 : ¬ gb.counters.ticks < 0 := by
     rw [UInt64.lt_iff_toNat_lt]; exact Nat.not_lt_zero _
   unfold vram_until at hv
@@ -323,22 +350,38 @@ theorem vram_until_cases {Good : Gb P A → Prop} {Q : Quick} {gb : Gb P A} {n :
   cases off : (QuickPpu.lcdc gb.ppu &&& 0x80 == 0)
   rotate_left
   · exact Or.inl rfl
+  have hlt := hlt off
   rw [if_neg (by rw [off]; exact Bool.false_ne_true)] at hv
+  have hH : (if LibPpu.ly_time gb.ppu ≤ LibPpu.wake gb.ppu then LibPpu.ly_time gb.ppu
+      else LibPpu.wake gb.ppu).toNat ≤ (LibPpu.ly_time gb.ppu).toNat ∧
+      (if LibPpu.ly_time gb.ppu ≤ LibPpu.wake gb.ppu then LibPpu.ly_time gb.ppu
+      else LibPpu.wake gb.ppu).toNat ≤ (LibPpu.wake gb.ppu).toNat := by
+    split
+    · rename_i x; exact ⟨Nat.le_refl _, UInt64.le_iff_toNat_le.mp x⟩
+    · rename_i x
+      have := UInt64.lt_iff_toNat_lt.mp (UInt64.not_le.mp x)
+      exact ⟨Nat.le_of_lt this, Nat.le_refl _⟩
+  generalize (if LibPpu.ly_time gb.ppu ≤ LibPpu.wake gb.ppu then LibPpu.ly_time gb.ppu
+      else LibPpu.wake gb.ppu) = H at hv hH
+  suffices key : (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < H.toNat by
+    refine Or.inr ⟨?_, by omega, by omega⟩
+    apply Nat.le_of_not_lt
+    intro x
+    have hy : ¬ (LibPpu.ly gb.ppu).toUInt64 < Loop.VRES := by
+      intro y
+      rw [if_pos (by rw [Bool.or_eq_true, decide_eq_true_eq]; exact Or.inl y)] at hv
+      exact absurd hv no0
+    exact hy (by rw [UInt64.lt_iff_toNat_lt, UInt8.toNat_toUInt64]; exact x)
   by_cases hc : (decide ((LibPpu.ly gb.ppu).toUInt64 < Loop.VRES) ||
-      decide (LibPpu.ly_time gb.ppu ≤ DmaPpu.cc gb.ppu)) = true
+      decide (H ≤ DmaPpu.cc gb.ppu)) = true
   · rw [if_pos hc] at hv; exact absurd hv no0
   rw [if_neg hc] at hv
   rw [Bool.or_eq_true, decide_eq_true_eq, decide_eq_true_eq] at hc
-  have h144 : 144 ≤ (LibPpu.ly gb.ppu).toNat := by
-    apply Nat.le_of_not_lt
-    intro x
-    exact hc (Or.inl (by
-      rw [UInt64.lt_iff_toNat_lt, UInt8.toNat_toUInt64]; exact x))
-  have hcc : (DmaPpu.cc gb.ppu).toNat < (LibPpu.ly_time gb.ppu).toNat := by
+  have hcc : (DmaPpu.cc gb.ppu).toNat < H.toNat := by
     apply Nat.lt_of_not_le
     intro x
     exact hc (Or.inr (by rw [UInt64.le_iff_toNat_le]; exact x))
-  refine Or.inr ⟨h144, ?_⟩
+  have hlt : H.toNat + 2 < 2 ^ 64 := by omega
   have hs : (if QuickPpu.ds gb.ppu then (2 : UInt64) else 1).toNat = ds_step gb := by
     unfold ds_step; cases QuickPpu.ds gb.ppu <;> rfl
   have h12 : ds_step gb = 1 ∨ ds_step gb = 2 := by
@@ -346,18 +389,18 @@ theorem vram_until_cases {Good : Gb P A → Prop} {Q : Quick} {gb : Gb P A} {n :
     · exact Or.inr rfl
     · exact Or.inl rfl
   generalize hst : (if QuickPpu.ds gb.ppu then (2 : UInt64) else 1) = step at hv hs
-  have hd : (LibPpu.ly_time gb.ppu - DmaPpu.cc gb.ppu).toNat =
-      (LibPpu.ly_time gb.ppu).toNat - (DmaPpu.cc gb.ppu).toNat :=
+  have hd : (H - DmaPpu.cc gb.ppu).toNat =
+      H.toNat - (DmaPpu.cc gb.ppu).toNat :=
     UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; omega)
-  have hk : ((LibPpu.ly_time gb.ppu - DmaPpu.cc gb.ppu + step - 1) / step).toNat =
-      ((LibPpu.ly_time gb.ppu).toNat - (DmaPpu.cc gb.ppu).toNat + ds_step gb - 1) / ds_step gb := by
-    have hadd : (LibPpu.ly_time gb.ppu - DmaPpu.cc gb.ppu + step).toNat =
-        (LibPpu.ly_time gb.ppu).toNat - (DmaPpu.cc gb.ppu).toNat + ds_step gb := by
+  have hk : ((H - DmaPpu.cc gb.ppu + step - 1) / step).toNat =
+      (H.toNat - (DmaPpu.cc gb.ppu).toNat + ds_step gb - 1) / ds_step gb := by
+    have hadd : (H - DmaPpu.cc gb.ppu + step).toNat =
+        H.toNat - (DmaPpu.cc gb.ppu).toNat + ds_step gb := by
       rw [UInt64.toNat_add, hd, hs, Nat.mod_eq_of_lt (by omega)]
     rw [UInt64.toNat_div, UInt64.toNat_sub_of_le _ _ (by
       rw [UInt64.le_iff_toNat_le, hadd, show (1 : UInt64).toNat = 1 from rfl]; omega), hadd, hs]
     rfl
-  have hk1 : 1 ≤ ((LibPpu.ly_time gb.ppu - DmaPpu.cc gb.ppu + step - 1) / step).toNat := by
+  have hk1 : 1 ≤ ((H - DmaPpu.cc gb.ppu + step - 1) / step).toNat := by
     rw [hk]; rcases h12 with e | e <;> rw [e] <;> omega
   have hdots := hits_lt_of_dot_tick Q.lag.synced gb.counters.ticks _ gb.tick_phase.toNat
     (by have := h.sync; have := h.cart; omega) hk1 hv
@@ -375,9 +418,9 @@ theorem vram_write_step (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P
     (h : LagOk Good Q.lag gb n cart0) (out : Output) (a : UInt16) (v : UInt8)
     (h1 : 0x8000 ≤ a.toNat) (h2 : a.toNat < 0xA000)
     (hv : gb.counters.ticks < vram_until Q gb)
-    (hlt : (LibPpu.ly_time gb.ppu).toNat + 2 < 2 ^ 64)
+    (hlt : LytOk gb.ppu)
     (hpins : gb.cpu.next = .write a v) (c : PlainCond gb 0xFF)
-    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 64)
+    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18)
     (howed : Q.lag.apu_owed.toNat + hits gb.tick_phase.toNat ((n + 4) * ticks_per_t gb) 2 < 2 ^ 64)
     (hpend : gb.ie &&& (flushed chunk Q.lag gb).iflag &&& 0x1F = gb.ie &&& gb.iflag &&& 0x1F)
     (hen : DmaPpu.hdma_enabled (flushed chunk Q.lag gb).ppu = false)
@@ -406,7 +449,8 @@ theorem vram_write_step (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P
   have ha := lagok_adv law h cpu' gb.wram gb.hram cy ins hroom howed
   have h' : LagOk Good Q.lag (advv gb a v cpu' cy ins) (n + 4) cart0 :=
     ⟨io.good_put (adv gb cpu' gb.wram gb.hram cy ins) _ _ ha.good, ha.sync, ha.cart, ha.len,
-      ha.crystal, ha.owed⟩
+      ha.crystal, ha.owed, by show (DmaPpu.cc (PpuPort.set_vram _ _)).toNat ≤ _; rw [law.cc_vram]; exact ha.clock,
+      ha.tick⟩
   -- the reference write on the real state
   have hR := flushed_base chunk law h
   have hR' := flushed_base chunk law h'
@@ -420,13 +464,14 @@ theorem vram_write_step (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P
     have hi := hk.2.2.2.2.2.2.trans keep.2.2
     rw [← hi]
     refine io.vram_write _ a v (hk.1 keep.1) h1 h2 ?_
-    rcases hcase with off | ⟨hy, hcl⟩
+    rcases hcase with off | ⟨hy, hcl, _⟩
     · exact Or.inl (by rw [hk.2.1, keep.2.1]; exact off)
     · cases off : (QuickPpu.lcdc gb.ppu &&& 0x80 == 0)
       rotate_left
       · exact Or.inl (by rw [hk.2.1, keep.2.1]; exact off)
       have line := io.run_line Q.lag gb cart0 n h.good off hcl
-      have hclk : (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < 2 ^ 64 := by omega
+      have hclk : (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < 2 ^ 64 := by
+        have := hlt off; omega
       refine Or.inr ⟨by rw [hk.2.2.2.1, line.2.1]; exact hy, ?_⟩
       rw [hk.2.2.1, hk.2.2.2.2.1, line.1, line.2.2.1, UInt64.lt_iff_toNat_lt, cc_add gb _ hclk]
       exact hcl
@@ -478,7 +523,8 @@ theorem vram_write_step (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P
       rw [← hidx]; rfl
     rw [e, run_t_Gc n cpu' gb.wram gb.hram cy ins
         { base Q.lag gb cart0 with ppu := put (base Q.lag gb cart0).ppu i v } hstop,
-      io.run_put Q.lag gb cart0 n i v h.good hrender hcase]
+      io.run_put Q.lag gb cart0 n i v h.good hrender hcase
+        (by have := h.clock; have := h.len; have := h.sync; have := h.cart; have := h.tick; show _ < 2 ^ 60; omega)]
     rfl
   simp only [m_cycle, hbody, if_true]
   have e1 : ({ Gc cpu' gb.wram gb.hram cy ins (real chunk Q.lag gb) with

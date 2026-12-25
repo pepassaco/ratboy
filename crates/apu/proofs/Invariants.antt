@@ -2,35 +2,46 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ◌-◌, ◌≤◌
 from RattleGenerated.Prelude use ⊤
 from Rattle.apu.crate.given use
-    gsr-run-impl-Gsr-run-given, gsr-run-impl-Gsr-quiet_steps-given,
-    gsr-run-impl-Gsr-skip_noise-given,
-    gsr-boot-impl-Gsr-ticks-given
-from Rattle.apu.specs.ApuAbs use core
+    gsr-run-impl-Gsr-run-given, gsr-noise-impl-Noise-shift_times-given,
+    gsr-boot-impl-Gsr-ticks-given, state-put_regs-given, state-get_regs-given
+from Rattle.apu.specs.ApuAbs use core, noise
+from Rattle.apu.specs.ApuRun use apu_run, apu_shifts
 from Rattle.apu.specs.ApuIface use apu_ticks
+from Rattle.apu.specs.ApuFlat use apu_put_regs, apu_get_regs
+from Prim.Native.Nat use ◌-◌
 from std.Path use ◌≡◌
 
 abbrev pub gsr-run-impl-Gsr-run {𝓁} : gsr-run-impl-Gsr-run-given {𝓁, _}
 gsr-run-impl-Gsr-run = record {
-  loop-left = λ now. ⊤;
+  loop-left = λ now. apu_run now.left (core now.self.old) ≡ apu_run now.args.dots (core now.args.self.old);
   loop-left-measure = λ now. now.left;
 }
 
-abbrev pub gsr-run-impl-Gsr-quiet_steps {𝓁} : gsr-run-impl-Gsr-quiet_steps-given {𝓁, _}
-gsr-run-impl-Gsr-quiet_steps = record {
-  loop-i = λ now. 1 ≤ now.first;
-}
-
-abbrev pub gsr-run-impl-Gsr-skip_noise {𝓁} : gsr-run-impl-Gsr-skip_noise-given {𝓁, _}
-gsr-run-impl-Gsr-skip_noise = record {
-  loop-i = λ now. now.i ≤ now.rises;
-  loop-i-measure = λ now. now.rises - now.i;
+abbrev pub gsr-noise-impl-Noise-shift_times {𝓁} : gsr-noise-impl-Noise-shift_times-given {𝓁, _}
+gsr-noise-impl-Noise-shift_times = record {
+  loop-left = λ now. apu_shifts now.left (noise now.self.old) ≡ apu_shifts now.args.n (noise now.args.self.old);
+  loop-left-measure = λ now. now.left;
 }
 
 abbrev pub gsr-boot-impl-Gsr-ticks {𝓁} : gsr-boot-impl-Gsr-ticks-given {𝓁, _}
 gsr-boot-impl-Gsr-ticks = record {
   loop-left = λ now. apu_ticks now.left (core now.self.old) ≡ apu_ticks now.args.n (core now.args.self.old);
   loop-left-measure = λ now. now.left;
+}
+
+abbrev pub state-put_regs {𝓁} : state-put_regs-given {𝓁, _}
+state-put_regs = record {
+  loop-i = λ now. apu_put_regs (48 - now.i) now.i now.args.regs.now now.out.old
+      ≡ apu_put_regs 48 0 now.args.regs.now now.args.out.old;
+  loop-i-measure = λ now. 48 - now.i;
+}
+
+abbrev pub state-get_regs {𝓁} : state-get_regs-given {𝓁, _}
+state-get_regs = record {
+  loop-i = λ now. (apu_get_regs (48 - now.i) now.i now.r.old.b.now now.r.old.at now.regs.old
+      ≡ apu_get_regs 48 0 now.args.r.old.b.now now.args.r.old.at now.args.regs.old)
+      × (now.r.old.b ≡ now.args.r.old.b);
+  loop-i-measure = λ now. 48 - now.i;
 }

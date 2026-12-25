@@ -8,8 +8,13 @@ from native.List use set
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List
 from Rattle.ppu.specs.PpuState use PpuCore, PpuFifo
+from Rattle.ppu.specs.PpuLycnt use sub64, w64
 from Rattle.ppu.specs.PpuPalette use at
 from Rattle.ppu.specs.PpuRender use oam_at
+from Rattle.ppu.specs.PpuVideo use PpuVideo, video_put
+from Rattle.ppu.specs.PpuFifoA use
+    advance, apply_all, apply_due, bg_clear, bg_color0, object_line_address, ob_clear,
+    overlay_object_row, push_bg_row, render, render_picture, set_in, stop, vram_read
 
 -- ---- fifo.rt ----
 
@@ -45,7 +50,7 @@ abbrev pub pos_d : PpuCore → ℕ → ℕ
 pos_d c t =
     cond (ltb t c.ly_time)
         (cond (pos_far c t) (c.ly_time - t - pos_k c t * pos_lt c) (c.ly_time - t))
-        (c.ly_time + pos_k c t * pos_lt c - t)
+        (sub64 (w64 (c.ly_time + pos_k c t * pos_lt c)) t)
 
 -- The dot before the line offset is taken off.
 abbrev pub pos_dot0 : PpuCore → ℕ → ℕ
@@ -78,7 +83,7 @@ idle_dots c f =
     (cond (ltb (mode3_start_dot c f) (f.dot + 1)) (456 - (f.dot + 1)) 0))))
 
 abbrev pub skip : PpuFifo → ℕ → PpuFifo
-skip f k = record f { dot = f.dot + k }
+skip f k = record f { dot = (f.dot + k) % 65536 }
 
 abbrev pub wy_compare_line : PpuCore → PpuFifo → ℕ
 wy_compare_line c f =
@@ -93,7 +98,7 @@ scheduled_wy_check_run c f =
     let g = wy_check f (wy_compare_line c f) in
     cond (g.wy_triggered && g.m3 && c.cgb && not c.ds) (record g { wy_just_checked = true }) g
 
-abbrev pub scheduled_wy_check : PpuCore → PpuFifo → PpuFifo
+unfoldable pub scheduled_wy_check : PpuCore → PpuFifo → PpuFifo
 scheduled_wy_check c f =
     let g = record f { wy_check_pending = false } in
     cond (g.wy_triggered || leb 144 g.line) g (scheduled_wy_check_run c g)
@@ -164,7 +169,7 @@ scan_entry c f d =
         (cond (ltb ((d - 4) / 2) 40) (add_object c f ((d - 4) / 2)) f)
         (cond (leb 6 d) (add_object c f ((d - 6) / 2)) f))
 
-abbrev pub scan_dot : PpuCore → PpuFifo → ℕ → PpuFifo
+unfoldable pub scan_dot : PpuCore → PpuFifo → ℕ → PpuFifo
 scan_dot c f d = scan_entry c (scan_start f d) d
 
 -- ---- fifo/mode3.rt: helpers ----
@@ -232,3 +237,393 @@ obj_oam c f addr =
 
 abbrev pub priority_by_x : PpuCore → Bool
 priority_by_x c = not c.cgb || c.cgb_dmg || not (eqb (bit_and c.io_opri 1) 0)
+
+-- ---- Functions that draw: the pipeline and the picture ----
+
+pub record PpuDrawn : Type 0 where
+  pub fifo : PpuFifo
+  pub video : PpuVideo
+
+abbrev pub drawn : PpuFifo → PpuVideo → PpuDrawn
+drawn f v = record { fifo = f; video = v }
+
+-- ---- fifo/mode3.rt: the end of a line ----
+
+-- `k` pixels of colour `color` from column `x` of line `line`.
+abbrev pub blank : ℕ → ℕ → ℕ → ℕ → PpuVideo → PpuVideo
+blank zero x line color v = v
+blank (suc k) x line color v = blank k (x + 1) line color (video_put v x line color)
+
+abbrev pub abort_white : PpuCore → ℕ
+abort_white c = cond c.cgb 32767 0
+
+abbrev pub abort_fifo : PpuFifo → PpuFifo
+abort_fifo f =
+    stop (record f {
+        lcd_x = f.lcd_x + (160 - f.lcd_x);
+        position_in_line = 240;
+        line_has_fractional_scrolling = false;
+        wx_triggered = false;
+    })
+
+abbrev pub abort_line : PpuCore → PpuFifo → ℕ → PpuVideo → PpuDrawn
+abort_line c f line v =
+    drawn (abort_fifo f) (blank (160 - f.lcd_x) f.lcd_x line (abort_white c) v)
+
+-- The colour the LCD repeats.
+abbrev pub fill_color : PpuCore → PpuFifo → ℕ
+fill_color c f = cond (eqb f.lcd_x 0) (bg_color0 c f) f.last_color
+
+abbrev pub fill : ℕ → PpuCore → PpuDrawn → PpuDrawn
+fill zero c d = d
+fill (suc k) c d =
+    let f = d.fifo in
+    fill k c (drawn (record f { last_color = fill_color c f; lcd_x = f.lcd_x + 1 })
+        (video_put d.video f.lcd_x f.line (fill_color c f)))
+
+abbrev pub end_start : PpuFifo → PpuFifo
+end_start f =
+    let g =
+        record f {
+            m3_end = f.dot; position_in_line = 240; line_has_fractional_scrolling = false;
+        } in
+    cond (eqb g.fetcher_state 4 || eqb g.fetcher_state 5)
+        (record g { cur_data = set g.cur_data 1 (at g.cur_data 0) })
+        g
+
+abbrev pub end_latch : PpuCore → PpuFifo → PpuFifo
+end_latch c f =
+    let g = record f { wx_triggered = false } in
+    cond (not c.cgb && g.wy_triggered && eqb g.wx 166)
+        (record g { wx_triggered = set_in g.lcdc 32; win_pending = 2 })
+        g
+
+abbrev pub end_filled : PpuCore → PpuDrawn → PpuDrawn
+end_filled c d = drawn (stop (end_latch c d.fifo)) d.video
+
+unfoldable pub end : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+end c f v = end_filled c (fill (160 - f.lcd_x) c (drawn (end_start f) v))
+
+-- ---- fifo/mode3.rt: a dot ----
+
+abbrev pub finish_end : PpuCore → PpuDrawn → PpuDrawn
+finish_end c d =
+    cond (eqb d.fifo.position_in_line 160) (end c d.fifo d.video)
+        (drawn (sleep d.fifo 0 1) d.video)
+
+abbrev pub finish_clear : PpuFifo → PpuFifo
+finish_clear f = record f { object_fetch_aborted = false; during_object_fetch = false }
+
+unfoldable pub finish : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+finish c f v =
+    let g = finish_clear f in
+    finish_end c (drawn (advance c (render c g)) (render_picture c g v))
+
+abbrev pub obj_wait : PpuCore → PpuFifo → PpuFifo
+obj_wait c f =
+    cond (ltb f.fetcher_state 5 || eqb f.bg_size 0) (sleep (advance c f) 2 1)
+        (sleep (advance c f) 3 1)
+
+unfoldable pub obj_check : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+obj_check c f v = cond (object_due c f) (drawn (obj_wait c f) v) (finish c f v)
+
+-- The number of objects left after those at the list's end left of `x` are dropped.
+abbrev pub drop_to : ℕ → ℕ → List ℕ → ℕ
+drop_to zero x l = 0
+drop_to (suc k) x l = cond (ltb (at l k) x) (drop_to k x l) (suc k)
+
+abbrev pub drop_objects : PpuFifo → ℕ → PpuFifo
+drop_objects f x = record f { n_vis = drop_to f.n_vis x f.vis_x }
+
+abbrev pub insert_due : PpuFifo → Bool
+insert_due f =
+    eqb f.wx ((f.position_in_line + 7) % 256) && f.wx_triggered
+        && not f.window_is_being_fetched && eqb f.fetcher_state 0 && eqb f.bg_size 8
+
+abbrev pub insert_mark : PpuFifo → PpuFifo
+insert_mark f = cond (insert_due f) (record f { insert_bg_pixel = true }) f
+
+abbrev pub dropped : PpuFifo → PpuFifo
+dropped f = drop_objects (insert_mark f) (x_match (insert_mark f))
+
+unfoldable pub after_window : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+after_window c f v = obj_check c (record (dropped f) { during_object_fetch = true }) v
+
+abbrev pub window_line : PpuFifo → PpuFifo
+window_line f = record f { window_y = (f.window_y + 1) % 256; window_tile_x = 0 }
+
+abbrev pub top_request : PpuFifo → PpuFifo
+top_request f =
+    let g = record f { win_start_req = false } in
+    cond (not g.wx_triggered && set_in g.lcdc 32)
+        (window_tail (bg_clear (window_line g)))
+        g
+
+abbrev pub top_started : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+top_started c h v =
+    cond (eqb h.wx 0 && not (eqb (bit_and h.scx 7) 0) && not c.cgb)
+        (drawn (sleep h 1 1) v)
+        (after_window c (window_tail h) v)
+
+abbrev pub top_missed : PpuCore → PpuFifo → PpuFifo
+top_missed c g =
+    cond (not c.cgb && eqb g.wx 166 && eqb g.wx ((g.position_in_line + 7) % 256))
+        (record g { window_y = (g.window_y + 1) % 256 })
+        g
+
+abbrev pub top_window : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+top_window c f v =
+    let g = window_should_start c f in
+    cond (window_should_start_result c f) (top_started c (bg_clear (window_line g)) v)
+        (after_window c (top_missed c g) v)
+
+unfoldable pub top : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+top c f v =
+    cond f.wy_just_checked (after_window c (record f { wy_just_checked = false }) v)
+    (cond f.win_start_req (after_window c (top_request f) v)
+    (cond (not f.wx_triggered && f.wy_triggered && set_in f.lcdc 32) (top_window c f v)
+        (after_window c f v)))
+
+abbrev pub start_fifos : PpuFifo → PpuFifo
+start_fifos f =
+    let g = record f { disable_window_pixel_insertion_glitch = false } in
+    let h = push_bg_row (ob_clear (bg_clear g)) 0 0 0 false false in
+    record h { lcd_x = 0; fetcher_state = 0 }
+
+abbrev pub start_first : PpuFifo → PpuFifo
+start_first f =
+    let g = cond f.first_line (record f { wx_triggered = false }) f in
+    record g { win_start_req = false }
+
+abbrev pub start_window : PpuFifo → PpuFifo
+start_window f =
+    let on = set_in f.lcdc 32 in
+    let g = record f { win_pending = 0; wx_triggered = on } in
+    cond on (record g { window_y = (g.window_y + 1) % 256; window_tile_x = 1 }) g
+
+abbrev pub start_pending : PpuFifo → PpuFifo
+start_pending f = cond (not (eqb f.win_pending 0)) (start_window f) f
+
+unfoldable pub start : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+start c f v =
+    top c (record (start_pending (start_first (start_fifos f))) { m3 = true }) v
+
+-- ---- fifo/mode3.rt: the object fetch ----
+
+-- The OAM index of the object being fetched.
+-- The list's last entry (`n_vis - 1` as `u8`).
+abbrev pub last_object : PpuFifo → ℕ
+last_object f = (f.n_vis + 255) % 256
+
+abbrev pub obj_index : PpuFifo → ℕ
+obj_index f = at f.vis_idx (last_object f)
+
+abbrev pub obj_read : PpuCore → PpuFifo → PpuFifo
+obj_read c g =
+    let h = record g { obj_tile = obj_oam c g (obj_index g * 4 + 2) } in
+    record h { obj_flags = obj_oam c h (obj_index g * 4 + 3) }
+
+abbrev pub obj_a : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+obj_a c f v =
+    cond f.object_fetch_aborted (finish c f v)
+        (drawn (sleep (obj_read c (advance c f)) 4 2) v)
+
+abbrev pub obj_row_addr : PpuCore → PpuFifo → ℕ
+obj_row_addr c f =
+    object_line_address c f (at f.vis_y (last_object f)) f.obj_tile f.obj_flags
+
+abbrev pub obj_low : PpuCore → PpuFifo → PpuFifo
+obj_low c f =
+    record f {
+        obj_addr = obj_row_addr c f;
+        obj_data = set f.obj_data 0 (vram_read c (obj_row_addr c f));
+    }
+
+abbrev pub obj_b : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+obj_b c f v =
+    cond f.object_fetch_aborted (finish c f v) (drawn (sleep (obj_low c f) 5 2) v)
+
+abbrev pub obj_high : PpuCore → PpuFifo → PpuFifo
+obj_high c f =
+    record f {
+        obj_addr = obj_row_addr c f;
+        obj_data = set f.obj_data 1 (vram_read c ((obj_row_addr c f + 1) % 65536));
+    }
+
+abbrev pub obj_c : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+obj_c c f v =
+    cond f.object_fetch_aborted (finish c f v)
+        (drawn (sleep (obj_high c (record f { during_object_fetch = false })) 6 1) v)
+
+abbrev pub obj_pal_of : PpuCore → ℕ → ℕ
+obj_pal_of c flags =
+    cond (c.cgb && not c.cgb_dmg) (bit_and flags 7) (cond (eqb (bit_and flags 16) 0) 0 1)
+
+abbrev pub obj_order : PpuCore → PpuFifo → ℕ
+obj_order c f = cond (priority_by_x c) 0 (at f.vis_idx (last_object f))
+
+abbrev pub obj_row : PpuCore → PpuFifo → PpuFifo
+obj_row c f =
+    overlay_object_row f (at f.obj_data 0) (at f.obj_data 1) (obj_pal_of c f.obj_flags)
+        (set_in f.obj_flags 128) (obj_order c f) (set_in f.obj_flags 32)
+
+abbrev pub obj_done : PpuCore → PpuFifo → PpuFifo
+obj_done c g =
+    record g {
+        data_for_sel_glitch = vram_read c ((g.obj_addr + 1) % 65536);
+        n_vis = last_object g;
+    }
+
+unfoldable pub obj_d : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+obj_d c f v = obj_check c (obj_done c (obj_row c f)) v
+
+abbrev pub tick_obj_wait : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+tick_obj_wait c f v =
+    cond f.object_fetch_aborted (finish c f v) (drawn (obj_wait c f) v)
+
+abbrev pub tick_step : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+tick_step c f v =
+    cond (eqb f.step 0) (top c f v)
+    (cond (eqb f.step 1) (after_window c (window_tail f) v)
+    (cond (eqb f.step 2) (tick_obj_wait c f v)
+    (cond (eqb f.step 3) (obj_a c f v)
+    (cond (eqb f.step 4) (obj_b c f v)
+    (cond (eqb f.step 5) (obj_c c f v)
+        (obj_d c f v))))))
+
+unfoldable pub tick : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+tick c f v =
+    cond (ltb 1 f.wait) (drawn (record f { wait = f.wait - 1 }) v)
+        (tick_step c (record f { wait = 0 }) v)
+
+-- ---- fifo/line.rt: a dot ----
+
+abbrev pub resync_objects : PpuFifo → ℕ → PpuFifo
+resync_objects f d = cond (ltb 4 d) (record f { n_vis = 0 }) f
+
+unfoldable pub resync : PpuFifo → ℕ → PpuFifo
+resync f d =
+    let g = resync_objects (stop (record f { synced = true })) d in
+    record g { position_in_line = 240; line_has_fractional_scrolling = false }
+
+abbrev pub line_cut : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+line_cut c f v =
+    cond f.m3 (abort_line c f (cond (eqb f.line 0) 153 (f.line - 1)) v) (drawn f v)
+
+abbrev pub line_first : PpuFifo → PpuFifo
+line_first f =
+    cond (f.first_line && not (eqb f.line 0)) (record f { first_line = false }) f
+
+abbrev pub line_frame : PpuFifo → PpuFifo
+line_frame f =
+    cond (eqb f.line 0) (record f { wy_triggered = false; window_y = 255 }) f
+
+abbrev pub line_wy : PpuCore → PpuFifo → PpuFifo
+line_wy c f = cond (ltb f.line 144) (wy_check f (wy_compare_line c f)) f
+
+unfoldable pub line_start : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+line_start c f v =
+    let d = line_cut c f v in
+    drawn (line_wy c (line_frame (line_first d.fifo))) d.video
+
+abbrev pub dot_counting : PpuFifo → Bool
+dot_counting f = f.synced && not (eqb f.dot 455)
+
+abbrev pub dot_line : PpuCore → PpuFifo → ℕ → ℕ
+dot_line c f t = cond (dot_counting f) f.line (position_line c t)
+
+abbrev pub dot_dot : PpuCore → PpuFifo → ℕ → ℕ
+dot_dot c f t = cond (dot_counting f) ((f.dot + 1) % 65536) (position_dot c t)
+
+abbrev pub dot_jumped : PpuFifo → ℕ → ℕ → Bool
+dot_jumped f ln d =
+    not f.synced || (eqb d 0 && not (eqb ln (next_line f.line)))
+        || (not (eqb d 0) && eqb f.dot 455)
+
+abbrev pub dot_moved : PpuFifo → ℕ → ℕ → PpuFifo
+dot_moved f ln d =
+    record (cond (dot_jumped f ln d) (resync f d) f) { line = ln; dot = d }
+
+abbrev pub dot_begun : PpuCore → PpuFifo → PpuVideo → PpuDrawn
+dot_begun c f v = cond (eqb f.dot 0) (line_start c f v) (drawn f v)
+
+abbrev pub dot_checked : PpuCore → PpuFifo → PpuFifo
+dot_checked c f = cond f.wy_check_pending (scheduled_wy_check c f) f
+
+abbrev pub dot_scan : PpuCore → ℕ → PpuFifo → PpuFifo
+dot_scan c d f = cond (leb 4 d && leb d 84 && eqb (bit_and d 1) 0) (scan_dot c f d) f
+
+abbrev pub dot_idle : PpuCore → ℕ → PpuFifo → PpuVideo → PpuDrawn
+dot_idle c d f v =
+    cond (eqb d (mode3_start_dot c f)) (start c f v) (drawn f v)
+
+-- `ln` and `d` are the line and dot this dot was given, as the code keeps them in locals.
+abbrev pub dot_run : PpuCore → ℕ → ℕ → PpuFifo → PpuVideo → PpuDrawn
+dot_run c ln d f v =
+    cond (leb 144 ln) (drawn f v)
+        (cond f.m3 (tick c f v) (dot_idle c d (dot_scan c d f) v))
+
+unfoldable pub dot : PpuCore → PpuFifo → ℕ → PpuVideo → PpuDrawn
+dot c f t v =
+    let b = dot_begun c (dot_moved f (dot_line c f t) (dot_dot c f t)) v in
+    dot_run c (dot_line c f t) (dot_dot c f t) (dot_checked c b.fifo) b.video
+
+-- ---- fifo.rt ----
+
+abbrev pub follow : PpuCore → PpuFifo → PpuFifo
+follow c f = record (apply_all c f) { cc = c.cc; synced = false; m3 = false }
+
+abbrev pub run_step : PpuCore → ℕ
+run_step c = cond c.ds 2 1
+
+abbrev pub run_room : PpuFifo → ℕ → ℕ → ℕ
+run_room f target step = sub64 target f.cc / step - 1
+
+abbrev pub run_skip_count : PpuCore → PpuFifo → ℕ → ℕ → ℕ
+run_skip_count c f target step =
+    cond (ltb (idle_dots c f) (run_room f target step)) (idle_dots c f)
+        (run_room f target step)
+
+abbrev pub run_skipped : PpuFifo → ℕ → ℕ → PpuFifo
+run_skipped f k step =
+    cond (ltb 0 k) (skip (record f { cc = w64 (f.cc + k * step) }) (k % 65536)) f
+
+abbrev pub run_idle : PpuCore → PpuFifo → ℕ → ℕ → PpuFifo
+run_idle c f target step =
+    cond (eqb f.q_n 0 && not (eqb (bit_and f.lcdc 128) 0))
+        (run_skipped f (run_skip_count c f target step) step)
+        f
+
+abbrev pub run_queued : PpuCore → PpuFifo → PpuFifo
+run_queued c f = cond (not (eqb f.q_n 0)) (apply_due c f f.cc) f
+
+abbrev pub run_drawn : PpuCore → PpuFifo → ℕ → PpuVideo → PpuDrawn
+run_drawn c g start_t v =
+    cond (not (eqb (bit_and g.lcdc 128) 0)) (dot c g start_t v)
+        (drawn (record g { synced = false }) v)
+
+abbrev pub run_dot : PpuCore → PpuFifo → ℕ → PpuVideo → PpuDrawn
+run_dot c f step v =
+    run_drawn c (record (run_queued c f) { cc = w64 (f.cc + step) }) f.cc v
+
+abbrev pub run_loop : ℕ → PpuCore → ℕ → ℕ → PpuDrawn → PpuDrawn
+run_loop zero c target step d = d
+run_loop (suc k) c target step d =
+    cond (leb (w64 (d.fifo.cc + step)) target)
+        (run_loop k c target step
+            (run_dot c (run_idle c d.fifo target step) step d.video))
+        d
+
+abbrev pub run_off : PpuFifo → ℕ → PpuFifo
+run_off f target =
+    record (cond (ltb f.cc target) (record f { cc = target }) f) { synced = false }
+
+abbrev pub run_on : PpuCore → PpuFifo → ℕ → PpuVideo → PpuDrawn
+run_on c f target v =
+    cond (eqb (bit_and f.lcdc 128) 0 && eqb f.q_n 0) (drawn (run_off f target) v)
+        (run_loop ((target - f.cc) / run_step c) c target (run_step c) (drawn f v))
+
+-- `rendering` is the console's render switch; the lag (`LAG`) is 4 clock units.
+abbrev pub run : PpuCore → Bool → PpuFifo → PpuVideo → PpuDrawn
+run c rendering f v =
+    cond (not rendering) (drawn (follow c f) v) (run_on c f (c.cc - 4) v)

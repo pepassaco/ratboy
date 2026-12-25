@@ -27,8 +27,56 @@ theorem real_ticks (chunk : Bool) (q : Lag) (g : Gb P A) :
 /-- Nothing behind can be seen before the next event: no IF bit that IE enables, no frame. -/
 def Quiet (q : Quick) (gb : Gb P A) (cart0 : Cart.Cart) : Prop :=
   ∀ j, q.lag.synced.toNat + j * ticks_per_t gb < q.next_event.toNat →
+    q.lag.synced.toNat + j * ticks_per_t gb < 2 ^ 59 - 2 ^ 18 →
     (run_t j (base q.lag gb cart0)).iflag &&& gb.ie &&& 0x1F = gb.iflag &&& gb.ie &&& 0x1F ∧
       (run_t j (base q.lag gb cart0)).counters.frames = gb.counters.frames
+
+/-- Nor does it put a request IE enables on hold (HALT's check reads `IE & (IF | hold)`). -/
+def QuietH (q : Quick) (gb : Gb P A) (cart0 : Cart.Cart) : Prop :=
+  ∀ j, q.lag.synced.toNat + j * ticks_per_t gb < q.next_event.toNat →
+    q.lag.synced.toNat + j * ticks_per_t gb < 2 ^ 59 - 2 ^ 18 →
+    (run_t j (base q.lag gb cart0)).ppu_irq_hold &&& gb.ie = gb.ppu_irq_hold &&& gb.ie
+
+/-! ## Quiet for every VRAM content
+
+A VRAM store by quick keeps the catch-up form only for the dots before the PPU next reads VRAM, but
+the window must hold up to `next_event`. So the invariant keeps the window's facts for the console
+with any VRAM content (`vr`), which a store does not change (`VramLaws.vv`). -/
+
+/-- The console with its VRAM replaced. -/
+def vr (gb : Gb P A) (b : ByteArray) : Gb P A := { gb with ppu := PpuPort.set_vram gb.ppu b }
+
+/-- The window up to `lim` for the bits `m`: no IF bit and no held request in `m` moves, and no
+frame ends. -/
+def Win (lim : UInt64) (m : UInt8) (q : Quick) (gb : Gb P A) (cart0 : Cart.Cart) : Prop :=
+  ∀ j, q.lag.synced.toNat + j * ticks_per_t gb < lim.toNat →
+    q.lag.synced.toNat + j * ticks_per_t gb < 2 ^ 59 - 2 ^ 18 →
+    (run_t j (base q.lag gb cart0)).iflag &&& m = gb.iflag &&& m ∧
+    (run_t j (base q.lag gb cart0)).ppu_irq_hold &&& m = gb.ppu_irq_hold &&& m ∧
+    (run_t j (base q.lag gb cart0)).counters.frames = gb.counters.frames
+
+/-- What the PPU's VRAM store leaves alone (field facts of the concrete PPU). -/
+structure VramLaws (Good : Gb P A → Prop) : Prop where
+  vv : ∀ (p : P) (b b' : ByteArray), PpuPort.set_vram (PpuPort.set_vram p b) b' = PpuPort.set_vram p b'
+  good : ∀ (gb : Gb P A) (b : ByteArray), Good gb → Good (vr gb b)
+  dot : ∀ (gb : Gb P A) (ie : UInt8) (b : ByteArray), next_ppu_dot (vr gb b) ie = next_ppu_dot gb ie
+  cc : ∀ (p : P) (b : ByteArray), DmaPpu.cc (PpuPort.set_vram p b) = DmaPpu.cc p
+  halted : ∀ (p : P) (x : Bool) (b : ByteArray),
+    DmaPpu.set_halted (PpuPort.set_vram p b) x = PpuPort.set_vram (DmaPpu.set_halted p x) b
+  write : ∀ (p : P) (i v : UInt8) (b : ByteArray),
+    DmaPpu.dma_write (PpuPort.set_vram p b) i v = PpuPort.set_vram (DmaPpu.dma_write p i v) b
+  en : ∀ (p : P) (b : ByteArray), DmaPpu.hdma_enabled (PpuPort.set_vram p b) = DmaPpu.hdma_enabled p
+
+theorem vr_vr {Good : Gb P A → Prop} (vl : VramLaws Good) (gb : Gb P A) (b b' : ByteArray) :
+    vr (vr gb b) b' = vr gb b' := by
+  unfold vr; rw [vl.vv]
+
+/-- `Win` for the frames and the IE bits gives `Quiet` and `QuietH`. -/
+theorem quiet_of_win {q : Quick} {gb : Gb P A} {c : Cart.Cart} (h : Win q.next_event gb.ie q gb c) :
+    Quiet q gb c ∧ QuietH q gb c := by
+  refine ⟨fun j h1 h2 => ?_, fun j h1 h2 => (h j h1 h2).2.1⟩
+  obtain ⟨a, _, f⟩ := h j h1 h2
+  exact ⟨by rw [a], f⟩
 
 /-- Before the next event the real state's frame counter is the lagging console's. -/
 theorem real_frames (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good Idle) {q : Quick}
@@ -39,7 +87,7 @@ theorem real_frames (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Goo
     have := h.len; have := h.sync; have := h.cart; omega
   show (flushed chunk q.lag gb).counters.frames = _
   rw [flushed_base chunk law h]
-  exact (hq n e).2
+  exact (hq n e (by have := h.len; have := h.sync; have := h.cart; have := h.tick; omega)).2
 
 /-- `peek_plain` of plain memory (ROM, WRAM and its echo, HRAM, IE) depends only on the CPU's side
 and the ROM map. -/

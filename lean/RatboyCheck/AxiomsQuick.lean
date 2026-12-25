@@ -15,6 +15,22 @@ import RatboyModel.Quick.Sound
 import RatboyModel.Quick.AssemblyW
 import RatboyModel.Quick.CaseIoW
 import RatboyModel.Quick.CaseBlockW
+import RatboyModel.Quick.CaseHalt
+import RatboyModel.Quick.CaseObs
+import RatboyModel.Quick.CaseDmaStall
+import RatboyModel.Quick.CaseRun
+import RatboyModel.Quick.Laws
+import RatboyModel.Quick.CaseRunBlk
+import RatboyModel.Quick.BlockCpu
+import RatboyModel.Quick.Cases
+import RatboyModel.Quick.CaseQCycle
+import RatboyModel.Quick.BehindStep
+import RatboyModel.Quick.BodyTicks
+import RatboyModel.Quick.Assemble
+import RatboyModel.Quick.AssembleStall
+import RatboyModel.Quick.AssembleDma
+import RatboyModel.Quick.RunSide
+import RatboyModel.Quick.AssembleRun
 /-! Axiom audit of the quick = cycle theorems (lean-qproof). No `sorryAx` may appear. -/
 
 #print axioms Ratboy.Quick.Sim.reaches_unique
@@ -118,3 +134,72 @@ import RatboyModel.Quick.CaseBlockW
 #print axioms Ratboy.Quick.CaseIoW.vram_write_step_w
 #print axioms Ratboy.Quick.CaseBlockW.blk_cycles_w'
 #print axioms Ratboy.Quick.CaseBlockW.blk_vram
+#print axioms Ratboy.Quick.Sound.stop_eq_obs
+#print axioms Ratboy.Quick.Sound.stop_caught
+#print axioms Ratboy.Quick.Sound.real_caught
+#print axioms Ratboy.Quick.CaseHalt.case_skip
+#print axioms Ratboy.Quick.CaseHalt.case_halted
+#print axioms Ratboy.Quick.CaseStallDma.skip_stall_step
+#print axioms Ratboy.Quick.CaseStallDma.dma_cycle_step
+#print axioms Ratboy.Quick.CaseObs.quiet_fresh
+#print axioms Ratboy.Quick.CaseObs.obs_inv
+#print axioms Ratboy.Quick.CaseObs.obs_lt
+#print axioms Ratboy.Quick.CaseObs.whole_inv
+#print axioms Ratboy.Quick.CaseDmaStall.case_stall
+#print axioms Ratboy.Quick.CaseDmaStall.case_dma
+#print axioms Ratboy.Quick.CaseDmaStall.noFrame_of_quiet
+#print axioms Ratboy.Quick.CaseRun.loop_sim
+#print axioms Ratboy.Quick.CaseRunBlk.blk_ticks
+#print axioms Ratboy.Quick.CaseRunBlk.blk_cycles_nat
+#print axioms Ratboy.Quick.CaseRunBlk.blk_single_exec
+#print axioms Ratboy.Quick.CaseRunBlk.blk_mid_real
+#print axioms Ratboy.Quick.CaseRunBlk.blk_keeps
+#print axioms Ratboy.Quick.BlockCpu.blk_inner
+#print axioms Ratboy.Quick.Block.goal_in
+#print axioms Ratboy.Quick.Cases.caseOk_x
+#print axioms Ratboy.Quick.Cases.step_skip
+#print axioms Ratboy.Quick.CaseQCycle.cpu_ok
+#print axioms Ratboy.Quick.CaseQCycle.quick_cycle_eq
+#print axioms Ratboy.Quick.CaseQCycle.qcycle_m
+#print axioms Ratboy.Quick.CaseQCycle.qcycle_step
+#print axioms Ratboy.Quick.CaseQCycle.qcycle_shape
+#print axioms Ratboy.Quick.CaseBehind.body_Sa
+#print axioms Ratboy.Quick.CaseBehind.real_pre
+#print axioms Ratboy.Quick.CaseBehind.real_touch
+#print axioms Ratboy.Quick.CaseBehind.body_real_calm
+#print axioms Ratboy.Quick.CaseBehind.body_apu
+#print axioms Ratboy.Quick.BodyTicks.body_ticks
+#print axioms Ratboy.Quick.BehindCase.case_behind
+#print axioms Ratboy.Quick.Assemble.obs_inv_x
+#print axioms Ratboy.Quick.Assemble.step_halted
+#print axioms Ratboy.Quick.Assemble.step_whole
+#print axioms Ratboy.Quick.Assemble.step_caseL
+#print axioms Ratboy.Quick.Assemble.sound_of_casesL
+#print axioms Ratboy.Quick.Assemble.quick_eq_cycle_of_casesL
+#print axioms Ratboy.Quick.AssembleStall.lagw_advsN
+#print axioms Ratboy.Quick.AssembleStall.step_stall
+#print axioms Ratboy.Quick.Behind.next_event_hold
+#print axioms Ratboy.Quick.CaseObs.hold_fresh
+#print axioms Ratboy.Quick.CaseHalt.run_advhN_hold
+#print axioms Ratboy.Quick.CompleteEq.and_or_hold
+#print axioms Ratboy.Quick.CompleteEq.complete_eq
+#print axioms Ratboy.Quick.AssembleDma.plain_hold
+#print axioms Ratboy.Quick.AssembleDma.dma_cycle_runnable
+#print axioms Ratboy.Quick.AssembleDma.dma_cycle_op
+#print axioms Ratboy.Quick.AssembleDma.step_dma
+#print axioms Ratboy.Quick.CaseObs.win_fresh
+#print axioms Ratboy.Quick.CaseObs.vq_fresh
+#print axioms Ratboy.Quick.CaseHalt.win_advhN
+#print axioms Ratboy.Quick.CaseHalt.win_halted
+#print axioms Ratboy.Quick.CaseDmaStall.win_advsN
+#print axioms Ratboy.Quick.CaseDmaStall.win_dma
+#print axioms Ratboy.Quick.RunSide.winv_side
+#print axioms Ratboy.Quick.RunSide.quietv_side
+#print axioms Ratboy.Quick.AssembleRun.cyc_step
+#print axioms Ratboy.Quick.AssembleRun.blk_step
+#print axioms Ratboy.Quick.AssembleRun.start_j
+#print axioms Ratboy.Quick.AssembleRun.step_run
+#print axioms Ratboy.Quick.AssembleRun.casesL
+#print axioms Ratboy.Quick.RunSide.acc_side
+#print axioms Ratboy.Quick.RunSide.qcycle_side
+#print axioms Ratboy.Quick.RunSide.blk_side

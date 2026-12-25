@@ -72,6 +72,9 @@ pub fn held(gb: &Gb) -> bool
             ≡ specs.hdma.held (specs.hdmaabs.halted gb.now.cpu.phase)
                 (specs.hdmaabs.stopped gb.now.cpu.phase) gb.now.switch_pause gb.now.stop_mode
     }
+    ensures machine {
+        result ≡ specs.clock.held_g (specs.machineabs.gb gb.now)
+    }
 {
     // `matches!` rather than `Cpu::halted`/`stopped`, which have no contract.
     matches!(gb.cpu.phase, cpu::Phase::Halted)
@@ -80,7 +83,12 @@ pub fn held(gb: &Gb) -> bool
 
 /// One CPU M-cycle with the power on. See the module comment for the order.
 #[total]
-pub fn m_cycle(gb: &mut Gb, out: &mut Output) {
+pub fn m_cycle(gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.m_cycle specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.mcycle.rendered specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) out.old.want_video)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     if m_cycle_body(gb, out) {
         run_t(gb, M_T, out);
     } else {
@@ -97,109 +105,241 @@ pub fn m_cycle(gb: &mut Gb, out: &mut Output) {
 /// the T-cycles: the caller then calls `m_cycle_hdma` instead of running the T-cycles. Either way
 /// `m_cycle_tail` ends the M-cycle.
 #[total]
-pub fn m_cycle_body(gb: &mut Gb, out: &mut Output) -> bool {
-    gb.counters.cycles = gb.counters.cycles.wrapping_add(1);
-    if gb.ppu.render != out.want_video {
-        gb.ppu.set_render(out.want_video);
+pub fn m_cycle_body(gb: &mut Gb, out: &mut Output) -> bool
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → ((specs.machineabs.gb gb.new ≡ specs.mcycle.body_after specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.mcycle.rendered specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) out.old.want_video))
+            × (result ≡ specs.mcycle.body_runs specs.machineabs.port specs.machineabs.timing (specs.mcycle.rendered specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) out.old.want_video))) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
-    joypad::update(gb);
-    speed::stop_wake(gb);
-    hdma::track_halt(gb);
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
+    render_switch(gb, out.want_video);
+    prologue(gb);
     if gb.hdma.copying {
         return false;
     }
     if gb.stall > 0 {
-        // Counted before the DMA's step, which does not look at it.
-        gb.stall = gb.stall - 1;
-        dma::begin(gb);
+        stall_step(gb);
         return true;
     }
     dmg_early_wake(gb);
-    if !matches!(gb.hdma.request, hdma::Request::None) && (gb.cpu.at_fetch() || halt_prefetch(gb) || (gb.cpu.stopped() && gb.switch_pause > 0)) {
+    if serves(gb) {
         return false;
     }
     cpu_access(gb, out);
     true
 }
 
+/// The picture switch: off, the PPU times the line without drawing it.
+#[total]
+fn render_switch(gb: &mut Gb, want_video: bool)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.mcycle.rendered specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) want_video
+    }
+{
+    if gb.ppu.render != want_video {
+        gb.ppu.set_render(want_video);
+    }
+}
+
+/// The cycle counter, the joypad, the STOP wake and the HBlank-DMA/HALT bookkeeping.
+#[total]
+fn prologue(gb: &mut Gb)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.prologue specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+{
+    gb.counters.cycles = gb.counters.cycles.wrapping_add(1);
+    joypad::update(gb);
+    speed::stop_wake(gb);
+    hdma::track_halt(gb);
+}
+
+/// A stall M-cycle: one less to wait, and the OAM DMA step.
+#[total]
+fn stall_step(gb: &mut Gb)
+    requires { 0 < gb.old.stall }
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.stall_step specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+{
+    // Counted apart from the DMA's step, which does not look at it.
+    let stall = gb.stall;
+    dma::begin(gb);
+    gb.stall = stall - 1;
+}
+
+/// Whether a waiting HDMA request takes this M-cycle: at an instruction boundary (an opcode
+/// fetch, HALT's prefetch, or a speed switch's pause).
+#[total]
+fn serves(gb: &Gb) -> bool
+    ensures machine {
+        result ≡ specs.mcycle.serves (specs.machineabs.gb gb.now)
+    }
+{
+    !matches!(gb.hdma.request, hdma::Request::None)
+        && (gb.cpu.at_fetch() || halt_prefetch(gb) || (gb.cpu.stopped() && gb.switch_pause > 0))
+}
+
 /// HALT's second cycle when it will not halt (an interrupt is pending): r717 reads the next
 /// opcode there as a prefetch (cpu.cpp case $76), and that is an instruction boundary at which a
 /// waiting HDMA request is served before the opcode runs.
 #[total]
-fn halt_prefetch(gb: &Gb) -> bool {
-    gb.cpu.phase == cpu::Phase::Exec
+fn halt_prefetch(gb: &Gb) -> bool
+    ensures machine {
+        result ≡ specs.clock.halt_prefetch (specs.machineabs.gb gb.now)
+    }
+{
+    matches!(gb.cpu.phase, cpu::Phase::Exec)
         && gb.cpu.opcode == 0x76
         && gb.cpu.step == 1
         && (gb.ie & (gb.iflag | gb.ppu_irq_hold) & 0x1F) != 0
 }
 
-/// An M-cycle of an HDMA/GDMA service, T-cycles included (after `m_cycle_body` returned false).
+/// An M-cycle of the CPU begins: the instruction counter at a fetch, then the OAM DMA step.
 #[total]
-pub fn m_cycle_hdma(gb: &mut Gb, out: &mut Output) {
-    if gb.hdma.copying {
-        hdma_cycle(gb, out);
-        return;
+fn dma_stepped(gb: &mut Gb)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.dma_stepped specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
-    // An opcode fetch (or HALT's prefetch, see `halt_prefetch`) that starts a service: the read,
-    // then the first byte window.
+{
     if gb.cpu.at_fetch() {
         gb.counters.instructions = gb.counters.instructions.wrapping_add(1);
     }
     dma::begin(gb);
-    let mut data: u8 = 0xFF;
+}
+
+/// An opcode fetch (or HALT's prefetch, see `halt_prefetch`) that starts a service: the read,
+/// then the service is set up.
+#[total]
+fn service_start(gb: &mut Gb)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.service_start specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+{
+    let mut opcode_byte: u8 = 0xFF;
     if gb.hdma.short || (gb.hdma.prefetched && gb.cpu.at_fetch()) {
         gb.hdma.prefetched = false;
         // The opcode was prefetched at the HALT (r717 keeps `opcode_`; `Interrupter::prefetch`
         // reads nothing).
-        data = gb.hdma.halt_opcode;
+        opcode_byte = gb.hdma.halt_opcode;
     } else if let Access::Read(addr) = gb.cpu.pins() {
-        data = bus::cpu_read(gb, addr);
+        opcode_byte = bus::cpu_read(gb, addr);
     }
-    hdma::start(gb, data);
+    hdma::start(gb, opcode_byte);
+}
+
+/// One byte window of a service; after the last one, its end.
+#[total]
+fn window(gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.window specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     if hdma::copy_cycle(gb, out) {
         bytes_done(gb);
     }
 }
 
+/// An M-cycle of an HDMA/GDMA service, T-cycles included (after `m_cycle_body` returned false).
+#[total]
+pub fn m_cycle_hdma(gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.m_cycle_hdma specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
+    if gb.hdma.copying {
+        hdma_cycle(gb, out);
+        return;
+    }
+    dma_stepped(gb);
+    service_start(gb);
+    window(gb, out);
+}
+
 /// The end of every M-cycle: the PPU learns whether the CPU is halted; audio levels if wanted.
 #[total]
-pub fn m_cycle_tail(gb: &mut Gb, out: &mut Output) {
+pub fn m_cycle_tail(gb: &mut Gb, out: &mut Output)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.clock.m_cycle_tail specs.machineabs.port (specs.machineabs.gb gb.old)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     gb.ppu.set_halted(held(gb));
     if out.want_audio {
         out.audio.push(gb.apu.levels());
     }
 }
 
+/// The end of a service: the flags, and the OAM DMA step unless no time has passed.
+#[total]
+fn resume_step(gb: &mut Gb)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.resume_step specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+{
+    gb.hdma.resume = false;
+    gb.hdma.copying = false;
+    // After a short service no time has passed since the last byte window, whose OAM DMA
+    // step was taken during the transfer.
+    if !gb.hdma.no_irq {
+        dma::begin(gb);
+    }
+}
+
+/// The CPU completes the fetch the service interrupted, unless it is stopped.
+#[total]
+fn resume_run(gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.resume_run specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
+    // A transfer made inside a speed switch's pause: the CPU stays paused, and this step
+    // takes no time (r717's unhalt time is fixed at the STOP; the byte windows and the
+    // extra M-cycle are all the pause loses, `bytes_done`). Gambatte
+    // dma/hdma_late_m3speedchange_ly_scx1_3.
+    if !gb.cpu.stopped() {
+        let opcode = gb.hdma.fetched;
+        complete_cpu(gb, opcode, out);
+        run_t(gb, M_T, out);
+    }
+}
+
+/// The empty M-cycle after the byte windows.
+#[total]
+fn tail_cycle(gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.tail_cycle specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
+    run_t(gb, M_T, out);
+    hdma::finish(gb);
+    gb.hdma.copying = true;
+    gb.hdma.resume = true;
+}
+
 /// An M-cycle in which the CPU is held by an HDMA/GDMA service (hdma.rt): byte windows, then
 /// one empty M-cycle (r717 `dma`'s `cc += 4`), then a zero-length step at which the CPU
 /// completes the interrupted opcode fetch (the instruction boundary: interrupt check, sampling).
 #[total]
-fn hdma_cycle(gb: &mut Gb, out: &mut Output) {
+fn hdma_cycle(gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.hdma_cycle specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     if gb.hdma.resume {
-        gb.hdma.resume = false;
-        gb.hdma.copying = false;
-        // After a short service no time has passed since the last byte window, whose OAM DMA
-        // step was taken during the transfer.
-        if !gb.hdma.no_irq {
-            dma::begin(gb);
-        }
-        if gb.cpu.stopped() {
-            // A transfer made inside a speed switch's pause: the CPU stays paused, and this step
-            // takes no time (r717's unhalt time is fixed at the STOP; the byte windows and the
-            // extra M-cycle are all the pause loses, `bytes_done`). Gambatte
-            // dma/hdma_late_m3speedchange_ly_scx1_3.
-        } else {
-            let opcode = gb.hdma.fetched;
-            complete_cpu(gb, opcode, out);
-            run_t(gb, M_T, out);
-        }
+        resume_step(gb);
+        resume_run(gb, out);
     } else if gb.hdma.tail {
-        run_t(gb, M_T, out);
-        hdma::finish(gb);
-        gb.hdma.copying = true;
-        gb.hdma.resume = true;
-    } else if hdma::copy_cycle(gb, out) {
-        bytes_done(gb);
+        tail_cycle(gb, out);
+    } else {
+        window(gb, out);
     }
 }
 
@@ -217,7 +357,12 @@ fn shorten_pause(gb: &mut Gb, stopped: bool)
 /// The last byte window is over: the extra M-cycle follows (r717 `dma`'s `cc += 4`), except
 /// for a request that waited through a HALT (`Hdma::short`: r717 `hdma_requested`, `cc -= 4`).
 #[total]
-fn bytes_done(gb: &mut Gb) {
+fn bytes_done(gb: &mut Gb)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.mcycle.bytes_done specs.machineabs.port (specs.machineabs.gb gb.old)
+    }
+{
     let stopped = gb.cpu.stopped();
     shorten_pause(gb, stopped);
     if gb.hdma.short {
@@ -233,30 +378,69 @@ fn bytes_done(gb: &mut Gb) {
     }
 }
 
-/// The CPU's part of an M-cycle without an HDMA/GDMA start: OAM DMA step, the access, the CPU
-/// completes the M-cycle (its four T-cycles follow in `m_cycle`).
+/// The CPU's access, and the byte it reads (0xFF for a write or none).
 #[total]
-fn cpu_access(gb: &mut Gb, out: &mut Output) {
-    let access = gb.cpu.pins();
-    if gb.cpu.at_fetch() {
-        gb.counters.instructions = gb.counters.instructions.wrapping_add(1);
+fn accessed(gb: &mut Gb, access: Access, prefetched: bool, out: &mut Output) -> u8
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            ((specs.machineabs.gb gb.new ≡ specs.mcycle.accessed specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.acc access) prefetched (specs.machineabs.gb gb.old))
+                × (result ≡ specs.mcycle.access_data specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.acc access) prefetched (specs.machineabs.gb gb.old)))
+                × (specs.cartabs.hardware gb.new.cart.mbc)
     }
-    dma::begin(gb);
-    let mut data: u8 = 0xFF;
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
+    let mut opcode_byte: u8 = 0xFF;
+    match access {
+        Access::Read(_) if prefetched => opcode_byte = gb.hdma.halt_opcode,
+        Access::Read(addr) => opcode_byte = bus::cpu_read(gb, addr),
+        Access::Write(addr, v) => bus::cpu_write(gb, addr, v, out),
+        Access::Idle => {}
+    }
+    opcode_byte
+}
+
+/// Up to the access: the OAM DMA step, and whether the byte was prefetched at a HALT.
+#[total]
+fn before_access(gb: &mut Gb) -> bool
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → ((specs.machineabs.gb gb.new ≡ specs.mcycle.before_access specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old)) × (result ≡ specs.mcycle.prefetch_waits (specs.mcycle.dma_stepped specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old)))) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+{
+    dma_stepped(gb);
     let prefetched = gb.hdma.prefetched && gb.cpu.at_fetch();
     if prefetched {
         gb.hdma.prefetched = false;
     }
-    match access {
-        Access::Read(_) if prefetched => data = gb.hdma.halt_opcode,
-        Access::Read(addr) => data = bus::cpu_read(gb, addr),
-        Access::Write(addr, v) => bus::cpu_write(gb, addr, v, out),
-        Access::Idle => {}
+    prefetched
+}
+
+/// The corruption bug of this M-cycle's access, on the models that have it.
+#[total]
+fn dmg_oam_bug(gb: &mut Gb, access: Access)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.mcycle.dmg_oam_bug specs.machineabs.timing (specs.machineabs.acc access) (specs.machineabs.gb gb.old)
     }
+{
     if matches!(gb.config.model, crate::Model::Dmg) {
         oam_bug(gb, access);
     }
-    complete_cpu(gb, data, out);
+}
+
+/// The CPU's part of an M-cycle without an HDMA/GDMA start: OAM DMA step, the access, the CPU
+/// completes the M-cycle (its four T-cycles follow in `m_cycle`).
+#[total]
+fn cpu_access(gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.cpu_access specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
+    let access = gb.cpu.pins();
+    let prefetched = before_access(gb);
+    let opcode_byte = accessed(gb, access, prefetched, out);
+    dmg_oam_bug(gb, access);
+    complete_cpu(gb, opcode_byte, out);
 }
 
 /// r717's HALT wake on DMG (`Memory::event`, `intevent_interrupts`: `cc += 4 * (isCgb() ||
@@ -267,7 +451,12 @@ fn cpu_access(gb: &mut Gb, out: &mut Output) {
 /// very M-cycle when an interrupt became pending in the previous one's first half. Only PPU
 /// interrupts can fall there (timer and serial requests land on the access grid or 1 T before).
 #[total]
-fn dmg_early_wake(gb: &mut Gb) {
+fn dmg_early_wake(gb: &mut Gb)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.clock.dmg_early_wake specs.machineabs.port (specs.machineabs.gb gb.old)
+    }
+{
     let halted = gb.cpu.halted();
     if !halted {
         gb.halt_cycles = 0;
@@ -296,34 +485,101 @@ fn shown(ie: u8, lines: u8) -> u8
     ie & lines & 0x1F
 }
 
-/// The CPU completes its M-cycle with `IE & IF` as it stands (`IRQ_SAMPLE`).
+/// HALT's second cycle, at which the CPU checks for a pending interrupt.
 #[total]
-fn complete_cpu(gb: &mut Gb, data: u8, out: &mut Output) {
-    let mut lines = gb.iflag;
-    if gb.hdma.no_irq {
-        gb.hdma.no_irq = false;
-        lines = 0;
+fn halt_checking(gb: &Gb) -> bool
+    ensures machine {
+        result ≡ specs.clock.halt_checking (specs.machineabs.gb gb.now)
     }
+{
+    matches!(gb.cpu.phase, cpu::Phase::Exec) && gb.cpu.opcode == 0x76 && gb.cpu.step == 1
+}
+
+/// The `IE & IF` the CPU sees at its completion, and what a HALT's check does to the HDMA state.
+#[total]
+fn checked_cycle(gb: &mut Gb) -> u8
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → ((specs.machineabs.gb gb.new ≡ specs.mcycle.checked_cycle specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old)) × (result ≡ specs.mcycle.cpu_lines specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old))) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+{
+    let halt_check = halt_checking(gb);
+    let mut lines = if gb.hdma.no_irq { 0 } else { gb.iflag };
+    gb.hdma.no_irq = false;
+    let ie = gb.ie;
     // HALT's check (its second cycle) is r717's `pendingIrqs(cc)` (cpu.cpp case $76), which sees
     // the PPU's requests as soon as they are flagged, even those whose dispatch waits for their
     // due time (`irq_cc`, held in `ppu_irq_hold`).
-    let halt_check = gb.cpu.phase == cpu::Phase::Exec && gb.cpu.opcode == 0x76 && gb.cpu.step == 1;
     if halt_check {
-        lines = lines | gb.ppu_irq_hold;
         hdma::halt_check(gb);
+        lines = lines | gb.ppu_irq_hold;
     }
-    let irq = Irq { pending: shown(gb.ie, lines) };
-    gb.cpu.clock(data, irq);
-    // r717 (cpu.cpp case $76): a HALT entered with an HBlank DMA request waiting keeps the opcode
-    // it read as prefetched (`prefetched_ = mem_.halt(cc)`), without advancing PC: after the
-    // wake-up that opcode runs, and the next fetch reads it again.
+    shown(ie, lines)
+}
+
+/// The CPU takes the byte and the interrupt lines.
+#[total]
+fn cpu_clocked(gb: &mut Gb, opcode_byte: u8, pending: u8)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.mcycle.cpu_clocked (specs.machineabs.gb gb.old) opcode_byte pending
+    }
+{
+    gb.cpu.clock(opcode_byte, Irq { pending });
+}
+
+/// r717 (cpu.cpp case $76): a HALT entered with an HBlank DMA request waiting keeps the opcode
+/// it read as prefetched (`prefetched_ = mem_.halt(cc)`), without advancing PC: after the
+/// wake-up that opcode runs, and the next fetch reads it again.
+#[total]
+fn halt_prefetched(gb: &mut Gb, halt_check: bool, opcode_byte: u8)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.mcycle.halt_prefetched (specs.machineabs.gb gb.old) halt_check opcode_byte
+    }
+{
     if halt_check && gb.cpu.halted() && gb.hdma.halt_snapshot == 2 {
         gb.cpu.halt_bug = true;
-        gb.hdma.halt_opcode = data;
+        gb.hdma.halt_opcode = opcode_byte;
     }
+}
+
+/// The CPU takes the byte and the interrupt lines.
+#[total]
+fn clock_cpu(gb: &mut Gb, opcode_byte: u8)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.clock_cpu specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) opcode_byte) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+{
+    let halt_check = halt_checking(gb);
+    let pending = checked_cycle(gb);
+    cpu_clocked(gb, opcode_byte, pending);
+    halt_prefetched(gb, halt_check, opcode_byte);
+}
+
+/// The interrupt the CPU has just taken, if any, is acknowledged.
+#[total]
+fn acknowledge(gb: &mut Gb, out: &mut Output)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.mcycle.acknowledge specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     if let Some(mask) = gb.cpu.ack() {
         ack_irq(gb, mask, out);
     }
+}
+
+/// The CPU completes its M-cycle with `IE & IF` as it stands (`IRQ_SAMPLE`).
+#[total]
+fn complete_cpu(gb: &mut Gb, opcode_byte: u8, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.complete_cpu specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old) opcode_byte) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
+    clock_cpu(gb, opcode_byte);
+    acknowledge(gb, out);
     speed::after_clock(gb);
 }
 
@@ -332,11 +588,16 @@ fn complete_cpu(gb: &mut Gb, data: u8, out: &mut Output) {
 /// then the acknowledged bit clears.
 #[total]
 fn ack_irq(gb: &mut Gb, mask: u8, out: &mut Output)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
     ensures {
         (specs.abs.timer gb.new.timer
             ≡ specs.irq.ack_timer (specs.abs.timer gb.old.timer) (specs.dmaabs.cgb gb.old.config.model))
         × (gb.new.ie ≡ gb.old.ie)
     }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.clock.ack_irq specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) mask
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
 {
     let cgb: u32 = if gb.config.is_cgb() { 1 } else { 0 };
     latch_serial(gb, 3 + cgb);
@@ -351,12 +612,16 @@ fn ack_irq(gb: &mut Gb, mask: u8, out: &mut Output)
 #[total]
 fn ack_timer(gb: &mut Gb, cgb: u32)
     requires { cgb < 2 }
+    ensures kept { gb.new.cart ≡ gb.old.cart }
     ensures {
         (specs.abs.timer gb.new.timer
             ≡ specs.irq.mark_due (specs.abs.timer gb.old.timer) (3 + cgb))
         × (gb.new.iflag
             ≡ specs.irq.request gb.old.iflag (specs.irq.due (specs.abs.timer gb.old.timer) (3 + cgb)) 4)
         × (gb.new.ie ≡ gb.old.ie)
+    }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.clock.ack_timer_g (specs.machineabs.gb gb.old) cgb
     }
 {
     let t = &mut gb.timer;
@@ -369,6 +634,7 @@ fn ack_timer(gb: &mut Gb, cgb: u32)
 /// A serial transfer due within `lim` T-cycles ends now and requests its interrupt.
 #[total]
 pub(crate) fn latch_serial(gb: &mut Gb, lim: u32)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
     ensures {
         (specs.consoleabs.serial gb.new.serial
             ≡ specs.irq.latch_serial (specs.consoleabs.serial gb.old.serial) lim)
@@ -377,6 +643,10 @@ pub(crate) fn latch_serial(gb: &mut Gb, lim: u32)
         × (gb.new.ie ≡ gb.old.ie) × (specs.abs.timer gb.new.timer ≡ specs.abs.timer gb.old.timer)
         × (gb.new.double_speed ≡ gb.old.double_speed)
     }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.clock.latch_serial_g (specs.machineabs.gb gb.old) lim
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
     if gb.serial.active && gb.serial.left <= lim {
         gb.serial.left = 1;
@@ -389,11 +659,15 @@ pub(crate) fn latch_serial(gb: &mut Gb, lim: u32)
 /// PPU requests still held for their time go to IF now.
 #[total]
 fn release_held(gb: &mut Gb)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
     ensures {
         gb.new ≡ record gb.old {
             iflag = specs.irq.released gb.old.iflag gb.old.ppu_irq_hold;
             ppu_irq_hold = 0;
         }
+    }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.clock.release_held (specs.machineabs.gb gb.old)
     }
 {
     if gb.ppu_irq_hold != 0 {
@@ -405,7 +679,11 @@ fn release_held(gb: &mut Gb)
 /// The acknowledged bit leaves IF.
 #[total]
 fn clear_if(gb: &mut Gb, mask: u8)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
     ensures { gb.new ≡ record gb.old { iflag = specs.irq.clear gb.old.iflag mask } }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.clock.clear_if (specs.machineabs.gb gb.old) mask
+    }
 {
     gb.iflag = gb.iflag & !mask;
 }
@@ -413,34 +691,47 @@ fn clear_if(gb: &mut Gb, mask: u8)
 /// The DMG OAM corruption bug's inputs: a CPU access or an IDU inc/dec of an address in
 /// $FE00-$FEFF. The PPU decides whether it is in the OAM scan. Pan Docs "OAM Corruption Bug".
 #[total]
-fn oam_bug(gb: &mut Gb, access: Access) {
+fn oam_bug(gb: &mut Gb, access: Access)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.mcycle.oam_bug_unless specs.machineabs.timing (specs.machineabs.acc access) (specs.machineabs.gb gb.old)
+    }
+{
     if gb.dma.busy() {
         return;
     }
     match access {
-        Access::Read(a) => {
-            if a >= 0xFE00 && a <= 0xFEFF {
-                gb.ppu.oam_bug(a, 0);
-            }
-        }
-        Access::Write(a, _) => {
-            if a >= 0xFE00 && a <= 0xFEFF {
-                gb.ppu.oam_bug(a, 1);
-            }
-        }
+        Access::Read(a) => bugged(gb, a, 0),
+        Access::Write(a, _) => bugged(gb, a, 1),
         Access::Idle => {}
     }
     if let Some(a) = gb.cpu.oam_bug_addr() {
-        if a >= 0xFE00 && a <= 0xFEFF {
-            gb.ppu.oam_bug(a, 2);
-        }
+        bugged(gb, a, 2);
+    }
+}
+
+/// The corruption bug for an access or an incrementer address: only in the OAM page and above it.
+#[total]
+fn bugged(gb: &mut Gb, a: u16, kind: u8)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.mcycle.bugged specs.machineabs.timing (specs.machineabs.gb gb.old) a kind
+    }
+{
+    if a >= 0xFE00 && a <= 0xFEFF {
+        gb.ppu.oam_bug(a, kind);
     }
 }
 
 /// Runs `n` CPU T-cycles of everything but the CPU.
 #[total]
-pub fn run_t(gb: &mut Gb, n: u8, out: &mut Output) {
-    for _ in 0..n {
+pub fn run_t(gb: &mut Gb, n: u8, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.clock.run_t n specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
+    for i in 0..n {
         t_cycle(gb, out);
     }
 }
@@ -448,6 +739,7 @@ pub fn run_t(gb: &mut Gb, n: u8, out: &mut Output) {
 /// The system counter and the serial clock, unless STOP mode stands them still.
 #[total]
 fn counter_t(gb: &mut Gb, out: &mut Output)
+    ensures kept { gb.new.cart ≡ gb.old.cart }
     ensures {
         (specs.abs.timer gb.new.timer
             ≡ specs.irq.counter_timer (specs.abs.timer gb.old.timer) gb.old.stop_mode)
@@ -458,6 +750,10 @@ fn counter_t(gb: &mut Gb, out: &mut Output)
                 (specs.consoleabs.serial gb.old.serial) gb.old.stop_mode)
         × (gb.new.ie ≡ gb.old.ie)
     }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.clock.counter_t (specs.machineabs.gb gb.old)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
 {
     if !gb.stop_mode {
         let apu_mask = crate::timer::apu_bit(gb.double_speed);
@@ -471,10 +767,15 @@ fn counter_t(gb: &mut Gb, out: &mut Output)
 
 /// One CPU T-cycle: the system counter, then the ticks of absolute time it spans.
 #[total]
-fn t_cycle(gb: &mut Gb, out: &mut Output) {
+fn t_cycle(gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.clock.t_cycle specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     counter_t(gb, out);
     let ticks = ticks_per_t(gb);
-    for _ in 0..ticks {
+    for i in 0..ticks {
         tick(gb, out);
     }
 }
@@ -483,6 +784,7 @@ fn t_cycle(gb: &mut Gb, out: &mut Output) {
 #[total]
 pub fn apply_edges(gb: &mut Gb, edges: crate::timer::Edges, out: &mut Output)
     ensures { gb.new ≡ record gb.old { iflag = specs.irq.request gb.old.iflag edges.irq 4 } }
+    ensures video { out.new.want_video ≡ out.old.want_video }
 {
     if edges.irq {
         gb.iflag = gb.iflag | 0x04;
@@ -493,7 +795,12 @@ pub fn apply_edges(gb: &mut Gb, edges: crate::timer::Edges, out: &mut Output)
 /// One tick (1/2^23 s): a PPU dot and an APU tick on every second one, the cartridge crystal on
 /// every 256th.
 #[total]
-fn tick(gb: &mut Gb, out: &mut Output) {
+fn tick(gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.clock.tick specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     gb.tick_phase = gb.tick_phase.wrapping_add(1);
     gb.counters.ticks = gb.counters.ticks.wrapping_add(1);
     if gb.tick_phase & 1 == 0 {
@@ -511,7 +818,10 @@ pub fn take_ppu_irqs(gb: &mut Gb)
     ensures {
         (gb.new.timer ≡ gb.old.timer) × (gb.new.ie ≡ gb.old.ie)
         × (gb.new.config ≡ gb.old.config) × (gb.new.serial ≡ gb.old.serial)
-        × (gb.new.double_speed ≡ gb.old.double_speed)
+        × (gb.new.double_speed ≡ gb.old.double_speed) × (gb.new.cart ≡ gb.old.cart)
+    }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.clock.take_ppu_irqs specs.machineabs.port (specs.machineabs.gb gb.old)
     }
 {
     let due = gb.ppu.irq_cc();
@@ -532,7 +842,10 @@ fn apply_ppu_irqs(gb: &mut Gb, due: u64, bits: u8, now: u64)
                 due bits now)
         × (gb.new.timer ≡ gb.old.timer) × (gb.new.ie ≡ gb.old.ie)
         × (gb.new.config ≡ gb.old.config) × (gb.new.serial ≡ gb.old.serial)
-        × (gb.new.double_speed ≡ gb.old.double_speed)
+        × (gb.new.double_speed ≡ gb.old.double_speed) × (gb.new.cart ≡ gb.old.cart)
+    }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.clock.apply_ppu_irqs (specs.machineabs.gb gb.old) due bits now
     }
 {
     if bits != 0 {
@@ -556,7 +869,13 @@ fn apply_ppu_irqs(gb: &mut Gb, due: u64, bits: u8, now: u64)
 /// that starts with the LCD off after one that ended with it off is white (CGB $7FFF, DMG shade
 /// 0). Output only.
 #[total]
-pub fn blit(gb: &mut Gb, out: &mut Output) {
+pub fn blit(gb: &mut Gb, out: &mut Output)
+    ensures { gb.new.cart ≡ gb.old.cart }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.clock.blit specs.machineabs.port (specs.machineabs.gb gb.old)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     let lcden = gb.ppu.lcd_on();
     if out.want_video && (lcden || gb.blank_lcd) {
         let held = gb.stall > 0 || (gb.cpu.stopped() && gb.switch_pause > 0);
@@ -569,7 +888,13 @@ pub fn blit(gb: &mut Gb, out: &mut Output) {
 }
 
 #[total]
-fn dot(gb: &mut Gb, out: &mut Output) {
+fn dot(gb: &mut Gb, out: &mut Output)
+    ensures { gb.new.cart ≡ gb.old.cart }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.clock.dot specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     gb.ppu.dot(&mut out.video);
     take_ppu_irqs(gb);
     if gb.ppu.vblank_started() {

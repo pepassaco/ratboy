@@ -13,6 +13,7 @@
 //! `run` returns with everything caught up, so the caller sees the very `Gb` that `Gb::cycle`
 //! would have made. docs/quick.md explains the design and how equality with `cycle` is tested.
 #![dialect(Rust)]
+#![total]
 #![targets("x86_64-linux")]
 
 pub mod behind;
@@ -135,7 +136,10 @@ pub fn supported(_gb: &Gb, out: &Output) -> bool {
 /// unit could drive there within one instruction. Such instructions go M-cycle by M-cycle through
 /// `Gb::cycle`'s body, which applies the bug (clock.rt `oam_bug`).
 #[inline(always)]
-pub fn near_oam(v: u16) -> bool {
+#[total]
+pub fn near_oam(v: u16) -> bool
+    ensures { result ≡ specs.lib.near_oam v }
+{
     v.wrapping_sub(0xFDFD) < 0x105
 }
 
@@ -152,7 +156,7 @@ pub fn run(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: Sto
     resynced(q, gb);
     let mut guard: u64 = 0;
     while guard < u64::MAX {
-        guard = guard + 1;
+        guard = guard.wrapping_add(1);
         if gb.counters.ticks >= q.next_event {
             catch_up(q, gb, out);
         }
@@ -174,13 +178,42 @@ fn slow_run(gb: &mut Gb, input: Input, out: &mut Output, stop: Stop) {
     let frame0 = gb.counters.frames;
     let serial0 = out.serial.len();
     gb.cycle(input, out);
-    while !should_stop(gb, out, &stop, frame0, serial0) {
+    let mut guard: u64 = 0;
+    while guard < u64::MAX && !should_stop(gb, out, &stop, frame0, serial0) {
+        guard = guard.wrapping_add(1);
         gb.cycle(input, out);
     }
 }
 
 /// After a whole `Gb::cycle`: nothing is behind.
-fn resynced(q: &mut Quick, gb: &Gb) {
+fn resynced(q: &mut Quick, gb: &Gb)
+    ensures spec {
+        specs.cartabs.hardware gb.now.cart.mbc →
+            (specs.qstep.resynced_q (specs.qabs.qall q.old) (specs.machineabs.gb gb.now)
+            ≡ specs.qabs.qall q.new)
+    }
+    ensures {
+        q.new ≡ record q.old {
+            if_valid = false; synced = gb.now.counters.ticks; cart_at = gb.now.counters.ticks;
+            apu_owed = 0;
+            next_event = specs.behind.next_event_for
+                record {
+                    ppu = specs.ppuabs.core gb.now.ppu; hold = gb.now.ppu_irq_hold;
+                    due = gb.now.ppu_irq_due; timer = specs.gbabs.timer gb.now.timer;
+                    serial = specs.consoleabs.serial gb.now.serial;
+                    double_speed = gb.now.double_speed; synced = gb.now.counters.ticks;
+                    phase = gb.now.tick_phase;
+                } gb.now.ie;
+            boot = gb.now.boot_mapped; rom_lo = q.new.rom_lo; rom_hi = q.new.rom_hi;
+            wram_hi = specs.console.wram_index 53248 gb.now.cgb_mode gb.now.svbk (length gb.now.wram);
+        }
+    }
+    ensures rom {
+        specs.cartabs.hardware gb.now.cart.mbc →
+        (q.new.rom_lo ≡ specs.cart.rom_offset (specs.cartabs.cart gb.now.cart) 0)
+        × (q.new.rom_hi ≡ specs.cart.rom_offset (specs.cartabs.cart gb.now.cart) 16384)
+    }
+{
     q.if_valid = false;
     q.synced = gb.counters.ticks;
     q.cart_at = q.synced;
@@ -191,7 +224,19 @@ fn resynced(q: &mut Quick, gb: &Gb) {
 
 /// Where the cartridge's ROM banks, the boot ROM and the WRAM bank are now. Called after anything
 /// that may have switched them (a whole or behind M-cycle, a cartridge write).
-pub fn remap(q: &mut Quick, gb: &Gb) {
+pub fn remap(q: &mut Quick, gb: &Gb)
+    ensures {
+        q.new ≡ record q.old {
+            boot = gb.now.boot_mapped; rom_lo = q.new.rom_lo; rom_hi = q.new.rom_hi;
+            wram_hi = specs.console.wram_index 53248 gb.now.cgb_mode gb.now.svbk (length gb.now.wram);
+        }
+    }
+    ensures rom {
+        specs.cartabs.hardware gb.now.cart.mbc →
+        (q.new.rom_lo ≡ specs.cart.rom_offset (specs.cartabs.cart gb.now.cart) 0)
+        × (q.new.rom_hi ≡ specs.cart.rom_offset (specs.cartabs.cart gb.now.cart) 16384)
+    }
+{
     q.boot = gb.boot_mapped;
     q.rom_lo = gb.cart.rom_offset(0x0000);
     q.rom_hi = gb.cart.rom_offset(0x4000);
@@ -199,15 +244,33 @@ pub fn remap(q: &mut Quick, gb: &Gb) {
 }
 
 /// Everything but the APU to `counters.ticks`, and the next event recomputed.
-fn catch_up(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
-    q.stats.events = q.stats.events + 1;
+fn catch_up(q: &mut Quick, gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.qstep.catch_up specs.machineabs.port specs.machineabs.timing out.old.want_video
+                (specs.qabs.qall q.old) (specs.machineabs.gb gb.old)
+            ≡ specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new))
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
+    q.stats.events = q.stats.events.wrapping_add(1);
     q.if_valid = false;
     behind::sync(q, gb, out);
     q.next_event = behind::next_event(gb, q);
 }
 
 /// Everything to `counters.ticks`, the APU too: the state `Gb::cycle` leaves.
-fn settle(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
+fn settle(q: &mut Quick, gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.qstep.settle specs.machineabs.port specs.machineabs.timing out.old.want_video
+                (specs.qabs.qall q.old) (specs.machineabs.gb gb.old)
+            ≡ specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new))
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     behind::sync(q, gb, out);
     behind::cart_sync(q, gb);
     behind::apu_flush(q, gb);
@@ -216,7 +279,14 @@ fn settle(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
     gb.ppu.set_halted(held);
 }
 
-pub fn should_stop(gb: &Gb, out: &Output, stop: &Stop, frame0: u64, serial0: usize) -> bool {
+pub fn should_stop(gb: &Gb, out: &Output, stop: &Stop, frame0: u64, serial0: usize) -> bool
+    ensures machine {
+        specs.cartabs.hardware gb.now.cart.mbc →
+            result ≡ specs.qstep.should_stop specs.machineabs.timing specs.machineabs.apu_ops
+                (specs.machineabs.gb gb.now) (length out.now.serial) (specs.qabs.qstop stop.now)
+                frame0 serial0
+    }
+{
     if gb.counters.ticks >= stop.ticks || gb.counters.cycles >= stop.cycles {
         return true;
     }
@@ -234,12 +304,20 @@ pub fn should_stop(gb: &Gb, out: &Output, stop: &Stop, frame0: u64, serial0: usi
 
 /// Whether a peek at `pc` reads only plain memory (ROM or the boot ROM, WRAM, HRAM, IE), which
 /// nothing left behind can change.
-fn plain_pc(pc: u16) -> bool {
+fn plain_pc(pc: u16) -> bool
+    ensures { result ≡ specs.libstep.plain_pc pc }
+{
     pc < 0x8000 || (pc >= 0xC000 && pc < 0xFE00) || pc >= 0xFF80
 }
 
 /// At an instruction boundary that `stop.pc` or `stop.opcode` names.
-fn at_stop_pc(gb: &Gb, stop: &Stop) -> bool {
+fn at_stop_pc(gb: &Gb, stop: &Stop) -> bool
+    ensures machine {
+        specs.cartabs.hardware gb.now.cart.mbc →
+            result ≡ specs.qstep.at_stop_pc specs.machineabs.timing specs.machineabs.apu_ops
+                (specs.machineabs.gb gb.now) stop.now.pc stop.now.opcode
+    }
+{
     if !(gb.powered && gb.cpu.at_fetch() && gb.stall == 0 && !gb.hdma.copying) {
         return false;
     }
@@ -251,50 +329,50 @@ fn at_stop_pc(gb: &Gb, stop: &Stop) -> bool {
 /// behind (`body.rt`), or one whole `Gb::cycle`.
 fn step(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: &Stop) {
     if input.power && gb.powered && gb.dma.running && plain_but_dma(gb, input) && dma_cycle(gb) {
-        q.stats.quick = q.stats.quick + 1;
+        q.stats.quick = q.stats.quick.wrapping_add(1);
         return;
     }
     if input.power && gb.powered && plain(gb, input) {
         let c0 = gb.counters.cycles;
         if gb.stall > 0 {
             if skip_stall(gb, q.next_event, stop) {
-                q.stats.skips = q.stats.skips + 1;
-                q.stats.skipped = q.stats.skipped + (gb.counters.cycles - c0);
+                q.stats.skips = q.stats.skips.wrapping_add(1);
+                q.stats.skipped = q.stats.skipped.wrapping_add(gb.counters.cycles.wrapping_sub(c0));
                 return;
             }
         } else if gb.cpu.phase == Phase::Halted {
             if skip_halt(gb, q.next_event, stop) {
-                q.stats.skips = q.stats.skips + 1;
-                q.stats.skipped = q.stats.skipped + (gb.counters.cycles - c0);
+                q.stats.skips = q.stats.skips.wrapping_add(1);
+                q.stats.skipped = q.stats.skipped.wrapping_add(gb.counters.cycles.wrapping_sub(c0));
                 return;
             }
             if halted_cycle(gb) {
-                q.stats.quick = q.stats.quick + 1;
+                q.stats.quick = q.stats.quick.wrapping_add(1);
                 return;
             }
         } else if runnable(gb) || leave_halt(gb) {
             quick_run(q, gb, stop);
-            let n = gb.counters.cycles - c0;
-            q.stats.quick = q.stats.quick + n;
+            let n = gb.counters.cycles.wrapping_sub(c0);
+            q.stats.quick = q.stats.quick.wrapping_add(n);
             if n > 0 {
                 return;
             }
-            q.stats.slow_access = q.stats.slow_access + 1;
+            q.stats.slow_access = q.stats.slow_access.wrapping_add(1);
         }
     } else {
         if gb.dma.running {
-            q.stats.slow_dma = q.stats.slow_dma + 1;
+            q.stats.slow_dma = q.stats.slow_dma.wrapping_add(1);
         } else if gb.ie & gb.iflag & 0x1F != 0 {
-            q.stats.slow_irq = q.stats.slow_irq + 1;
+            q.stats.slow_irq = q.stats.slow_irq.wrapping_add(1);
         } else {
-            q.stats.slow_state = q.stats.slow_state + 1;
+            q.stats.slow_state = q.stats.slow_state.wrapping_add(1);
         }
     }
     if input.power && gb.powered && gb.joypad.buttons == input.buttons && !hdma_on(gb) {
         behind_cycle(q, gb, out);
         return;
     }
-    q.stats.slow_phase = q.stats.slow_phase + 1;
+    q.stats.slow_phase = q.stats.slow_phase.wrapping_add(1);
     settle(q, gb, out);
     gb.cycle(input, out);
     resynced(q, gb);
@@ -323,7 +401,7 @@ fn behind_cycle(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
     let held = clock::held(gb);
     gb.ppu.set_halted(held);
     if clock::m_cycle_body(gb, out) {
-        gb.counters.ticks = gb.counters.ticks + m_ticks(gb);
+        gb.counters.ticks = gb.counters.ticks.wrapping_add(m_ticks(gb));
         if clock::held(gb) != held {
             behind::sync(q, gb, out);
         }
@@ -344,19 +422,32 @@ fn behind_cycle(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
 /// `Gb::cycle`: the PPU raises HDMA requests only while the CPU is not halted
 /// (`Ppu::set_halted`, set at the end of each M-cycle), so the dots of an M-cycle must run before
 /// the next halt state is set, which leaving them behind would not keep.
-fn hdma_on(gb: &Gb) -> bool {
-    gb.ppu.hdma_enabled() || gb.ppu.hdma_request || gb.hdma.copying || gb.hdma.request != gb::hdma::Request::None
+fn hdma_on(gb: &Gb) -> bool
+    ensures {
+        result ≡ specs.libstep.hdma_on
+            (specs.ppuport.ppu_hdma_enabled (specs.ppuabs.core gb.now.ppu))
+            (specs.ppuabs.core gb.now.ppu).hdma_request gb.now.hdma.copying
+            (specs.hdmaabs.request gb.now.hdma.request)
+    }
+{
+    gb.ppu.hdma_enabled() || gb.ppu.hdma_request || gb.hdma.copying || !matches!(gb.hdma.request, gb::hdma::Request::None)
 }
 
 /// Whether this M-cycle may read or change the APU: an IO access (the APU's registers, PCM12/34,
-/// DIV), or a STOP (DIV reset, speed switch) under way.
-fn touches_apu(gb: &Gb) -> bool {
+/// DIV), or a STOP (DIV reset, speed switch) under way. A halted CPU may too: on DMG, clock.rt
+/// `dmg_early_wake` wakes it and reads at PC in the same M-cycle, and PC may be in the I/O range.
+fn touches_apu(gb: &Gb) -> bool
+    ensures {
+        result ≡ specs.libstep.touches_apu (specs.cpuabs.access gb.now.cpu.next) gb.now.cpu.opcode
+            (specs.cpuabs.phase gb.now.cpu.phase) gb.now.switch_pause
+    }
+{
     let io = match gb.cpu.next {
         Access::Read(a) => a >= 0xFF00 && a < 0xFF80,
         Access::Write(a, _) => a >= 0xFF00 && a < 0xFF80,
         Access::Idle => false,
     };
-    io || gb.cpu.opcode == 0x10 || gb.cpu.phase == Phase::Stopped || gb.switch_pause != 0
+    io || gb.cpu.opcode == 0x10 || matches!(gb.cpu.phase, Phase::Halted | Phase::Stopped) || gb.switch_pause != 0
 }
 
 /// Nothing in the M-cycle's bookkeeping (crates/gb clock.rt `m_cycle` before the access) can
@@ -367,13 +458,30 @@ fn touches_apu(gb: &Gb) -> bool {
 /// up at its next event (`behind::next_event`) before the CPU passes it. So `IE & IF`, all the
 /// CPU ever sees, is exact, and the CPU may run with an interrupt pending as long as it does not
 /// dispatch it (that needs `ack_irq`, which needs everything caught up).
-fn plain(gb: &Gb, input: Input) -> bool {
+fn plain(gb: &Gb, input: Input) -> bool
+    ensures {
+        result ≡ specs.libstep.without_dma gb.now.dma.running
+            (specs.libstep.plain_but_dma (specs.hdmaabs.hdma gb.now.hdma)
+                (specs.ppuabs.core gb.now.ppu).hdma_request
+                (specs.ppuport.ppu_hdma_enabled (specs.ppuabs.core gb.now.ppu)) gb.now.stop_mode
+                gb.now.switch_pause gb.now.ppu_irq_hold (specs.consoleabs.joypad gb.now.joypad)
+                gb.now.cpu.joypad_held input.buttons)
+    }
+{
     !gb.dma.running && plain_but_dma(gb, input)
 }
 
 /// `plain` but for OAM DMA.
-fn plain_but_dma(gb: &Gb, input: Input) -> bool {
-    if gb.hdma.copying || gb.hdma.request != gb::hdma::Request::None || gb.ppu.hdma_request {
+fn plain_but_dma(gb: &Gb, input: Input) -> bool
+    ensures {
+        result ≡ specs.libstep.plain_but_dma (specs.hdmaabs.hdma gb.now.hdma)
+            (specs.ppuabs.core gb.now.ppu).hdma_request
+            (specs.ppuport.ppu_hdma_enabled (specs.ppuabs.core gb.now.ppu)) gb.now.stop_mode
+            gb.now.switch_pause gb.now.ppu_irq_hold (specs.consoleabs.joypad gb.now.joypad)
+            gb.now.cpu.joypad_held input.buttons
+    }
+{
+    if gb.hdma.copying || !matches!(gb.hdma.request, gb::hdma::Request::None) || gb.ppu.hdma_request {
         return false;
     }
     // An opcode kept from a HALT or a speed switch's pause (clock.rt `cpu_access`: the next fetch
@@ -399,9 +507,14 @@ fn plain_but_dma(gb: &Gb, input: Input) -> bool {
 
 /// A running CPU just past the M-cycle bookkeeping of a halt (clock.rt `dmg_early_wake`,
 /// `hdma::track_halt`, `dma::begin` would change nothing).
-fn runnable(gb: &Gb) -> bool {
+fn runnable(gb: &Gb) -> bool
+    ensures {
+        result ≡ specs.libstep.runnable (specs.cpuabs.phase gb.now.cpu.phase) gb.now.cpu.step
+            gb.now.halt_cycles gb.now.hdma.was_halted gb.now.dma.halted_before
+    }
+{
     let p = gb.cpu.phase;
-    let running = p == Phase::Fetch || p == Phase::Exec || (p == Phase::Interrupt && gb.cpu.step < 4);
+    let running = matches!(p, Phase::Fetch | Phase::Exec) || (matches!(p, Phase::Interrupt) && gb.cpu.step < 4);
     running && gb.halt_cycles == 0 && !gb.hdma.was_halted && !gb.dma.halted_before
 }
 
@@ -412,9 +525,39 @@ fn runnable(gb: &Gb) -> bool {
 /// OAM DMA's halted flag (`dma::begin`), the CPU's clock with `IE & IF` (exact in IE's bits), and
 /// the PPU learning the halt (`m_cycle_tail`; it only gates HDMA requests, which are off). A DMG
 /// waking up is left behind: its early wake reads the PPU's clock.
-fn halted_cycle(gb: &mut Gb) -> bool {
+fn halted_cycle(gb: &mut Gb) -> bool
+    ensures answer {
+        result ≡ specs.libstep.taken (specs.libstep.halted_refused gb.old.hdma.no_irq
+            (specs.dmaabs.cgb gb.old.config.model)
+            (specs.libstep.pending gb.old.ie gb.old.iflag)
+            (specs.cpuabs.access gb.old.cpu.next))
+    }
+    ensures kept { result ≡ false → gb.new ≡ gb.old }
+    ensures moved {
+        result ≡ true →
+        specs.libstep.halt_check_due (specs.cpuabs.phase gb.old.cpu.phase) gb.old.cpu.opcode
+            gb.old.cpu.step ≡ false →
+        (gb.new.counters.cycles ≡ specs.libstep.skipped_cycles gb.old.counters.cycles 1)
+        × (gb.new.counters.ticks ≡ specs.libstep.skipped_ticks gb.old.counters.ticks 1
+            gb.old.double_speed)
+        × (specs.hdmaabs.hdma gb.new.hdma ≡ specs.libstep.halted_hdma (specs.hdmaabs.hdma gb.old.hdma))
+        × (gb.new.halt_cycles ≡ specs.libstep.sat32 gb.old.halt_cycles 1)
+        × (specs.dmaabs.dma gb.new.dma
+            ≡ record (specs.dmaabs.dma gb.old.dma) { halted_before = true })
+        × (specs.cpuabs.core gb.new.cpu ≡ specs.step.clock (specs.cpuabs.core gb.old.cpu) 255
+            (specs.libstep.pending gb.old.ie gb.old.iflag))
+        × (specs.ppuabs.ppu gb.new.ppu ≡ record (specs.ppuabs.ppu gb.old.ppu) {
+            core = specs.ppuport.ppu_set_halted (specs.ppuabs.core gb.old.ppu)
+                (specs.hdma.held (specs.hdmaabs.halted gb.new.cpu.phase)
+                    (specs.hdmaabs.stopped gb.new.cpu.phase) gb.new.switch_pause gb.new.stop_mode) })
+        × (gb.new ≡ record gb.old {
+            counters = gb.new.counters; hdma = gb.new.hdma; halt_cycles = gb.new.halt_cycles;
+            dma = gb.new.dma; cpu = gb.new.cpu; ppu = gb.new.ppu;
+        })
+    }
+{
     let pending = gb.ie & gb.iflag & 0x1F;
-    if gb.hdma.no_irq || (!gb.config.is_cgb() && pending != 0) || gb.cpu.next != Access::Idle {
+    if gb.hdma.no_irq || (!gb.config.is_cgb() && pending != 0) || !matches!(gb.cpu.next, Access::Idle) {
         return false;
     }
     gb.counters.cycles = gb.counters.cycles.wrapping_add(1);
@@ -427,7 +570,7 @@ fn halted_cycle(gb: &mut Gb) -> bool {
     complete(gb, 0xFF);
     let held = clock::held(gb);
     gb.ppu.set_halted(held);
-    gb.counters.ticks = gb.counters.ticks + m_ticks(gb);
+    gb.counters.ticks = gb.counters.ticks.wrapping_add(m_ticks(gb));
     true
 }
 
@@ -436,9 +579,23 @@ fn halted_cycle(gb: &mut Gb) -> bool {
 /// request waiting through the HALT, `dmg_early_wake`, `dma::begin` with no OAM DMA), so that the
 /// M-cycle can run quick. Doing it once more in `m_cycle_body`, if the M-cycle turns out not
 /// plain, changes nothing.
-fn leave_halt(gb: &mut Gb) -> bool {
+fn leave_halt(gb: &mut Gb) -> bool
+    ensures {
+        specs.libstep.leave_halt (specs.cpuabs.phase gb.old.cpu.phase) gb.old.cpu.step
+            (specs.hdma.held (specs.hdmaabs.halted gb.old.cpu.phase)
+                (specs.hdmaabs.stopped gb.old.cpu.phase) gb.old.switch_pause gb.old.stop_mode)
+            (specs.hdmaabs.hdma gb.old.hdma)
+            (specs.ppuport.ppu_hdma_enabled (specs.ppuabs.core gb.old.ppu)) gb.old.halt_cycles
+            (specs.dmaabs.dma gb.old.dma)
+        ≡ record {
+            ok = result; hdma = specs.hdmaabs.hdma gb.new.hdma; halt_cycles = gb.new.halt_cycles;
+            dma = specs.dmaabs.dma gb.new.dma;
+        }
+    }
+    ensures { gb.new ≡ record gb.old { hdma = gb.new.hdma; halt_cycles = gb.new.halt_cycles; dma = gb.new.dma } }
+{
     let p = gb.cpu.phase;
-    let running = p == Phase::Fetch || p == Phase::Exec || (p == Phase::Interrupt && gb.cpu.step < 4);
+    let running = matches!(p, Phase::Fetch | Phase::Exec) || (matches!(p, Phase::Interrupt) && gb.cpu.step < 4);
     if !running || clock::held(gb) {
         return false;
     }
@@ -455,12 +612,19 @@ fn leave_halt(gb: &mut Gb) -> bool {
 }
 
 /// M-cycle length in ticks.
-fn m_ticks(gb: &Gb) -> u64 {
+fn m_ticks(gb: &Gb) -> u64
+    ensures { result ≡ specs.libstep.m_ticks gb.now.double_speed }
+{
     if gb.double_speed { 4 } else { 8 }
 }
 
 /// How many M-cycles from now until the first that starts at or after `until` (or the stop).
-fn cycles_to(gb: &Gb, until: u64, stop: &Stop) -> u64 {
+fn cycles_to(gb: &Gb, until: u64, stop: &Stop) -> u64
+    ensures {
+        result ≡ specs.libstep.cycles_to gb.now.counters.ticks gb.now.counters.cycles
+            gb.now.double_speed until stop.now.ticks stop.now.cycles
+    }
+{
     let mut target = until;
     if stop.ticks < target {
         target = stop.ticks;
@@ -481,7 +645,22 @@ fn cycles_to(gb: &Gb, until: u64, stop: &Stop) -> u64 {
 
 /// Halted M-cycles with nothing pending: the CPU and the OAM DMA (frozen while halted) do
 /// nothing, only `halt_cycles` counts (clock.rt `dmg_early_wake`).
-fn skip_halt(gb: &mut Gb, until: u64, stop: &Stop) -> bool {
+fn skip_halt(gb: &mut Gb, until: u64, stop: &Stop) -> bool
+    ensures moved {
+        result ≡ true →
+        (gb.new.counters.cycles ≡ specs.libstep.skipped_cycles gb.old.counters.cycles
+            (specs.libstep.cycles_to gb.old.counters.ticks gb.old.counters.cycles
+                gb.old.double_speed until stop.now.ticks stop.now.cycles))
+        × (gb.new.counters.ticks ≡ specs.libstep.skipped_ticks gb.old.counters.ticks
+            (specs.libstep.cycles_to gb.old.counters.ticks gb.old.counters.cycles
+                gb.old.double_speed until stop.now.ticks stop.now.cycles) gb.old.double_speed)
+        × (gb.new.halt_cycles ≡ specs.libstep.skipped_halt gb.old.halt_cycles
+            (specs.libstep.cycles_to gb.old.counters.ticks gb.old.counters.cycles
+                gb.old.double_speed until stop.now.ticks stop.now.cycles))
+        × (gb.new ≡ record gb.old { counters = gb.new.counters; halt_cycles = gb.new.halt_cycles })
+    }
+    ensures kept { result ≡ false → gb.new ≡ gb.old }
+{
     if !gb.hdma.was_halted || !gb.dma.halted_before || gb.ie & gb.iflag & 0x1F != 0 {
         return false;
     }
@@ -489,16 +668,33 @@ fn skip_halt(gb: &mut Gb, until: u64, stop: &Stop) -> bool {
     if n == 0 {
         return false;
     }
-    gb.counters.cycles = gb.counters.cycles + n;
-    gb.counters.ticks = gb.counters.ticks + n * m_ticks(gb);
+    gb.counters.cycles = gb.counters.cycles.wrapping_add(n);
+    gb.counters.ticks = gb.counters.ticks.wrapping_add(n.wrapping_mul(m_ticks(gb)));
     let add: u32 = if n > 0xFFFF_FFFF { 0xFFFF_FFFF } else { n as u32 };
     gb.halt_cycles = gb.halt_cycles.saturating_add(add);
     true
 }
 
 /// M-cycles of the reset stall: only the stall counter moves.
-fn skip_stall(gb: &mut Gb, until: u64, stop: &Stop) -> bool {
-    if gb.cpu.halted() || gb.hdma.was_halted || gb.dma.halted_before {
+fn skip_stall(gb: &mut Gb, until: u64, stop: &Stop) -> bool
+    ensures moved {
+        result ≡ true →
+        (gb.new.counters.cycles ≡ specs.libstep.skipped_cycles gb.old.counters.cycles
+            (specs.libstep.stall_n (specs.libstep.cycles_to gb.old.counters.ticks
+                gb.old.counters.cycles gb.old.double_speed until stop.now.ticks stop.now.cycles)
+                gb.old.stall))
+        × (gb.new.counters.ticks ≡ specs.libstep.skipped_ticks gb.old.counters.ticks
+            (specs.libstep.stall_n (specs.libstep.cycles_to gb.old.counters.ticks
+                gb.old.counters.cycles gb.old.double_speed until stop.now.ticks stop.now.cycles)
+                gb.old.stall) gb.old.double_speed)
+        × (gb.new.stall ≡ gb.old.stall - specs.libstep.stall_n
+            (specs.libstep.cycles_to gb.old.counters.ticks gb.old.counters.cycles
+                gb.old.double_speed until stop.now.ticks stop.now.cycles) gb.old.stall)
+        × (gb.new ≡ record gb.old { counters = gb.new.counters; stall = gb.new.stall })
+    }
+    ensures kept { result ≡ false → gb.new ≡ gb.old }
+{
+    if matches!(gb.cpu.phase, Phase::Halted) || gb.hdma.was_halted || gb.dma.halted_before {
         return false;
     }
     let mut n = cycles_to(gb, until, stop);
@@ -509,15 +705,15 @@ fn skip_stall(gb: &mut Gb, until: u64, stop: &Stop) -> bool {
         return false;
     }
     gb.stall = gb.stall - (n as u32);
-    gb.counters.cycles = gb.counters.cycles + n;
-    gb.counters.ticks = gb.counters.ticks + n * m_ticks(gb);
+    gb.counters.cycles = gb.counters.cycles.wrapping_add(n);
+    gb.counters.ticks = gb.counters.ticks.wrapping_add(n.wrapping_mul(m_ticks(gb)));
     true
 }
 
 /// Quick M-cycles while they last: until the next event or stop, an access that is not plain
 /// memory, or the CPU leaving Fetch/Exec (HALT, STOP).
 fn quick_run(q: &mut Quick, gb: &mut Gb, stop: &Stop) {
-    q.stats.runs = q.stats.runs + 1;
+    q.stats.runs = q.stats.runs.wrapping_add(1);
     let mut limit = q.next_event;
     if stop.ticks < limit {
         limit = stop.ticks;
@@ -528,28 +724,29 @@ fn quick_run(q: &mut Quick, gb: &mut Gb, stop: &Stop) {
     // raise a request before `limit`.
     let pending = gb.ie & gb.iflag & 0x1F;
     // Every pass runs at least one M-cycle or returns, and after `most` M-cycles the run is at
-    // `limit` or the stop (`cycles_to`), so `passes < most` never ends the loop early: it is there
+    // `limit` or the stop (`cycles_to`), so the bound `most` never ends the loop early: it is there
     // for the prover.
     let most = cycles_to(gb, limit, stop);
-    let mut passes: u64 = 0;
-    while gb.counters.ticks < limit && gb.counters.cycles < stop.cycles && passes < most {
-        passes = passes + 1;
+    for passes in 0..most {
+        if !(gb.counters.ticks < limit && gb.counters.cycles < stop.cycles) {
+            break;
+        }
         if gb.cpu.phase == Phase::Fetch {
             // A peek elsewhere than plain memory needs everything caught up: `run` does that.
-            if look && passes > 1 && stop.opcode <= 0xFF && !plain_pc(gb.cpu.pc) {
+            if look && passes > 0 && stop.opcode <= 0xFF && !plain_pc(gb.cpu.pc) {
                 return;
             }
-            if look && passes > 1 && at_stop_pc(gb, stop) {
+            if look && passes > 0 && at_stop_pc(gb, stop) {
                 return;
             }
             // Whole instructions at once (at most 6 M-cycles each) while they cannot overrun the
             // stop; one at a time when instruction boundaries are watched.
-            let room = stop.cycles - gb.counters.cycles;
+            let room = stop.cycles.wrapping_sub(gb.counters.cycles);
             if block::run(q, gb, m, limit, room, pending, look) > 0 {
-                q.stats.blocks = q.stats.blocks + 1;
+                q.stats.blocks = q.stats.blocks.wrapping_add(1);
                 continue;
             }
-            q.stats.blocks_empty = q.stats.blocks_empty + 1;
+            q.stats.blocks_empty = q.stats.blocks_empty.wrapping_add(1);
         }
         if !quick_cycle(q, gb, m) {
             return;
@@ -561,17 +758,129 @@ fn quick_run(q: &mut Quick, gb: &mut Gb, stop: &Stop) {
     }
 }
 
+/// The read of a quick M-cycle: the byte at `a`, or `None` when that is not plain (the cartridge
+/// crystal or the IF cache may have been brought up to date either way).
+#[inline(always)]
+#[total]
+fn quick_read(q: &mut Quick, gb: &mut Gb, a: u16) -> Option<u8>
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.quickm.quick_read (λ p. p.core) specs.machineabs.apu_ops (specs.qabs.qstate q.old)
+                (specs.machineabs.gb gb.old) a
+            ≡ specs.quickm.answered (specs.qabs.qstate q.new) (specs.machineabs.gb gb.new) result)
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures frame {
+        q.new ≡ record q.old { cart_at = q.new.cart_at; if_until = q.new.if_until; if_valid = q.new.if_valid }
+    }
+{
+    if a < 0x8000 {
+        if q.boot {
+            return Some(bus::read_other(gb, a));
+        }
+        let base = if a < 0x4000 { q.rom_lo } else { q.rom_hi };
+        return Some(block::byte(&gb.cart.rom, base.wrapping_add((a & 0x3FFF) as usize)));
+    }
+    if a >= 0xC000 && a < 0xFE00 {
+        return Some(block::byte(&gb.wram, wram_at(q, a)));
+    }
+    if a >= 0xFF80 && a < 0xFFFF {
+        return Some(gb.hram[(a - 0xFF80) as usize]);
+    }
+    if a == 0xFFFF {
+        return Some(gb.ie);
+    }
+    if a >= 0xA000 && a < 0xC000 {
+        behind::cart_sync(q, gb);
+        return Some(gb.cart.read(a));
+    }
+    if a == 0xFF0F && if_exact(q, gb) {
+        return Some(0xE0 | gb.iflag);
+    }
+    if a == 0xFF44 {
+        return ly_now(q, gb);
+    }
+    None
+}
+
+/// The write of a quick M-cycle. False, with the console unchanged, when `a` is not plain.
+#[inline(always)]
+#[total]
+fn quick_write(q: &mut Quick, gb: &mut Gb, a: u16, v: u8) -> bool
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.quickm.quick_write specs.machineabs.port (λ p. p.core) (specs.qabs.qstate q.old) (specs.machineabs.gb gb.old) a v
+            ≡ specs.quickm.answered (specs.qabs.qstate q.new) (specs.machineabs.gb gb.new)
+                (specs.quickm.wrote result))
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures frame {
+        q.new ≡ record q.old {
+            cart_at = q.new.cart_at; rom_lo = q.new.rom_lo; rom_hi = q.new.rom_hi;
+            wram_hi = q.new.wram_hi; boot = q.new.boot;
+        }
+    }
+{
+    if a >= 0xC000 && a < 0xFE00 {
+        let i = wram_at(q, a);
+        block::put(&mut gb.wram, i, v);
+    } else if a >= 0xFF80 && a < 0xFFFF {
+        gb.hram[(a - 0xFF80) as usize] = v;
+    } else if a >= 0x8000 && a < 0xA000 && vram_free(q, gb) {
+        let i = ppu::lcd::vram_index(&gb.ppu, a);
+        block::put(&mut gb.ppu.vram, i, v);
+    } else if a < 0x8000 || (a >= 0xA000 && a < 0xC000) {
+        behind::cart_sync(q, gb);
+        gb.cart.write(a, v);
+        if a < 0x8000 {
+            remap(q, gb);
+        }
+    } else {
+        return false;
+    }
+    true
+}
+
 /// One M-cycle of a running CPU whose access is plain memory (ROM and boot ROM, cartridge RAM,
 /// WRAM, HRAM, IE as read). False, with nothing changed, for anything else.
-fn quick_cycle(q: &mut Quick, gb: &mut Gb, m: u64) -> bool {
+fn quick_cycle(q: &mut Quick, gb: &mut Gb, m: u64) -> bool
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.quickm.quick_cycle specs.machineabs.port specs.machineabs.timing
+                (λ p. p.core) specs.machineabs.apu_ops
+                record {
+                    synced = q.old.synced; cart_at = q.old.cart_at; rom_lo = q.old.rom_lo;
+                    rom_hi = q.old.rom_hi; wram_hi = q.old.wram_hi; boot = q.old.boot;
+                    if_until = q.old.if_until; if_valid = q.old.if_valid;
+                }
+                (specs.machineabs.gb gb.old) m
+            ≡ record {
+                ok = result;
+                q = record {
+                    synced = q.new.synced; cart_at = q.new.cart_at; rom_lo = q.new.rom_lo;
+                    rom_hi = q.new.rom_hi; wram_hi = q.new.wram_hi; boot = q.new.boot;
+                    if_until = q.new.if_until; if_valid = q.new.if_valid;
+                };
+                gb = specs.machineabs.gb gb.new;
+            })
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures frame {
+        q.new ≡ record q.old {
+            synced = q.new.synced; cart_at = q.new.cart_at; rom_lo = q.new.rom_lo;
+            rom_hi = q.new.rom_hi; wram_hi = q.new.wram_hi; boot = q.new.boot;
+            if_until = q.new.if_until; if_valid = q.new.if_valid;
+        }
+    }
+{
     let phase = gb.cpu.phase;
-    let fetch = phase == Phase::Fetch;
+    let fetch = matches!(phase, Phase::Fetch);
     let pending = gb.ie & gb.iflag & 0x1F;
     // An interrupt dispatch runs here up to its acknowledgement (the clock of its fifth M-cycle,
     // `cpu::interrupt::acknowledge`, then clock.rt `ack_irq`, which needs everything caught up).
     // Before it, the dispatch only reads `IE & IF` (exact: the CPU never passes an event of a
     // source IE enables) and pushes PC.
-    if phase == Phase::Interrupt {
+    if matches!(phase, Phase::Interrupt) {
         if gb.cpu.step >= 4 {
             return false;
         }
@@ -587,31 +896,9 @@ fn quick_cycle(q: &mut Quick, gb: &mut Gb, m: u64) -> bool {
     let mut data: u8 = 0xFF;
     match gb.cpu.next {
         Access::Read(a) => {
-            if a < 0x8000 {
-                if q.boot {
-                    data = bus::read_other(gb, a);
-                } else {
-                    let base = if a < 0x4000 { q.rom_lo } else { q.rom_hi };
-                    data = gb.cart.rom[base + ((a & 0x3FFF) as usize)];
-                }
-            } else if a >= 0xC000 && a < 0xFE00 {
-                data = gb.wram[wram_at(q, a)];
-            } else if a >= 0xFF80 && a < 0xFFFF {
-                data = gb.hram[(a - 0xFF80) as usize];
-            } else if a == 0xFFFF {
-                data = gb.ie;
-            } else if a >= 0xA000 && a < 0xC000 {
-                behind::cart_sync(q, gb);
-                data = gb.cart.read(a);
-            } else if a == 0xFF0F && if_exact(q, gb) {
-                data = 0xE0 | gb.iflag;
-            } else if a == 0xFF44 {
-                match ly_now(q, gb) {
-                    Some(v) => data = v,
-                    None => return false,
-                }
-            } else {
-                return false;
+            match quick_read(q, gb, a) {
+                Some(v) => data = v,
+                None => return false,
             }
             // STOP goes to `Gb::cycle` whole (the console acts on it at once).
             if fetch && data == 0x10 {
@@ -619,21 +906,7 @@ fn quick_cycle(q: &mut Quick, gb: &mut Gb, m: u64) -> bool {
             }
         }
         Access::Write(a, v) => {
-            if a >= 0xC000 && a < 0xFE00 {
-                let i = wram_at(q, a);
-                gb.wram[i] = v;
-            } else if a >= 0xFF80 && a < 0xFFFF {
-                gb.hram[(a - 0xFF80) as usize] = v;
-            } else if a >= 0x8000 && a < 0xA000 && vram_free(q, gb) {
-                let i = ppu::lcd::vram_index(&gb.ppu, a);
-                gb.ppu.vram[i] = v;
-            } else if a < 0x8000 || (a >= 0xA000 && a < 0xC000) {
-                behind::cart_sync(q, gb);
-                gb.cart.write(a, v);
-                if a < 0x8000 {
-                    remap(q, gb);
-                }
-            } else {
+            if !quick_write(q, gb, a, v) {
                 return false;
             }
         }
@@ -644,7 +917,7 @@ fn quick_cycle(q: &mut Quick, gb: &mut Gb, m: u64) -> bool {
         gb.counters.instructions = gb.counters.instructions.wrapping_add(1);
     }
     complete(gb, data);
-    gb.counters.ticks = gb.counters.ticks + m;
+    gb.counters.ticks = gb.counters.ticks.wrapping_add(m);
     true
 }
 
@@ -658,12 +931,26 @@ fn quick_cycle(q: &mut Quick, gb: &mut Gb, m: u64) -> bool {
 /// - after HALT's check, a snapshot of 2 (an HBlank request waiting) keeps the opcode
 ///   (`halt_bug`, `halt_opcode`): done here, though with HBlank DMA off and no request the
 ///   snapshot is 0;
-/// - an acknowledged interrupt (`ack_irq`): never here (quick refuses the dispatch's fifth
-///   M-cycle, the only one that acknowledges);
+/// - an acknowledged interrupt (`ack_irq`): never here. Only the dispatch's fifth M-cycle
+///   (`cpu.step >= 4`) acknowledges, and it is refused by `quick_cycle`, by `dma_cycle` (through
+///   `runnable`) and by `halted_cycle`'s callers (a halted CPU is not dispatching);
 /// - `speed::after_clock`: with `switch_pause` 0 (refused otherwise) and no STOP (refused) it
 ///   changes nothing.
-fn complete(gb: &mut Gb, data: u8) {
-    let halt_check = gb.cpu.phase == Phase::Exec && gb.cpu.opcode == 0x76 && gb.cpu.step == 1;
+fn complete(gb: &mut Gb, data: u8)
+    ensures plain {
+        specs.libstep.halt_check_due (specs.cpuabs.phase gb.old.cpu.phase) gb.old.cpu.opcode
+            gb.old.cpu.step ≡ false →
+        (specs.cpuabs.core gb.new.cpu ≡ specs.step.clock (specs.cpuabs.core gb.old.cpu) «data»
+            (specs.libstep.pending gb.old.ie gb.old.iflag))
+        × (gb.new ≡ record gb.old { cpu = gb.new.cpu })
+    }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.quickm.complete specs.machineabs.port
+            specs.machineabs.timing (specs.machineabs.gb gb.old) «data»
+    }
+    ensures kept { gb.new.cart ≡ gb.old.cart }
+{
+    let halt_check = matches!(gb.cpu.phase, Phase::Exec) && gb.cpu.opcode == 0x76 && gb.cpu.step == 1;
     if halt_check {
         gb::hdma::halt_check(gb);
     }
@@ -677,7 +964,23 @@ fn complete(gb: &mut Gb, data: u8) {
 
 /// Whether `iflag` is exact in every bit at this M-cycle's access: no IF bit can have been set
 /// since `synced` (bus.rt reads IF as `0xE0 | iflag`, with no OAM DMA running).
-fn if_exact(q: &mut Quick, gb: &Gb) -> bool {
+fn if_exact(q: &mut Quick, gb: &Gb) -> bool
+    ensures {
+        q.new ≡ record q.old {
+            if_until = specs.libstep.cached q.old.if_valid q.old.if_until
+                (specs.behind.next_event_for
+                    record {
+                        ppu = specs.ppuabs.core gb.now.ppu; hold = gb.now.ppu_irq_hold;
+                        due = gb.now.ppu_irq_due; timer = specs.gbabs.timer gb.now.timer;
+                        serial = specs.consoleabs.serial gb.now.serial;
+                        double_speed = gb.now.double_speed; synced = q.old.synced;
+                        phase = gb.now.tick_phase;
+                    } 31);
+            if_valid = true;
+        }
+    }
+    ensures answer { result ≡ specs.libstep.earlier_than gb.now.counters.ticks q.new.if_until }
+{
     if !q.if_valid {
         q.if_until = behind::next_event_for(gb, q, 0x1F);
         q.if_valid = true;
@@ -689,7 +992,13 @@ fn if_exact(q: &mut Quick, gb: &Gb) -> bool {
 /// `lcd::get_ly_reg` at the PPU clock of the access), when that needs no catching up: the LY
 /// counter only moves at `ly_time`, and before it nothing the read depends on changes (LCDC and
 /// the speed only by writes, which are caught up). None otherwise.
-fn ly_now(q: &Quick, gb: &Gb) -> Option<u8> {
+fn ly_now(q: &Quick, gb: &Gb) -> Option<u8>
+    ensures {
+        result ≡ specs.libstep.ly_now (specs.ppuabs.core gb.now.ppu)
+            (specs.libstep.ppu_cc_now gb.now.ppu.cc gb.now.tick_phase gb.now.counters.ticks
+                q.now.synced gb.now.ppu.ds)
+    }
+{
     let p = &gb.ppu;
     if p.lcdc & 0x80 == 0 {
         return Some(0);
@@ -702,20 +1011,37 @@ fn ly_now(q: &Quick, gb: &Gb) -> Option<u8> {
 }
 
 /// The PPU clock of this M-cycle's access (where `sync` would bring it).
-fn ppu_cc_now(q: &Quick, gb: &Gb) -> u64 {
-    let dots = behind::hits(gb.tick_phase as u64, gb.counters.ticks - q.synced, 2);
+fn ppu_cc_now(q: &Quick, gb: &Gb) -> u64
+    ensures {
+        result ≡ specs.libstep.ppu_cc_now gb.now.ppu.cc gb.now.tick_phase gb.now.counters.ticks
+            q.now.synced gb.now.ppu.ds
+    }
+{
+    let dots = behind::hits(gb.tick_phase as u64, gb.counters.ticks.wrapping_sub(q.synced), 2);
     let step: u64 = if gb.ppu.ds { 2 } else { 1 };
-    gb.ppu.cc() + step * dots
+    gb.ppu.cc().wrapping_add(step.wrapping_mul(dots))
 }
 
 /// Before which tick a VRAM write can land at once, with the PPU behind (0: never): it is
 /// writable (lcd.rt `vram_writable`: the LCD off, or LY at 144 or above), and nothing behind
-/// reads VRAM before the access: the timing core fetches nothing in VBlank (the LY counter
-/// cannot move before `ly_time`, and line 0 starts no earlier), and the pixel pipeline is off.
+/// reads VRAM before the access: the pixel pipeline is off, and the timing core does not run a
+/// state before `wake`, the first PPU clock at which `update` finds its budget non-negative
+/// (normally past `ly_time` in VBlank, but a state left waiting there, as after WX retriggers
+/// at double speed, could fetch earlier). The LY counter cannot move before `ly_time`.
 /// Then `Ppu::write` would only store the byte (`update` runs no fetch, `refresh_ev_next`
 /// finds the same events). An access at tick T sees the PPU at clock `cc + step * dots(T)`,
-/// which stays below `ly_time` until the `k`-th dot.
-pub fn vram_until(q: &Quick, gb: &Gb) -> u64 {
+/// which stays below both `ly_time` and `wake` until the `k`-th dot.
+#[total]
+pub fn vram_until(q: &Quick, gb: &Gb) -> u64
+    ensures {
+        result ≡ specs.lib.vram_until q.now.synced gb.now.tick_phase gb.now.ppu.render
+            (specs.ppuabs.core gb.now.ppu).lcdc (specs.ppuabs.core gb.now.ppu).ly
+            (specs.ppuabs.core gb.now.ppu).ly_time (specs.ppuabs.core gb.now.ppu).cc
+            (specs.ppuabs.core gb.now.ppu).ds
+            (specs.lib.wake (specs.ppuabs.core gb.now.ppu).now
+                (specs.ppuabs.core gb.now.ppu).cycles (specs.ppuabs.core gb.now.ppu).ds)
+    }
+{
     let p = &gb.ppu;
     if p.render {
         return 0;
@@ -723,23 +1049,45 @@ pub fn vram_until(q: &Quick, gb: &Gb) -> u64 {
     if p.lcdc & 0x80 == 0 {
         return u64::MAX;
     }
-    if (p.ly as u64) < ppu::VRES || p.ly_time <= p.cc() {
+    if (p.ly as u64) < ppu::VRES {
         return 0;
     }
     let step: u64 = if p.ds { 2 } else { 1 };
-    let k = behind::div2(p.ly_time - p.cc() + step - 1, step);
+    let wake: u64 = if p.cycles >= 0 {
+        0
+    } else {
+        p.now.wrapping_add(step.wrapping_mul(p.cycles.wrapping_neg() as u64))
+    };
+    let horizon = if p.ly_time <= wake { p.ly_time } else { wake };
+    if horizon <= p.cc() {
+        return 0;
+    }
+    let k = behind::div2(horizon - p.cc() - 1, step) + 1;
     behind::dot_tick(q.synced, gb.tick_phase as u64, k)
 }
 
-fn vram_free(q: &Quick, gb: &Gb) -> bool {
+fn vram_free(q: &Quick, gb: &Gb) -> bool
+    ensures {
+        result ≡ specs.libstep.earlier_than gb.now.counters.ticks
+            (specs.lib.vram_until q.now.synced gb.now.tick_phase gb.now.ppu.render
+                (specs.ppuabs.core gb.now.ppu).lcdc (specs.ppuabs.core gb.now.ppu).ly
+                (specs.ppuabs.core gb.now.ppu).ly_time (specs.ppuabs.core gb.now.ppu).cc
+                (specs.ppuabs.core gb.now.ppu).ds
+                (specs.lib.wake (specs.ppuabs.core gb.now.ppu).now
+                    (specs.ppuabs.core gb.now.ppu).cycles (specs.ppuabs.core gb.now.ppu).ds))
+    }
+{
     gb.counters.ticks < vram_until(q, gb)
 }
 
 /// The WRAM offset of `a` in $C000-$FDFF, by the map (bus.rt `wram_index`).
 #[inline(always)]
-pub fn wram_at(q: &Quick, a: u16) -> usize {
+#[total]
+pub fn wram_at(q: &Quick, a: u16) -> usize
+    ensures { result ≡ specs.lib.wram_at q.now.wram_hi a }
+{
     let off = (a & 0x1FFF) as usize;
-    if off < 0x1000 { off } else { q.wram_hi + (off - 0x1000) }
+    if off < 0x1000 { off } else { q.wram_hi.wrapping_add(off - 0x1000) }
 }
 
 /// One M-cycle in the middle of an OAM DMA transfer with the CPU running in HRAM (or idle): the
@@ -751,12 +1099,20 @@ pub fn wram_at(q: &Quick, a: u16) -> usize {
 /// (fifo/mode3.rt `obj_oam`, counted from the start of the transfer), and after the DMA has been
 /// frozen (HALT, a speed switch's pause) that byte is one not written yet, so a step taken with the
 /// PPU behind would show. False, with nothing changed, when it does not apply.
-fn dma_cycle(gb: &mut Gb) -> bool {
+fn dma_cycle(gb: &mut Gb) -> bool
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.quickm.dma_cycle specs.machineabs.port specs.machineabs.timing
+                (specs.machineabs.gb gb.old)
+            ≡ record { ok = result; gb = specs.machineabs.gb gb.new; })
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+{
     let d = gb.dma;
-    if d.start_pos != 0 || d.pos >= 159 || d.src == gb::dma::DmaSrc::Sram || !runnable(gb) || gb.stall != 0 || gb.ppu.render {
+    if d.start_pos != 0 || d.pos >= 159 || matches!(d.src, gb::dma::DmaSrc::Sram) || !runnable(gb) || gb.stall != 0 || gb.ppu.render {
         return false;
     }
-    let fetch = gb.cpu.phase == Phase::Fetch;
+    let fetch = matches!(gb.cpu.phase, Phase::Fetch);
     let pending = gb.ie & gb.iflag & 0x1F;
     if (fetch && gb.cpu.ime && pending != 0) || (!fetch && gb.cpu.opcode == 0x10) {
         return false;
@@ -790,6 +1146,6 @@ fn dma_cycle(gb: &mut Gb) -> bool {
         gb.hram[(a - 0xFF80) as usize] = v;
     }
     complete(gb, data);
-    gb.counters.ticks = gb.counters.ticks + m_ticks(gb);
+    gb.counters.ticks = gb.counters.ticks.wrapping_add(m_ticks(gb));
     true
 }

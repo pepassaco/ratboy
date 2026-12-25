@@ -112,7 +112,7 @@ overlay_upto zero f lo hi pal pri order flip = f
 overlay_upto (suc k) f lo hi pal pri order flip =
     overlay_entry (overlay_upto k f lo hi pal pri order flip) lo hi pal pri order flip k
 
-abbrev pub overlay_object_row : PpuFifo → ℕ → ℕ → ℕ → Bool → ℕ → Bool → PpuFifo
+unfoldable pub overlay_object_row : PpuFifo → ℕ → ℕ → ℕ → Bool → ℕ → Bool → PpuFifo
 overlay_object_row f lo hi pal pri order flip =
     overlay_upto 8 (overlay_pad (8 - f.ob_size) f) lo hi pal pri order flip
 
@@ -194,22 +194,37 @@ shown_bpx f = cond f.insert_bg_pixel 0 (at f.bg_px f.bg_read)
 abbrev pub shown_bpal : PpuFifo → ℕ
 shown_bpal f = cond f.insert_bg_pixel 0 (at f.bg_pal f.bg_read)
 
+abbrev pub popped_bpri : PpuFifo → Bool
+popped_bpri f = cond f.insert_bg_pixel false (atb f.bg_pri f.bg_read)
+
+-- The object FIFO's pop with the background's priority `b`.
+abbrev pub taken_bpri : PpuFifo → Bool → Bool
+taken_bpri f b = cond (take_ob f) (b || atb f.ob_pri f.ob_read) b
+
+abbrev pub taken_px : PpuFifo → ℕ
+taken_px f = cond (take_ob f) (at f.ob_px f.ob_read) 0
+
+abbrev pub taken_pal : PpuFifo → ℕ
+taken_pal f = cond (take_ob f) (at f.ob_pal f.ob_read) 0
+
 abbrev pub shown_bpri : PpuFifo → Bool
-shown_bpri f =
-    let b = cond f.insert_bg_pixel false (atb f.bg_pri f.bg_read) in
-    cond (take_ob f) (b || atb f.ob_pri f.ob_read) b
+shown_bpri f = taken_bpri f (popped_bpri f)
+
+abbrev pub mix_color : PpuCore → PpuFifo → ℕ → ℕ → Bool → Bool → ℕ → ℕ → ℕ
+mix_color c f bpx bpal bpri draw_obj opx opal =
+    let bgoff = eqb (bit_and f.lcdc 1) 0 in
+    let cgbm = c.cgb && not c.cgb_dmg in
+    let pri = cond (bgoff && cgbm) false bpri in
+    let px = cond (not (bgoff && not cgbm)) bpx 0 in
+    cond (cond (not (eqb px 0) && pri) false draw_obj)
+        (obj_color c f opal opx)
+        (bg_color c f bpal px)
 
 -- The colour of the pixel that leaves at `f` (the FIFOs before the pop).
 abbrev pub out_color : PpuCore → PpuFifo → ℕ
 out_color c f =
-    let g = scrolled f in
-    let bgoff = eqb (bit_and g.lcdc 1) 0 in
-    let cgbm = c.cgb && not c.cgb_dmg in
-    let bpri = cond (bgoff && cgbm) false (shown_bpri f) in
-    let px = cond (not (bgoff && not cgbm)) (shown_bpx f) 0 in
-    cond (cond (not (eqb px 0) && bpri) false (take_ob f))
-        (obj_color c g (at f.ob_pal f.ob_read) (at f.ob_px f.ob_read))
-        (bg_color c g (shown_bpal f) px)
+    mix_color c (scrolled f) (shown_bpx f) (shown_bpal f) (shown_bpri f) (take_ob f) (taken_px f)
+        (taken_pal f)
 
 abbrev pub render : PpuCore → PpuFifo → PpuFifo
 render c f =
@@ -573,17 +588,22 @@ palette c render f a which v =
     (cond (not c.ds) (q_push c render f (a - 1) which v)
         (q_push c render f a which v))
 
+abbrev pub write_lcdc_now : PpuCore → Bool → PpuFifo → ℕ → PpuFifo
+write_lcdc_now c render f v =
+    q_push c render (q_push c render f c.cc 19 v) c.cc 15 v
+
+abbrev pub write_lcdc_next : PpuCore → Bool → PpuFifo → ℕ → PpuFifo
+write_lcdc_next c render f v =
+    let next = (c.cc + 1) % 18446744073709551616 in
+    q_push c render (q_push c render f next 21 v) next 16 0
+
 abbrev pub write_lcdc : PpuCore → Bool → PpuFifo → ℕ → PpuFifo
 write_lcdc c render f v =
     let a = c.cc in
-    let next = (a + 1) % 18446744073709551616 in
     cond (not c.cgb)
         (q_push c render (q_push c render f (a - 2) 11 v) (a - 1) 12 v)
     (cond (not c.ds)
-        (q_push c render
-            (q_push c render
-                (q_push c render (q_push c render f a 19 v) a 15 v) next 21 v)
-            next 16 0)
+        (write_lcdc_next c render (write_lcdc_now c render f v) v)
         (q_push c render (q_push c render f (a - 2) 17 v) a 18 v))
 
 abbrev pub write_scx : PpuCore → Bool → PpuFifo → ℕ → PpuFifo

@@ -1,0 +1,134 @@
+-- Power coming back over the whole console (crates/gb/src/power.rt `fresh`, `power_up`), on the
+-- boot state of GbBoot.antt. The display and sound units are inputs: the states their own
+-- operations leave. SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, ltb
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, cond, false, not, true
+from std.Option use none
+from Rattle.gb.specs.GbMachine use GbCore
+from Rattle.gb.specs.GbBoot use apply_io, post_boot, put_from
+from Rattle.gb.specs.GbConsole use joypad_power_on, resets_after, serial_idle
+from Rattle.gb.specs.GbDma use idle
+from Rattle.gb.specs.GbHdma use RqNone
+from Rattle.gb.specs.GbTimer use RIdle, TimerCore
+from Rattle.cpu.specs.State use Core
+from Rattle.cpu.specs.Step use power_on
+from Rattle.cart.specs.CartBoard use power_cycle
+from Rattle.cart.specs.CartHuc3 use byte_at
+
+abbrev pub zeros : ℕ → List ℕ
+zeros zero = []
+zeros (suc n) = 0 ∷ zeros n
+
+abbrev pub least : ℕ → ℕ → ℕ
+least a b = cond (ltb a b) a b
+
+-- `src` copied over the start of `l`, as far as both reach.
+abbrev pub copy_into : List ℕ → List ℕ → List ℕ
+copy_into l src = put_from l 0 (λ i. byte_at src i) (least (length l) (length src))
+
+-- $FEA0-$FEFF at power-on: bytes 160..255 of the OAM dump.
+abbrev pub unusable_init : List ℕ → List ℕ
+unusable_init fe00 =
+    put_from (zeros 96) 0 (λ i. byte_at fe00 (160 + i)) (least 96 (least (length fe00) 256 - 160))
+
+abbrev pub wram_size : Bool → ℕ
+wram_size cgb = cond cgb 32768 8192
+
+-- All registers zero but the counter the power-on data gives.
+abbrev pub timer_on : ℕ → TimerCore
+timer_on counter = record {
+  counter = counter; tima = 0; tma = 0; tac = 0; reload = RIdle; reload_t = 0; irq_sent = false;
+}
+
+abbrev pub cpu_on : Core
+cpu_on = record power_on { gambatte_halt = true }
+
+-- `fresh` before `apply_io`: everything but the cartridge's own state and the counters.
+abbrev pub fresh : {P A : Type 0} → GbCore P A → P → A → GbCore P A
+fresh g ppu apu = record {
+  config = g.config; init = g.init; boot = g.boot;
+  counters = record g.counters { resets = resets_after g.counters.resets };
+  cpu = cpu_on; ppu = ppu; apu = apu; cart = power_cycle g.cart;
+  wram = copy_into (zeros (wram_size g.config.cgb)) g.init.wram;
+  hram = zeros 127;
+  fea0 = unusable_init g.init.fe00;
+  ie = 0; iflag = 0;
+  timer = timer_on g.config.counter;
+  dma = idle;
+  hdma = record {
+    src = 0; dst = 0; ff55 = 255; request = RqNone; copying = false; bytes_left = 0;
+    after_len = 0; tail = false; resume = false; fetched = 0; was_halted = false;
+    halt_state = 0; halt_snapshot = 0; short = false; no_irq = false; halt_opcode = 0;
+    prefetched = false; off_active = false;
+  };
+  serial = serial_idle;
+  joypad = joypad_power_on;
+  svbk = 0; key0 = 0; double_speed = false; speed_armed = false; switch_pause = 0;
+  counter_reset_due = false; stop_mode = false; stall = 0;
+  boot_mapped = not (eqb (length g.boot) 0);
+  cgb_mode = g.config.cgb;
+  ff72 = 0; ff73 = 0; ff74 = 0; ff75 = 0; rp = 0; powered = true; tick_phase = 0;
+  lcd_off_dots = 0; ppu_irq_hold = 0; ppu_irq_due = 0; blank_lcd = false; irq_time = 0;
+  halt_cycles = 0;
+}
+
+abbrev pub started : {P A : Type 0} → GbCore P A → P → A → GbCore P A
+started g ppu apu = apply_io (fresh g ppu apu) g.init.io ppu
+
+-- Without a boot ROM, the state one would leave.
+abbrev pub booted_up : {P A : Type 0} → GbCore P A → P → A → GbCore P A
+booted_up g ppu apu =
+    cond (eqb (length g.boot) 0) (post_boot (started g ppu apu) ppu apu) (started g ppu apu)
+
+-- `power_up`: `ppu` and `apu` are the chips the power-up leaves (the picture stays).
+abbrev pub power_up : {P A : Type 0} → GbCore P A → P → A → GbCore P A
+power_up g ppu apu =
+    record (booted_up g ppu apu) {
+        tick_phase = g.tick_phase; blank_lcd = g.blank_lcd; ppu = ppu; apu = apu;
+    }
+
+-- ---- `fresh` as a function (power.rt `fresh`) ----
+
+-- `fresh`'s state before `apply_io`, with the counters and the cartridge it was given: only the
+-- configuration, the power-on data, the boot ROM image, the counters and the cartridge of `g`
+-- are read. `fresh g` above is `made` of `g` with the reset counted and the cartridge cycled.
+abbrev pub made : {P A : Type 0} → GbCore P A → P → A → GbCore P A
+made g ppu apu = record {
+  config = g.config; init = g.init; boot = g.boot;
+  counters = g.counters;
+  cpu = cpu_on; ppu = ppu; apu = apu; cart = g.cart;
+  wram = copy_into (zeros (wram_size g.config.cgb)) g.init.wram;
+  hram = zeros 127;
+  fea0 = unusable_init g.init.fe00;
+  ie = 0; iflag = 0;
+  timer = timer_on g.config.counter;
+  dma = idle;
+  hdma = record {
+    src = 0; dst = 0; ff55 = 255; request = RqNone; copying = false; bytes_left = 0;
+    after_len = 0; tail = false; resume = false; fetched = 0; was_halted = false;
+    halt_state = 0; halt_snapshot = 0; short = false; no_irq = false; halt_opcode = 0;
+    prefetched = false; off_active = false;
+  };
+  serial = serial_idle;
+  joypad = joypad_power_on;
+  svbk = 0; key0 = 0; double_speed = false; speed_armed = false; switch_pause = 0;
+  counter_reset_due = false; stop_mode = false; stall = 0;
+  boot_mapped = not (eqb (length g.boot) 0);
+  cgb_mode = g.config.cgb;
+  ff72 = 0; ff73 = 0; ff74 = 0; ff75 = 0; rp = 0; powered = true; tick_phase = 0;
+  lcd_off_dots = 0; ppu_irq_hold = 0; ppu_irq_due = 0; blank_lcd = false; irq_time = 0;
+  halt_cycles = 0;
+}
+
+abbrev pub made_started : {P A : Type 0} → GbCore P A → P → A → GbCore P A
+made_started g ppu apu = apply_io (made g ppu apu) g.init.io ppu
+
+abbrev pub made_booted : {P A : Type 0} → GbCore P A → P → A → GbCore P A
+made_booted g ppu apu =
+    cond (eqb (length g.boot) 0)
+        (post_boot (made_started g ppu apu) ppu apu)
+        (made_started g ppu apu)

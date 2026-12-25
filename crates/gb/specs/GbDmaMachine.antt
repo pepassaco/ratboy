@@ -1,0 +1,383 @@
+-- OAM DMA, HDMA, STOP and the speed switch over the whole console (crates/gb/src/dma.rt,
+-- hdma.rt, speed.rt), following the data flow of the code; each PPU operation sees the state the
+-- one before it left. SPDX-License-Identifier: GPL-2.0-only.
+--
+-- Bus reads (bus.rt `read_other`, `read_plain`) are a dictionary: they are the bus's to specify.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.List use List
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPort
+from Rattle.gb.specs.GbClock use held_g, run_t
+from Rattle.cpu.specs.Step use is_stopped, leave_stop
+from Rattle.cart.specs.CartBoard use or_open, read_driven
+from Rattle.cart.specs.CartHuc3 use byte_at
+from Rattle.gb.specs.GbDma use GbDmaSrc, SInvalid, SOff, SRom, SSram, SVram, SWram
+from Rattle.gb.specs.GbHdma use
+    advanced_dma, begun, checked, dest_address, dest_taken, due_left, ended, ended_dma,
+    enter_halt, final_ff55, flagged, leave_halt, open_source, pause_over, paused_pause,
+    reset_irq, reset_now, reset_timer, running_pause, source_taken, speed_dropped,
+    speed_noted, starts_now, waits_hblank
+from Rattle.gb.specs.GbConsole use div_reset, put_at, wram_index
+from Rattle.gb.specs.GbIrq use request
+from Rattle.gb.specs.GbTimer use apu_bit
+
+pub record GbBusReads (P A : Type 0) : Type 0 where
+  pub read_other : GbCore P A → ℕ → ℕ
+  pub read_plain : GbCore P A → ℕ → GbCore P A
+  pub read_plain_result : GbCore P A → ℕ → ℕ
+
+-- ---- OAM DMA ----
+
+abbrev pub cart_byte : {P A : Type 0} → GbCore P A → ℕ → ℕ
+cart_byte g addr = or_open (read_driven g.cart addr)
+
+abbrev pub dma_address : {P A : Type 0} → GbCore P A → ℕ → ℕ
+dma_address g i = bit_or (g.dma.reg * 256) i
+
+abbrev pub vram_window : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ
+vram_window port g =
+    cond (not (eqb (port.vram_bank g.ppu) 0) && ltb 8192 (length (port.vram g.ppu))) 8192 0
+
+abbrev pub vram_source : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → ℕ
+vram_source port g addr =
+    cond (ltb (vram_window port g + bit_and addr 8191) (length (port.vram g.ppu)))
+        (byte_at (port.vram g.ppu) (vram_window port g + bit_and addr 8191))
+        255
+
+abbrev pub wram_source : {P A : Type 0} → GbCore P A → ℕ → ℕ
+wram_source g addr =
+    byte_at g.wram
+        (wram_index (bit_or 49152 (bit_and addr 8191)) g.cgb_mode g.svbk (length g.wram))
+
+abbrev pub source_at : {P A : Type 0} → GbDmaSrc → GbPpuPort P → GbCore P A → ℕ → ℕ
+source_at SRom port g addr = cart_byte g addr
+source_at SSram port g addr = cart_byte g addr
+source_at SVram port g addr = vram_source port g addr
+source_at SWram port g addr = wram_source g addr
+source_at SInvalid port g addr = 255
+source_at SOff port g addr = 255
+
+abbrev pub source_byte : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → ℕ
+source_byte port g i = source_at g.dma.src port g (dma_address g i)
+
+abbrev pub advance_g : {P A : Type 0} → GbPpuCore P → GbCore P A → GbCore P A
+advance_g core g =
+    record g {
+        dma = advanced_dma g.dma;
+        ppu = cond (starts_now g.dma) (core.set_oam_dma g.ppu true) g.ppu;
+    }
+
+abbrev pub finish_dma_g : {P A : Type 0} → GbPpuCore P → GbCore P A → GbCore P A
+finish_dma_g core g = record g { ppu = core.set_oam_dma g.ppu false; dma = ended_dma g.dma }
+
+abbrev pub dma_put : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+dma_put port g =
+    record g { ppu = port.dma_write g.ppu g.dma.pos (source_byte port g g.dma.pos) }
+
+abbrev pub dma_end : {P A : Type 0} → GbPpuCore P → GbCore P A → GbCore P A
+dma_end core g = cond (eqb g.dma.pos 160) (finish_dma_g core g) g
+
+abbrev pub dma_stored : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+dma_stored port core a = cond (ltb a.dma.pos 160) (dma_put port a) (dma_end core a)
+
+abbrev pub dma_step : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+dma_step port core g = dma_stored port core (advance_g core g)
+
+abbrev pub noted_halt : {P A : Type 0} → GbCore P A → GbCore P A
+noted_halt g = record g { dma = record g.dma { halted_before = held_g g } }
+
+abbrev pub dma_begin : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+dma_begin port core g =
+    cond (not g.dma.running || g.dma.halted_before)
+        (noted_halt g)
+        (dma_step port core (noted_halt g))
+
+abbrev pub oam_put : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → ℕ → GbCore P A
+oam_put port g i v =
+    cond (ltb i 160)
+        (record g { ppu = port.set_oam g.ppu (put_at (port.oam g.ppu) i v) })
+        (record g { fea0 = put_at g.fea0 (i - 160) v })
+
+abbrev pub hdma_stored : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → ℕ → GbCore P A
+hdma_stored port core a src v =
+    cond (ltb a.dma.pos 160) (oam_put port a (bit_and src 255) v) (dma_end core a)
+
+abbrev pub step_during_hdma : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → ℕ → GbCore P A
+step_during_hdma port core g src v =
+    cond (not g.dma.running || held_g g) g (hdma_stored port core (advance_g core g) src v)
+
+-- ---- HDMA requests and HALT ----
+
+abbrev pub take_request : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+take_request port g = record g { ppu = port.take_hdma g.ppu }
+
+abbrev pub flag_request : {P A : Type 0} → GbCore P A → GbCore P A
+flag_request g = record g { hdma = flagged g.hdma (held_g g) }
+
+abbrev pub poll : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+poll port g =
+    cond (port.take_hdma_result g.ppu)
+        (flag_request (take_request port g))
+        (take_request port g)
+
+abbrev pub period_g : {P A : Type 0} → GbPpuCore P → GbCore P A → GbCore P A
+period_g core g = record g { ppu = core.hdma_period g.ppu }
+
+abbrev pub wake_asks : {P A : Type 0} → GbPpuPort P → GbCore P A → Bool
+wake_asks port g = port.hdma_enabled g.ppu && eqb g.hdma.halt_state 0
+
+abbrev pub wake_period : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → Bool
+wake_period port core g = wake_asks port g && core.hdma_period_result g.ppu
+
+abbrev pub left_halt : {P A : Type 0} → GbCore P A → Bool → GbCore P A
+left_halt g period = record g { hdma = leave_halt g.hdma period }
+
+abbrev pub halt_exit : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+halt_exit port core g =
+    left_halt (cond (wake_asks port g) (period_g core g) g) (wake_period port core g)
+
+abbrev pub halt_entry : {P A : Type 0} → GbCore P A → GbCore P A
+halt_entry g = record g { hdma = enter_halt g.hdma }
+
+abbrev pub halt_change : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+halt_change port core a =
+    cond (held_g a && not a.hdma.was_halted) (halt_entry a)
+        (cond (not (held_g a) && a.hdma.was_halted) (halt_exit port core a) a)
+
+abbrev pub note_halted : {P A : Type 0} → GbCore P A → Bool → GbCore P A
+note_halted g h = record g { hdma = record g.hdma { was_halted = h } }
+
+abbrev pub halt_tracked : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+halt_tracked port core a = note_halted (halt_change port core a) (held_g a)
+
+abbrev pub track_halt : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+track_halt port core g = halt_tracked port core (poll port g)
+
+abbrev pub enabled_period : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+enabled_period port core g = cond (port.hdma_enabled g.ppu) (period_g core g) g
+
+abbrev pub enabled_high : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → Bool
+enabled_high port core g = port.hdma_enabled g.ppu && core.hdma_period_result g.ppu
+
+abbrev pub note_check : {P A : Type 0} → GbCore P A → Bool → GbCore P A
+note_check g high = record g { hdma = checked g.hdma high }
+
+abbrev pub halt_check : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+halt_check port core g =
+    cond (waits_hblank g.hdma.request)
+        (note_check g false)
+        (note_check (enabled_period port core g) (enabled_high port core g))
+
+-- ---- A service ----
+
+abbrev pub hdma_start : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → GbCore P A
+hdma_start port g opcode =
+    record g {
+        hdma = begun g.hdma opcode (port.lcd_on g.ppu);
+        ppu = port.set_hdma_in_progress g.ppu true;
+    }
+
+abbrev pub read_source : {P A : Type 0} → GbBusReads P A → GbCore P A → ℕ → ℕ
+read_source bus g src =
+    cond (open_source src) 255
+        (cond (leb 57344 src) (cart_byte g (src - 16384)) (bus.read_other g src))
+
+abbrev pub took_source : {P A : Type 0} → GbCore P A → GbCore P A
+took_source g = record g { hdma = source_taken g.hdma }
+
+abbrev pub took_dest : {P A : Type 0} → GbCore P A → GbCore P A
+took_dest g = record g { hdma = dest_taken g.hdma }
+
+abbrev pub oam_along : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → ℕ → Bool → GbCore P A
+oam_along port core g src v oam_step = cond oam_step (step_during_hdma port core g src v) g
+
+abbrev pub vram_put : {P A : Type 0} → GbPpuCore P → GbCore P A → ℕ → ℕ → GbCore P A
+vram_put core g dst v = record g { ppu = core.write g.ppu dst v }
+
+abbrev pub byte_moved : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → ℕ → ℕ → Bool → GbCore P A
+byte_moved port core taken src dst v oam_step =
+    vram_put core (oam_along port core taken src v oam_step) dst v
+
+abbrev pub copy_byte : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbBusReads P A → GbCore P A → Bool → GbCore P A
+copy_byte port core bus g oam_step =
+    byte_moved port core (took_dest (took_source g)) g.hdma.src (dest_address g.hdma)
+        (read_source bus (took_dest (took_source g)) g.hdma.src) oam_step
+
+abbrev pub copy_if : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbBusReads P A → GbCore P A → Bool → GbCore P A
+copy_if port core bus g oam_step =
+    cond (ltb 0 g.hdma.bytes_left) (copy_byte port core bus g oam_step) g
+
+abbrev pub window_double : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbBusReads P A → GbCore P A → GbCore P A
+window_double port core apu bus g = copy_if port core bus (run_t 4 port core apu g) true
+
+abbrev pub window_single : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbBusReads P A → GbCore P A → GbCore P A
+window_single port core apu bus g =
+    copy_if port core bus
+        (run_t 2 port core apu
+            (copy_if port core bus (run_t 2 port core apu g) false))
+        true
+
+abbrev pub copy_cycle : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbBusReads P A → GbCore P A → GbCore P A
+copy_cycle port core apu bus g =
+    cond g.double_speed (window_double port core apu bus g) (window_single port core apu bus g)
+
+abbrev pub copy_cycle_result : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbBusReads P A → GbCore P A → Bool
+copy_cycle_result port core apu bus g = eqb (copy_cycle port core apu bus g).hdma.bytes_left 0
+
+abbrev pub end_request : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+end_request port g =
+    record g { ppu = port.set_hdma_in_progress (port.take_hdma g.ppu) false; hdma = ended g.hdma }
+
+abbrev pub final_g : {P A : Type 0} → GbCore P A → GbCore P A
+final_g g = record g { hdma = final_ff55 g.hdma (held_g g) }
+
+abbrev pub off_cleared : {P A : Type 0} → GbCore P A → GbCore P A
+off_cleared g = record g { hdma = record g.hdma { off_active = false } }
+
+abbrev pub disabled : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+disabled port g =
+    cond (port.hdma_enabled g.ppu) (record g { ppu = port.disable_hdma g.ppu }) g
+
+abbrev pub switch_off : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+switch_off port g =
+    cond (eqb (bit_and g.hdma.ff55 128) 0) g (disabled port (off_cleared g))
+
+abbrev pub hdma_finish : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+hdma_finish port g = switch_off port (final_g (end_request port g))
+
+-- ---- STOP and the speed switch ----
+
+abbrev pub woken : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+woken port g =
+    record g {
+        stop_mode = false;
+        ppu = port.set_stopped g.ppu false;
+        cpu = leave_stop g.cpu;
+    }
+
+abbrev pub stop_wake : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+stop_wake port g = cond (g.stop_mode && not (eqb g.joypad.lines 15)) (woken port g) g
+
+abbrev pub counter_reset : {P A : Type 0} → GbApuOps A → GbCore P A → Bool → GbCore P A
+counter_reset apu g switching =
+    record g {
+        timer = reset_timer g.timer switching;
+        iflag = request g.iflag (reset_irq g.timer (apu_bit g.double_speed) switching) 4;
+        apu = apu.div_reset g.apu;
+        serial = div_reset g.serial;
+    }
+
+abbrev pub count_reset : {P A : Type 0} → GbCore P A → GbCore P A
+count_reset g =
+    record g {
+        switch_pause = running_pause g.switch_pause g.counter_reset_due;
+        counter_reset_due = due_left g.counter_reset_due (reset_now g.switch_pause g.counter_reset_due);
+    }
+
+abbrev pub after_running : {P A : Type 0} → GbApuOps A → GbCore P A → GbCore P A
+after_running apu g =
+    cond (reset_now g.switch_pause g.counter_reset_due)
+        (counter_reset apu (count_reset g) true)
+        (count_reset g)
+
+abbrev pub pending_irqs : {P A : Type 0} → GbCore P A → ℕ
+pending_irqs g = bit_and (bit_and g.ie g.iflag) 31
+
+abbrev pub paused_cpu : {P A : Type 0} → GbCore P A → GbCore P A
+paused_cpu g =
+    cond (pause_over g.switch_pause (pending_irqs g))
+        (record g { cpu = leave_stop g.cpu })
+        g
+
+abbrev pub paused_count : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+paused_count g n = record g { switch_pause = n }
+
+abbrev pub after_paused : {P A : Type 0} → GbCore P A → GbCore P A
+after_paused g =
+    paused_count (paused_cpu g)
+        (paused_pause g.switch_pause (pending_irqs g) g.counter_reset_due)
+
+abbrev pub reset_later : {P A : Type 0} → GbCore P A → GbCore P A
+reset_later g = record g { counter_reset_due = true }
+
+abbrev pub switch_counter : {P A : Type 0} → GbApuOps A → GbCore P A → GbCore P A
+switch_counter apu g =
+    cond (eqb (pending_irqs g) 0) (counter_reset apu g true) (reset_later g)
+
+abbrev pub back_pc : ℕ → ℕ
+back_pc pc = (pc + 65535) % 65536
+
+abbrev pub pc_back : {P A : Type 0} → GbCore P A → GbCore P A
+pc_back g = record g { cpu = record g.cpu { pc = back_pc g.cpu.pc } }
+
+abbrev pub prefetch_noted : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+prefetch_noted g v = record g { hdma = record g.hdma { halt_opcode = v; prefetched = true } }
+
+abbrev pub prefetch_read : {P A : Type 0} → GbBusReads P A → GbCore P A → GbCore P A
+prefetch_read bus b =
+    prefetch_noted (bus.read_plain b b.cpu.pc) (bus.read_plain_result b b.cpu.pc)
+
+abbrev pub keep_prefetch : {P A : Type 0} → GbBusReads P A → GbCore P A → GbCore P A
+keep_prefetch bus g = prefetch_read bus (pc_back g)
+
+abbrev pub speed_note : {P A : Type 0} → GbCore P A → Bool → GbCore P A
+speed_note g high = record g { hdma = speed_noted g.hdma high g.double_speed }
+
+abbrev pub speed_drop : {P A : Type 0} → GbCore P A → Bool → GbCore P A
+speed_drop g skip = record g { hdma = speed_dropped g.hdma skip g.double_speed }
+
+abbrev pub prefetch_if : {P A : Type 0} → GbBusReads P A → Bool → GbCore P A → GbCore P A
+prefetch_if bus skip g = cond skip (keep_prefetch bus g) g
+
+abbrev pub speed_switch_after : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbBusReads P A → GbCore P A → Bool → GbCore P A
+speed_switch_after port core bus a skip =
+    speed_drop
+        (prefetch_if bus skip
+            (speed_note (enabled_period port core a) (enabled_high port core a)))
+        skip
+
+abbrev pub speed_switch_polled : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbBusReads P A → GbCore P A → GbCore P A
+speed_switch_polled port core bus a =
+    speed_switch_after port core bus a (waits_hblank a.hdma.request)
+
+abbrev pub speed_switch : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbBusReads P A → GbCore P A → GbCore P A
+speed_switch port core bus g = speed_switch_polled port core bus (poll port g)
+
+abbrev pub flip_speed : {P A : Type 0} → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+flip_speed core apu g =
+    record g {
+        speed_armed = false;
+        double_speed = not g.double_speed;
+        apu = apu.set_double_speed g.apu (not g.double_speed);
+        ppu = core.set_double_speed g.ppu (not g.double_speed);
+        switch_pause = 32768;
+    }
+
+abbrev pub switch_speed : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbBusReads P A → GbCore P A → GbCore P A
+switch_speed port core apu bus g =
+    flip_speed core apu (speed_switch port core bus (switch_counter apu g))
+
+abbrev pub stop_entered : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+stop_entered port g = record g { stop_mode = true; ppu = port.set_stopped g.ppu true }
+
+abbrev pub enter_stop : {P A : Type 0} → GbPpuPort P → GbApuOps A → GbCore P A → GbCore P A
+enter_stop port apu g = stop_entered port (counter_reset apu g false)
+
+abbrev pub new_stop : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbBusReads P A → GbCore P A → GbCore P A
+new_stop port core apu bus g =
+    cond (g.cgb_mode && g.speed_armed)
+        (switch_speed port core apu bus g)
+        (enter_stop port apu g)
+
+abbrev pub in_stop : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbBusReads P A → GbCore P A → GbCore P A
+in_stop port core apu bus g =
+    cond (ltb 0 g.switch_pause)
+        (after_paused g)
+        (cond g.stop_mode g (new_stop port core apu bus g))
+
+abbrev pub after_clock : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbBusReads P A → GbCore P A → GbCore P A
+after_clock port core apu bus g =
+    cond (is_stopped g.cpu.phase) (in_stop port core apu bus g) (after_running apu g)

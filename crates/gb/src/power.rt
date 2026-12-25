@@ -13,9 +13,9 @@ use std::sync::Arc;
 use apu::{Apu, ApuModel};
 use cart::Cart;
 use cpu::{Cpu, Phase, Regs};
-use ppu::Ppu;
+use ppu::{Ppu, Video};
 
-use crate::clock;
+use crate::{clock, init};
 use crate::{Counters, Gb, Hdma, InitData, Joypad, Model, OamDma, PowerOn, Serial, Timer};
 
 /// The boot ROM as the CPU sees it: a CGB image of $800 bytes gets the $100-$1FF gap inserted so
@@ -60,10 +60,28 @@ fn apu_model(config: &PowerOn) -> ApuModel {
 }
 
 #[total]
-fn copy_into(dst: &mut [u8], src: &[u8]) {
+fn copy_into(dst: &mut [u8], src: &[u8])
+    ensures { dst.new ≡ specs.power.copy_into dst.old src.now }
+{
     let n = if dst.len() < src.len() { dst.len() } else { src.len() };
     for i in 0..n {
         dst[i] = src[i];
+    }
+}
+
+/// The bytes of `src` from `from` on over `dst`, as far as both go.
+#[total]
+fn copy_from(dst: &mut [u8], src: &[u8], from: usize)
+    ensures {
+        dst.new ≡ specs.boot.put_from dst.old 0 (λ i. specs.console.byte_at src.now (from + i))
+            (specs.power.least (length dst.old) (length src.now - from))
+    }
+{
+    for i in 0..dst.len() {
+        let at = from.saturating_add(i);
+        if at < src.len() {
+            dst[i] = src[at];
+        }
     }
 }
 
@@ -74,6 +92,11 @@ pub fn fresh(cart: Cart, boot: Arc<Vec<u8>>, init: Arc<InitData>, config: PowerO
         (result.config ≡ config) × (result.boot ≡ boot) × (result.init ≡ init)
         × (result.counters ≡ counters) × (result.cart ≡ cart)
     }
+    ensures machine {
+        specs.machineabs.gb result
+            ≡ specs.power.made_booted (specs.machineabs.gb result) (specs.ppuabs.ppu result.ppu)
+                (specs.apuabs.apu result.apu)
+    }
     ensures latches {
         (result.powered ≡ true) × (result.tick_phase ≡ 0) × (result.blank_lcd ≡ false)
         × (result.stall ≡ 0) × (result.lcd_off_dots ≡ 0)
@@ -83,7 +106,7 @@ pub fn fresh(cart: Cart, boot: Arc<Vec<u8>>, init: Arc<InitData>, config: PowerO
     let has_boot = boot.len() > 0;
     let mut wave = [0u8; 16];
     for i in 0..16usize {
-        wave[i] = init.io[0x30 + i];
+        wave[i] = crate::bus::byte(&init.io, 0x30 + i);
     }
     let mut wram: Vec<u8> = Vec::new();
     wram.resize(if cgb { 0x8000 } else { 0x2000 }, 0);
@@ -133,9 +156,11 @@ pub fn fresh(cart: Cart, boot: Arc<Vec<u8>>, init: Arc<InitData>, config: PowerO
     };
     gb.cpu.gambatte_halt = true;
     copy_into(&mut gb.ppu.vram, &init.vram);
-    copy_into(&mut gb.ppu.oam, &init.fe00[0..160]);
-    copy_into(&mut gb.fea0, &init.fe00[160..256]);
-    gb.ppu.load_extra_oam(&init.fe00[160..256]);
+    copy_from(&mut gb.ppu.oam, &init.fe00, 0);
+    copy_from(&mut gb.fea0, &init.fe00, 160);
+    let mut extra = [0u8; 96];
+    copy_from(&mut extra, &init.fe00, 160);
+    gb.ppu.load_extra_oam(&extra);
     apply_io(&mut gb, &init);
     if !has_boot {
         post_boot(&mut gb);
@@ -148,6 +173,9 @@ pub fn fresh(cart: Cart, boot: Arc<Vec<u8>>, init: Arc<InitData>, config: PowerO
 /// written through the PPU while the LCD is off, and the CGB palettes through BCPS/OCPS with
 /// auto-increment.
 fn apply_io(gb: &mut Gb, init: &InitData)
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.boot.apply_io (specs.machineabs.gb gb.old) init.now.io (specs.ppuabs.ppu gb.new.ppu)
+    }
     ensures {
         (gb.new.config ≡ gb.old.config) × (gb.new.boot ≡ gb.old.boot) × (gb.new.init ≡ gb.old.init)
         × (gb.new.counters ≡ gb.old.counters) × (gb.new.cart ≡ gb.old.cart)
@@ -157,43 +185,139 @@ fn apply_io(gb: &mut Gb, init: &InitData)
     }
 {
     let io = &init.io;
-    gb.joypad.select = io[0x00] & 0x30;
-    gb.serial.sb = io[0x01];
-    gb.serial.sc = io[0x02] & 0x83;
-    gb.timer.tima = io[0x05];
-    gb.timer.tma = io[0x06];
-    gb.timer.tac = io[0x07] & 7;
-    gb.iflag = io[0x0F] & 0x1F;
-    gb.speed_armed = gb.config.is_cgb() && (io[0x4D] & 1) != 0;
-    gb.rp = io[0x56] & 0xC1;
-    gb.key0 = io[0x4C];
-    gb.svbk = io[0x70] & 7;
-    gb.ff72 = io[0x72];
-    gb.ff73 = io[0x73];
-    gb.ff74 = io[0x74];
-    gb.ff75 = io[0x75] & 0x70;
+    gb.joypad.select = crate::bus::byte(io, 0x00) & 0x30;
+    gb.serial.sb = crate::bus::byte(io, 0x01);
+    gb.serial.sc = crate::bus::byte(io, 0x02) & 0x83;
+    gb.timer.tima = crate::bus::byte(io, 0x05);
+    gb.timer.tma = crate::bus::byte(io, 0x06);
+    gb.timer.tac = crate::bus::byte(io, 0x07) & 7;
+    gb.iflag = crate::bus::byte(io, 0x0F) & 0x1F;
+    gb.speed_armed = gb.config.is_cgb() && (crate::bus::byte(io, 0x4D) & 1) != 0;
+    gb.rp = crate::bus::byte(io, 0x56) & 0xC1;
+    gb.key0 = crate::bus::byte(io, 0x4C);
+    gb.svbk = crate::bus::byte(io, 0x70) & 7;
+    gb.ff72 = crate::bus::byte(io, 0x72);
+    gb.ff73 = crate::bus::byte(io, 0x73);
+    gb.ff74 = crate::bus::byte(io, 0x74);
+    gb.ff75 = crate::bus::byte(io, 0x75) & 0x70;
     for i in 0..127usize {
-        gb.hram[i] = io[0x80 + i];
+        gb.hram[i] = crate::bus::byte(io, 0x80 + i);
     }
-    gb.ie = io[0xFF];
-    gb.dma.reg = io[0x46];
+    gb.ie = crate::bus::byte(io, 0xFF);
+    gb.dma.reg = crate::bus::byte(io, 0x46);
     let ppu_regs: [u16; 8] = [0xFF42, 0xFF43, 0xFF45, 0xFF47, 0xFF48, 0xFF49, 0xFF4A, 0xFF4B];
     for i in 0..ppu_regs.len() {
         let a = ppu_regs[i];
-        gb.ppu.write(a, io[(a & 0xFF) as usize]);
+        gb.ppu.write(a, crate::bus::byte(io, (a & 0xFF) as usize));
     }
     if gb.config.is_cgb() {
         gb.ppu.load_palettes(&init.bg_pal, &init.obj_pal);
     }
 }
 
-/// The state a boot ROM leaves, for a run without one. CPU registers: Pan Docs "Power Up
-/// Sequence" (hardware). System counter and PPU position: GSE's `setPostBiosState`
-/// (docs/semantics-power.md table: counter $1EA0 CGB / $1EA4 AGB / $ABCC DMG; PPU at line 144
-/// dot 164 / 168 / line 153 dot 396). DMG compatibility palettes for a DMG cartridge on a CGB:
-/// docs/interfaces.md "Test runner needs" (non-Nintendo title: BG $FFFFFF,$7BFF31,$0063C6,
-/// $000000; OBJ $FFFFFF,$FF8484,$943939,$000000).
+/// The sum of the 16 title bytes $0134-$0143.
+#[total]
+fn header_sum(cart: &Cart) -> u8
+    ensures { result ≡ specs.boot.title_sum (specs.cartabs.cart cart.now) 16 }
+{
+    let mut sum: u8 = 0;
+    for a in 0x0134u16..0x0144u16 {
+        sum = sum.wrapping_add(cart.header_byte(a));
+    }
+    sum
+}
+
+/// `post_boot` before the memories: the mode byte, the CPU and the system counter.
+fn boot_start(gb: &mut Gb, dmg_cart: bool, choice: &init::BootChoice)
+    ensures {
+        gb.new ≡ record gb.old {
+            key0 = gb.new.key0; cpu = gb.new.cpu; boot_mapped = false; cgb_mode = gb.new.cgb_mode;
+            timer = gb.new.timer
+        }
+    }
+    ensures machine {
+        specs.machineabs.gb gb.new
+            ≡ specs.boot.started (specs.machineabs.gb gb.old) dmg_cart (specs.bootabs.choice choice.now)
+    }
+{
+    let cgb = gb.config.is_cgb();
+    let flag = gb.cart.header_byte(0x0143);
+    // The mode that FF50 latches is bit 2 of KEY0. A DMG has no KEY0: its byte stays as it
+    // powered up.
+    if cgb {
+        gb.key0 = if dmg_cart { 0x04 } else { flag };
+    }
+    let compat = cgb && (gb.key0 & 0x04) != 0;
+    let checksum = gb.cart.header_byte(0x014D);
+    let regs = post_boot_regs(gb.config.model, false, dmg_cart, checksum, choice.title_b);
+    gb.cpu = Cpu::with_regs(regs);
+    gb.cpu.gambatte_halt = true;
+    gb.boot_mapped = false;
+    gb.cgb_mode = cgb && !compat;
+    let base: u16 = if cgb { 0x1EA0 } else { 0xABCC };
+    gb.timer.counter = base.wrapping_add(choice.extra_t as u16);
+}
+
+/// The memories and the PPU as the boot ROM leaves them.
+fn boot_fill(gb: &mut Gb, dmg_cart: bool, choice: &init::BootChoice)
+    ensures {
+        gb.new ≡ record gb.old {
+            wram = specs.boot.boot_wram (specs.dmaabs.cgb gb.old.config.model) gb.old.wram;
+            hram = specs.boot.boot_hram (specs.dmaabs.cgb gb.old.config.model) dmg_cart
+                (specs.boot.logo_title_b choice.now.title_b) (specs.cartabs.cart gb.old.cart)
+                gb.old.hram;
+            ppu = gb.new.ppu
+        }
+    }
+{
+    if gb.config.is_cgb() {
+        boot_clear(gb);
+    }
+    boot_memory(gb, dmg_cart, choice.title_b);
+    boot_ppu(gb, choice, dmg_cart);
+}
+
+/// `post_boot` after the PPU ran: the chips' and the console's latches.
+fn boot_finish(gb: &mut Gb, dmg_cart: bool, choice: &init::BootChoice)
+    ensures {
+        gb.new ≡ record gb.old {
+            ppu = gb.new.ppu; apu = gb.new.apu; iflag = 1; hdma = gb.new.hdma; joypad = gb.new.joypad;
+            speed_armed = false; svbk = gb.new.svbk
+        }
+    }
+    ensures machine {
+        specs.machineabs.gb gb.new
+            ≡ specs.boot.finished (specs.machineabs.gb gb.old) dmg_cart (specs.ppuabs.ppu gb.new.ppu)
+                (specs.apuabs.apu gb.new.apu)
+    }
+{
+    let cgb = gb.config.is_cgb();
+    let compat = cgb && (gb.key0 & 0x04) != 0;
+    gb.ppu.set_compat(compat);
+    gb.apu.boot_handover_after(choice.extra_t, choice.chime_t);
+    gb.iflag = 0x01;
+    if cgb {
+        // The CGB boot ROM's last VRAM DMA.
+        gb.hdma.src = 0xD430;
+        gb.hdma.dst = 0x99D0;
+    }
+    if dmg_cart {
+        gb.joypad.select = 0x30;
+    }
+    gb.speed_armed = false;
+    if cgb {
+        gb.svbk = 0;
+    }
+}
+
+/// The state a boot ROM leaves, for a run without one (Pan Docs "Power Up Sequence"). Everything
+/// is what a run of the DMG-B or CGB boot ROM leaves at $0100 for the same header
+/// (tests/test_boot_state.py compares the two machines); the boot ROMs themselves are not copied.
 fn post_boot(gb: &mut Gb)
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.boot.post_boot (specs.machineabs.gb gb.old) (specs.ppuabs.ppu gb.new.ppu)
+            (specs.apuabs.apu gb.new.apu)
+    }
     ensures {
         (gb.new.config ≡ gb.old.config) × (gb.new.boot ≡ gb.old.boot) × (gb.new.init ≡ gb.old.init)
         × (gb.new.counters ≡ gb.old.counters) × (gb.new.cart ≡ gb.old.cart)
@@ -203,41 +327,170 @@ fn post_boot(gb: &mut Gb)
     }
 {
     let cgb = gb.config.is_cgb();
-    let agb = false;
-    let compat = cgb && (gb.cart.header_byte(0x0143) & 0x80) == 0;
-    let regs = post_boot_regs(gb.config.model, agb, compat);
-    gb.cpu = Cpu::with_regs(regs);
-    gb.cpu.gambatte_halt = true;
-    gb.boot_mapped = false;
-    gb.cgb_mode = cgb && !compat;
-    gb.key0 = if compat { 0x04 } else { gb.cart.header_byte(0x0143) };
-    let (counter, ly, dot): (u16, u8, u16) = match gb.config.model {
-        Model::Dmg => (0xABCC, 153, 396),
-        Model::Cgb => {
-            if agb { (0x1EA4, 144, 168) } else { (0x1EA0, 144, 164) }
-        }
-    };
-    gb.timer.counter = counter;
-    let vram = gb.ppu.vram.clone();
-    let oam = gb.ppu.oam;
-    gb.ppu = Ppu::post_boot(cgb, compat, ly, dot);
-    gb.ppu.vram = vram;
-    gb.ppu.oam = oam;
-    gb.apu.boot_handover();
-    gb.iflag = 0x01;
-    gb.serial.sc = if cgb { 0x01 } else { 0x00 };
-    gb.joypad.select = 0x00;
-    gb.speed_armed = false;
-    gb.svbk = 0;
-    if compat {
-        gb.ppu.write(0xFF6C, 0x01);
-        let bg: [u16; 4] = [0x7FFF, 0x1BEF, 0x6180, 0x0000];
-        let obj: [u16; 4] = [0x7FFF, 0x421F, 0x1CF2, 0x0000];
-        write_palette(gb, 0xFF68, 0, &bg);
-        write_palette(gb, 0xFF6A, 0, &obj);
-        write_palette(gb, 0xFF6A, 1, &obj);
+    let flag = gb.cart.header_byte(0x0143);
+    // A CGB boot ROM takes its DMG-cartridge path when bit 7 of the CGB flag is clear.
+    let dmg_cart = cgb && (flag & 0x80) == 0;
+    let sum = header_sum(&gb.cart);
+    let choice = init::boot_choice(
+        sum,
+        gb.cart.header_byte(0x0137),
+        gb.cart.header_byte(0x014B),
+        gb.cart.header_byte(0x0144),
+        gb.cart.header_byte(0x0145),
+        cgb,
+        dmg_cart,
+    );
+    boot_start(gb, dmg_cart, &choice);
+    boot_fill(gb, dmg_cart, &choice);
+    boot_finish(gb, dmg_cart, &choice);
+}
+
+/// What a CGB boot ROM clears: OAM, WRAM bank 2 and the background palettes (to white). It also
+/// keeps work data of its own in $D000-$DCFC of that bank, which is left out.
+fn boot_clear(gb: &mut Gb)
+    ensures {
+        gb.new ≡ record gb.old { wram = specs.boot.zero_bank2 gb.old.wram 4096; ppu = gb.new.ppu }
     }
-    gb.ppu.set_compat(compat);
+{
+    for i in 0..gb.ppu.oam.len() {
+        gb.ppu.oam[i] = 0;
+    }
+    for i in 0x2000..0x3000usize {
+        if i < gb.wram.len() {
+            gb.wram[i] = 0;
+        }
+    }
+    let mut white = [0xFFu8; 64];
+    for i in 0..32usize {
+        white[2 * i + 1] = 0x7F;
+    }
+    // Of the object palettes it writes the first byte.
+    let first: [u8; 1] = [0];
+    gb.ppu.load_palettes(&white, &first);
+}
+
+/// What is left of the CGB boot ROM's stack at $FFF2: the CGB-cartridge path leaves two other
+/// bytes, the logo's tile map two more.
+#[total]
+fn cgb_stack(dmg_cart: bool, title_b: u8) -> [u8; 12]
+    ensures { result ≡ specs.boot.stack_tail dmg_cart (specs.boot.logo_title_b title_b) }
+{
+    let mut stack: [u8; 12] = [0x71, 0x02, 0x4D, 0x01, 0x00, 0xFF, 0x0D, 0x00, 0xF5, 0x05, 0xF9, 0x00];
+    if !dmg_cart {
+        stack[4] = 0xC1;
+        stack[8] = 0xD3;
+    } else if title_b == 0x43 || title_b == 0x58 {
+        stack[8] = 0x03;
+        stack[9] = 0x06;
+    }
+    stack
+}
+
+/// HRAM as the boot ROM leaves it: on a CGB the header logo and what is left of the stack.
+fn boot_hram(gb: &mut Gb, dmg_cart: bool, title_b: u8)
+    ensures {
+        gb.new ≡ record gb.old {
+            hram = specs.boot.boot_hram (specs.dmaabs.cgb gb.old.config.model) dmg_cart
+                (specs.boot.logo_title_b title_b) (specs.cartabs.cart gb.old.cart) gb.old.hram
+        }
+    }
+{
+    if gb.config.is_cgb() {
+        for i in 0..48usize {
+            gb.hram[i] = gb.cart.header_byte(0x0104 + (i as u16));
+        }
+        let stack = cgb_stack(dmg_cart, title_b);
+        for i in 0..12usize {
+            gb.hram[0x72 + i] = stack[i];
+        }
+    } else {
+        gb.hram[0x7A] = 0x39;
+        gb.hram[0x7B] = 0x01;
+        gb.hram[0x7C] = 0x2E;
+        gb.hram[0x7D] = 0x00;
+    }
+}
+
+/// HRAM and VRAM as the boot ROM leaves them: the header logo (on a CGB also copied to HRAM),
+/// the tiles unpacked from it, its tile map, and what is left of the boot ROM's stack.
+fn boot_memory(gb: &mut Gb, dmg_cart: bool, title_b: u8)
+    ensures {
+        gb.new ≡ record gb.old {
+            hram = specs.boot.boot_hram (specs.dmaabs.cgb gb.old.config.model) dmg_cart
+                (specs.boot.logo_title_b title_b) (specs.cartabs.cart gb.old.cart) gb.old.hram;
+            ppu = gb.new.ppu
+        }
+    }
+{
+    let cgb = gb.config.is_cgb();
+    boot_hram(gb, dmg_cart, title_b);
+    for i in 0..gb.ppu.vram.len() {
+        crate::bus::set_byte(&mut gb.ppu.vram, i, 0);
+    }
+    // Each nibble of the logo, its bits doubled, makes two rows of the low bit plane.
+    for i in 0..48usize {
+        let b = gb.cart.header_byte(0x0104 + (i as u16));
+        let rows: [u8; 2] = [double_bits(b >> 4), double_bits(b & 0x0F)];
+        for j in 0..2usize {
+            let at = 0x10 + i * 8 + j * 4;
+            crate::bus::set_byte(&mut gb.ppu.vram, at, rows[j]);
+            crate::bus::set_byte(&mut gb.ppu.vram, at + 2, rows[j]);
+        }
+    }
+    // The map of the logo: on a DMG always, on a CGB for two title sums only. (The boot ROM also
+    // draws a mark in tile $19 from data of its own, which is left out.)
+    let mapped = !cgb || (dmg_cart && (title_b == 0x43 || title_b == 0x58));
+    if mapped {
+        for i in 0..12usize {
+            crate::bus::set_byte(&mut gb.ppu.vram, 0x1904 + i, 0x01 + (i as u8));
+            crate::bus::set_byte(&mut gb.ppu.vram, 0x1924 + i, 0x0D + (i as u8));
+        }
+        crate::bus::set_byte(&mut gb.ppu.vram, 0x1910, 0x19);
+    }
+}
+
+/// The four bits of `n`, each twice, the top bit first.
+#[total]
+fn double_bits(n: u8) -> u8 {
+    let mut r: u8 = 0;
+    for i in 0..4u32 {
+        if (n & (1u8 << i)) != 0 {
+            r = r | (3u8 << (2 * i));
+        }
+    }
+    r
+}
+
+/// The PPU: the palettes the boot ROM writes, then the LCD switched on as long before $0100 as
+/// the boot ROM does, and run to there.
+fn boot_ppu(gb: &mut Gb, choice: &init::BootChoice, dmg_cart: bool)
+    ensures {
+        gb.new ≡ record gb.old { ppu = gb.new.ppu }
+    }
+{
+    gb.ppu.write(0xFF47, 0xFC);
+    if dmg_cart {
+        gb.ppu.write(0xFF6C, 0x01);
+        write_palette(gb, 0xFF68, 0, &choice.bg);
+        write_palette(gb, 0xFF6A, 0, &choice.obj0);
+        write_palette(gb, 0xFF6A, 1, &choice.obj1);
+        gb.ppu.write(0xFF68, 0x88);
+        gb.ppu.write(0xFF6A, 0x90);
+    }
+    gb.ppu.set_render(false);
+    gb.ppu.write(0xFF40, 0x91);
+    boot_run_ppu(&mut gb.ppu, choice.lcd_dots);
+    let _ = gb.ppu.irq_lines();
+    let _ = gb.ppu.take_hdma_request();
+    gb.ppu.set_render(true);
+}
+
+/// `dots` dots of the PPU, the picture thrown away.
+fn boot_run_ppu(ppu: &mut Ppu, dots: u32) {
+    let mut video = Video::new();
+    for _ in 0..dots {
+        ppu.dot(&mut video);
+    }
 }
 
 fn write_palette(gb: &mut Gb, spec: u16, index: u8, colours: &[u16; 4])
@@ -246,23 +499,26 @@ fn write_palette(gb: &mut Gb, spec: u16, index: u8, colours: &[u16; 4])
     }
 {
     // Each byte's index is written: in compatibility mode it does not auto-increment.
-    let base = 0x80 | (index * 8);
+    let base = 0x80 | index.wrapping_mul(8);
+    let data = spec.wrapping_add(1);
     for i in 0..4usize {
-        let at = base + 2 * (i as u8);
+        let at = base.wrapping_add(2u8.wrapping_mul(i as u8));
         gb.ppu.write(spec, at);
-        gb.ppu.write(spec + 1, (colours[i] & 0xFF) as u8);
-        gb.ppu.write(spec, at + 1);
-        gb.ppu.write(spec + 1, (colours[i] >> 8) as u8);
+        gb.ppu.write(data, (colours[i] & 0xFF) as u8);
+        gb.ppu.write(spec, at.wrapping_add(1));
+        gb.ppu.write(data, (colours[i] >> 8) as u8);
     }
 }
 
-/// Pan Docs "Power Up Sequence", CPU registers. DMG F = $B0 (header checksum non-zero). CGB in
-/// DMG mode with B = 0 (licensee check failed): HL = $007C. AGB: B = 1 and Z clear.
+/// Pan Docs "Power Up Sequence", CPU registers. DMG F = $B0, or $80 when the header checksum is
+/// $00. CGB with a DMG cartridge: B is `title_b` (the title sum for Nintendo's licensee code, else
+/// 0), and HL = $991A when that is $43 or $58, else $007C. AGB: B one more and Z clear.
 #[total]
-pub fn post_boot_regs(model: Model, agb: bool, compat: bool) -> Regs
-    ensures { specs.consoleabs.regs result ≡ specs.console.post_boot_regs (specs.dmaabs.cgb model) agb compat }
+pub fn post_boot_regs(model: Model, agb: bool, compat: bool, checksum: u8, title_b: u8) -> Regs
+    ensures { specs.consoleabs.regs result ≡ specs.console.post_boot_regs (specs.dmaabs.cgb model) agb compat checksum title_b }
 {
-    let mut r = Regs { a: 0x01, f: 0xB0, b: 0x00, c: 0x13, d: 0x00, e: 0xD8, h: 0x01, l: 0x4D, sp: 0xFFFE, pc: 0x0100, ime: false };
+    let f: u8 = if checksum == 0 { 0x80 } else { 0xB0 };
+    let mut r = Regs { a: 0x01, f, b: 0x00, c: 0x13, d: 0x00, e: 0xD8, h: 0x01, l: 0x4D, sp: 0xFFFE, pc: 0x0100, ime: false };
     // A `match`, not `==`: the derived comparison has no contract (docs/lean.md).
     let cgb = match model {
         Model::Cgb => true,
@@ -274,10 +530,16 @@ pub fn post_boot_regs(model: Model, agb: bool, compat: bool) -> Regs
         r.b = 0;
         r.c = 0;
         if compat {
+            r.b = title_b;
             r.d = 0x00;
             r.e = 0x08;
-            r.h = 0x00;
-            r.l = 0x7C;
+            if title_b == 0x43 || title_b == 0x58 {
+                r.h = 0x99;
+                r.l = 0x1A;
+            } else {
+                r.h = 0x00;
+                r.l = 0x7C;
+            }
         } else {
             r.d = 0xFF;
             r.e = 0x56;
@@ -296,6 +558,17 @@ pub fn post_boot_regs(model: Model, agb: bool, compat: bool) -> Regs
 /// M-cycle. With `cut_at_instruction`, a power-down waits for the next instruction boundary
 /// (docs/semantics-power.md "The cut is at an instruction boundary").
 pub fn settle(gb: &mut Gb, power: bool) -> bool
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → gb.old.powered ≡ true →
+            (specs.machineabs.gb gb.new ≡ specs.mcycle.settled (λ g. g) (specs.machineabs.gb gb.old) power) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures up {
+        specs.cartabs.hardware gb.old.cart.mbc → gb.old.powered ≡ false → power ≡ true →
+            (specs.machineabs.gb gb.new ≡ specs.mcycle.settled
+                    (λ g. specs.power.power_up g (specs.ppuabs.ppu gb.new.ppu) (specs.apuabs.apu gb.new.apu))
+                    (specs.machineabs.gb gb.old) power)
+                × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
     ensures runs { result ≡ power }
     ensures line { gb.new.powered ≡ power }
     ensures stays { gb.old.powered ≡ true → power ≡ true → gb.new ≡ gb.old }
@@ -329,6 +602,7 @@ pub fn settle(gb: &mut Gb, power: bool) -> bool
 
 /// A power cycle that takes no time (r717 `GB::reset`): the caller is at an instruction boundary.
 pub fn hard_reset(gb: &mut Gb)
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures {
         (gb.new.config ≡ gb.old.config) × (gb.new.boot ≡ gb.old.boot) × (gb.new.init ≡ gb.old.init)
         × (gb.new.tick_phase ≡ gb.old.tick_phase) × (gb.new.blank_lcd ≡ gb.old.blank_lcd)
@@ -365,6 +639,13 @@ pub fn at_boundary(gb: &Gb) -> bool
 /// (r717 `GB::reset`: `setInitState` without `setInitStateCart`), then the CPU is held for
 /// nothing more (a real console has no stall).
 fn power_up(gb: &mut Gb)
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+        specs.machineabs.gb gb.new
+            ≡ specs.power.power_up (specs.machineabs.gb gb.old) (specs.ppuabs.ppu gb.new.ppu)
+                (specs.apuabs.apu gb.new.apu)
+    }
     ensures {
         (gb.new.config ≡ gb.old.config) × (gb.new.boot ≡ gb.old.boot) × (gb.new.init ≡ gb.old.init)
         × (gb.new.tick_phase ≡ gb.old.tick_phase) × (gb.new.blank_lcd ≡ gb.old.blank_lcd)
@@ -375,7 +656,7 @@ fn power_up(gb: &mut Gb)
     gb.cart.power_cycle();
     let mut counters = gb.counters;
     counters.resets = counters.resets.wrapping_add(1);
-    let mut next = fresh(gb.cart.clone(), gb.boot.clone(), gb.init.clone(), gb.config, counters);
+    let mut next = fresh(gb.cart.snapshot(), gb.boot.clone(), gb.init.clone(), gb.config, counters);
     next.tick_phase = gb.tick_phase;
     next.blank_lcd = gb.blank_lcd;
     *gb = next;
@@ -385,6 +666,9 @@ fn power_up(gb: &mut Gb)
 /// Frames keep their 70224-dot pace so that frame-based drivers go on.
 #[total]
 pub fn off_cycle(gb: &mut Gb)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.off_cycle (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
     ensures {
         gb.new ≡ record gb.old {
             tick_phase = specs.console.off_tick_phase gb.old.tick_phase;

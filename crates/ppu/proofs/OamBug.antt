@@ -1,0 +1,181 @@
+-- Proofs of the contracts of oam_bug.rt. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod OamBug ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌, ap, refl, sym
+from std.Option use some
+from native.List use get_elem?, set, get_elem?-eq-none, set_of_length-le
+from RattleGenerated.Prelude use inl, inr
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuAbs use core, set_vram, set_extra_oam, list_set
+from Rattle.ppu.specs.PpuOamBug use set_oam
+from Rattle.ppu.specs.PpuState use PpuCore
+from Rattle.ppu.specs.PpuOamBug use byte_at, set_byte, copy_run, copy_row, read_row, read_pattern,
+    read_first, read_at, read_corruption, secondary, tertiary, quaternary, edge_run, edge_byte, oam_run, glitch
+from Rattle.ppu.crate.needs use
+    oam_bug-write_corruption-rest-preserved-goal, oam_bug-read_corruption-returns-goal,
+    oam_bug-copy_row-copy-preserved-goal, oam_bug-edge_read-edge-preserved-goal,
+    oam_bug-dmg_edge_write-last-preserved-goal, oam_bug-dmg_edge_write-first-preserved-goal, oam_bug-vram_get-returns-goal, oam_bug-vram_put-returns-goal, oam_bug-oam_get-returns-goal, oam_bug-arr_put-returns-goal, oam_bug-extra_oam_get-returns-goal, oam_bug-extra_oam_put-returns-goal
+
+pub copy_run_step : (n s d : ℕ) (p : PpuCore) → 0 < n
+    → copy_run n s d p ≡ copy_run (n - 1) (s + 1) (d + 1) (set_byte p d (byte_at p s))
+copy_run_step zero _ _ _ h = absurd (omega only (h))
+copy_run_step (suc n) s d p _ =
+    let e : n ≡ suc n - 1 = omega in
+    ap (λ m. copy_run m (s + 1) (d + 1) (set_byte p d (byte_at p s))) e
+
+pub oam_bug-write_corruption-rest-preserved {𝓁} : oam_bug-write_corruption-rest-preserved-goal {𝓁}
+oam_bug-write_corruption-rest-preserved known =
+    grind (copy_run_step (8 - known.rest.i) (known.in-Some.field-0 - 8 + known.rest.i)
+            (known.in-Some.field-0 + known.rest.i) (core known.rest.p) (omega only (known.rest-test.is)),
+        known.set_byte.ensures, known.byte_at-b.ensures.value, known.rest.invariant, known.rest-test.is)
+
+pub oam_bug-copy_row-copy-preserved {𝓁} : oam_bug-copy_row-copy-preserved-goal {𝓁}
+oam_bug-copy_row-copy-preserved known =
+    grind (copy_run_step (8 - known.copy.i) (known.args.from + known.copy.i)
+            (known.args.to + known.copy.i) (core known.copy.p) (omega only (known.copy-test.is)),
+        known.set_byte.ensures, known.byte_at-b.ensures.value, known.copy.invariant, known.copy-test.is)
+
+pub oam_bug-edge_read-edge-preserved {𝓁} : oam_bug-edge_read-edge-preserved-goal {𝓁}
+oam_bug-edge_read-edge-preserved known =
+    grind (copy_run_step (8 - known.edge.i) (bit_and known.a.result 248 + known.edge.i)
+            known.edge.i (core known.edge.p) (omega only (known.edge-test.is)),
+        known.set_byte.ensures, known.byte_at-b.ensures.value, known.edge.invariant, known.edge-test.is)
+
+pub read_row_128 : (p : PpuCore) (row : ℕ) → row ≡ 128
+    → read_row p row ≡ copy_row (copy_row (read_pattern p row) (row - 8) row) row 0
+read_row_128 p row h = grind (read_row, h)
+
+pub read_row_other : (p : PpuCore) (row : ℕ) → ¬ (row ≡ 128)
+    → read_row p row ≡ copy_row (read_pattern p row) (row - 8) row
+read_row_other p row h = grind (read_row, h)
+
+pub rp16 : (p : PpuCore) (row : ℕ) → bit_and row 24 ≡ 16 → read_pattern p row ≡ secondary p row
+rp16 p row h = grind (read_pattern, h)
+
+pub rp64 : (p : PpuCore) (row : ℕ) → bit_and row 24 ≡ 0 → row ≡ 64
+    → read_pattern p row ≡ quaternary p row
+rp64 p row h e = grind (read_pattern, h, e)
+
+pub rp32 : (p : PpuCore) (row : ℕ) → bit_and row 24 ≡ 0 → row ≡ 32
+    → read_pattern p row ≡ tertiary p row 2
+rp32 p row h e = grind (read_pattern, h, e)
+
+pub rp96 : (p : PpuCore) (row : ℕ) → bit_and row 24 ≡ 0 → row ≡ 96
+    → read_pattern p row ≡ tertiary p row 3
+rp96 p row h e = grind (read_pattern, h, e)
+
+pub rp1 : (p : PpuCore) (row : ℕ) → bit_and row 24 ≡ 0 → ¬ (row ≡ 64) → ¬ (row ≡ 32) → ¬ (row ≡ 96)
+    → read_pattern p row ≡ tertiary p row 1
+rp1 p row h a b c = grind (read_pattern, h, a, b, c)
+
+pub rpf : (p : PpuCore) (row : ℕ) → ¬ (bit_and row 24 ≡ 16) → ¬ (bit_and row 24 ≡ 0)
+    → read_pattern p row ≡ read_first p row
+rpf p row a b = grind (read_pattern, a, b)
+
+pub oam_bug-vram_get-returns {𝓁} : oam_bug-vram_get-returns-goal {𝓁}
+oam_bug-vram_get-returns known = grind (get_elem?-eq-none)
+
+pub oam_bug-vram_put-returns {𝓁} : oam_bug-vram_put-returns-goal {𝓁}
+oam_bug-vram_put-returns known = grind (set_of_length-le)
+
+pub oam_bug-oam_get-returns {𝓁} : oam_bug-oam_get-returns-goal {𝓁}
+oam_bug-oam_get-returns known = grind (get_elem?-eq-none)
+
+pub oam_bug-arr_put-returns {𝓁} : oam_bug-arr_put-returns-goal {𝓁}
+oam_bug-arr_put-returns known = grind (set_of_length-le)
+
+pub oam_bug-extra_oam_get-returns {𝓁} : oam_bug-extra_oam_get-returns-goal {𝓁}
+oam_bug-extra_oam_get-returns known = grind (get_elem?-eq-none)
+
+pub oam_bug-extra_oam_put-returns {𝓁} : oam_bug-extra_oam_put-returns-goal {𝓁}
+oam_bug-extra_oam_put-returns known = grind (set_of_length-le)
+
+pub oam_bug-read_corruption-returns {𝓁} : oam_bug-read_corruption-returns-goal {𝓁}
+oam_bug-read_corruption-returns known =
+    let row = known.in-Some.field-0 in
+    let old = core known.args.p.old in
+    let top : read_corruption old ≡ read_row old row =
+        grind (read_corruption, read_at, known.scan_row.ensures.value, known.in-Some.is) in
+    let pat : core known.if-row-eq16.p ≡ read_pattern old row =
+        elim known.if-row-eq16.branch [
+          inl way ↦ grind only (rp16 old row way.if-row-eq16.is, way.secondary.ensures, way.p-is)
+        | inr way ↦
+            elim way.if-row-eq0.branch [
+              inr w0 ↦
+                let spec : core w0.borrow-set_word-else-row-eq0.new ≡ read_first old row =
+                    grind (read_first, w0.set_word.ensures, w0.set_word-else-row-eq0.ensures,
+                        w0.glitch_read-v.ensures.value, w0.word.ensures.value,
+                        w0.word-else-row-eq0.ensures.value, w0.word-else-row-eq0-2.ensures.value) in
+                grind only (rpf old row way.if-row-eq16.is w0.if-row-eq0.is, spec, w0.p-is, way.p-is)
+            | inl w0 ↦
+                elim w0.if-row-eq64.branch [
+                  inl w1 ↦ grind only (rp64 old row w0.if-row-eq0.is w1.if-row-eq64.is,
+                      w1.quaternary.ensures, w1.p-is, w0.p-is, way.p-is)
+                | inr w1 ↦
+                    elim w1.if-row-eq32.branch [
+                      inl w2 ↦ grind only (rp32 old row w0.if-row-eq0.is w2.if-row-eq32.is,
+                          w2.tertiary.ensures, w2.p-is, w1.p-is, w0.p-is, way.p-is)
+                    | inr w2 ↦
+                        elim w2.if-row-eq96.branch [
+                          inl w3 ↦ grind only (rp96 old row w0.if-row-eq0.is w3.if-row-eq96.is,
+                              w3.tertiary-then-row-eq96.ensures, w3.p-is, w2.p-is, w1.p-is,
+                              w0.p-is, way.p-is)
+                        | inr w3 ↦ grind only (rp1 old row w0.if-row-eq0.is w1.if-row-eq64.is
+                                  w2.if-row-eq32.is w3.if-row-eq96.is,
+                              w3.tertiary-else-row-eq96.ensures, w3.p-is, w2.p-is, w1.p-is,
+                              w0.p-is, way.p-is)
+                        ]
+                    ]
+                ]
+            ]
+        ] in
+    elim known.if-row-eq128.branch [
+      inl way ↦ grind only (top, pat, read_row_128 old row way.if-row-eq128.is, known.copy_row.ensures,
+          way.copy_row-then-row-eq128.ensures)
+    | inr way ↦ grind only (top, pat, read_row_other old row way.if-row-eq128.is, known.copy_row.ensures,
+          way.end-p)
+    ]
+
+pub edge_run_step : (n ai i : ℕ) (p : PpuCore) → 0 < n
+    → edge_run n ai i p
+        ≡ edge_run (n - 1) ai (i + 1) (record p { oam = set p.oam (bit_and ai 248 + i) (edge_byte p ai i) })
+edge_run_step zero _ _ _ h = absurd (omega only (h))
+edge_run_step (suc n) ai i p _ =
+    let e : n ≡ suc n - 1 = omega in
+    ap (λ m. edge_run m ai (i + 1) (record p { oam = set p.oam (bit_and ai 248 + i) (edge_byte p ai i) })) e
+
+pub oam_run_step : (n b i : ℕ) (p : PpuCore) → 0 < n
+    → oam_run n b i p ≡ oam_run (n - 1) b (i + 1) (record p { oam = set p.oam i (at p.oam (b + i)) })
+oam_run_step zero _ _ _ h = absurd (omega only (h))
+oam_run_step (suc n) b i p _ =
+    let e : n ≡ suc n - 1 = omega in
+    ap (λ m. oam_run m b (i + 1) (record p { oam = set p.oam i (at p.oam (b + i)) })) e
+
+pub oam_bug-dmg_edge_write-last-preserved {𝓁} : oam_bug-dmg_edge_write-last-preserved-goal {𝓁}
+oam_bug-dmg_edge_write-last-preserved known =
+    let a = known.args.a in
+    let i = known.last.i in
+    let q = record (core known.args.p.old) { oam = known.last.p-oam } in
+    let dst : known.dst.result ≡ bit_and a 248 + i = grind (known.dst.is, known.ai.is) in
+    let value : set q.oam (bit_and a 248 + i) (edge_byte q a i) ≡ known.if-i-ai.p-oam =
+        elim known.if-i-ai.branch [
+          inl way ↦ grind (edge_byte, at, list_set, way.if-i-ai.is, way.oam_get-x.ensures.value,
+              way.arr_put.ensures.value, way.p-oam-is, dst, known.ai.is)
+        | inr way ↦ grind (edge_byte, at, list_set, way.if-i-ai.is, way.oam_get.ensures.value,
+              way.oam_get-else-i-ai.ensures.value, way.oam_get-else-i-ai-2.ensures.value, way.glitch-g.ensures.value,
+              way.arr_put-else-i-ai.ensures.value, way.p-oam-is, dst, known.ai.is)
+        ] in
+    grind (edge_run_step (8 - i) a i q (omega only (known.last-test.is)), value,
+        known.last.invariant, known.last-test.is)
+
+pub oam_bug-dmg_edge_write-first-preserved {𝓁} : oam_bug-dmg_edge_write-first-preserved-goal {𝓁}
+oam_bug-dmg_edge_write-first-preserved known =
+    let i = known.first.i in
+    let b = bit_and known.args.a 248 in
+    let q = record (core known.args.p.old) { oam = known.first.p-oam } in
+    grind (oam_run_step (8 - i) b i q (omega only (known.first-test.is)), list_set,
+        known.oam_get-x-then-accessed_oam_row-eq0.ensures.value,
+        known.arr_put-then-accessed_oam_row-eq0.ensures.value,
+        known.b.is, known.ai.is, known.first.invariant, known.first-test.is)

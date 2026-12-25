@@ -118,7 +118,9 @@ pub struct Cpu {
 
 impl Cpu {
     /// All registers zero, about to fetch from $0000 (where a boot ROM starts).
-    pub fn power_on() -> Cpu {
+    pub fn power_on() -> Cpu
+        ensures { specs.abs.core result ≡ specs.step.power_on }
+    {
         Cpu {
             a: 0,
             f: 0,
@@ -149,7 +151,13 @@ impl Cpu {
     }
 
     /// The hand-off from a boot ROM: about to fetch the opcode at `regs.pc`.
-    pub fn with_regs(regs: Regs) -> Cpu {
+    pub fn with_regs(regs: Regs) -> Cpu
+        ensures {
+            specs.abs.core result
+                ≡ specs.step.with_regs regs.a regs.f regs.b regs.c regs.d regs.e regs.h regs.l regs.sp
+                    regs.pc regs.ime
+        }
+    {
         let mut cpu = Cpu::power_on();
         cpu.a = regs.a;
         cpu.f = regs.f & 0xF0;
@@ -182,7 +190,9 @@ impl Cpu {
     }
 
     /// The access of the current M-cycle.
-    pub fn pins(&self) -> Access {
+    pub fn pins(&self) -> Access
+        ensures { specs.abs.access result ≡ (specs.abs.core self.now).next }
+    {
         self.next
     }
 
@@ -202,54 +212,73 @@ impl Cpu {
     }
 
     /// Restarts at `pc` with the next cycle an opcode fetch.
-    pub fn jump(&mut self, pc: u16) {
+    pub fn jump(&mut self, pc: u16)
+        ensures { specs.abs.core self.new ≡ specs.step.jump_to (specs.abs.core self.old) pc }
+    {
         self.pc = pc;
         regs::finish(self);
     }
 
     /// The IF bit mask (one bit) the dispatch just acknowledged, once: clear it
     /// in IF after the `clock` of the low-byte push.
-    pub fn ack(&mut self) -> Option<u8> {
+    pub fn ack(&mut self) -> Option<u8>
+        ensures { result ≡ self.old.irq_ack }
+        ensures { specs.abs.core self.new ≡ specs.step.acked (specs.abs.core self.old) }
+    {
         let mask = self.irq_ack;
         self.irq_ack = None;
         mask
     }
 
-    pub fn halted(&self) -> bool {
-        self.phase == Phase::Halted
+    pub fn halted(&self) -> bool
+        ensures { result ≡ specs.step.is_halted (specs.abs.core self.now).phase }
+    {
+        matches!(self.phase, Phase::Halted)
     }
 
     /// STOP was executed and the CPU waits for `leave_stop`. The console
     /// decides between STOP mode and a speed switch.
-    pub fn stopped(&self) -> bool {
-        self.phase == Phase::Stopped
+    pub fn stopped(&self) -> bool
+        ensures { result ≡ specs.step.is_stopped (specs.abs.core self.now).phase }
+    {
+        matches!(self.phase, Phase::Stopped)
     }
 
-    pub fn locked(&self) -> bool {
-        self.phase == Phase::Locked
+    pub fn locked(&self) -> bool
+        ensures { result ≡ specs.step.is_locked (specs.abs.core self.now).phase }
+    {
+        matches!(self.phase, Phase::Locked)
     }
 
     /// The next `pins` is an opcode fetch: an instruction boundary.
-    pub fn at_fetch(&self) -> bool {
-        self.phase == Phase::Fetch
+    pub fn at_fetch(&self) -> bool
+        ensures { result ≡ specs.step.is_fetch (specs.abs.core self.now).phase }
+    {
+        matches!(self.phase, Phase::Fetch)
     }
 
     /// Tells STOP whether a button selected in JOYP is held, in which case STOP
     /// does not stop. False until set.
-    pub fn set_joypad_held(&mut self, held: bool) {
+    pub fn set_joypad_held(&mut self, held: bool)
+        ensures { specs.abs.core self.new ≡ record (specs.abs.core self.old) { joypad_held = held } }
+    {
         self.joypad_held = held;
     }
 
     /// Ends STOP mode, or a speed switch's pause.
-    pub fn leave_stop(&mut self) {
-        if self.phase == Phase::Stopped {
+    pub fn leave_stop(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.step.leave_stop (specs.abs.core self.old) }
+    {
+        if matches!(self.phase, Phase::Stopped) {
             regs::finish(self);
         }
     }
 
     /// The address on the 16-bit increment/decrement unit in the current
     /// M-cycle (for the DMG OAM bug).
-    pub fn oam_bug_addr(&self) -> Option<u16> {
+    pub fn oam_bug_addr(&self) -> Option<u16>
+        ensures { result ≡ (specs.abs.core self.now).idu_addr }
+    {
         self.idu_addr
     }
 }

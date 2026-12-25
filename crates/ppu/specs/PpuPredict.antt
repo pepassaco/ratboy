@@ -1,0 +1,349 @@
+-- When the PPU will reach a given x (crates/ppu/src/predict.rt; Gambatte-Speedrun r717
+-- video/ppu.cpp `predictCyclesUntilXpos_*`, GPL-2.0-only, Copyright (C) 2007 sinamas and
+-- contributors). `u32` arithmetic wraps modulo 2^32; `i32` is ℤ.
+--
+-- The predictor's functions only ever call each other in tail position, so one step of each is a
+-- value of `PpuPredStep` (the answer, or the next call) and `predict_run` follows the steps, at
+-- most `fuel` of them. SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from RattleIntegers.Integer use ℤ, pos, difference, modulo, eqb_ℤ, leb_ℤ, ltb_ℤ, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.ppu.specs.PpuState use PpuCore, PpuPState, PsM2Ly0, PsM2LyNon0F0, PsM2LyNon0F1, PsM3StartF0, PsM3StartF1, PsTile0, PsTile1, PsTile2, PsTile3, PsTile4, PsTile5, PsLoad0, PsLoad1, PsLoad2, PsLoad3, PsLoad4, PsLoad5, PsWin0, PsWin1, PsWin2, PsWin3, PsWin4, PsWin5
+from Rattle.ppu.specs.PpuLycnt use shl_ds, sub64, w64
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuSprites use ensure_sorted, num_sprites
+from Rattle.ppu.specs.PpuRender use m3_start_line_cycle, next_m2_time, obj_en, we_master_check_ly0, win_en, win_start_req, win_start_req_result, wx0_extra, x0_sprite_wait
+
+abbrev pub w32 : ℕ → ℕ
+w32 x = x % 4294967296
+
+abbrev pub sub32 : ℕ → ℕ → ℕ
+sub32 a b = w32 (a + 4294967296 - b)
+
+-- `x as u32` for a signed `x`, as Rattle's cast computes it.
+abbrev pub u32_of : ℤ → ℕ
+u32_of x = modulo x 4294967296
+
+-- A signed value in two's complement of the given modulus and half of it.
+abbrev pub signed_of : ℕ → ℕ → ℕ → ℤ
+signed_of half full n = cond (ltb n half) (pos n) (difference n full)
+
+-- `x as i32` for a `u32`.
+abbrev pub i32_of : ℕ → ℤ
+i32_of n = signed_of 2147483648 4294967296 (modulo (pos n) 4294967296)
+
+-- `cycles.wrapping_neg() as u32` for an `i64`.
+abbrev pub neg_u32 : ℤ → ℕ
+neg_u32 x =
+    u32_of (signed_of 9223372036854775808 18446744073709551616
+        (modulo (pos 0 -ℤ x) 18446744073709551616))
+
+abbrev pub min_i32 : ℤ → ℤ → ℤ
+min_i32 a b = cond (ltb_ℤ a b) a b
+
+pub record PpuPos : Type 0 where
+  pub xpos : ℤ
+  pub endx : ℤ
+  pub ly : ℕ
+  pub next_sprite : ℕ
+  pub we_master : Bool
+  pub wds : ℕ
+  pub fno : ℤ
+
+pub data PpuPredCall : Type 0 where
+  CallTile : PpuPos → ℤ → ℕ → PpuPredCall
+  CallWin : PpuPos → ℤ → ℕ → PpuPredCall
+  CallNextLine : ℕ → ℤ → PpuPredCall
+  CallF1 : ℕ → ℕ → Bool → ℕ → ℤ → ℕ → PpuPredCall
+  CallF0 : ℕ → Bool → ℕ → ℤ → ℕ → PpuPredCall
+  CallLy0 : ℕ → ℤ → ℕ → PpuPredCall
+  CallN0f1 : Bool → ℕ → ℤ → ℕ → PpuPredCall
+  CallN0f0 : ℕ → ℤ → ℕ → PpuPredCall
+
+pub data PpuPredStep : Type 0 where
+  StepStop : PpuCore → ℕ → PpuPredStep
+  StepGo : PpuCore → PpuPredCall → PpuPredStep
+
+-- The `spx` of entry `k` of line `ly`'s sprite list.
+abbrev pub list_spx : PpuCore → ℕ → ℕ → ℕ
+list_spx p ly k = at p.oam_buf (at p.sprite_map (ly * 10 + k) + 1)
+
+-- The loop of `add_sprite_cycles`, at most `fuel` entries: the index reached and the sum.
+abbrev pub add_loop : PpuCore → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℤ → ℕ × ℤ
+add_loop p ly stop max_spx first zero k prev sum = (k, sum)
+add_loop p ly stop max_spx first (suc fuel) k prev sum =
+    cond (ltb k stop)
+        (let spx = list_spx p ly k in
+         cond (ltb max_spx spx)
+            (k, sum)
+            (let rel = sub32 spx first in
+             let dist = rel % 8 in
+             let tile_no = bit_and rel 4294967288 in
+             let cycles = cond (ltb dist 5 && not (eqb tile_no prev)) (11 - dist) 6 in
+             add_loop p ly stop max_spx first fuel (k + 1) tile_no (sum +ℤ pos cycles)))
+        (k, sum)
+
+abbrev pub add_sprite_cycles : PpuCore → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ × ℕ
+add_sprite_cycles p ly start stop max_spx first prev acc =
+    let r = add_loop p ly stop max_spx first (stop - start) start prev (pos 0) in
+    (r.0, w32 (acc + u32_of r.1))
+
+-- The sprite part of `tile`, on the list already sorted.
+abbrev pub tile_sprites_sorted : PpuCore → PpuPos → ℤ → ℤ → ℕ → ℕ
+tile_sprites_sorted p at_pos nwx tx c =
+    let ly = at_pos.ly in
+    let stop = num_sprites p ly in
+    let k = at_pos.next_sprite in
+    cond (leb stop k)
+        c
+        (let spx = pos (list_spx p ly k) in
+         let first = u32_of at_pos.endx % 8 in
+         let prev = bit_and (sub32 (u32_of at_pos.xpos) first) 4294967288 in
+         let d = at_pos.fno +ℤ spx -ℤ at_pos.xpos in
+         let early = ltb_ℤ d (pos 5) && leb_ℤ spx nwx in
+         let cycles = cond early (w32 (c + u32_of (pos 11 -ℤ d))) c in
+         let k1 = cond early (k + 1) k in
+         cond (ltb_ℤ nwx tx)
+            (let r = add_sprite_cycles p ly k1 stop (u32_of nwx) first prev cycles in
+             (add_sprite_cycles p ly r.0 stop (u32_of tx) (u32_of (nwx +ℤ pos 1)) 1 r.1).1)
+            (add_sprite_cycles p ly k1 stop (u32_of tx) first prev cycles).1)
+
+-- The window-start check: the position with its new window state, and whether the window starts.
+abbrev pub tile_open : PpuCore → PpuPos → PpuPos × Bool
+tile_open p at_pos =
+    let asked = not (eqb (bit_and at_pos.wds 1) 0) in
+    let x = u32_of at_pos.xpos in
+    (record at_pos { wds = cond asked (win_start_req p x at_pos.wds) at_pos.wds },
+        asked && win_start_req_result p x at_pos.wds)
+
+-- `tile` for a position not past the target.
+-- `tile` once it is known whether the window will start on the way (`hit`), with the cycles to
+-- the target.
+abbrev pub tile_hit : PpuCore → PpuPos → Bool → ℤ → ℕ → PpuPredStep
+tile_hit p q hit tx base =
+    let nwx = cond hit (pos p.wx) (pos 255) in
+    let opened = cond hit (w32 (base + 6)) base in
+    let cycles = cond (hit && eqb p.wx 0 && not (eqb (bit_and p.scx 7) 0))
+        (w32 (opened + 1)) opened in
+    cond (obj_en p || p.cgb)
+        (let sorted = ensure_sorted p q.ly in
+         StepStop sorted (tile_sprites_sorted sorted q nwx tx cycles))
+        (StepStop p cycles)
+
+-- What `tile_sprites` returns: the map sorted for the line, and the cycles on it.
+abbrev pub tile_sprites_result : PpuCore → PpuPos → ℤ → ℤ → ℕ → PpuCore × ℕ
+tile_sprites_result p q nwx tx c =
+    let sorted = ensure_sorted p q.ly in
+    (sorted, tile_sprites_sorted sorted q nwx tx c)
+
+-- Whether the window starts between the position and the target.
+abbrev pub tile_window : PpuCore → PpuPos → ℤ → Bool
+tile_window p q tx =
+    ltb (sub32 p.wx (u32_of q.xpos)) (sub32 (u32_of tx) (u32_of q.xpos)) && win_en p
+        && (q.we_master || eqb p.wy2 q.ly) && eqb (bit_and q.wds 2) 0
+        && (p.cgb || not (eqb p.wx 166))
+
+-- `tile` for a position not past the target.
+abbrev pub tile_body : PpuCore → PpuPos → ℤ → ℕ → PpuPredStep
+tile_body p q tx c = tile_hit p q (tile_window p q tx) tx (w32 (c + u32_of (tx -ℤ q.xpos)))
+
+abbrev pub tile_go : PpuCore → PpuPos → Bool → ℤ → ℕ → PpuPredStep
+tile_go p q starts tx c =
+    cond starts
+        (StepGo p (CallWin (record q { fno = pos 0 }) tx c))
+        (cond (ltb_ℤ tx q.xpos)
+            (StepGo p (CallNextLine q.wds tx))
+            (tile_body p q tx c))
+
+abbrev pub tile_step : PpuCore → PpuPos → ℤ → ℕ → PpuPredStep
+tile_step p at_pos tx c =
+    let opened = tile_open p at_pos in
+    tile_go p opened.0 opened.1 tx c
+
+-- With the window disabled on CGB mid-fetch: the next x and the cycles it takes.
+abbrev pub win_open : PpuCore → PpuPos → ℤ → ℤ → ℤ × ℤ
+win_open p at_pos tx cinc =
+    cond (not (win_en p) && p.cgb)
+        (let xinc = min_i32 cinc (min_i32 at_pos.endx (tx +ℤ pos 1) -ℤ at_pos.xpos) in
+         let live = pos (at p.sp_x (cond (ltb at_pos.next_sprite 11) at_pos.next_sprite 10)) in
+         cond ((obj_en p || p.cgb) && ltb_ℤ live (at_pos.xpos +ℤ xinc))
+            (live, cinc)
+            (at_pos.xpos +ℤ xinc, xinc))
+        (at_pos.xpos, cinc)
+
+abbrev pub win_cinc : PpuCore → PpuPos → ℤ
+win_cinc p at_pos =
+    cond (eqb_ℤ at_pos.fno (pos 0))
+        (pos 6 -ℤ at_pos.fno +ℤ pos (wx0_extra p at_pos.xpos at_pos.wds))
+        (pos 6 -ℤ at_pos.fno)
+
+-- `win` after the adjustment: `moved` is (next x, cycles it takes).
+abbrev pub win_go : PpuCore → PpuPos → ℤ → ℕ → ℤ × ℤ → PpuPredStep
+win_go p at_pos tx c moved =
+    cond (leb_ℤ moved.0 tx)
+        (StepGo p (CallTile
+            (record at_pos { xpos = moved.0; endx = min_i32 (pos 168) (moved.0 +ℤ pos 8); fno = pos 0 })
+            tx (w32 (c + u32_of moved.1))))
+        (StepStop p (sub32 (w32 (c + u32_of moved.1)) 1))
+
+abbrev pub win_step : PpuCore → PpuPos → ℤ → ℕ → PpuPredStep
+win_step p at_pos tx c =
+    cond (ltb_ℤ tx at_pos.xpos)
+        (StepGo p (CallNextLine at_pos.wds tx))
+        (win_go p at_pos tx c (win_open p at_pos tx (win_cinc p at_pos)))
+
+abbrev pub next_line_step : PpuCore → ℕ → ℤ → PpuPredStep
+next_line_step p wds_in tx =
+    let wy_hit = p.we_master || (eqb p.wy2 p.ly && win_en p) in
+    let wds = cond (eqb p.wx 166 && not p.cgb && ltb p.xpos 167 && wy_hit)
+        (bit_or 1 (cond (win_en p) 2 0))
+        wds_in in
+    let d = sub64 (next_m2_time p) p.now in
+    let cycles = w32 (cond p.ds (d / 2) d) in
+    cond (eqb p.ly 143)
+        (StepGo p (CallLy0 wds tx cycles))
+        (StepGo p (CallN0f0 wds tx cycles))
+
+abbrev pub f1_step : PpuCore → ℕ → ℕ → Bool → ℕ → ℤ → ℕ → PpuPredStep
+f1_step p xpos ly wm wds tx c =
+    let a = sub32 p.scx xpos % 8 in
+    let b = sub32 80 xpos in
+    let wait = cond (ltb a b) a b in
+    let lag = cond p.cgb 0 1 in
+    let sorted = ensure_sorted p ly in
+    let first = cond (ltb 0 (num_sprites sorted ly)) (list_spx sorted ly 0) 255 in
+    let cycles = w32 (w32 (w32 (c + wait) + lag) + x0_sprite_wait sorted first) in
+    let fno = cond (ltb (p.scx % 8) 5) (pos (p.scx % 8)) (pos 5) in
+    StepGo sorted (CallTile
+        (record {
+            xpos = pos 0;
+            endx = pos (8 - p.scx % 8);
+            ly = ly;
+            next_sprite = 0;
+            we_master = wm;
+            wds = wds;
+            fno = fno;
+        })
+        tx cycles)
+
+abbrev pub f0_step : PpuCore → ℕ → Bool → ℕ → ℤ → ℕ → PpuPredStep
+f0_step p ly wm wds_in tx c =
+    let wds = cond (not (eqb (bit_and wds_in 1) 0) && win_en p) 2 0 in
+    StepGo p (CallF1 0 ly wm wds tx c)
+
+abbrev pub ly0_step : PpuCore → ℕ → ℤ → ℕ → PpuPredStep
+ly0_step p wds tx c =
+    let wm = win_en p && eqb p.wy 0 in
+    let wait = u32_of (m3_start_line_cycle p -ℤ we_master_check_ly0 p) in
+    StepGo p (CallF0 0 wm wds tx (w32 (c + wait)))
+
+abbrev pub n0f1_step : PpuCore → Bool → ℕ → ℤ → ℕ → PpuPredStep
+n0f1_step p wm_in wds tx c =
+    let ly = (p.ly + 1) % 256 in
+    let wm = wm_in || (win_en p && eqb ly p.wy) in
+    let wait = u32_of (pos 2 +ℤ m3_start_line_cycle p) in
+    StepGo p (CallF0 ly wm wds tx (w32 (c + wait)))
+
+abbrev pub n0f0_step : PpuCore → ℕ → ℤ → ℕ → PpuPredStep
+n0f0_step p wds tx c =
+    let wm = p.we_master || (win_en p && eqb p.ly p.wy) in
+    StepGo p (CallN0f1 wm wds tx (w32 (c + 4)))
+
+abbrev pub predict_step : PpuCore → PpuPredCall → PpuPredStep
+predict_step p (CallTile q tx c) = tile_step p q tx c
+predict_step p (CallWin q tx c) = win_step p q tx c
+predict_step p (CallNextLine wds tx) = next_line_step p wds tx
+predict_step p (CallF1 xpos ly wm wds tx c) = f1_step p xpos ly wm wds tx c
+predict_step p (CallF0 ly wm wds tx c) = f0_step p ly wm wds tx c
+predict_step p (CallLy0 wds tx c) = ly0_step p wds tx c
+predict_step p (CallN0f1 wm wds tx c) = n0f1_step p wm wds tx c
+predict_step p (CallN0f0 wds tx c) = n0f0_step p wds tx c
+
+-- The answer when the fuel runs out (never, in the emulator).
+abbrev pub predict_left : PpuPredCall → ℕ
+predict_left (CallTile q tx c) = c
+predict_left (CallWin q tx c) = c
+predict_left (CallNextLine wds tx) = 0
+predict_left (CallF1 xpos ly wm wds tx c) = c
+predict_left (CallF0 ly wm wds tx c) = c
+predict_left (CallLy0 wds tx c) = c
+predict_left (CallN0f1 wm wds tx c) = c
+predict_left (CallN0f0 wds tx c) = c
+
+abbrev pub predict_after : (PpuCore → PpuPredCall → PpuCore × ℕ) → PpuPredStep → PpuCore × ℕ
+predict_after f (StepStop p c) = (p, c)
+predict_after f (StepGo p call) = f p call
+
+abbrev pub predict_run : ℕ → PpuCore → PpuPredCall → PpuCore × ℕ
+predict_run zero p call = (p, predict_left call)
+predict_run (suc k) p call = predict_after (predict_run k) (predict_step p call)
+
+abbrev pub cur_pos : PpuCore → ℤ → ℤ → PpuPos
+cur_pos p endx fno = record {
+    xpos = pos p.xpos;
+    endx = endx;
+    ly = p.ly;
+    next_sprite = p.next_sprite;
+    we_master = p.we_master;
+    wds = p.win_draw_state;
+    fno = fno;
+}
+
+abbrev pub tile_cur : PpuCore → ℤ → ℤ → ℤ → ℕ → PpuCore × ℕ
+tile_cur p endx fno tx c = predict_run 64 p (CallTile (cur_pos p endx fno) tx c)
+
+abbrev pub win_cur : PpuCore → ℤ → ℤ → ℤ → ℕ → PpuCore × ℕ
+win_cur p endx fno tx c = predict_run 64 p (CallWin (cur_pos p endx fno) tx c)
+
+abbrev pub load : PpuCore → ℤ → ℤ → ℕ → PpuCore × ℕ
+load p fno tx c =
+    let spr = obj_en p || p.cgb in
+    let cycles = cond spr (w32 (c + u32_of (pos 6 -ℤ fno))) c in
+    let next = cond spr (p.next_sprite + 1) p.next_sprite in
+    predict_run 64 p (CallTile
+        (record (cur_pos p (pos p.endx) (pos 5)) { next_sprite = next }) tx cycles)
+
+-- The line a mode-3 start belongs to: the next one if it is about to begin.
+abbrev pub m3_ly : PpuCore → ℕ
+m3_ly p = (p.ly + cond (ltb (sub64 p.ly_time p.now) 16) 1 0) % 256
+
+abbrev pub from_state_at : PpuPState → PpuCore → ℤ → ℕ → PpuCore × ℕ
+from_state_at PsM2Ly0 p tx c = predict_run 64 p (CallLy0 p.win_draw_state tx c)
+from_state_at PsM2LyNon0F0 p tx c = predict_run 64 p (CallN0f0 p.win_draw_state tx c)
+from_state_at PsM2LyNon0F1 p tx c = predict_run 64 p (CallN0f1 p.we_master p.win_draw_state tx c)
+from_state_at PsM3StartF0 p tx c =
+    predict_run 64 p (CallF0 (m3_ly p) p.we_master p.win_draw_state tx c)
+from_state_at PsM3StartF1 p tx c =
+    predict_run 64 p (CallF1 p.xpos p.ly p.we_master p.win_draw_state tx c)
+from_state_at PsTile0 p tx c = tile_cur p (min_i32 (pos 168) (pos p.xpos +ℤ pos 8)) (pos 0) tx c
+from_state_at PsTile1 p tx c = tile_cur p (pos p.endx) (pos 1) tx c
+from_state_at PsTile2 p tx c = tile_cur p (pos p.endx) (pos 2) tx c
+from_state_at PsTile3 p tx c = tile_cur p (pos p.endx) (pos 3) tx c
+from_state_at PsTile4 p tx c = tile_cur p (pos p.endx) (pos 4) tx c
+from_state_at PsTile5 p tx c = tile_cur p (pos p.endx) (pos 5) tx c
+from_state_at PsLoad0 p tx c = load p (pos 0) tx c
+from_state_at PsLoad1 p tx c = load p (pos 1) tx c
+from_state_at PsLoad2 p tx c = load p (pos 2) tx c
+from_state_at PsLoad3 p tx c = load p (pos 3) tx c
+from_state_at PsLoad4 p tx c = load p (pos 4) tx c
+from_state_at PsLoad5 p tx c = load p (pos 5) tx c
+from_state_at PsWin0 p tx c =
+    let stop = cond (eqb p.xpos p.endx)
+        (min_i32 (pos 168) (pos p.xpos +ℤ pos 8))
+        (pos p.endx) in
+    win_cur p stop (pos 0) tx c
+from_state_at PsWin1 p tx c = win_cur p (pos p.endx) (pos 1) tx c
+from_state_at PsWin2 p tx c = win_cur p (pos p.endx) (pos 2) tx c
+from_state_at PsWin3 p tx c = win_cur p (pos p.endx) (pos 3) tx c
+from_state_at PsWin4 p tx c = win_cur p (pos p.endx) (pos 4) tx c
+from_state_at PsWin5 p tx c = win_cur p (pos p.endx) (pos 5) tx c
+
+abbrev pub from_state : PpuCore → ℤ → ℕ → PpuCore × ℕ
+from_state p tx c = from_state_at p.state p tx c
+
+abbrev pub predicted_next_xpos_time : PpuCore → ℕ → PpuCore × ℕ
+predicted_next_xpos_time p xpos =
+    let r = from_state p (i32_of xpos) (neg_u32 p.cycles) in
+    (r.0, w64 (r.0.now + shl_ds r.0 r.1))

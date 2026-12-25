@@ -1,0 +1,224 @@
+-- The DMG OAM corruption bug (crates/ppu/src/oam_bug.rt; formulas of SameBoy Core/memory.c, MIT,
+-- Copyright (c) 2015-2024 Lior Halphon). `u16` values are numbers below 2^16.
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option, none, some
+from Rattle.ppu.specs.PpuState use PpuCore
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuLycnt use line_cycles
+from Rattle.ppu.specs.PpuLcd use oam_readable, oam_writable
+
+abbrev pub byte_at : PpuCore → ℕ → ℕ
+byte_at p i =
+    cond (ltb i 160) (at p.oam i) (cond (ltb (i - 160) 96) (at p.extra_oam (i - 160)) 0)
+
+abbrev pub set_byte : PpuCore → ℕ → ℕ → PpuCore
+set_byte p i v =
+    cond (ltb i 160) (record p { oam = set p.oam i v })
+        (cond (ltb (i - 160) 96) (record p { extra_oam = set p.extra_oam (i - 160) v }) p)
+
+abbrev pub word : PpuCore → ℕ → ℕ
+word p i = bit_or (byte_at p i) (byte_at p (i + 1) * 256 % 65536)
+
+abbrev pub set_word : PpuCore → ℕ → ℕ → PpuCore
+set_word p i v = set_byte (set_byte p i (bit_and v 255 % 256)) (i + 1) (v / 256 % 256)
+
+abbrev pub glitch : ℕ → ℕ → ℕ → ℕ
+glitch a b c = bit_xor (bit_and (bit_xor a c) (bit_xor b c)) c
+
+abbrev pub glitch_read : ℕ → ℕ → ℕ → ℕ
+glitch_read a b c = bit_or b (bit_and a c)
+
+abbrev pub glitch_read_secondary : ℕ → ℕ → ℕ → ℕ → ℕ
+glitch_read_secondary a b c d =
+    bit_or (bit_and b (bit_or (bit_or a c) d)) (bit_and (bit_and a c) d)
+
+abbrev pub glitch_tertiary : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+glitch_tertiary which a b c d e =
+    cond (eqb which 1) (bit_or c (bit_and (bit_and (bit_and a b) d) e))
+        (cond (eqb which 2)
+            (bit_or (bit_and c (bit_or (bit_or (bit_or a b) d) e))
+                (bit_and (bit_and (bit_and a b) d) e))
+            (bit_or (bit_and c (bit_or (bit_or (bit_or a b) d) e)) (bit_and (bit_and b d) e)))
+
+-- `!d & f` on `u16`.
+abbrev pub glitch_quaternary : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+glitch_quaternary b c d e f g h =
+    bit_or
+        (bit_and e (bit_or (bit_or (bit_or (bit_or h g) (bit_and (65535 - d) f)) c) b))
+        (bit_and (bit_and c g) h)
+
+-- The OAM row from the scan position `pos` (line cycle + 4) on line `line`.
+abbrev pub row_of : ℕ → ℕ → ℕ
+row_of line pos = cond (leb 144 line || leb 80 pos) 255 (pos / 4 * 8 % 256)
+
+abbrev pub accessed_row : PpuCore → ℕ
+accessed_row p =
+    cond (eqb (bit_and p.lcdc 128) 0) 255
+        (let pos = (line_cycles p p.cc + 4) % 4294967296 in
+            cond (leb 456 pos)
+                (row_of (cond (leb 154 (p.ly + 1)) 0 (p.ly + 1)) (pos - 456))
+                (row_of p.ly pos))
+
+abbrev pub scan_row : PpuCore → Option ℕ
+scan_row p =
+    cond (eqb p.accessed_oam_row 255 || ltb p.accessed_oam_row 8) none (some p.accessed_oam_row)
+
+-- `n` bytes copied upwards from `src` to `dst`, one at a time.
+abbrev pub copy_run : ℕ → ℕ → ℕ → PpuCore → PpuCore
+copy_run zero src dst p = p
+copy_run (suc n) src dst p = copy_run n (src + 1) (dst + 1) (set_byte p dst (byte_at p src))
+
+abbrev pub copy_row : PpuCore → ℕ → ℕ → PpuCore
+copy_row p src dst = copy_run 8 src dst p
+
+abbrev pub write_row : PpuCore → ℕ → PpuCore
+write_row p row =
+    copy_run 6 (row - 8 + 2) (row + 2)
+        (set_word p row (glitch (word p row) (word p (row - 8)) (word p (row - 4))))
+
+abbrev pub write_at : PpuCore → Option ℕ → PpuCore
+write_at p none = p
+write_at p (some row) = write_row p row
+
+abbrev pub write_corruption : PpuCore → PpuCore
+write_corruption p = write_at p (scan_row p)
+
+abbrev pub secondary : PpuCore → ℕ → PpuCore
+secondary p row =
+    cond (leb 152 row) p
+        (let v = glitch_read_secondary
+                (word p (row - 16)) (word p (row - 8)) (word p row) (word p (row - 4)) in
+            copy_row (set_word p (row - 8) v) (row - 8) (row - 16))
+
+abbrev pub tertiary : PpuCore → ℕ → ℕ → PpuCore
+tertiary p row which =
+    cond (leb 152 row) p
+        (let v = glitch_tertiary which (word p row) (word p (row - 4)) (word p (row - 8))
+                (word p (row - 16)) (word p (row - 32)) in
+            let q = set_word p (row - 8) v in
+            copy_row (copy_row q (row - 8) (row - 16)) (row - 8) (row - 32))
+
+abbrev pub quaternary : PpuCore → ℕ → PpuCore
+quaternary p row =
+    cond (leb 152 row) p
+        (let v = glitch_quaternary (word p row) (word p (row - 4)) (word p (row - 6))
+                (word p (row - 8)) (word p (row - 14)) (word p (row - 16)) (word p (row - 32)) in
+            let q = set_word p (row - 8) v in
+            copy_row (copy_row q (row - 8) (row - 16)) (row - 8) (row - 32))
+
+abbrev pub read_first : PpuCore → ℕ → PpuCore
+read_first p row =
+    let v = glitch_read (word p row) (word p (row - 8)) (word p (row - 4)) in
+    set_word (set_word p (row - 8) v) row v
+
+abbrev pub read_pattern : PpuCore → ℕ → PpuCore
+read_pattern p row =
+    cond (eqb (bit_and row 24) 16) (secondary p row)
+        (cond (eqb (bit_and row 24) 0)
+            (cond (eqb row 64) (quaternary p row)
+                (cond (eqb row 32) (tertiary p row 2)
+                    (cond (eqb row 96) (tertiary p row 3) (tertiary p row 1))))
+            (read_first p row))
+
+abbrev pub read_row : PpuCore → ℕ → PpuCore
+read_row p row =
+    let q = copy_row (read_pattern p row) (row - 8) row in
+    cond (eqb row 128) (copy_row q row 0) q
+
+abbrev pub read_at : PpuCore → Option ℕ → PpuCore
+read_at p none = p
+read_at p (some row) = read_row p row
+
+abbrev pub read_corruption : PpuCore → PpuCore
+read_corruption p = read_at p (scan_row p)
+
+abbrev pub last_word : PpuCore → ℕ → ℕ → PpuCore
+last_word p a t =
+    let wa = word p 156 in
+    let wb = word p (bit_and t 254) in
+    let wc = word p (bit_and a 248) in
+    let k = bit_and a 7 in
+    cond (ltb k 2)
+        (set_word p (bit_and t 254) (bit_or (bit_or (bit_and wa wb) (bit_and wa wc)) (bit_and wb wc)))
+        (cond (ltb k 4)
+            (let wc2 = word p (bit_and a 254) in
+                set_word p (bit_and t 254)
+                    (bit_or (bit_or (bit_and wa wb) (bit_and wa wc2)) (bit_and wb wc2)))
+            (cond (ltb k 6) p (set_word p (bit_and t 254) (glitch_read wa wb wc))))
+
+abbrev pub edge_read_last : PpuCore → ℕ → PpuCore
+edge_read_last p a =
+    copy_row (last_word p a (bit_or (bit_and a 7) 152)) 152 (bit_and a 248)
+
+abbrev pub edge_read_row0 : PpuCore → ℕ → PpuCore
+edge_read_row0 p a =
+    let v = glitch_read (word p 0) (word p (bit_and a 248)) (word p (bit_and a 254)) in
+    let q = set_word (set_word p (bit_and a 248) v) 0 v in
+    copy_run 6 (bit_and a 248 + 2) 2 q
+
+abbrev pub edge_read : PpuCore → ℕ → PpuCore
+edge_read p addr =
+    let a = bit_and addr 255 in
+    cond (leb 160 a) p
+        (cond (eqb p.accessed_oam_row 0) (edge_read_row0 p a)
+            (cond (eqb p.accessed_oam_row 160) (edge_read_last p a) p))
+
+-- One byte of the row 0xA0 write glitch.
+abbrev pub edge_byte : PpuCore → ℕ → ℕ → ℕ
+edge_byte p ai i =
+    cond (eqb (bit_and i 6) (bit_and ai 6))
+        (bit_and (glitch (at p.oam (bit_and ai 248 + i)) (at p.oam 156) (at p.oam (152 + i))) 255 % 256)
+        (at p.oam (152 + i))
+
+abbrev pub edge_run : ℕ → ℕ → ℕ → PpuCore → PpuCore
+edge_run zero ai i p = p
+edge_run (suc n) ai i p =
+    edge_run n ai (i + 1) (record p { oam = set p.oam (bit_and ai 248 + i) (edge_byte p ai i) })
+
+abbrev pub oam_run : ℕ → ℕ → ℕ → PpuCore → PpuCore
+oam_run zero b i p = p
+oam_run (suc n) b i p =
+    oam_run n b (i + 1) (record p { oam = set p.oam i (at p.oam (b + i)) })
+
+abbrev pub set_oam : PpuCore → ℕ → ℕ → PpuCore
+set_oam p i v = record p { oam = set p.oam i v }
+
+abbrev pub write_row0 : PpuCore → ℕ → PpuCore
+write_row0 p ai =
+    let b = bit_and ai 248 in
+    let g0 = glitch (at p.oam 0) (at p.oam b) (at p.oam (bit_and ai 254)) in
+    let q = set_oam p 0 (bit_and g0 255 % 256) in
+    let g1 = glitch (at q.oam 1) (at q.oam (b + 1)) (at q.oam (bit_or (bit_and ai 254) 1)) in
+    oam_run 6 b 2 (set_oam q 1 (bit_and g1 255 % 256))
+
+abbrev pub write_low : PpuCore → ℕ → ℕ → PpuCore
+write_low p ai v =
+    let q = cond (eqb p.accessed_oam_row 160) (edge_run 8 ai 0 p) p in
+    let r = set_oam q ai v in
+    cond (eqb r.accessed_oam_row 0) (write_row0 r ai) r
+
+abbrev pub dmg_edge_write : PpuCore → ℕ → ℕ → PpuCore
+dmg_edge_write p a v =
+    cond (ltb a 160) (write_low p a v)
+        (cond (eqb p.accessed_oam_row 0) (set_oam p (bit_and a 7) v) p)
+
+-- `trigger` after the row is recorded: the LCD says what is blocked at the clock.
+abbrev pub trigger_at : PpuCore → ℕ → ℕ → PpuCore
+trigger_at q addr kind =
+    let w = oam_writable q q.cc in
+    let r = oam_readable w.0 q.cc in
+    let s = r.0 in
+    cond (eqb kind 0)
+        (cond (not w.1) (read_corruption s)
+            (cond (not s.oam_dma && not r.1) (edge_read s addr) s))
+        (cond (eqb kind 1 && w.1) s (write_corruption s))
+
+abbrev pub trigger : PpuCore → ℕ → ℕ → PpuCore
+trigger p addr kind =
+    cond (p.cgb || ltb addr 65024 || ltb 65279 addr) p
+        (trigger_at (record p { accessed_oam_row = accessed_row p }) addr kind)

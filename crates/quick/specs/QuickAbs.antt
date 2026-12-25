@@ -1,0 +1,25 @@
+-- lib.rt `Quick` as the specification's parts of it. SPDX-License-Identifier: GPL-2.0-only.
+-- Not exported to Lean: it names the compiler's types and only renames fields.
+
+from Rattle.quick.types use Quick, Stop
+from Rattle.quick.specs.QuickMachine use QState
+from Rattle.quick.specs.QuickStep use QAll, QStop
+
+abbrev pub qstate : Quick → QState
+qstate q = record {
+  synced = q.synced; cart_at = q.cart_at; rom_lo = q.rom_lo; rom_hi = q.rom_hi;
+  wram_hi = q.wram_hi; boot = q.boot; if_until = q.if_until; if_valid = q.if_valid;
+}
+
+abbrev pub qall : Quick → QAll
+qall q = record {
+  synced = q.synced; cart_at = q.cart_at; apu_owed = q.apu_owed; next_event = q.next_event;
+  rom_lo = q.rom_lo; rom_hi = q.rom_hi; wram_hi = q.wram_hi; boot = q.boot; if_until = q.if_until;
+  if_valid = q.if_valid;
+}
+
+abbrev pub qstop : Stop → QStop
+qstop s = record {
+  ticks = s.ticks; cycles = s.cycles; on_frame = s.on_frame; on_serial = s.on_serial; pc = s.pc;
+  opcode = s.opcode;
+}

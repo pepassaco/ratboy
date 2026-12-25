@@ -258,6 +258,7 @@ theorem dots_before (p len : Nat) (now k : UInt64) (hk : 1 ≤ k.toNat)
 `synced`, set no bit of IF that `ie` enables and end no frame. -/
 theorem next_event_sound (Good : Gb P A → Prop) (quiet : QuietPpu Good) (gb : Gb P A) (q : Lag)
     (ie : UInt8) (j : Nat) (hg : Good gb) (hn : q.synced.toNat < 2 ^ 62)
+    (hroom : (DmaPpu.cc gb.ppu).toNat + 2 * (j * ticks_per_t gb) < ROOM)
     (hk : ∀ k, next_ppu_dot gb ie = some k → 1 ≤ k.toNat ∧ q.synced.toNat + 2 * k.toNat < 2 ^ 63)
     (h : q.synced.toNat + j * ticks_per_t gb < (next_event_for gb q ie).toNat) :
     let g0 : Gb P A := { gb with counters := { gb.counters with ticks := q.synced } }
@@ -282,7 +283,9 @@ theorem next_event_sound (Good : Gb P A → Prop) (quiet : QuietPpu Good) (gb : 
     rw [this] at h e1 e2
     dsimp only at h e1 e2
     omega
-  have ppu := quiet gb ie (hits gb.tick_phase.toNat len 2) hg dots
+  have hle : hits gb.tick_phase.toNat len 2 ≤ len := by
+    unfold hits; dsimp only; split <;> omega
+  have ppu := quiet gb ie (hits gb.tick_phase.toNat len 2) hg (by rw [hlen] at hroom; omega) dots
   have tpt0 : ticks_per_t g0 = ticks_per_t gb := rfl
   have ph0 : g0.tick_phase = gb.tick_phase := rfl
   rw [run_t_eq, tpt0, hlen, ticks_parts]
@@ -339,5 +342,69 @@ theorem next_event_sound (Good : Gb P A → Prop) (quiet : QuietPpu Good) (gb : 
   have hS : q.synced.toNat + len < (next_serial gb q.synced ie).toNat := Nat.lt_of_lt_of_le h e1.2
   have c := C_quiet y q.synced ie j hn (by rw [nt, yt, hlen]; exact hT) (by rw [ns, yt, hlen]; exact hS)
   exact ⟨c.1.trans (by rw [yk.1]; exact ppu.1), by rw [c.2, yk.2.1]; exact ppu.2⟩
+
+/-! ## The PPU's held requests -/
+
+theorem C_hold (gb : Gb P A) : (C gb).ppu_irq_hold = gb.ppu_irq_hold := by
+  unfold C S1 Tn Fr
+  split <;> rfl
+
+theorem iter_C_hold (n : Nat) (gb : Gb P A) : (iter C n gb).ppu_irq_hold = gb.ppu_irq_hold := by
+  induction n generalizing gb with
+  | zero => rfl
+  | succ n ih => exact (ih (C gb)).trans (C_hold gb)
+
+/-- **`next_event_for` is sound for the held requests too** (`QuietHold`): `j` T-cycles that end
+before the tick it names put no request `ie` enables on hold. -/
+theorem next_event_hold (Good : Gb P A → Prop) (qh : QuietHold Good) (gb : Gb P A) (q : Lag)
+    (ie : UInt8) (j : Nat) (hg : Good gb)
+    (hroom : (DmaPpu.cc gb.ppu).toNat + 2 * (j * ticks_per_t gb) < ROOM)
+    (hk : ∀ k, next_ppu_dot gb ie = some k → 1 ≤ k.toNat ∧ q.synced.toNat + 2 * k.toNat < 2 ^ 63)
+    (h : q.synced.toNat + j * ticks_per_t gb < (next_event_for gb q ie).toNat) :
+    let g0 : Gb P A := { gb with counters := { gb.counters with ticks := q.synced } }
+    (run_t j g0).ppu_irq_hold &&& ie = gb.ppu_irq_hold &&& ie := by
+  intro g0
+  unfold next_event_for at h
+  dsimp only at h
+  have e1 := earlier_le
+    (earlier (match next_ppu_dot gb ie with
+      | some k => dot_tick q.synced gb.tick_phase.toNat k
+      | none => DISABLED) (next_timer gb q.synced ie)) (next_serial gb q.synced ie)
+  have e2 := earlier_le (match next_ppu_dot gb ie with
+      | some k => dot_tick q.synced gb.tick_phase.toNat k
+      | none => DISABLED) (next_timer gb q.synced ie)
+  generalize hlen : j * ticks_per_t gb = len at h
+  have dots : ∀ k, next_ppu_dot gb ie = some k → hits gb.tick_phase.toNat len 2 < k.toNat := by
+    intro k e
+    have a := hk k e
+    refine dots_before _ _ q.synced k a.1 a.2 ?_
+    have : (next_ppu_dot gb ie) = some k := e
+    rw [this] at h e1 e2
+    dsimp only at h e1 e2
+    omega
+  have hle : hits gb.tick_phase.toNat len 2 ≤ len := by
+    unfold hits; dsimp only; split <;> omega
+  have ppu := qh gb ie (hits gb.tick_phase.toNat len 2) hg (by rw [hlen] at hroom; omega) dots
+  have tpt0 : ticks_per_t g0 = ticks_per_t gb := rfl
+  have ph0 : g0.tick_phase = gb.tick_phase := rfl
+  rw [run_t_eq, tpt0, hlen, ticks_parts]
+  unfold parts
+  dsimp only
+  rw [ph0, iter_C_hold, Kt_iter, Ap_iter]
+  dsimp only
+  generalize hits gb.tick_phase.toNat len 2 = d at ppu
+  have same : iter ppu_dot d (Ht len g0) =
+      { iter ppu_dot d gb with
+        tick_phase := gb.tick_phase + UInt8.ofNat len,
+        counters := { (iter ppu_dot d gb).counters with ticks := q.synced + UInt64.ofNat len } } := by
+    refine iter_comm ppu_dot (fun y => { y with
+      tick_phase := gb.tick_phase + UInt8.ofNat len,
+      counters := { y.counters with ticks := q.synced + UInt64.ofNat len } }) ?_ d gb
+    intro y
+    refine (ppu_dot_set y y.apu y.cart (gb.tick_phase + UInt8.ofNat len)
+      (q.synced + UInt64.ofNat len)).trans ?_
+    rw [← (ppu_dot_keeps y).apu, ← (ppu_dot_keeps y).cart]
+  rw [same]
+  exact ppu
 
 end Ratboy.Quick.Behind

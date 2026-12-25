@@ -185,22 +185,37 @@ pub record GbRegsCore : Type 0 where
   pub pc : ℕ
   pub ime : Bool
 
-abbrev pub dmg_regs : GbRegsCore
-dmg_regs = record {
-  a = 1; f = 176; b = 0; c = 19; d = 0; e = 216; h = 1; l = 77; sp = 65534; pc = 256; ime = false;
+abbrev pub dmg_regs : ℕ → GbRegsCore
+dmg_regs checksum = record {
+  a = 1; f = cond (eqb checksum 0) 128 176; b = 0; c = 19; d = 0; e = 216; h = 1; l = 77;
+  sp = 65534; pc = 256; ime = false;
 }
 
-abbrev pub cgb_regs : Bool → GbRegsCore
-cgb_regs compat =
+-- The titles for whose sum the CGB boot ROM leaves HL = $991A.
+abbrev pub logo_title : ℕ → Bool
+logo_title title_b = eqb title_b 67 || eqb title_b 88
+
+abbrev pub compat_regs : ℕ → ℕ → GbRegsCore
+compat_regs checksum title_b =
+    record (dmg_regs checksum) {
+        a = 17; f = 128; b = title_b; c = 0; d = 0; e = 8;
+        h = cond (logo_title title_b) 153 0;
+        l = cond (logo_title title_b) 26 124;
+    }
+
+abbrev pub cgb_regs : Bool → ℕ → ℕ → GbRegsCore
+cgb_regs compat checksum title_b =
     cond compat
-        (record dmg_regs { a = 17; f = 128; b = 0; c = 0; d = 0; e = 8; h = 0; l = 124 })
-        (record dmg_regs { a = 17; f = 128; b = 0; c = 0; d = 255; e = 86; h = 0; l = 13 })
+        (compat_regs checksum title_b)
+        (record (dmg_regs checksum) { a = 17; f = 128; b = 0; c = 0; d = 255; e = 86; h = 0; l = 13 })
 
 abbrev pub agb_regs : GbRegsCore → Bool → GbRegsCore
 agb_regs r agb = cond agb (record r { b = (r.b + 1) % 256; f = 0 }) r
 
-abbrev pub post_boot_regs : Bool → Bool → Bool → GbRegsCore
-post_boot_regs cgb agb compat = cond cgb (agb_regs (cgb_regs compat) agb) dmg_regs
+-- Arguments: CGB, AGB, DMG cartridge on a CGB, header checksum, B of the compatibility path.
+abbrev pub post_boot_regs : Bool → Bool → Bool → ℕ → ℕ → GbRegsCore
+post_boot_regs cgb agb compat checksum title_b =
+    cond cgb (agb_regs (cgb_regs compat checksum title_b) agb) (dmg_regs checksum)
 
 -- ---- Power (power.rt) ----
 

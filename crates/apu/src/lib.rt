@@ -169,7 +169,9 @@ impl Apu {
 
     /// The same as `dots` calls of `tick`; on the default core in time
     /// proportional to the number of events.
-    pub fn run(&mut self, dots: u64) {
+    pub fn run(&mut self, dots: u64)
+        ensures { specs.abs.apu self.new ≡ specs.run.apu_run dots (specs.abs.apu self.old) }
+    {
         match self {
             Apu::Gambatte(a) => a.run(dots),
         }

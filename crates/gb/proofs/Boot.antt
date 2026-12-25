@@ -1,0 +1,534 @@
+-- Proofs of init.rt's and power.rt's boot contracts that the default tactic leaves.
+-- SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod Boot ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, ℕ, ◌+◌, ◌-◌, ◌<◌
+from native.Bool use eqb
+from RattleGenerated.Prelude use inl, inr, refl
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Option use none, some
+from std.List use List
+from native.List use get_elem?
+from Prim.Native.Nat use ◌%◌, ◌^◌
+from std.Path use ◌≡◌, ap, subst, sym, ◌∙◌
+from Rattle.gb.specs.GbBoot use boot_choice, dmg_cartridge, filled, finished, header_choice, started, title_sum, boot_hram, boot_wram, logo_title_b, row_letter, row_scan, row_sum, title_row, zero_bank2
+from Rattle.cart.specs.CartHuc3 use byte_at
+from Rattle.gb.specs.GbDmaAbs use cgb
+from Rattle.gb.specs.GbPower use
+    made_booted, booted_up, power_up, made, copy_into, least, zeros, unusable_init, wram_size,
+    timer_on, cpu_on
+from Rattle.gb.specs.GbBoot use apply_io, post_boot, put_from
+from Rattle.gb.specs.GbCycle use settled
+from Rattle.gb.specs.GbDma use idle
+from Rattle.gb.specs.GbHdma use GbHdmaCore, RqNone
+from Rattle.gb.specs.GbConsole use serial_idle, joypad_power_on
+from Rattle.ppu.specs.PpuState use PpuState
+from Rattle.apu.specs.ApuState use ApuCore
+from native.List use replicate, length, take
+from std.List use ◌++◌
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_copies
+from std.List use List, [], ◌∷◌
+from native.Bool use eqb
+from Prim.Native.Nat use zero, suc, ◌-◌
+from Rattle.gb.specs.GbMachine use GbCore
+from Rattle.gb.specs.GbMachineAbs use gb, config, counters, init
+from Rattle.gb.specs.GbAbs use timer
+from Rattle.gb.specs.GbDmaAbs use dma
+from Rattle.gb.specs.GbHdmaAbs use hdma
+from Rattle.gb.specs.GbConsoleAbs use serial, joypad
+from Rattle.cpu.specs.Abs use core
+from Rattle.gb.specs.GbBootAbs use choice
+from Rattle.cart.specs.CartBoard use header_byte, power_cycle
+from Rattle.gb.specs.GbConsole use resets_after
+from Rattle.ppu.specs.PpuAbs use ppu
+from Rattle.apu.specs.ApuAbs use apu
+from Rattle.cart.specs.CartAbs use cart
+from Rattle.gb.crate.needs use
+    init-title_row-returns-then-truncating_cast-goal, init-title_row-loop-i-preserved-goal,
+    power-boot_clear-returns-goal, power-boot_fill-returns-goal,
+    power-post_boot-returns-clause-machine-goal,
+    power-power_up-returns-clause-machine-goal,
+    power-fresh-returns-clause-machine-goal,
+    power-settle-returns-clause-up-goal
+
+-- ---- title_row: one step of the scan.
+
+pub boot-hit : (i any sum letter : ℕ) → i < 108
+    → (eqb (byte_at row_sum i) sum && eqb (byte_at row_letter i) letter) ≡ true
+    → row_scan (108 - i) i any sum letter ≡ i
+boot-hit i any sum letter lt h =
+  let n : 108 - i ≡ suc (107 - i) = omega only (lt) in
+  let step : row_scan (suc (107 - i)) i any sum letter
+      ≡ cond (eqb (byte_at row_sum i) sum && eqb (byte_at row_letter i) letter) i
+          (row_scan (107 - i) (i + 1)
+              (cond (eqb (byte_at row_sum i) sum && eqb (byte_at row_letter i) 256) i any)
+              sum letter) = refl in
+  ap (λ k. row_scan k i any sum letter) n ∙ step
+    ∙ ap (λ c. cond c i
+          (row_scan (107 - i) (i + 1)
+              (cond (eqb (byte_at row_sum i) sum && eqb (byte_at row_letter i) 256) i any)
+              sum letter)) h
+
+pub boot-miss : (i any sum letter : ℕ) → i < 108
+    → (eqb (byte_at row_sum i) sum && eqb (byte_at row_letter i) letter) ≡ false
+    → row_scan (108 - i) i any sum letter
+        ≡ row_scan (107 - i) (i + 1)
+            (cond (eqb (byte_at row_sum i) sum && eqb (byte_at row_letter i) 256) i any)
+            sum letter
+boot-miss i any sum letter lt h =
+  let n : 108 - i ≡ suc (107 - i) = omega only (lt) in
+  let step : row_scan (suc (107 - i)) i any sum letter
+      ≡ cond (eqb (byte_at row_sum i) sum && eqb (byte_at row_letter i) letter) i
+          (row_scan (107 - i) (i + 1)
+              (cond (eqb (byte_at row_sum i) sum && eqb (byte_at row_letter i) 256) i any)
+              sum letter) = refl in
+  ap (λ k. row_scan k i any sum letter) n ∙ step
+    ∙ ap (λ c. cond c i
+          (row_scan (107 - i) (i + 1)
+              (cond (eqb (byte_at row_sum i) sum && eqb (byte_at row_letter i) 256) i any)
+              sum letter)) h
+
+pub boot-byte : (l : List ℕ) (i v : ℕ) → get_elem? l i ≡ some v → byte_at l i ≡ v
+boot-byte l i v h = ap (λ o. elim o [ none ↦ 0 | some x ↦ x ]) h
+
+pub init-title_row-returns-then-truncating_cast
+    {𝓁} : init-title_row-returns-then-truncating_cast-goal {𝓁}
+init-title_row-returns-then-truncating_cast known =
+  let s : byte_at row_sum known.loop-i.i ≡ known.element-value.value =
+    boot-byte row_sum known.loop-i.i known.element-value.value known.element-value.is in
+  let l : byte_at row_letter known.loop-i.i ≡ known.element-value-2.value =
+    boot-byte row_letter known.loop-i.i known.element-value-2.value known.element-value-2.is in
+  let h : (eqb (byte_at row_sum known.loop-i.i) known.args.sum
+        && eqb (byte_at row_letter known.loop-i.i) known.args.letter) ≡ true =
+    grind (s, l, known.if-sum.is, known.if-truncating_cast.is) in
+  sym (boot-hit known.loop-i.i known.loop-i.any known.args.sum known.args.letter
+      (known.check_bound.ensures.value) h) ∙ known.loop-i.invariant
+
+pub init-title_row-loop-i-preserved {𝓁} : init-title_row-loop-i-preserved-goal {𝓁}
+init-title_row-loop-i-preserved known =
+  let lt : known.loop-i.i < 108 = known.check_bound.ensures.value in
+  let s : byte_at row_sum known.loop-i.i ≡ known.element-value.value =
+    boot-byte row_sum known.loop-i.i known.element-value.value known.element-value.is in
+  let h : (eqb (byte_at row_sum known.loop-i.i) known.args.sum
+          && eqb (byte_at row_letter known.loop-i.i) known.args.letter) ≡ false
+      × (known.if-sum.any
+          ≡ cond (eqb (byte_at row_sum known.loop-i.i) known.args.sum
+                  && eqb (byte_at row_letter known.loop-i.i) 256)
+              known.loop-i.i known.loop-i.any) =
+    elim known.if-sum.branch [
+      inl way ↦
+        let l : byte_at row_letter known.loop-i.i ≡ way.element-value-2.value =
+          boot-byte row_letter known.loop-i.i way.element-value-2.value way.element-value-2.is in
+        (grind (s, l, way.if-sum.is, way.if-truncating_cast.is),
+         elim way.if-eq256.branch [
+           inl w ↦ grind (s, l, way.if-sum.is, w.if-eq256.is, w.any-is, way.any-is)
+         | inr w ↦ grind (s, l, way.if-sum.is, w.if-eq256.is, w.any-is, way.any-is)
+         ])
+    | inr way ↦ (grind (s, way.if-sum.is), grind (s, way.if-sum.is, way.any-is))
+    ] in
+  let m : (known.loop-i.i + 1) % (2 ^ 64) ≡ known.loop-i.i + 1 = omega only (lt) in
+  let n : 108 - (known.loop-i.i + 1) ≡ 107 - known.loop-i.i = omega only (lt) in
+  let step : row_scan (108 - known.loop-i.i) known.loop-i.i known.loop-i.any known.args.sum
+        known.args.letter
+      ≡ row_scan (108 - (known.loop-i.i + 1)) (known.loop-i.i + 1) known.if-sum.any known.args.sum
+          known.args.letter =
+    boot-miss known.loop-i.i known.loop-i.any known.args.sum known.args.letter lt h.0
+      ∙ ap (λ a. row_scan (107 - known.loop-i.i) (known.loop-i.i + 1) a known.args.sum
+              known.args.letter) (sym h.1)
+      ∙ ap (λ k. row_scan k (known.loop-i.i + 1) known.if-sum.any known.args.sum known.args.letter)
+          (sym n) in
+  rw (known.wide_words.address_space, m) (sym step ∙ known.loop-i.invariant)
+
+-- ---- boot_clear: the loop ends with the whole bank cleared.
+
+pub power-boot_clear-returns {𝓁} : power-boot_clear-returns-goal {𝓁}
+power-boot_clear-returns known =
+  let e : known.loop-i-2.i - 8192 ≡ 4096 =
+    omega only (known.loop-i-2-test.is, known.loop-i-2.is-between.0, known.loop-i-2.is-between.1) in
+  let w : known.loop-i-2.gb-wram ≡ zero_bank2 known.args.gb.old.wram 4096 =
+    known.loop-i-2.invariant.0 ∙ ap (λ n. zero_bank2 known.args.gb.old.wram n) e in
+  let h = known.end-gb
+    ∙ ap (λ v. record known.args.gb.old { wram = v; ppu = known.borrow-load_palettes.new }) w in
+  subst (λ p. known.args.gb.new
+          ≡ record known.args.gb.old { wram = zero_bank2 known.args.gb.old.wram 4096; ppu = p })
+    (sym (ap (λ g. g.ppu) h)) h
+
+-- ---- boot_fill: the three parts it runs, each changing its own fields.
+
+pub power-boot_fill-returns {𝓁} : power-boot_fill-returns-goal {𝓁}
+power-boot_fill-returns known =
+  let g2 = known.if-is_cgb.gb in
+  let h : known.args.gb.new
+      ≡ record g2 {
+          hram = boot_hram (cgb g2.config.model) known.args.dmg_cart
+              (logo_title_b known.args.choice.now.title_b) (cart g2.cart) g2.hram;
+          ppu = known.args.gb.new.ppu;
+        } =
+    known.boot_ppu.ensures.value
+      ∙ ap (λ b. record b { ppu = known.args.gb.new.ppu }) known.boot_memory.ensures.value in
+  elim known.if-is_cgb.branch [
+    inl way ↦
+      let c : cgb known.args.gb.old.config.model ≡ true =
+        sym known.is_cgb.ensures.value ∙ way.if-is_cgb.is in
+      let e : g2 ≡ record known.args.gb.old {
+            wram = zero_bank2 known.args.gb.old.wram 4096; ppu = way.borrow-boot_clear.new.ppu;
+          } =
+        way.gb-is ∙ way.boot_clear.ensures.value in
+      let k = h ∙ ap (λ g. record g {
+            hram = boot_hram (cgb g.config.model) known.args.dmg_cart
+                (logo_title_b known.args.choice.now.title_b) (cart g.cart) g.hram;
+            ppu = known.args.gb.new.ppu;
+          }) e in
+      let w : boot_wram (cgb known.args.gb.old.config.model) known.args.gb.old.wram
+          ≡ zero_bank2 known.args.gb.old.wram 4096 =
+        ap (λ b. boot_wram b known.args.gb.old.wram) c in
+      k ∙ ap (λ v. record known.args.gb.old {
+            wram = v;
+            hram = boot_hram (cgb known.args.gb.old.config.model) known.args.dmg_cart
+                (logo_title_b known.args.choice.now.title_b) (cart known.args.gb.old.cart)
+                known.args.gb.old.hram;
+            ppu = known.args.gb.new.ppu;
+          }) (sym w)
+  | inr way ↦
+      let c : cgb known.args.gb.old.config.model ≡ false =
+        sym known.is_cgb.ensures.value ∙ way.if-is_cgb.is in
+      let k = h ∙ ap (λ g. record g {
+            hram = boot_hram (cgb g.config.model) known.args.dmg_cart
+                (logo_title_b known.args.choice.now.title_b) (cart g.cart) g.hram;
+            ppu = known.args.gb.new.ppu;
+          }) way.gb-is in
+      let w : boot_wram (cgb known.args.gb.old.config.model) known.args.gb.old.wram
+          ≡ known.args.gb.old.wram =
+        ap (λ b. boot_wram b known.args.gb.old.wram) c in
+      k ∙ ap (λ v. record known.args.gb.old {
+            wram = v;
+            hram = boot_hram (cgb known.args.gb.old.config.model) known.args.dmg_cart
+                (logo_title_b known.args.choice.now.title_b) (cart known.args.gb.old.cart)
+                known.args.gb.old.hram;
+            ppu = known.args.gb.new.ppu;
+          }) (sym w)
+  ]
+
+-- ---- post_boot: the header's choices, then the three stages.
+
+pub power-post_boot-returns-clause-machine
+    {𝓁} : power-post_boot-returns-clause-machine-goal {𝓁}
+power-post_boot-returns-clause-machine known =
+  let g = gb known.args.gb.old in
+  let d : known.after-if-cgb.dmg_cart ≡ dmg_cartridge g =
+    elim known.after-if-cgb.branch [
+      inl way ↦ grind (dmg_cartridge, way.if-cgb.is, way.if-flag-eq0.is, way.dmg_cart-is,
+          known.is_cgb-cgb.ensures.value, known.header_byte-flag.ensures.value)
+    | inr way ↦
+        elim way.not-then-cgb.branch [
+          inl w ↦ grind (dmg_cartridge, w.if-cgb.is, way.dmg_cart-is, known.is_cgb-cgb.ensures.value)
+        | inr w ↦ grind (dmg_cartridge, w.if-cgb.is, w.if-flag-eq0.is, way.dmg_cart-is,
+              known.is_cgb-cgb.ensures.value, known.header_byte-flag.ensures.value)
+        ]
+    ] in
+  let c : choice known.boot_choice-choice.result ≡ header_choice g =
+    known.boot_choice-choice.ensures.value
+      ∙ ap (λ v. boot_choice v known.header_byte.result known.header_byte-2.result
+            known.header_byte-3.result known.header_byte-4.result known.is_cgb-cgb.result
+            known.after-if-cgb.dmg_cart) known.header_sum-sum.ensures.value
+      ∙ ap (λ v. boot_choice (title_sum g.cart 16) v known.header_byte-2.result
+            known.header_byte-3.result known.header_byte-4.result known.is_cgb-cgb.result
+            known.after-if-cgb.dmg_cart) known.header_byte.ensures.value
+      ∙ ap (λ v. boot_choice (title_sum g.cart 16) (header_byte g.cart 311) v
+            known.header_byte-3.result known.header_byte-4.result known.is_cgb-cgb.result
+            known.after-if-cgb.dmg_cart) known.header_byte-2.ensures.value
+      ∙ ap (λ v. boot_choice (title_sum g.cart 16) (header_byte g.cart 311)
+            (header_byte g.cart 331) v known.header_byte-4.result known.is_cgb-cgb.result
+            known.after-if-cgb.dmg_cart) known.header_byte-3.ensures.value
+      ∙ ap (λ v. boot_choice (title_sum g.cart 16) (header_byte g.cart 311)
+            (header_byte g.cart 331) (header_byte g.cart 324) v known.is_cgb-cgb.result
+            known.after-if-cgb.dmg_cart) known.header_byte-4.ensures.value
+      ∙ ap (λ v. boot_choice (title_sum g.cart 16) (header_byte g.cart 311)
+            (header_byte g.cart 331) (header_byte g.cart 324) (header_byte g.cart 325) v
+            known.after-if-cgb.dmg_cart) known.is_cgb-cgb.ensures.value
+      ∙ ap (λ v. boot_choice (title_sum g.cart 16) (header_byte g.cart 311)
+            (header_byte g.cart 331) (header_byte g.cart 324) (header_byte g.cart 325) g.config.cgb v)
+          d in
+  let apu1 = apu known.args.gb.new.apu in
+  let ppu1 = ppu known.args.gb.new.ppu in
+  let filled1 : gb known.borrow-boot_fill.new
+      ≡ filled (gb known.borrow-boot_start.new) known.after-if-cgb.dmg_cart
+          (choice known.boot_choice-choice.result) (ppu known.borrow-boot_fill.new.ppu) =
+    ap gb known.boot_fill.ensures.value in
+  known.boot_finish.ensures.machine
+    ∙ ap (λ x. finished x known.after-if-cgb.dmg_cart ppu1 apu1) filled1
+    ∙ ap (λ x. finished
+          (filled x known.after-if-cgb.dmg_cart (choice known.boot_choice-choice.result)
+              (ppu known.borrow-boot_fill.new.ppu))
+          known.after-if-cgb.dmg_cart ppu1 apu1) known.boot_start.ensures.machine
+    ∙ ap (λ h. finished
+          (filled (started g known.after-if-cgb.dmg_cart h) known.after-if-cgb.dmg_cart h ppu1)
+          known.after-if-cgb.dmg_cart ppu1 apu1) c
+    ∙ ap (λ b. finished (filled (started g b (header_choice g)) b (header_choice g) ppu1)
+          b ppu1 apu1) d
+
+-- ---- power_up: `made_booted` reads the configuration, the power-on data, the boot ROM image, the
+-- counters and the cartridge of its argument only.
+
+abbrev pub boot-seed : {P A : Type 0} → GbCore P A → GbCore P A → GbCore P A
+boot-seed g x = record g {
+  config = x.config; init = x.init; boot = x.boot; counters = x.counters; cart = x.cart;
+}
+
+pub power-power_up-returns-clause-machine
+    {𝓁} : power-power_up-returns-clause-machine-goal {𝓁}
+power-power_up-returns-clause-machine known = λ hw.
+  let g = gb known.args.gb.old in
+  let n = gb known.fresh-next.result in
+  let p = ppu known.args.gb.new.ppu in
+  let a = apu known.args.gb.new.apu in
+  let copy : cart known.snapshot.result ≡ cart known.borrow-power_cycle.new =
+    known.snapshot.ensures.value in
+  let cycled : cart known.borrow-power_cycle.new ≡ power_cycle (cart known.args.gb.old.cart) =
+    (known.power_cycle.ensures.value hw).0 in
+  let next = known.fresh-next.result in
+  let kept = known.fresh-next.ensures.kept in
+  let c0 : n.config ≡ g.config = ap config kept.0 in
+  let c1 : n.boot ≡ g.boot =
+    let b : next.boot ≡ known.args.gb.old.boot = kept.1 ∙ known.clone.ensures.value in
+    ap (λ x. (gb record known.args.gb.old { boot = x }).boot) b in
+  let c2 : n.init ≡ g.init =
+    let i : next.init ≡ known.args.gb.old.init = kept.2 ∙ known.clone-2.ensures.value in
+    ap (λ x. (gb record known.args.gb.old { init = x }).init) i in
+  let resets : known.wrapping_add-resets.result ≡ resets_after g.counters.resets =
+    grind (resets_after, known.wrapping_add-resets.ensures.value, known.wide_words.address_space) in
+  let c3 : n.counters ≡ record g.counters { resets = resets_after g.counters.resets } =
+    ap counters kept.3 ∙ ap (λ r. record g.counters { resets = r }) resets in
+  let c4 : n.cart ≡ power_cycle g.cart = ap cart kept.4 ∙ copy ∙ cycled in
+  let w : n ≡ booted_up g (ppu next.ppu) (apu next.apu) =
+    known.fresh-next.ensures.machine
+      ∙ ap (λ x. made_booted (record n { config = x }) (ppu next.ppu) (apu next.apu)) c0
+      ∙ ap (λ x. made_booted (record n { config = g.config; boot = x }) (ppu next.ppu)
+              (apu next.apu)) c1
+      ∙ ap (λ x. made_booted (record n { config = g.config; boot = g.boot; init = x })
+              (ppu next.ppu) (apu next.apu)) c2
+      ∙ ap (λ x. made_booted
+              (record n { config = g.config; boot = g.boot; init = g.init; counters = x })
+              (ppu next.ppu) (apu next.apu)) c3
+      ∙ ap (λ x. made_booted
+              (record n {
+                  config = g.config; boot = g.boot; init = g.init;
+                  counters = record g.counters { resets = resets_after g.counters.resets };
+                  cart = x;
+              }) (ppu next.ppu) (apu next.apu)) c4 in
+  let res : gb known.args.gb.new ≡ power_up g (ppu next.ppu) (apu next.apu) =
+    ap gb known.end-gb
+      ∙ ap (λ m. record m {
+              tick_phase = g.tick_phase; blank_lcd = g.blank_lcd; ppu = ppu next.ppu;
+              apu = apu next.apu;
+          }) w in
+  res ∙ ap (λ x. power_up g (ppu x.ppu) (apu x.apu)) (sym known.end-gb)
+
+-- ---- fresh: the literal it builds, field by field, then `apply_io` and `post_boot`.
+
+pub boot-zeros : (n : ℕ) → replicate n 0 ≡ zeros n
+unfolding replicate
+boot-zeros zero = refl
+boot-zeros (suc n) = ap (λ t. 0 ∷ t) (boot-zeros n)
+
+pub boot-take_nil : (n : ℕ) → take {A = ℕ} n [] ≡ []
+boot-take_nil zero = refl
+boot-take_nil (suc n) = refl
+
+pub boot-fea_count : (n : ℕ) → least 96 (n - 160) ≡ least 96 (least n 256 - 160)
+boot-fea_count n = grind (least)
+
+abbrev pub hdma_on : GbHdmaCore
+hdma_on = record {
+  src = 0; dst = 0; ff55 = 255; request = RqNone; copying = false; bytes_left = 0; after_len = 0;
+  tail = false; resume = false; fetched = 0; was_halted = false; halt_state = 0;
+  halt_snapshot = 0; short = false; no_irq = false; halt_opcode = 0; prefetched = false;
+  off_active = false;
+}
+
+-- A console whose fields that `fresh` computes hold their power-on values is `made`.
+pub boot-made : (x y : GbCore PpuState ApuCore) (io io2 : List ℕ) (p : PpuState)
+    → y ≡ apply_io x io p → io ≡ io2
+    → x.cpu ≡ cpu_on → x.wram ≡ copy_into (zeros (wram_size x.config.cgb)) x.init.wram
+    → x.fea0 ≡ unusable_init x.init.fe00 → x.hram ≡ zeros 127
+    → x.timer ≡ timer_on x.config.counter → x.dma ≡ idle
+    → x.serial ≡ serial_idle → x.joypad ≡ joypad_power_on → x.hdma ≡ hdma_on
+    → x.boot_mapped ≡ not (eqb (length x.boot) 0) → x.cgb_mode ≡ x.config.cgb
+    → (record x {
+            cpu = cpu_on; wram = copy_into (zeros (wram_size x.config.cgb)) x.init.wram;
+            fea0 = unusable_init x.init.fe00; hram = zeros 127; timer = timer_on x.config.counter;
+            dma = idle; serial = serial_idle; joypad = joypad_power_on; hdma = hdma_on;
+            boot_mapped = not (eqb (length x.boot) 0); cgb_mode = x.config.cgb;
+        })
+        ≡ made x x.ppu x.apu
+    → y ≡ apply_io (made x p x.apu) io2 p
+boot-made x y io io2 p m e c w f h t d s j hd b g lit =
+  m ∙ ap (λ v. apply_io x v p) e
+    ∙ ap (λ v. apply_io (record x { cpu = v }) io2 p) c
+    ∙ ap (λ v. apply_io (record x { cpu = cpu_on; wram = v }) io2 p) w
+    ∙ ap (λ v. apply_io (record x {
+          cpu = cpu_on; wram = copy_into (zeros (wram_size x.config.cgb)) x.init.wram; fea0 = v;
+      }) io2 p) f
+    ∙ ap (λ v. apply_io (record x {
+          cpu = cpu_on; wram = copy_into (zeros (wram_size x.config.cgb)) x.init.wram;
+          fea0 = unusable_init x.init.fe00; hram = v;
+      }) io2 p) h
+    ∙ ap (λ v. apply_io (record x {
+          cpu = cpu_on; wram = copy_into (zeros (wram_size x.config.cgb)) x.init.wram;
+          fea0 = unusable_init x.init.fe00; hram = zeros 127; timer = v;
+      }) io2 p) t
+    ∙ ap (λ v. apply_io (record x {
+          cpu = cpu_on; wram = copy_into (zeros (wram_size x.config.cgb)) x.init.wram;
+          fea0 = unusable_init x.init.fe00; hram = zeros 127;
+          timer = timer_on x.config.counter; dma = v;
+      }) io2 p) d
+    ∙ ap (λ v. apply_io (record x {
+          cpu = cpu_on; wram = copy_into (zeros (wram_size x.config.cgb)) x.init.wram;
+          fea0 = unusable_init x.init.fe00; hram = zeros 127;
+          timer = timer_on x.config.counter; dma = idle; serial = v;
+      }) io2 p) s
+    ∙ ap (λ v. apply_io (record x {
+          cpu = cpu_on; wram = copy_into (zeros (wram_size x.config.cgb)) x.init.wram;
+          fea0 = unusable_init x.init.fe00; hram = zeros 127;
+          timer = timer_on x.config.counter; dma = idle; serial = serial_idle; joypad = v;
+      }) io2 p) j
+    ∙ ap (λ v. apply_io (record x {
+          cpu = cpu_on; wram = copy_into (zeros (wram_size x.config.cgb)) x.init.wram;
+          fea0 = unusable_init x.init.fe00; hram = zeros 127;
+          timer = timer_on x.config.counter; dma = idle; serial = serial_idle;
+          joypad = joypad_power_on; hdma = v;
+      }) io2 p) hd
+    ∙ ap (λ v. apply_io (record x {
+          cpu = cpu_on; wram = copy_into (zeros (wram_size x.config.cgb)) x.init.wram;
+          fea0 = unusable_init x.init.fe00; hram = zeros 127;
+          timer = timer_on x.config.counter; dma = idle; serial = serial_idle;
+          joypad = joypad_power_on; hdma = hdma_on; boot_mapped = v;
+      }) io2 p) b
+    ∙ ap (λ v. apply_io (record x {
+          cpu = cpu_on; wram = copy_into (zeros (wram_size x.config.cgb)) x.init.wram;
+          fea0 = unusable_init x.init.fe00; hram = zeros 127;
+          timer = timer_on x.config.counter; dma = idle; serial = serial_idle;
+          joypad = joypad_power_on; hdma = hdma_on;
+          boot_mapped = not (eqb (length x.boot) 0); cgb_mode = v;
+      }) io2 p) g
+    ∙ ap (λ v. apply_io v io2 p) (ap (λ v. record v { ppu = v.ppu }) lit)
+
+-- `post_boot` replaces both chips, so which ones `apply_io` saw does not matter.
+pub boot-chips : (x : GbCore PpuState ApuCore) (io : List ℕ) (p q p2 : PpuState) (b a : ApuCore)
+    → post_boot (apply_io x io p) p2 a
+        ≡ post_boot (apply_io (record x { ppu = q; apu = b; }) io q) p2 a
+boot-chips x io p q p2 b a = refl
+
+-- Without a boot ROM's absence: `apply_io` of `made` is `made_booted`.
+pub boot-kept : (x y : GbCore PpuState ApuCore) (p : PpuState)
+    → y ≡ apply_io (made x p x.apu) x.init.io p → eqb (length x.boot) 0 ≡ false
+    → y ≡ made_booted y y.ppu y.apu
+boot-kept x y p e h =
+  subst (λ v. v ≡ made_booted v v.ppu v.apu) (sym e)
+      (sym (ap (λ c. cond c
+              (post_boot (apply_io (made x p x.apu) x.init.io p) p x.apu)
+              (apply_io (made x p x.apu) x.init.io p)) h))
+
+pub boot-run : (x y z : GbCore PpuState ApuCore) (p1 p : PpuState) (a : ApuCore)
+    → y ≡ apply_io (made x p1 x.apu) x.init.io p1 → z ≡ post_boot y p a
+    → eqb (length x.boot) 0 ≡ true → z ≡ made_booted z z.ppu z.apu
+boot-run x y z p1 p a e f h =
+  let w : z ≡ post_boot (apply_io (made x p1 x.apu) x.init.io p1) p a =
+    f ∙ ap (λ v. post_boot v p a) e in
+  subst (λ v. v ≡ made_booted v v.ppu v.apu) (sym w)
+      (boot-chips (made x p1 x.apu) x.init.io p1 p p a a
+          ∙ sym (ap (λ c. cond c
+                  (post_boot (apply_io (made x p a) x.init.io p) p a)
+                  (apply_io (made x p a) x.init.io p)) h))
+
+pub power-fresh-returns-clause-machine {𝓁} : power-fresh-returns-clause-machine-goal {𝓁}
+unfolding replicate
+power-fresh-returns-clause-machine known =
+  let ini = known.clone.result in
+  let io = known.deref-init-7.result.now.io in
+  let p1 = ppu known.borrow-apply_io.new.ppu in
+  let size : known.if-cgb.value ≡ wram_size (cgb known.args.config.model) =
+    elim known.if-cgb.branch [
+      inl way ↦ grind (wram_size, way.value-is, way.if-cgb.is, known.is_cgb-cgb.ensures.value)
+    | inr way ↦ grind (wram_size, way.value-is, way.if-cgb.is, known.is_cgb-cgb.ensures.value)
+    ] in
+  let filled : known.borrow-resize.new ≡ zeros (wram_size (cgb known.args.config.model)) =
+    let (clones, all, whole) = known.resize.ensures.value in
+    let same : clones ≡ replicate (known.if-cgb.value - length known.new-wram.result) 0 =
+      equal_copies (replicate (known.if-cgb.value - length known.new-wram.result) 0) clones all in
+    let e : known.new-wram.result ≡ [] = known.new-wram.ensures.value in
+    let left : known.if-cgb.value - 0 ≡ known.if-cgb.value = omega in
+    whole ∙ ap (λ w. take known.if-cgb.value w ++ clones) e
+      ∙ ap (λ c. take known.if-cgb.value [] ++ c)
+          (same ∙ ap (λ w. replicate (known.if-cgb.value - length w) 0) e ∙ ap (λ n. replicate n 0) left)
+      ∙ ap (λ t. t ++ replicate known.if-cgb.value 0) (boot-take_nil known.if-cgb.value)
+      ∙ boot-zeros known.if-cgb.value ∙ ap zeros size in
+  let len0 : known.borrow-deref_mut.new
+      ≡ copy_into (zeros (wram_size (cgb known.args.config.model))) ini.wram =
+    grind (filled, known.deref_mut.ensures.before, known.deref_mut.ensures.after,
+        known.copy_into.ensures.value, known.deref-2.ensures.value,
+        known.deref-init-2.ensures.value, known.clone.ensures.value) in
+  let fea : known.borrow-copy_from-2.new ≡ unusable_init ini.fe00 =
+    let src : known.deref-5.result.now ≡ ini.fe00 =
+      grind only (known.deref-5.ensures.value, known.deref-init-5.ensures.value,
+          known.clone.ensures.value) in
+    let count : least 96 (length ini.fe00 - 160) ≡ least 96 (least (length ini.fe00) 256 - 160) =
+      boot-fea_count (length ini.fe00) in
+    known.copy_from-2.ensures.value
+      ∙ ap (λ v. put_from (replicate 96 0) 0 (λ i. byte_at v (160 + i)) (least 96 (length v - 160)))
+          src
+      ∙ ap (λ z. put_from z 0 (λ i. byte_at ini.fe00 (160 + i))
+              (least 96 (length ini.fe00 - 160))) (boot-zeros 96)
+      ∙ ap (λ k. put_from (zeros 96) 0 (λ i. byte_at ini.fe00 (160 + i)) k) count in
+  let mapped : known.has_boot.result ≡ not (eqb (length known.clone-2.result) 0) =
+    grind (known.has_boot.is, known.len.ensures.value, known.clone-2.ensures.value) in
+  let eio : io ≡ ini.io =
+    grind only (known.deref-init-7.ensures.value, known.clone.ensures.value) in
+  let pre = record (gb known.borrow-apply_io.new) {
+      config = config known.args.config; init = init known.clone.result;
+      boot = known.clone-2.result; counters = counters known.args.counters;
+      cpu = record (core known.power_on.result) { gambatte_halt = true };
+      ppu = ppu known.borrow-load_extra_oam.new; apu = apu known.with_model.result;
+      cart = cart known.args.cart; wram = known.borrow-deref_mut.new; hram = replicate 127 0;
+      fea0 = known.borrow-copy_from-2.new; ie = 0; iflag = 0; timer = timer known.power_on-3.result;
+      dma = dma known.idle.result; hdma = hdma known.idle-2.result;
+      serial = serial known.idle-3.result; joypad = joypad known.power_on-4.result; svbk = 0;
+      key0 = 0; double_speed = false; speed_armed = false; switch_pause = 0;
+      counter_reset_due = false; stop_mode = false; stall = 0; boot_mapped = known.has_boot.result;
+      cgb_mode = known.is_cgb-cgb.result; ff72 = 0; ff73 = 0; ff74 = 0; ff75 = 0; rp = 0;
+      powered = true; tick_phase = 0; lcd_off_dots = 0; ppu_irq_hold = 0; ppu_irq_due = 0;
+      blank_lcd = false; irq_time = 0; halt_cycles = 0;
+  } in
+  let applied = boot-made pre (gb known.borrow-apply_io.new) io ini.io p1
+      known.apply_io.ensures.machine eio
+      (ap (λ k. record k { gambatte_halt = true }) known.power_on.ensures.value)
+      len0 fea (boot-zeros 127) known.power_on-3.ensures.value known.idle.ensures.value
+      known.idle-3.ensures.value known.power_on-4.ensures.value known.idle-2.ensures.value
+      mapped known.is_cgb-cgb.ensures.value refl in
+  elim known.if-not-has_boot.branch [
+    inl way ↦
+      let empty : eqb (length known.clone-2.result) 0 ≡ true =
+        grind only (mapped, way.if-not-has_boot.is) in
+      let whole = boot-run pre (gb known.borrow-apply_io.new) (gb way.borrow-post_boot.new) p1
+          (ppu way.borrow-post_boot.new.ppu) (apu way.borrow-post_boot.new.apu) applied
+          way.post_boot.ensures.machine empty in
+      subst (λ g. gb g ≡ made_booted (gb g) (gb g).ppu (gb g).apu) (sym way.gb-is) whole
+  | inr way ↦
+      let full : eqb (length known.clone-2.result) 0 ≡ false =
+        grind only (mapped, way.if-not-has_boot.is) in
+      let whole = boot-kept pre (gb known.borrow-apply_io.new) p1 applied full in
+      subst (λ g. gb g ≡ made_booted (gb g) (gb g).ppu (gb g).apu) (sym way.gb-is) whole
+  ]
+
+-- ---- settle: the rising edge is `power_up`.
+
+pub power-settle-returns-clause-up {𝓁} : power-settle-returns-clause-up-goal {𝓁}
+power-settle-returns-clause-up known = λ hw off on.
+  let g = gb known.args.gb.old in
+  let f = λ (x : GbCore PpuState ApuCore). power_up x (ppu known.args.gb.new.ppu)
+      (apu known.args.gb.new.apu) in
+  let was : g.powered ≡ false = off in
+  let asked : known.args.power ≡ true = on in
+  let taken : settled f g known.args.power ≡ f g = rw (settled, was, asked) in
+  ( known.power_up.ensures.machine hw ∙ sym taken, known.power_up.ensures.hw hw )

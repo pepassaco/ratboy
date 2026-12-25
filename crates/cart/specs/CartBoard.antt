@@ -240,3 +240,7 @@ rumble (M3 m) = false
 rumble (MHuc1 m) = false
 rumble (MHuc3 m) = false
 rumble (MMmm01 m) = false
+
+-- A header byte as it sits in bank 0 of the image (crates/cart/src/lib.rt `header_byte`).
+abbrev pub header_byte : CartCore → ℕ → ℕ
+header_byte c addr = byte_at c.rom (addr % length c.rom)

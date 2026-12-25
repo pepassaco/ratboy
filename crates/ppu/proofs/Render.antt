@@ -1,0 +1,1143 @@
+-- Proofs of render.rt's contracts that the default tactic leaves. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod Render ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, bit_and, ℕ, ◌%◌, ◌*◌, ◌-◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from Prim.Native.Nat use bit_or
+from RattleIntegers.Integer use eqb_ℤ
+from RattleGenerated.Prelude use inl, inr, refl
+from RattleIntegers.Integer use floor_div, leb_ℤ, ltb_ℤ, modulo, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌, ap, subst, sym
+from Rattle.ppu.specs.PpuAbs use core
+from Rattle.ppu.specs.PpuState use PpuCore, PpuPState, PsTile0, PsTile1, PsTile2, PsTile3, PsTile4, PsTile5, PsLoad0
+from Rattle.ppu.specs.PpuAbs use pstate
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuPort use push_pixel
+from Rattle.ppu.specs.PpuRender use plot_pixel, plot_window, win_en, shift_sprites, mix_sprites, mix_sprites_result,
+    plot_n, skip_pixels, tile_map_addr, whole_tile, whole_tile_result, whole_tile_ok, whole_tile_pre, whole_tile_word,
+    tile_f5, tile_f5_top, tile_f5_turn, tile_f5_tail, check_win, check_win_result, skip_at_x, obj_en, next_call, xpos_end
+from Rattle.ppu.specs.PpuRender use m3_start_fetch, m3_start_loop, m3_start_left, tile_state_for, x0_sprite_wait,
+    next_call, fetch_map, win_map_row, bg_map_row, tile_byte, tile_word
+from Rattle.ppu.specs.PpuRenderRun use m3_start_f1, m3_start_finish, load_sprite_list
+from Rattle.ppu.specs.PpuLycnt use w64, sub64, shl_ds
+from Rattle.ppu.specs.PpuRender use signed64
+from Rattle.ppu.specs.PpuRenderRun use dispatch, dispatch_on, run_upto, run, wrap64, update
+from native.List use set_of_length-le
+from Rattle.ppu.specs.PpuAbs use set_sp_x, set_sp_oampos, set_sp_line, set_sp_attrib, set_sp_word
+from Rattle.ppu.crate.needs use
+    render-sp_x_set-returns-goal, render-tile_f5-next_call-requires-clause-budget-goal, render-tile_f5-sub-cycles-allowed-goal, render-sp_oampos_set-returns-goal, render-sp_line_set-returns-goal, render-sp_attrib_set-returns-goal, render-sp_word_set-returns-goal,
+    render-dispatch-returns-goal, render-dispatch-returns-clause-unnamed-2-goal,
+    render-run-loop-p-init-goal, render-run-loop-p-preserved-goal, render-run-returns-goal,
+    render-update-returns-goal, render-update-returns-clause-unnamed-2-goal,
+    render-m3_start_f1-returns-then-cycles-lt0-goal, render-m3_start_f1-returns-goal,
+    render-plot_pixel-returns-goal,
+    render-whole_tile-returns-goal,
+    render-tile_f5-loop-left-init-goal, render-tile_f5-returns-then-check_win-goal, render-tile_f5-returns-then-check_win-clause-unnamed-2-goal, render-tile_f5-returns-then-cgb-goal, render-tile_f5-returns-then-cgb-clause-unnamed-2-goal, render-tile_f5-returns-then-xpos-endx-goal, render-tile_f5-returns-then-xpos-endx-clause-unnamed-2-goal, render-tile_f5-returns-then-cycles-lt0-goal, render-tile_f5-returns-then-cycles-lt0-clause-unnamed-2-goal, render-tile_f5-loop-left-preserved-goal, render-tile_f5-returns-goal, render-tile_f5-returns-clause-unnamed-2-goal
+
+pub render-sp_x_set-returns {𝓁} : render-sp_x_set-returns-goal {𝓁}
+render-sp_x_set-returns known = grind (set_of_length-le)
+
+pub render-sp_oampos_set-returns {𝓁} : render-sp_oampos_set-returns-goal {𝓁}
+render-sp_oampos_set-returns known = grind (set_of_length-le)
+
+pub render-sp_line_set-returns {𝓁} : render-sp_line_set-returns-goal {𝓁}
+render-sp_line_set-returns known = grind (set_of_length-le)
+
+pub render-sp_attrib_set-returns {𝓁} : render-sp_attrib_set-returns-goal {𝓁}
+render-sp_attrib_set-returns known = grind (set_of_length-le)
+
+pub render-sp_word_set-returns {𝓁} : render-sp_word_set-returns-goal {𝓁}
+render-sp_word_set-returns known = grind (set_of_length-le)
+
+pub render-sub_suc : (n m : ℕ) → m < n → n - m ≡ suc (n - suc m)
+render-sub_suc n m h = omega
+
+-- ---- dispatch: the fast path or not, then one arm of the match.
+
+pub render-arm : (s : PpuPState) (o q new : PpuCore) → dispatch o ≡ dispatch_on q.state q → q.state ≡ s
+    → new ≡ dispatch_on s q → new ≡ dispatch o
+render-arm s o q new h st e =
+  subst (λ x. new ≡ x) (sym h) (subst (λ x. new ≡ dispatch_on x q) (sym st) e)
+
+pub render-dispatch-returns {𝓁} : render-dispatch-returns-goal {𝓁}
+render-dispatch-returns known =
+  let qcore : dispatch (core known.args.p.old)
+      ≡ dispatch_on (core known.not-then-not-r717_pixels.p).state (core known.not-then-not-r717_pixels.p) =
+    elim known.not-then-not-r717_pixels.branch [
+      inl way ↦ grind (dispatch, way.if-not-r717_pixels.is, way.p-is)
+    | inr way ↦ grind (dispatch, way.if-not-r717_pixels.is, way.tile_state.ensures.value, way.if-tile_state.is, way.p-is)
+    ] in
+  elim known.match-state.branch [
+      inl way ↦ grind (qcore, way.in-M2Ly0.is, way.m2_ly0.ensures.value)
+    | inr (inl way) ↦ grind (qcore, way.in-M2LyNon0F0.is, way.m2_lynon0_f0.ensures.value)
+    | inr (inr (inl way)) ↦ grind (qcore, way.in-M2LyNon0F1.is, way.m2_lynon0_f1.ensures.value)
+    | inr (inr (inr (inl way))) ↦ grind (qcore, way.in-M3StartF0.is, way.m3_start_f0.ensures.value)
+    | inr (inr (inr (inr (inl way)))) ↦ grind (qcore, way.in-M3StartF1.is, way.m3_start_f1.ensures.value)
+    | inr (inr (inr (inr (inr (inl way))))) ↦ grind (qcore, way.in-Tile0.is, way.tile_f0.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ grind (qcore, way.in-Tile1.is, way.tile_simple.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ grind (qcore, way.in-Tile2.is, way.tile_f2.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ grind (qcore, way.in-Tile3.is, way.tile_simple-in-Tile3.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦ grind (qcore, way.in-Tile4.is, way.tile_f4.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦
+      let st : (core known.not-then-not-r717_pixels.p).state ≡ PsTile5 = grind only (way.in-Tile5.is) in
+      render-arm PsTile5 (core known.args.p.old) (core known.not-then-not-r717_pixels.p) (core known.args.p.new)
+        qcore st way.tile_f5.ensures.value
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))) ↦ grind (qcore, way.in-Load0.is, way.load_f0.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))) ↦ grind (qcore, way.in-Load1.is, way.load_f1.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))) ↦ grind (qcore, way.in-Load2.is, way.load_byte.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))) ↦ grind (qcore, way.in-Load3.is, way.load_f3.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))) ↦ grind (qcore, way.in-Load4.is, way.load_byte-in-Load4.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))) ↦ grind (qcore, way.in-Load5.is, way.load_f5.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))) ↦ grind (qcore, way.in-Win0.is, way.win_f0.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))))) ↦ grind (qcore, way.in-Win1.is, way.win_inc.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))))) ↦ grind (qcore, way.in-Win2.is, way.win_f2.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))))))) ↦ grind (qcore, way.in-Win3.is, way.win_inc-in-Win3.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))))))) ↦ grind (qcore, way.in-Win4.is, way.win_f4.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way))))))))))))))))))))) ↦ grind (qcore, way.in-Win5.is, way.win_inc-in-Win5.ensures.value)
+  ]
+
+pub render-dispatch-returns-clause-unnamed-2 {𝓁} : render-dispatch-returns-clause-unnamed-2-goal {𝓁}
+render-dispatch-returns-clause-unnamed-2 known =
+  let qk : (known.not-then-not-r717_pixels.p.render ≡ known.args.p.old.render)
+      × (known.not-then-not-r717_pixels.p.fifo ≡ known.args.p.old.fifo) =
+    elim known.not-then-not-r717_pixels.branch [
+      inl way ↦ grind (way.p-is)
+    | inr way ↦ grind (way.p-is, way.tile_state.ensures.unnamed-2)
+    ] in
+  elim known.match-state.branch [
+      inl way ↦ grind (qk, way.in-M2Ly0.is, way.m2_ly0.ensures.unnamed-2)
+    | inr (inl way) ↦ grind (qk, way.in-M2LyNon0F0.is, way.m2_lynon0_f0.ensures.unnamed-2)
+    | inr (inr (inl way)) ↦ grind (qk, way.in-M2LyNon0F1.is, way.m2_lynon0_f1.ensures.unnamed-2)
+    | inr (inr (inr (inl way))) ↦ grind (qk, way.in-M3StartF0.is, way.m3_start_f0.ensures.unnamed-2)
+    | inr (inr (inr (inr (inl way)))) ↦ grind (qk, way.in-M3StartF1.is, way.m3_start_f1.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inl way))))) ↦ grind (qk, way.in-Tile0.is, way.tile_f0.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ grind (qk, way.in-Tile1.is, way.tile_simple.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ grind (qk, way.in-Tile2.is, way.tile_f2.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ grind (qk, way.in-Tile3.is, way.tile_simple-in-Tile3.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦ grind (qk, way.in-Tile4.is, way.tile_f4.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦ grind (qk, way.in-Tile5.is, way.tile_f5.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))) ↦ grind (qk, way.in-Load0.is, way.load_f0.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))) ↦ grind (qk, way.in-Load1.is, way.load_f1.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))) ↦ grind (qk, way.in-Load2.is, way.load_byte.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))) ↦ grind (qk, way.in-Load3.is, way.load_f3.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))) ↦ grind (qk, way.in-Load4.is, way.load_byte-in-Load4.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))) ↦ grind (qk, way.in-Load5.is, way.load_f5.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))) ↦ grind (qk, way.in-Win0.is, way.win_f0.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))))) ↦ grind (qk, way.in-Win1.is, way.win_inc.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))))) ↦ grind (qk, way.in-Win2.is, way.win_f2.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))))))) ↦ grind (qk, way.in-Win3.is, way.win_inc-in-Win3.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))))))) ↦ grind (qk, way.in-Win4.is, way.win_f4.ensures.unnamed-2)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way))))))))))))))))))))) ↦ grind (qk, way.in-Win5.is, way.win_inc-in-Win5.ensures.unnamed-2)
+  ]
+
+-- ---- run: the loop of the specification, one dispatch per turn.
+
+pub render-run_upto_stop : (k : ℕ) (p : PpuCore) → leb_ℤ (pos 0) p.cycles ≡ false → run_upto k p ≡ p
+render-run_upto_stop zero p _ = refl
+render-run_upto_stop (suc k) p h = grind (h)
+
+pub render-run_step : (k : ℕ) (q next : PpuCore) → leb_ℤ (pos 0) q.cycles ≡ true → next ≡ dispatch q
+    → run_upto (suc k) q ≡ run_upto k next
+render-run_step k q next h e =
+  subst (λ b. cond b (run_upto k (dispatch q)) q ≡ run_upto k next) (sym h)
+    (subst (λ x. run_upto k (dispatch q) ≡ run_upto k x) (sym e) refl)
+
+pub render-run-loop-p-init {𝓁} : render-run-loop-p-init-goal {𝓁}
+render-run-loop-p-init known = (refl, refl, refl)
+
+pub render-run-loop-p-preserved {𝓁} : render-run-loop-p-preserved-goal {𝓁}
+render-run-loop-p-preserved known =
+  let unfolds : known.loop-p.left ≡ suc (known.loop-p.left - 1) = omega only (known.sub-left.passed) in
+  let ge : leb_ℤ (pos 0) (core known.loop-p.p).cycles ≡ true = grind only (known.if-cycles-ge0.is) in
+  let at_left : run_upto (suc (known.loop-p.left - 1)) (core known.loop-p.p) ≡ run (core known.args.p.old) =
+    subst (λ n. run_upto n (core known.loop-p.p) ≡ run (core known.args.p.old)) unfolds known.loop-p.invariant.0 in
+  (subst (λ x. x ≡ run (core known.args.p.old))
+     (render-run_step (known.loop-p.left - 1) (core known.loop-p.p) (core known.borrow-dispatch.new) ge
+        known.dispatch.ensures.value) at_left,
+   subst (λ x. known.borrow-dispatch.new.render ≡ x) known.loop-p.invariant.1 known.dispatch.ensures.unnamed-2.0,
+   subst (λ x. known.borrow-dispatch.new.fifo ≡ x) known.loop-p.invariant.2 known.dispatch.ensures.unnamed-2.1)
+
+pub render-run_finish : (k : ℕ) (new last old : PpuCore) → new ≡ last → run_upto k last ≡ last
+    → run_upto k last ≡ run old → new ≡ run old
+render-run_finish k new last old e stop inv =
+  subst (λ x. new ≡ x) (subst (λ x. x ≡ run old) stop inv) e
+
+pub render-run-returns {𝓁} : render-run-returns-goal {𝓁}
+render-run-returns known =
+  let stop : run_upto known.loop-p.left (core known.loop-p.p) ≡ core known.loop-p.p =
+    elim known.not-then-cycles-ge0.branch [
+      inl way ↦ render-run_upto_stop known.loop-p.left (core known.loop-p.p) (grind (way.if-cycles-ge0.is))
+    | inr way ↦
+        let z : known.loop-p.left ≡ 0 = omega only (way.if-left-gt0.is) in
+        subst (λ n. run_upto n (core known.loop-p.p) ≡ core known.loop-p.p) (sym z) refl
+    ] in
+  render-run_finish known.loop-p.left (core known.args.p.new) (core known.loop-p.p) (core known.args.p.old)
+    (ap core known.end-p) stop known.loop-p.invariant.0
+
+-- ---- update: the wrapped budget, then run.
+
+pub render-update_body : PpuCore → ℤ → ℕ → ℤ → PpuCore
+render-update_body o c n w =
+  let r = record (record o { now = n }) { cycles = w } in
+  cond (leb_ℤ (pos 0) r.cycles) (run (record r { fb_line = r.ly })) r
+
+pub render-update_eq : (o : PpuCore) (t : ℕ) (c : ℤ) (n : ℕ) (w : ℤ)
+    → c ≡ cond o.ds (floor_div (signed64 (sub64 t o.now)) 2) (signed64 (sub64 t o.now))
+    → n ≡ w64 (o.now + shl_ds o (modulo c 18446744073709551616))
+    → w ≡ wrap64 (o.cycles +ℤ c)
+    → update o t ≡ render-update_body o c n w
+unfolding render-update_body
+render-update_eq o t c n w hc hn hw =
+  let c0 = cond o.ds (floor_div (signed64 (sub64 t o.now)) 2) (signed64 (sub64 t o.now)) in
+  let n0 = w64 (o.now + shl_ds o (modulo c0 18446744073709551616)) in
+  let base : update o t ≡ render-update_body o c0 n0 (wrap64 (o.cycles +ℤ c0)) = refl in
+  let hn0 : n ≡ n0 = subst (λ x. n ≡ w64 (o.now + shl_ds o (modulo x 18446744073709551616))) hc hn in
+  let hw0 : w ≡ wrap64 (o.cycles +ℤ c0) = subst (λ x. w ≡ wrap64 (o.cycles +ℤ x)) hc hw in
+  subst (λ x. update o t ≡ render-update_body o x n w) (sym hc)
+    (subst (λ x. update o t ≡ render-update_body o c0 x w) (sym hn0)
+       (subst (λ x. update o t ≡ render-update_body o c0 n0 x) (sym hw0) base))
+
+pub render-update_yes : (o new : PpuCore) (c : ℤ) (n : ℕ) (w : ℤ) → leb_ℤ (pos 0) w ≡ true
+    → new ≡ run (record (record (record o { now = n }) { cycles = w }) { fb_line = o.ly })
+    → new ≡ render-update_body o c n w
+unfolding render-update_body
+render-update_yes o new c n w g e =
+  subst (λ b. new ≡ cond b (run (record (record (record o { now = n }) { cycles = w }) { fb_line = o.ly }))
+      (record (record o { now = n }) { cycles = w })) (sym g) e
+
+pub render-update_no : (o new : PpuCore) (c : ℤ) (n : ℕ) (w : ℤ) → leb_ℤ (pos 0) w ≡ false
+    → new ≡ record (record o { now = n }) { cycles = w }
+    → new ≡ render-update_body o c n w
+unfolding render-update_body
+render-update_no o new c n w g e =
+  subst (λ b. new ≡ cond b (run (record (record (record o { now = n }) { cycles = w }) { fb_line = o.ly }))
+      (record (record o { now = n }) { cycles = w })) (sym g) e
+
+pub render-update-returns {𝓁} : render-update-returns-goal {𝓁}
+render-update-returns known =
+  let d : known.diff.result ≡ signed64 (sub64 known.args.cc known.args.p.old.now) =
+    grind (known.diff.is, known.wrapping_sub.ensures.value, known.wrapping_sub.range,
+      known.wide_words.address_space, known.target-width) in
+  let c : known.if-ds.cycles
+      ≡ cond known.args.p.old.ds (floor_div (signed64 (sub64 known.args.cc known.args.p.old.now)) 2)
+          (signed64 (sub64 known.args.cc known.args.p.old.now)) =
+    elim known.if-ds.branch [
+      inl way ↦ grind (d, way.if-ds.is, way.cycles.is, way.cycles-is)
+    | inr way ↦ grind (d, way.if-ds.is, way.cycles-is)
+    ] in
+  let n : known.wrapping_add-now.result
+      ≡ w64 (known.args.p.old.now + shl_ds (core known.args.p.old) (modulo known.if-ds.cycles 18446744073709551616)) =
+    grind (known.wrapping_add-now.ensures.value, known.wrapping_add-now.range, known.shl_ds.ensures.value,
+      known.wide_words.address_space, known.target-width) in
+  let w : known.wrapping_add-cycles.result ≡ wrap64 (known.args.p.old.cycles +ℤ known.if-ds.cycles) =
+    grind (known.wrapping_add-cycles.ensures.value, known.wide_words.address_space, known.target-width) in
+  let whole : update (core known.args.p.old) known.args.cc
+      ≡ render-update_body (core known.args.p.old) known.if-ds.cycles known.wrapping_add-now.result
+          known.wrapping_add-cycles.result =
+    render-update_eq (core known.args.p.old) known.args.cc known.if-ds.cycles known.wrapping_add-now.result
+      known.wrapping_add-cycles.result c n w in
+  subst (λ x. core known.args.p.new ≡ x) (sym whole)
+    (elim known.if-cycles-ge0.branch [
+       inl way ↦ render-update_yes (core known.args.p.old) (core known.args.p.new) known.if-ds.cycles
+         known.wrapping_add-now.result known.wrapping_add-cycles.result
+         (grind only (way.if-cycles-ge0.is)) way.run.ensures.value
+     | inr way ↦ render-update_no (core known.args.p.old) (core known.args.p.new) known.if-ds.cycles
+         known.wrapping_add-now.result known.wrapping_add-cycles.result
+         (grind only (way.if-cycles-ge0.is)) (ap core way.end-p)
+     ])
+
+pub render-update-returns-clause-unnamed-2 {𝓁} : render-update-returns-clause-unnamed-2-goal {𝓁}
+render-update-returns-clause-unnamed-2 known =
+  elim known.if-cycles-ge0.branch [
+    inl way ↦ grind (way.run.ensures.unnamed-2)
+  | inr way ↦ grind (way.end-p)
+  ]
+
+-- ---- M3Start::f1: the first tile's fetch, one cycle.
+
+pub render-fetch_win : (p o : PpuCore) (a : ℕ) → bit_and p.xpos 7 ≡ 0
+    → eqb (bit_and p.win_draw_state 2) 0 ≡ false → a ≡ win_map_row p + (p.wscx / 8) % 32 → o ≡ fetch_map p a
+    → o ≡ m3_start_fetch p
+render-fetch_win p o a h0 hw ha e = grind only (m3_start_fetch, h0, hw, ha, e)
+
+pub render-fetch_bg : (p o : PpuCore) (a : ℕ) → bit_and p.xpos 7 ≡ 0
+    → eqb (bit_and p.win_draw_state 2) 0 ≡ true → a ≡ bg_map_row p + p.scx / 8 → o ≡ fetch_map p a
+    → o ≡ m3_start_fetch p
+render-fetch_bg p o a h0 hw ha e = grind only (m3_start_fetch, h0, hw, ha, e)
+
+pub render-fetch_lo : (p o : PpuCore) (n r : ℕ) → bit_and p.xpos 7 ≡ 2 → n ≡ p.ntileword
+    → r ≡ tile_byte p false → o ≡ record p { ntileword = n; reg0 = r } → o ≡ m3_start_fetch p
+render-fetch_lo p o n r h2 hn hr e = grind only (m3_start_fetch, h2, hn, hr, e)
+
+pub render-fetch_hi : (p o : PpuCore) (n r : ℕ) → bit_and p.xpos 7 ≡ 4
+    → n ≡ tile_word p.reg0 (tile_byte p true) p.nattrib → r ≡ p.reg0
+    → o ≡ record p { ntileword = n; reg0 = r } → o ≡ m3_start_fetch p
+render-fetch_hi p o n r h4 hn hr e = grind only (m3_start_fetch, h4, hn, hr, e)
+
+pub render-fetch_idle : (p o : PpuCore) (n r : ℕ) → eqb (bit_and p.xpos 7) 0 ≡ false
+    → eqb (bit_and p.xpos 7) 2 ≡ false → eqb (bit_and p.xpos 7) 4 ≡ false → n ≡ p.ntileword → r ≡ p.reg0
+    → o ≡ record p { ntileword = n; reg0 = r } → o ≡ m3_start_fetch p
+render-fetch_idle p o n r h0 h2 h4 hn hr e = grind only (m3_start_fetch, h0, h2, h4, hn, hr, e)
+
+-- ---- M3Start::f1: the loop's ends.
+
+pub render-f1_ret : (k : ℕ) (p o new : PpuCore) → eqb (bit_and p.xpos 7) (bit_and p.scx 7) ≡ false
+    → o ≡ m3_start_fetch p → new ≡ record o { xpos = o.xpos + 1; cycles = o.cycles -ℤ pos 1 }
+    → ltb_ℤ new.cycles (pos 0) ≡ true → m3_start_loop (suc k) p ≡ (new, true)
+render-f1_ret k p o new h f e neg = grind only (m3_start_loop, h, f, e, neg)
+
+pub render-f1_break : (k : ℕ) (p : PpuCore) → eqb (bit_and p.xpos 7) (bit_and p.scx 7) ≡ true
+    → m3_start_loop (suc k) p ≡ (p, false)
+render-f1_break k p h = grind only (m3_start_loop, h)
+
+pub render-f1_early : (o new : PpuCore) → m3_start_loop (m3_start_left o) o ≡ (new, true) → new ≡ m3_start_f1 o
+render-f1_early o new h =
+  subst (λ r. new ≡ cond r.1 r.0 (m3_start_finish r.0)) (sym h) refl
+
+pub render-f1_late : (o p new : PpuCore) → m3_start_loop (m3_start_left o) o ≡ (p, false)
+    → new ≡ m3_start_finish p → new ≡ m3_start_f1 o
+render-f1_late o p new h e =
+  subst (λ r. new ≡ cond r.1 r.0 (m3_start_finish r.0)) (sym h) e
+
+pub render-finish_eq : (p q new : PpuCore) (c : ℤ) (w : ℕ) (s : PpuPState) → q ≡ load_sprite_list p
+    → c ≡ cond q.cgb (pos 0) (pos 1)
+    → w ≡ x0_sprite_wait (record q { xpos = 0; endx = 8 - bit_and q.scx 7 }) (at q.sp_x 0)
+    → s ≡ tile_state_for (bit_and q.scx 7)
+    → new ≡ next_call (record q { xpos = 0; endx = 8 - bit_and q.scx 7 }) (c +ℤ pos w) s
+    → new ≡ m3_start_finish p
+render-finish_eq p q new c w s hq hc hw hs e =
+  let q0 = record q { xpos = 0; endx = 8 - bit_and q.scx 7 } in
+  let a : new ≡ next_call q0 (cond q.cgb (pos 0) (pos 1) +ℤ pos w) s =
+    subst (λ x. new ≡ next_call q0 (x +ℤ pos w) s) hc e in
+  let b : new ≡ next_call q0 (cond q.cgb (pos 0) (pos 1) +ℤ pos (x0_sprite_wait q0 (at q.sp_x 0))) s =
+    subst (λ x. new ≡ next_call q0 (cond q.cgb (pos 0) (pos 1) +ℤ pos x) s) hw a in
+  let d : new ≡ next_call q0 (cond q.cgb (pos 0) (pos 1) +ℤ pos (x0_sprite_wait q0 (at q.sp_x 0)))
+      (tile_state_for (bit_and q.scx 7)) =
+    subst (λ x. new ≡ next_call q0 (cond q.cgb (pos 0) (pos 1) +ℤ pos (x0_sprite_wait q0 (at q.sp_x 0))) x) hs b in
+  subst (λ x. new ≡ next_call (record x { xpos = 0; endx = 8 - bit_and x.scx 7 })
+      (cond x.cgb (pos 0) (pos 1)
+        +ℤ pos (x0_sprite_wait (record x { xpos = 0; endx = 8 - bit_and x.scx 7 }) (at x.sp_x 0)))
+      (tile_state_for (bit_and x.scx 7))) hq d
+
+pub render-m3_start_f1-returns-then-cycles-lt0 {𝓁} : render-m3_start_f1-returns-then-cycles-lt0-goal {𝓁}
+render-m3_start_f1-returns-then-cycles-lt0 known =
+  let l = core known.loop-left.p in
+  let ph = core known.if-phase-eq0.p in
+  let fetched : ph ≡ m3_start_fetch l =
+    elim known.if-phase-eq0.branch [
+      inl way ↦
+        let h0 : bit_and l.xpos 7 ≡ 0 = grind only (way.if-phase-eq0.is, known.phase.is) in
+        elim way.if-win_draw_state-ne0.branch [
+          inl w ↦ render-fetch_win l ph w.a.result h0 (grind only (w.if-win_draw_state-ne0.is))
+            (grind only (w.a.is, w.win_map_row.ensures.value))
+            (grind only (way.p-is, w.p-is, w.fetch_map.ensures.value))
+        | inr w ↦ render-fetch_bg l ph w.a.result h0 (grind only (w.if-win_draw_state-ne0.is))
+            (grind only (w.a.is, w.bg_map_row.ensures.value))
+            (grind only (way.p-is, w.p-is, w.fetch_map-else-win_draw_state-ne0.ensures.value))
+        ]
+    | inr way ↦
+        elim way.if-phase-eq2.branch [
+          inl two ↦ render-fetch_lo l ph way.if-phase-eq2.p-ntileword way.if-phase-eq2.p-reg0
+            (grind only (two.if-phase-eq2.is, known.phase.is))
+            (grind only (two.p-ntileword-is))
+            (grind only (two.p-reg0-is, two.tile_byte-reg0.ensures.value))
+            (ap core way.p-is)
+        | inr nt ↦
+            elim nt.if-phase-eq4.branch [
+              inl four ↦ render-fetch_hi l ph way.if-phase-eq2.p-ntileword way.if-phase-eq2.p-reg0
+                (grind only (four.if-phase-eq4.is, known.phase.is))
+                (grind only (nt.p-ntileword-is, four.p-ntileword-is, four.tile_byte-r1.ensures.value,
+                  four.tile_word-ntileword.ensures.value))
+                (grind only (nt.p-reg0-is))
+                (ap core way.p-is)
+            | inr none ↦ render-fetch_idle l ph way.if-phase-eq2.p-ntileword way.if-phase-eq2.p-reg0
+                (grind only (way.if-phase-eq0.is, known.phase.is))
+                (grind only (nt.if-phase-eq2.is, known.phase.is))
+                (grind only (none.if-phase-eq4.is, known.phase.is))
+                (grind only (nt.p-ntileword-is, none.p-ntileword-is))
+                (grind only (nt.p-reg0-is))
+                (ap core way.p-is)
+            ]
+        ]
+    ] in
+  let unfolds : known.loop-left.left ≡ suc (known.loop-left.left - 1) = omega only (known.loop-left-test.is) in
+  let turn : m3_start_loop (suc (known.loop-left.left - 1)) l ≡ (core known.args.p.new, true) =
+    render-f1_ret (known.loop-left.left - 1) l ph (core known.args.p.new)
+      (grind only (known.if-xpos-scx.is)) fetched (ap core known.end-p)
+      (grind only (known.if-cycles-lt0.is, known.end-p)) in
+  render-f1_early (core known.args.p.old) (core known.args.p.new)
+    (subst (λ x. x ≡ (core known.args.p.new, true)) known.loop-left.invariant.0
+      (subst (λ n. m3_start_loop n l ≡ (core known.args.p.new, true)) (sym unfolds) turn))
+
+pub render-m3_start_f1-returns {𝓁} : render-m3_start_f1-returns-goal {𝓁}
+render-m3_start_f1-returns known =
+  let l = core known.loop-left.p in
+  let q = core known.borrow-load_sprite_list.new in
+  let ended : m3_start_loop known.loop-left.left l ≡ (l, false) =
+    elim known.after-loop-left.branch [
+      inl way ↦
+        let unfolds : known.loop-left.left ≡ suc (known.loop-left.left - 1) = omega only (way.loop-left-test.is) in
+        subst (λ n. m3_start_loop n l ≡ (l, false)) (sym unfolds)
+          (render-f1_break (known.loop-left.left - 1) l (grind only (way.if-xpos-scx.is)))
+    | inr way ↦
+        let z : known.loop-left.left ≡ 0 = omega only (way.loop-left-test.is) in
+        subst (λ n. m3_start_loop n l ≡ (l, false)) (sym z) refl
+    ] in
+  let c : known.if-cgb.c ≡ cond q.cgb (pos 0) (pos 1) =
+    elim known.if-cgb.branch [
+      inl way ↦ grind only (way.if-cgb.is, way.c-is)
+    | inr way ↦ grind only (way.if-cgb.is, way.c-is)
+    ] in
+  let s : pstate known.match-scx.next ≡ tile_state_for (bit_and q.scx 7) =
+    elim known.match-scx.branch [
+      inl way ↦ grind only (tile_state_for, pstate, way.in_0.is, way.next-is)
+    | inr (inl way) ↦ grind only (tile_state_for, pstate, way.in_1.is, way.next-is)
+    | inr (inr (inl way)) ↦ grind only (tile_state_for, pstate, way.in_2.is, way.next-is)
+    | inr (inr (inr (inl way))) ↦ grind only (tile_state_for, pstate, way.in_3.is, way.next-is)
+    | inr (inr (inr (inr (inl way)))) ↦ grind only (tile_state_for, pstate, way.in_4.is, way.next-is)
+    | inr (inr (inr (inr (inr way)))) ↦ grind only (tile_state_for, pstate, way.in_default.is, way.next-is)
+    ] in
+  let w : known.x0_sprite_wait.result
+      ≡ x0_sprite_wait (record q { xpos = 0; endx = 8 - bit_and q.scx 7 }) (at q.sp_x 0) =
+    grind only (at, known.element-p-sp_x.is, known.first.is, known.x0_sprite_wait.ensures.value) in
+  render-f1_late (core known.args.p.old) l (core known.args.p.new)
+    (subst (λ x. x ≡ (l, false)) known.loop-left.invariant.0 ended)
+    (render-finish_eq l q (core known.args.p.new) known.if-cgb.c known.x0_sprite_wait.result
+      (pstate known.match-scx.next) known.load_sprite_list.ensures.value c w s known.next_call.ensures.value)
+
+-- ---- plot_pixel: the window check, then the sprites and the pixel.
+
+pub render-win_start : (o : PpuCore) (x : ℤ) (wds ypos : ℕ)
+    → (eqb_ℤ (pos o.wx) x && (o.we_master || (eqb o.wy2 o.ly && win_en o)) && ltb_ℤ x (pos 167)) ≡ true
+    → (eqb o.win_draw_state 0 && win_en o) ≡ true → wds ≡ 3 → ypos ≡ (o.win_ypos + 1) % 256
+    → record o { win_draw_state = wds; win_ypos = ypos } ≡ plot_window o x
+render-win_start o x wds ypos a b c d = grind only (plot_window, a, b, c, d)
+
+pub render-win_or : (o : PpuCore) (x : ℤ) (wds ypos : ℕ)
+    → (eqb_ℤ (pos o.wx) x && (o.we_master || (eqb o.wy2 o.ly && win_en o)) && ltb_ℤ x (pos 167)) ≡ true
+    → (eqb o.win_draw_state 0 && win_en o) ≡ false
+    → (not o.cgb && (eqb o.win_draw_state 0 || eqb_ℤ x (pos 166))) ≡ true
+    → wds ≡ bit_or o.win_draw_state 1 → ypos ≡ o.win_ypos
+    → record o { win_draw_state = wds; win_ypos = ypos } ≡ plot_window o x
+render-win_or o x wds ypos a b c d e = grind only (plot_window, a, b, c, d, e)
+
+pub render-win_none : (o : PpuCore) (x : ℤ) (wds ypos : ℕ)
+    → (eqb_ℤ (pos o.wx) x && (o.we_master || (eqb o.wy2 o.ly && win_en o)) && ltb_ℤ x (pos 167)) ≡ true
+    → (eqb o.win_draw_state 0 && win_en o) ≡ false
+    → (not o.cgb && (eqb o.win_draw_state 0 || eqb_ℤ x (pos 166))) ≡ false
+    → wds ≡ o.win_draw_state → ypos ≡ o.win_ypos
+    → record o { win_draw_state = wds; win_ypos = ypos } ≡ plot_window o x
+render-win_none o x wds ypos a b c d e = grind only (plot_window, a, b, c, d, e)
+
+pub render-win_skip : (o : PpuCore) (x : ℤ) (wds ypos : ℕ)
+    → (eqb_ℤ (pos o.wx) x && (o.we_master || (eqb o.wy2 o.ly && win_en o)) && ltb_ℤ x (pos 167)) ≡ false
+    → wds ≡ o.win_draw_state → ypos ≡ o.win_ypos
+    → record o { win_draw_state = wds; win_ypos = ypos } ≡ plot_window o x
+render-win_skip o x wds ypos a d e = grind only (plot_window, a, d, e)
+
+abbrev pub render-plot_data : PpuCore → PpuCore → ℕ
+render-plot_data o q = bit_and o.tileword (cond (not (eqb (bit_and q.lcdc 1) 0) || q.cgb) 3 0)
+
+abbrev pub render-plot_index : PpuCore → ℤ
+render-plot_index q = pos q.next_sprite -ℤ pos 1
+
+abbrev pub render-plot_bg : PpuCore → PpuCore → ℕ
+render-plot_bg o q = at q.bg_palette (render-plot_data o q + bit_and q.attrib 7 * 4)
+
+abbrev pub render-plot_hit : PpuCore → PpuCore → Bool
+render-plot_hit o q =
+  leb_ℤ (pos 0) (render-plot_index q)
+    && ltb_ℤ (pos o.xpos -ℤ pos 8) (pos (at q.sp_x (modulo (render-plot_index q) 18446744073709551616)))
+
+abbrev pub render-plot_m : PpuCore → PpuCore → PpuCore
+render-plot_m o q =
+  cond (render-plot_hit o q)
+    (mix_sprites q (render-plot_index q) (pos o.xpos) (render-plot_data o q) (render-plot_bg o q)) q
+
+abbrev pub render-plot_px : PpuCore → PpuCore → ℕ
+render-plot_px o q =
+  cond (render-plot_hit o q)
+    (mix_sprites_result q (render-plot_index q) (pos o.xpos) (render-plot_data o q) (render-plot_bg o q))
+    (render-plot_bg o q)
+
+abbrev pub render-plot_after : PpuCore → PpuCore → ℕ → PpuCore
+render-plot_after o m px =
+  cond (leb_ℤ (pos 8) (pos o.xpos))
+    (push_pixel m (modulo (pos o.xpos -ℤ pos 8) 4294967296) m.fb_line px) m
+
+abbrev pub render-plot_body : PpuCore → PpuCore → PpuCore
+render-plot_body o q =
+  cond (not q.r717_pixels) (shift_sprites q (render-plot_index q) (pos o.xpos))
+    (render-plot_after o (render-plot_m o q) (render-plot_px o q))
+
+pub render-plot_done : (o q r new : PpuCore) → q ≡ plot_window o (pos o.xpos) → r ≡ render-plot_body o q
+    → new ≡ record r { xpos = (r.xpos + 1) % 256; tileword = o.tileword / 4 } → new ≡ plot_pixel o
+render-plot_done o q r new hq hr e =
+  let a : new ≡ record (render-plot_body o q)
+      { xpos = ((render-plot_body o q).xpos + 1) % 256; tileword = o.tileword / 4 } =
+    subst (λ x. new ≡ record x { xpos = (x.xpos + 1) % 256; tileword = o.tileword / 4 }) hr e in
+  subst (λ s. new ≡ record (render-plot_body o s)
+      { xpos = ((render-plot_body o s).xpos + 1) % 256; tileword = o.tileword / 4 }) hq a
+
+pub render-plot_shift : (o q r : PpuCore) (i : ℤ) → q.r717_pixels ≡ false
+    → i ≡ render-plot_index q → r ≡ shift_sprites q i (pos o.xpos) → r ≡ render-plot_body o q
+render-plot_shift o q r i h hi e =
+  let a : r ≡ shift_sprites q (render-plot_index q) (pos o.xpos) =
+    subst (λ j. r ≡ shift_sprites q j (pos o.xpos)) hi e in
+  subst (λ b. r ≡ cond (not b) (shift_sprites q (render-plot_index q) (pos o.xpos))
+      (render-plot_after o (render-plot_m o q) (render-plot_px o q))) (sym h) a
+
+pub render-after_yes : (o m r : PpuCore) (px : ℕ) → leb_ℤ (pos 8) (pos o.xpos) ≡ true
+    → r ≡ push_pixel m (modulo (pos o.xpos -ℤ pos 8) 4294967296) m.fb_line px → r ≡ render-plot_after o m px
+render-after_yes o m r px g e =
+  subst (λ b. r ≡ cond b (push_pixel m (modulo (pos o.xpos -ℤ pos 8) 4294967296) m.fb_line px) m) (sym g) e
+
+pub render-after_no : (o m r : PpuCore) (px : ℕ) → leb_ℤ (pos 8) (pos o.xpos) ≡ false → r ≡ m
+    → r ≡ render-plot_after o m px
+render-after_no o m r px g e =
+  subst (λ b. r ≡ cond b (push_pixel m (modulo (pos o.xpos -ℤ pos 8) 4294967296) m.fb_line px) m) (sym g) e
+
+pub render-plot_drawn : (o q m r : PpuCore) (px : ℕ) → q.r717_pixels ≡ true
+    → m ≡ render-plot_m o q → px ≡ render-plot_px o q → r ≡ render-plot_after o m px
+    → r ≡ render-plot_body o q
+render-plot_drawn o q m r px h hm hp e =
+  let a : r ≡ render-plot_after o (render-plot_m o q) px =
+    subst (λ x. r ≡ render-plot_after o x px) hm e in
+  let b : r ≡ render-plot_after o (render-plot_m o q) (render-plot_px o q) =
+    subst (λ x. r ≡ render-plot_after o (render-plot_m o q) x) hp a in
+  subst (λ f. r ≡ cond (not f) (shift_sprites q (render-plot_index q) (pos o.xpos))
+      (render-plot_after o (render-plot_m o q) (render-plot_px o q))) (sym h) b
+
+pub render-plot_pixel-returns {𝓁} : render-plot_pixel-returns-goal {𝓁}
+render-plot_pixel-returns known =
+  let o = core known.args.p.old in
+  let q = record o { win_draw_state = known.after-if-truncating_cast-xpos.p-win_draw_state;
+      win_ypos = known.after-if-truncating_cast-xpos.p-win_ypos } in
+  let hit : known.after-if-we_master.wy_hit ≡ (o.we_master || (eqb o.wy2 o.ly && win_en o)) =
+    elim known.after-if-we_master.branch [
+      inl way ↦
+        elim way.after-if-we_master-2.branch [
+          inl w ↦ grind only (way.wy_hit-is, w.if-we_master.is)
+        | inr w ↦ grind only (way.wy_hit-is, w.if-we_master.is, w.if-wy2-ly.is, w.win_en.ensures.value, w.if-win_en.is)
+        ]
+    | inr way ↦
+        elim way.not-then-wy2-ly.branch [
+          inl w ↦ grind only (way.wy_hit-is, way.if-we_master.is, w.if-wy2-ly.is)
+        | inr w ↦ grind only (way.wy_hit-is, way.if-we_master.is, w.if-wy2-ly.is, w.win_en.ensures.value, w.if-win_en.is)
+        ]
+    ] in
+  let x : known.xpos.result ≡ pos o.xpos = grind only (known.xpos.is) in
+  let window : q ≡ plot_window o (pos o.xpos) =
+    elim known.after-if-truncating_cast-xpos.branch [
+      inl way ↦
+        let c1 : (eqb_ℤ (pos o.wx) (pos o.xpos) && (o.we_master || (eqb o.wy2 o.ly && win_en o))
+              && ltb_ℤ (pos o.xpos) (pos 167)) ≡ true =
+          grind only (x, hit, way.if-truncating_cast-xpos.is, way.if-wy_hit.is, way.if-xpos-lt.is) in
+        elim way.after-if-win_draw_state-eq0.branch [
+          inl w ↦ render-win_start o (pos o.xpos) q.win_draw_state q.win_ypos c1
+            (grind only (w.if-win_draw_state-eq0.is, w.win_en-then-win_draw_state-eq0.ensures.value,
+              w.if-win_en-then-win_draw_state-eq0.is))
+            (grind only (w.p-win_draw_state-is, way.p-win_draw_state-is))
+            (grind only (w.p-win_ypos-is, way.p-win_ypos-is, w.wrapping_add-win_ypos.ensures.value,
+              known.target-width, known.wide_words.address_space))
+        | inr w ↦
+            let c2 : (eqb o.win_draw_state 0 && win_en o) ≡ false =
+              elim w.not-then-win_draw_state-eq0.branch [
+                inl v ↦ grind only (v.if-win_draw_state-eq0.is)
+              | inr v ↦ grind only (v.if-win_draw_state-eq0.is, v.win_en-then-win_draw_state-eq0.ensures.value,
+                  v.if-win_en-then-win_draw_state-eq0.is)
+              ] in
+            elim w.after-if-not-cgb.branch [
+              inl n ↦
+                elim n.after-if-win_draw_state-eq0-then-not-cgb.branch [
+                  inl m ↦ render-win_or o (pos o.xpos) q.win_draw_state q.win_ypos c1 c2
+                    (grind only (n.if-not-cgb.is, m.if-win_draw_state-eq0-then-not-cgb.is))
+                    (grind only (n.p-win_draw_state-is, w.p-win_draw_state-is,
+                      way.p-win_draw_state-is))
+                    (grind only (w.p-win_ypos-is, way.p-win_ypos-is))
+                | inr m ↦ render-win_or o (pos o.xpos) q.win_draw_state q.win_ypos c1 c2
+                    (grind only (x, n.if-not-cgb.is, m.if-xpos-eq.is))
+                    (grind only (n.p-win_draw_state-is, w.p-win_draw_state-is,
+                      way.p-win_draw_state-is))
+                    (grind only (w.p-win_ypos-is, way.p-win_ypos-is))
+                ]
+            | inr n ↦
+                elim n.not-then-not-cgb.branch [
+                  inl m ↦ render-win_none o (pos o.xpos) q.win_draw_state q.win_ypos c1 c2
+                    (grind only (m.if-not-cgb.is))
+                    (grind only (n.p-win_draw_state-is, w.p-win_draw_state-is, way.p-win_draw_state-is))
+                    (grind only (w.p-win_ypos-is, way.p-win_ypos-is))
+                | inr m ↦ render-win_none o (pos o.xpos) q.win_draw_state q.win_ypos c1 c2
+                    (grind only (x, m.if-not-cgb.is, m.if-win_draw_state-eq0-then-not-cgb.is, m.if-xpos-eq.is))
+                    (grind only (n.p-win_draw_state-is, w.p-win_draw_state-is, way.p-win_draw_state-is))
+                    (grind only (w.p-win_ypos-is, way.p-win_ypos-is))
+                ]
+            ]
+        ]
+    | inr way ↦
+        let c0 : (eqb_ℤ (pos o.wx) (pos o.xpos) && (o.we_master || (eqb o.wy2 o.ly && win_en o))
+              && ltb_ℤ (pos o.xpos) (pos 167)) ≡ false =
+          elim way.not-then-truncating_cast-xpos.branch [
+            inl w ↦ grind only (x, w.if-truncating_cast-xpos.is)
+          | inr (inl w) ↦ grind only (hit, w.if-wy_hit.is)
+          | inr (inr w) ↦ grind only (x, w.if-xpos-lt.is)
+          ] in
+        render-win_skip o (pos o.xpos) q.win_draw_state q.win_ypos c0
+          (grind only (way.p-win_draw_state-is)) (grind only (way.p-win_ypos-is))
+    ] in
+  let mask : known.after-if-lcdc-ne0.mask ≡ cond (not (eqb (bit_and q.lcdc 1) 0) || q.cgb) 3 0 =
+    elim known.after-if-lcdc-ne0.branch [
+      inl way ↦
+        elim way.after-if-lcdc-ne0-2.branch [
+          inl w ↦ grind only (way.mask-is, w.if-lcdc-ne0.is)
+        | inr w ↦ grind only (way.mask-is, w.if-lcdc-ne0.is, w.if-cgb.is)
+        ]
+    | inr way ↦ grind only (way.mask-is, way.if-lcdc-ne0.is, way.if-cgb.is)
+    ] in
+  let td : known.twdata.result ≡ render-plot_data o q = grind only (known.twdata.is, mask) in
+  let i : known.i.result ≡ render-plot_index q = grind only (known.i.is) in
+  let drawn : core known.if-not-r717_pixels.p ≡ render-plot_body o q =
+    elim known.if-not-r717_pixels.branch [
+      inl way ↦ render-plot_shift o q (core known.if-not-r717_pixels.p) known.i.result
+        (grind only (way.if-not-r717_pixels.is)) i
+        (grind only (x, way.p-is, way.shift_sprites.ensures.value))
+    | inr way ↦
+        let m : (core way.after-if-i-ge0.p ≡ render-plot_m o q) × (way.after-if-i-ge0.pixel ≡ render-plot_px o q) =
+          elim way.after-if-i-ge0.branch [
+            inl w ↦
+              (grind only (render-plot_hit, render-plot_bg, at, x, td, i, w.p-is, w.if-i-ge0.is, w.sp_x_at.ensures.value,
+                 w.if-truncating_cast-sub.is, way.element-p-bg_palette.is, w.mix_sprites-pixel.ensures.value,
+                 known.target-width, known.wide_words.address_space),
+               grind only (render-plot_hit, render-plot_bg, at, x, td, i, w.pixel-is, w.if-i-ge0.is, w.sp_x_at.ensures.value,
+                 w.if-truncating_cast-sub.is, way.element-p-bg_palette.is, w.mix_sprites-pixel.ensures.value,
+                 known.target-width, known.wide_words.address_space))
+          | inr w ↦
+              let no : render-plot_hit o q ≡ false =
+                elim w.not-then-i-ge0.branch [
+                  inl v ↦ grind only (render-plot_hit, i, v.if-i-ge0.is)
+                | inr v ↦ grind only (render-plot_hit, at, x, i, v.if-i-ge0.is, v.sp_x_at.ensures.value,
+                    v.if-truncating_cast-sub.is, known.target-width, known.wide_words.address_space)
+                ] in
+              (grind only (no, w.p-is),
+               grind only (no, render-plot_bg, at, td, w.pixel-is, way.element-p-bg_palette.is))
+          ] in
+        render-plot_drawn o q (core way.after-if-i-ge0.p) (core known.if-not-r717_pixels.p)
+          way.after-if-i-ge0.pixel (grind only (way.if-not-r717_pixels.is)) m.0 m.1
+          (elim way.if-xpos-ge8.branch [
+             inl w ↦
+               let pushed = ap (λ r. r.core) w.push_pixel.ensures.value in
+               let pushed2 = subst (λ v. core w.borrow-push_pixel.new ≡ push_pixel (core way.after-if-i-ge0.p)
+                     (modulo (v -ℤ pos 8) 4294967296) way.after-if-i-ge0.p.fb_line way.after-if-i-ge0.pixel)
+                   x pushed in
+               let at_end : known.if-not-r717_pixels.p ≡ w.borrow-push_pixel.new = grind only (way.p-is, w.p-is) in
+               render-after_yes o (core way.after-if-i-ge0.p) (core known.if-not-r717_pixels.p) way.after-if-i-ge0.pixel
+                 (grind only (x, w.if-xpos-ge8.is))
+                 (subst (λ z. z ≡ push_pixel (core way.after-if-i-ge0.p) (modulo (pos o.xpos -ℤ pos 8) 4294967296)
+                      (core way.after-if-i-ge0.p).fb_line way.after-if-i-ge0.pixel)
+                    (sym (ap core at_end))
+                    pushed2)
+           | inr w ↦
+               let at_end : known.if-not-r717_pixels.p ≡ way.after-if-i-ge0.p = grind only (way.p-is, w.p-is) in
+               render-after_no o (core way.after-if-i-ge0.p) (core known.if-not-r717_pixels.p)
+               way.after-if-i-ge0.pixel (grind only (x, w.if-xpos-ge8.is))
+               (ap core at_end)
+           ])
+    ] in
+  render-plot_done o q (core known.if-not-r717_pixels.p) (core known.args.p.new) window drawn
+    (grind (known.end-p, known.wrapping_add-xpos.ensures.value))
+
+-- ---- whole_tile: the conditions, the fetches, the 8 pixels.
+
+abbrev pub render-wt_latched : PpuCore → PpuCore
+render-wt_latched o = record o { tileword = o.ntileword; attrib = o.nattrib; endx = (o.xpos + 8) % 256 }
+
+pub render-wt_pre : (o p1 p2 : PpuCore) (a : ℕ) → a ≡ tile_map_addr (render-wt_latched o) o.xpos
+    → p1 ≡ fetch_map (render-wt_latched o) a → p2 ≡ record p1 { reg0 = tile_byte p1 false }
+    → p2 ≡ whole_tile_pre o
+render-wt_pre o p1 p2 a ha h1 h2 =
+  let h3 : p1 ≡ fetch_map (render-wt_latched o) (tile_map_addr (render-wt_latched o) o.xpos) =
+    subst (λ x. p1 ≡ fetch_map (render-wt_latched o) x) ha h1 in
+  subst (λ x. p2 ≡ record x { reg0 = tile_byte x false }) h3 h2
+
+pub render-wt_addr_win : (o : PpuCore) (a : ℕ)
+    → eqb (bit_and (render-wt_latched o).win_draw_state 2) 0 ≡ false
+    → a ≡ win_map_row (render-wt_latched o) + ((o.xpos + (render-wt_latched o).wscx) / 8) % 32
+    → a ≡ tile_map_addr (render-wt_latched o) o.xpos
+render-wt_addr_win o a h e =
+  subst (λ b. a ≡ cond (not b)
+      (win_map_row (render-wt_latched o) + ((o.xpos + (render-wt_latched o).wscx) / 8) % 32)
+      (bg_map_row (render-wt_latched o) + bit_and (((render-wt_latched o).scx + o.xpos + 1
+        - cond (render-wt_latched o).cgb 1 0) / 8) 31)) (sym h) e
+
+pub render-wt_addr_bg : (o : PpuCore) (a lag : ℕ)
+    → eqb (bit_and (render-wt_latched o).win_draw_state 2) 0 ≡ true
+    → lag ≡ cond (render-wt_latched o).cgb 1 0
+    → a ≡ bg_map_row (render-wt_latched o) + bit_and (((render-wt_latched o).scx + o.xpos + 1 - lag) / 8) 31
+    → a ≡ tile_map_addr (render-wt_latched o) o.xpos
+render-wt_addr_bg o a lag h hl e =
+  let e2 : a ≡ bg_map_row (render-wt_latched o) + bit_and (((render-wt_latched o).scx + o.xpos + 1
+      - cond (render-wt_latched o).cgb 1 0) / 8) 31 =
+    subst (λ l. a ≡ bg_map_row (render-wt_latched o) + bit_and (((render-wt_latched o).scx + o.xpos + 1 - l) / 8) 31)
+      hl e in
+  subst (λ b. a ≡ cond (not b)
+      (win_map_row (render-wt_latched o) + ((o.xpos + (render-wt_latched o).wscx) / 8) % 32)
+      (bg_map_row (render-wt_latched o) + bit_and (((render-wt_latched o).scx + o.xpos + 1
+        - cond (render-wt_latched o).cgb 1 0) / 8) 31)) (sym h) e2
+
+pub render-wt_word : (o p2 : PpuCore) (lo hi att w : ℕ) → p2 ≡ whole_tile_pre o → lo ≡ p2.reg0
+    → hi ≡ tile_byte p2 true → att ≡ p2.nattrib → w ≡ tile_word lo hi att → w ≡ whole_tile_word o
+render-wt_word o p2 lo hi att w hp hl hh ha e =
+  let a : w ≡ tile_word p2.reg0 hi att = subst (λ x. w ≡ tile_word x hi att) hl e in
+  let b : w ≡ tile_word p2.reg0 (tile_byte p2 true) att = subst (λ x. w ≡ tile_word p2.reg0 x att) hh a in
+  let c : w ≡ tile_word p2.reg0 (tile_byte p2 true) p2.nattrib =
+    subst (λ x. w ≡ tile_word p2.reg0 (tile_byte p2 true) x) ha b in
+  subst (λ q. w ≡ tile_word q.reg0 (tile_byte q true) q.nattrib) hp c
+
+pub render-wt_drawn : (o p2 r : PpuCore) → p2 ≡ whole_tile_pre o → p2.r717_pixels ≡ true → r ≡ plot_n 8 (whole_tile_pre o)
+    → r ≡ cond (whole_tile_pre o).r717_pixels (plot_n 8 (whole_tile_pre o)) (skip_pixels (whole_tile_pre o) 8)
+render-wt_drawn o p2 r hp h e =
+  let h2 : (whole_tile_pre o).r717_pixels ≡ true = subst (λ q. q.r717_pixels ≡ true) hp h in
+  subst (λ b. r ≡ cond b (plot_n 8 (whole_tile_pre o)) (skip_pixels (whole_tile_pre o) 8)) (sym h2) e
+
+pub render-wt_skipped : (o p2 r : PpuCore) → p2 ≡ whole_tile_pre o → p2.r717_pixels ≡ false → r ≡ skip_pixels p2 8
+    → r ≡ cond (whole_tile_pre o).r717_pixels (plot_n 8 (whole_tile_pre o)) (skip_pixels (whole_tile_pre o) 8)
+render-wt_skipped o p2 r hp h e =
+  let h2 : (whole_tile_pre o).r717_pixels ≡ false = subst (λ q. q.r717_pixels ≡ false) hp h in
+  let e2 : r ≡ skip_pixels (whole_tile_pre o) 8 = subst (λ q. r ≡ skip_pixels q 8) hp e in
+  subst (λ b. r ≡ cond b (plot_n 8 (whole_tile_pre o)) (skip_pixels (whole_tile_pre o) 8)) (sym h2) e2
+
+pub render-wt_done : (o r new : PpuCore) (w : ℕ) → whole_tile_ok o ≡ true
+    → r ≡ cond (whole_tile_pre o).r717_pixels (plot_n 8 (whole_tile_pre o)) (skip_pixels (whole_tile_pre o) 8)
+    → w ≡ whole_tile_word o
+    → new ≡ record r { ntileword = w; cycles = r.cycles -ℤ pos 8; state = PsTile0 }
+    → (new ≡ whole_tile o) × (true ≡ whole_tile_result o)
+render-wt_done o r new w ok hr hw e =
+  let a : new ≡ record r { ntileword = whole_tile_word o; cycles = r.cycles -ℤ pos 8; state = PsTile0 } =
+    subst (λ x. new ≡ record r { ntileword = x; cycles = r.cycles -ℤ pos 8; state = PsTile0 }) hw e in
+  let b : new ≡ record (cond (whole_tile_pre o).r717_pixels (plot_n 8 (whole_tile_pre o)) (skip_pixels (whole_tile_pre o) 8))
+      { ntileword = whole_tile_word o;
+        cycles = (cond (whole_tile_pre o).r717_pixels (plot_n 8 (whole_tile_pre o)) (skip_pixels (whole_tile_pre o) 8)).cycles -ℤ pos 8;
+        state = PsTile0 } =
+    subst (λ x. new ≡ record x { ntileword = whole_tile_word o; cycles = x.cycles -ℤ pos 8; state = PsTile0 }) hr a in
+  (subst (λ k. new ≡ cond k
+      (record (cond (whole_tile_pre o).r717_pixels (plot_n 8 (whole_tile_pre o)) (skip_pixels (whole_tile_pre o) 8))
+        { ntileword = whole_tile_word o;
+          cycles = (cond (whole_tile_pre o).r717_pixels (plot_n 8 (whole_tile_pre o)) (skip_pixels (whole_tile_pre o) 8)).cycles -ℤ pos 8;
+          state = PsTile0 })
+      o) (sym ok) b,
+   sym ok)
+
+pub render-wt_ok : (o : PpuCore) (hit : Bool) → hit ≡ (o.we_master || (eqb o.wy2 o.ly && win_en o))
+    → ltb_ℤ o.cycles (pos 7) ≡ false → leb 168 (o.xpos + 8) ≡ false
+    → ltb (at o.sp_x o.next_sprite) (o.xpos + 8) ≡ false
+    → (hit && leb o.xpos o.wx && ltb o.wx (o.xpos + 8) && ltb o.wx 167) ≡ false
+    → whole_tile_ok o ≡ true
+render-wt_ok o hit hh a b c d =
+  let d2 : ((o.we_master || (eqb o.wy2 o.ly && win_en o)) && leb o.xpos o.wx && ltb o.wx (o.xpos + 8)
+      && ltb o.wx 167) ≡ false =
+    subst (λ h. (h && leb o.xpos o.wx && ltb o.wx (o.xpos + 8) && ltb o.wx 167) ≡ false) hh d in
+  grind only (whole_tile_ok, a, b, c, d2)
+
+pub render-whole_tile-returns {𝓁} : render-whole_tile-returns-goal {𝓁}
+render-whole_tile-returns known =
+  let o = core known.args.p.old in
+  let p1 = core known.if-win_draw_state-ne0.p in
+  let p2 = record p1 { reg0 = known.tile_byte-reg0.result } in
+  let hit : known.after-if-we_master.wy_hit ≡ (o.we_master || (eqb o.wy2 o.ly && win_en o)) =
+    elim known.after-if-we_master.branch [
+      inl way ↦
+        elim way.after-if-we_master-2.branch [
+          inl w ↦ grind only (way.wy_hit-is, w.if-we_master.is)
+        | inr w ↦ grind only (way.wy_hit-is, w.if-we_master.is, w.if-wy2-ly.is, w.win_en.ensures.value, w.if-win_en.is)
+        ]
+    | inr way ↦
+        elim way.not-then-wy2-ly.branch [
+          inl w ↦ grind only (way.wy_hit-is, way.if-we_master.is, w.if-wy2-ly.is)
+        | inr w ↦ grind only (way.wy_hit-is, way.if-we_master.is, w.if-wy2-ly.is, w.win_en.ensures.value, w.if-win_en.is)
+        ]
+    ] in
+  let outside : (known.after-if-we_master.wy_hit && leb o.xpos o.wx && ltb o.wx (o.xpos + 8)
+        && ltb o.wx 167) ≡ false =
+    elim known.not-then-wy_hit.branch [
+      inl w ↦ grind only (w.if-wy_hit.is)
+    | inr (inl w) ↦ grind only (known.x.is, known.wx.is, w.if-wx-x.is)
+    | inr (inr (inl w)) ↦ grind only (known.x.is, known.wx.is, w.if-wx-add.is)
+    | inr (inr (inr w)) ↦ grind only (known.x.is, known.wx.is, w.if-wx-lt167.is)
+    ] in
+  let ok : whole_tile_ok o ≡ true =
+    render-wt_ok o known.after-if-we_master.wy_hit hit
+      (grind only (known.if-cycles-lt7.is))
+      (grind only (known.x.is, known.if-add-ge168.is))
+      (grind only (at, known.x.is, known.sp_x_at.ensures.value, known.if-truncating_cast-add.is))
+      outside in
+  let fetched : (known.if-win_draw_state-ne0.p.r717_pixels ≡ known.args.p.old.r717_pixels)
+      × (p2 ≡ whole_tile_pre o) =
+    elim known.if-win_draw_state-ne0.branch [
+      inl w ↦
+        let p1_is : p1 ≡ fetch_map (render-wt_latched o) w.a.result =
+          grind only (known.x.is, w.p-is, w.fetch_map.ensures.value) in
+        (grind only (w.p-is, w.fetch_map.ensures.unnamed-2, p1_is, fetch_map),
+         render-wt_pre o p1 p2 w.a.result
+           (render-wt_addr_win o w.a.result (grind only (w.if-win_draw_state-ne0.is))
+              (grind only (known.x.is, w.a.is, w.col.is, w.win_map_row.ensures.value)))
+           p1_is (grind only (known.tile_byte-reg0.ensures.value)))
+    | inr w ↦
+        let p1_is : p1 ≡ fetch_map (render-wt_latched o) w.a.result =
+          grind only (known.x.is, w.p-is, w.fetch_map-else-win_draw_state-ne0.ensures.value) in
+        let lag : w.if-cgb.lag ≡ cond (render-wt_latched o).cgb 1 0 =
+          elim w.if-cgb.branch [
+            inl c ↦ grind only (c.if-cgb.is, c.lag-is)
+          | inr c ↦ grind only (c.if-cgb.is, c.lag-is)
+          ] in
+        (grind only (w.p-is, w.fetch_map-else-win_draw_state-ne0.ensures.unnamed-2, p1_is, fetch_map),
+         render-wt_pre o p1 p2 w.a.result
+           (render-wt_addr_bg o w.a.result w.if-cgb.lag (grind only (w.if-win_draw_state-ne0.is)) lag
+              (grind only (known.x.is, w.a.is, w.col.is, w.bg_map_row.ensures.value)))
+           p1_is (grind only (known.tile_byte-reg0.ensures.value)))
+    ] in
+  let word : known.tile_word-next_word.result ≡ whole_tile_word o =
+    render-wt_word o p2 known.tile_byte-reg0.result known.tile_byte-r1.result
+      known.if-win_draw_state-ne0.p.nattrib known.tile_word-next_word.result fetched.1 refl
+      (grind only (known.tile_byte-r1.ensures.value)) refl
+      (grind only (known.tile_word-next_word.ensures.value)) in
+  let pixels : core known.if-r717_pixels.p
+      ≡ cond (whole_tile_pre o).r717_pixels (plot_n 8 (whole_tile_pre o)) (skip_pixels (whole_tile_pre o) 8) =
+    elim known.if-r717_pixels.branch [
+      inl w ↦
+        let eight : w.loop-k.k ≡ 8 = omega only (w.loop-k-test.is, w.loop-k.invariant.2) in
+        render-wt_drawn o p2 (core known.if-r717_pixels.p) fetched.1 (grind only (w.if-r717_pixels.is))
+          (subst (λ k. core known.if-r717_pixels.p ≡ plot_n k (whole_tile_pre o)) eight
+             (subst (λ x. x ≡ plot_n w.loop-k.k (whole_tile_pre o)) (sym (ap core w.p-is)) w.loop-k.invariant.0))
+    | inr w ↦
+        render-wt_skipped o p2 (core known.if-r717_pixels.p) fetched.1 (grind only (w.if-r717_pixels.is))
+          (grind only (w.p-is, w.skip_pixels.ensures.value))
+    ] in
+  render-wt_done o (core known.if-r717_pixels.p) (core known.args.p.new) known.tile_word-next_word.result
+    ok pixels word (grind only (known.end-p))
+
+-- ---- Tile::f5: one turn of the loop, then the next one.
+
+pub render-cond_same : (b : Bool) (x : PpuCore) → cond b x x ≡ x
+render-cond_same true x = refl
+render-cond_same false x = refl
+
+abbrev pub render-f5_at : PpuCore → Bool
+render-f5_at c = eqb (at c.sp_x c.next_sprite) c.xpos
+
+abbrev pub render-f5_load : PpuCore → PpuCore
+render-f5_load c = record c { current_sprite = c.next_sprite; state = PsLoad0 }
+
+abbrev pub render-f5_rest : ℕ → PpuCore → ℕ → PpuCore
+render-f5_rest k c e =
+  cond (render-f5_at c && (obj_en c || c.cgb)) (render-f5_load c)
+    (tile_f5_tail k (cond (render-f5_at c) (skip_at_x 11 c) c) e)
+
+abbrev pub render-f5_end : PpuCore → ℕ → PpuCore
+render-f5_end r e = cond (ltb e 168) (next_call r (pos 1) PsTile0) (xpos_end r)
+
+abbrev pub render-f5_less : PpuCore → PpuCore
+render-f5_less r = record r { cycles = r.cycles -ℤ pos 1 }
+
+pub render-f5_win : (k : ℕ) (p c : PpuCore) (e : ℕ) → check_win_result p ≡ true → c ≡ check_win p
+    → c ≡ tile_f5_turn k p e
+render-f5_win k p c e w hc =
+  subst (λ b. c ≡ cond b (check_win p) (render-f5_rest k (check_win p) e)) (sym w) hc
+
+pub render-f5_go : (k : ℕ) (p c : PpuCore) (e : ℕ) → check_win_result p ≡ false → c ≡ check_win p
+    → tile_f5_turn k p e ≡ render-f5_rest k c e
+render-f5_go k p c e w hc =
+  let a : tile_f5_turn k p e ≡ render-f5_rest k (check_win p) e =
+    subst (λ b. tile_f5_turn k p e ≡ cond b (check_win p) (render-f5_rest k (check_win p) e)) w refl in
+  subst (λ x. tile_f5_turn k p e ≡ render-f5_rest k x e) (sym hc) a
+
+pub render-f5_obj : (k : ℕ) (p c new : PpuCore) (e : ℕ) → check_win_result p ≡ false → c ≡ check_win p
+    → (render-f5_at c && (obj_en c || c.cgb)) ≡ true → new ≡ render-f5_load c → new ≡ tile_f5_turn k p e
+render-f5_obj k p c new e w hc y h =
+  let a : new ≡ render-f5_rest k c e =
+    subst (λ b. new ≡ cond b (render-f5_load c)
+        (tile_f5_tail k (cond (render-f5_at c) (skip_at_x 11 c) c) e)) (sym y) h in
+  subst (λ x. new ≡ x) (sym (render-f5_go k p c e w hc)) a
+
+pub render-f5_tail_eq : (k : ℕ) (q : PpuCore) (e : ℕ)
+    → tile_f5_tail k q e ≡ cond (eqb (plot_pixel q).xpos e) (render-f5_end (plot_pixel q) e)
+        (cond (ltb_ℤ (render-f5_less (plot_pixel q)).cycles (pos 0)) (render-f5_less (plot_pixel q))
+          (tile_f5_top k (render-f5_less (plot_pixel q)) e))
+render-f5_tail_eq zero q e =
+  subst (λ x. tile_f5_tail zero q e ≡ cond (eqb (plot_pixel q).xpos e) (render-f5_end (plot_pixel q) e) x)
+    (sym (render-cond_same (ltb_ℤ (render-f5_less (plot_pixel q)).cycles (pos 0)) (render-f5_less (plot_pixel q))))
+    refl
+render-f5_tail_eq (suc k) q e = refl
+
+-- The turn that plots a pixel.
+pub render-f5_plot : (k : ℕ) (p c q r : PpuCore) (e : ℕ) → check_win_result p ≡ false → c ≡ check_win p
+    → (render-f5_at c && (obj_en c || c.cgb)) ≡ false
+    → q ≡ cond (render-f5_at c) (skip_at_x 11 c) c → r ≡ plot_pixel q
+    → tile_f5_turn k p e ≡ cond (eqb r.xpos e) (render-f5_end r e)
+        (cond (ltb_ℤ (render-f5_less r).cycles (pos 0)) (render-f5_less r) (tile_f5_top k (render-f5_less r) e))
+render-f5_plot k p c q r e w hc n hq hr =
+  let a : tile_f5_turn k p e ≡ tile_f5_tail k (cond (render-f5_at c) (skip_at_x 11 c) c) e =
+    subst (λ b. tile_f5_turn k p e ≡ cond b (render-f5_load c)
+        (tile_f5_tail k (cond (render-f5_at c) (skip_at_x 11 c) c) e)) n (render-f5_go k p c e w hc) in
+  let b : tile_f5_turn k p e ≡ tile_f5_tail k q e = subst (λ x. tile_f5_turn k p e ≡ tile_f5_tail k x e) (sym hq) a in
+  let d : tile_f5_turn k p e ≡ cond (eqb (plot_pixel q).xpos e) (render-f5_end (plot_pixel q) e)
+        (cond (ltb_ℤ (render-f5_less (plot_pixel q)).cycles (pos 0)) (render-f5_less (plot_pixel q))
+          (tile_f5_top k (render-f5_less (plot_pixel q)) e)) =
+    subst (λ x. tile_f5_turn k p e ≡ x) (render-f5_tail_eq k q e) b in
+  subst (λ s. tile_f5_turn k p e ≡ cond (eqb s.xpos e) (render-f5_end s e)
+      (cond (ltb_ℤ (render-f5_less s).cycles (pos 0)) (render-f5_less s) (tile_f5_top k (render-f5_less s) e)))
+    (sym hr) d
+
+pub render-f5_conclude : (left k : ℕ) (l new target : PpuCore) (e : ℕ) → left ≡ suc k
+    → tile_f5_top left l e ≡ target → new ≡ tile_f5_turn k l e → new ≡ target
+render-f5_conclude left k l new target e u inv h =
+  let at_left : tile_f5_top (suc k) l e ≡ target = subst (λ n. tile_f5_top n l e ≡ target) u inv in
+  subst (λ x. new ≡ x) at_left h
+
+pub render-tile_f5-loop-left-init {𝓁} : render-tile_f5-loop-left-init-goal {𝓁}
+render-tile_f5-loop-left-init known = (refl, refl, refl, refl, grind (known.ranges))
+
+pub render-tile_f5-returns-then-check_win {𝓁} : render-tile_f5-returns-then-check_win-goal {𝓁}
+render-tile_f5-returns-then-check_win known =
+  let e = known.args.p.old.endx in
+  let l = core known.loop-left.p in
+  let c = core known.borrow-check_win.new in
+  let k = known.loop-left.left - 1 in
+  let unfolds : known.loop-left.left ≡ suc k = omega only (known.sub-left.passed) in
+  let hc : c ≡ check_win l = grind only (known.check_win.ensures.value) in
+  let w : check_win_result l ≡ true = grind only (known.check_win.ensures.value, known.if-check_win.is) in
+  render-f5_conclude known.loop-left.left k l (core known.args.p.new) (tile_f5 (core known.args.p.old)) e unfolds
+    known.loop-left.invariant.0
+    (subst (λ x. x ≡ tile_f5_turn k l e) (sym (ap core known.end-p)) (render-f5_win k l c e w hc))
+
+pub render-tile_f5-returns-then-check_win-clause-unnamed-2 {𝓁} : render-tile_f5-returns-then-check_win-clause-unnamed-2-goal {𝓁}
+render-tile_f5-returns-then-check_win-clause-unnamed-2 known =
+  (grind only (known.end-p, known.check_win.ensures.unnamed-2, known.loop-left.invariant.2),
+   grind only (known.end-p, known.check_win.ensures.unnamed-2, known.loop-left.invariant.3))
+
+pub render-tile_f5-returns-then-cgb {𝓁} : render-tile_f5-returns-then-cgb-goal {𝓁}
+render-tile_f5-returns-then-cgb known =
+  let e = known.args.p.old.endx in
+  let l = core known.loop-left.p in
+  let c = core known.borrow-check_win.new in
+  let k = known.loop-left.left - 1 in
+  let unfolds : known.loop-left.left ≡ suc k = omega only (known.sub-left.passed) in
+  let w : check_win_result l ≡ false = grind only (known.check_win.ensures.value, known.if-check_win.is) in
+  let hc : c ≡ check_win l = grind only (known.check_win.ensures.value) in
+  let a : render-f5_at c ≡ true = grind only (at, known.sp_x_at.ensures.value, known.if-sp_x_at-xpos.is) in
+  let y : (obj_en c || c.cgb) ≡ true =
+    elim known.after-if-obj_en-then-sp_x_at-xpos.branch [
+      inl way ↦ grind only (known.obj_en.ensures.value, way.if-obj_en.is)
+    | inr way ↦ grind only (way.if-cgb.is)
+    ] in
+  render-f5_conclude known.loop-left.left k l (core known.args.p.new) (tile_f5 (core known.args.p.old)) e unfolds
+    known.loop-left.invariant.0
+    (render-f5_obj k l c (core known.args.p.new) e w hc (grind only (a, y)) (ap core known.end-p))
+
+pub render-tile_f5-returns-then-cgb-clause-unnamed-2 {𝓁} : render-tile_f5-returns-then-cgb-clause-unnamed-2-goal {𝓁}
+render-tile_f5-returns-then-cgb-clause-unnamed-2 known =
+  (grind only (known.end-p, known.check_win.ensures.unnamed-2, known.loop-left.invariant.2),
+   grind only (known.end-p, known.check_win.ensures.unnamed-2, known.loop-left.invariant.3))
+
+pub render-tile_f5-returns-then-xpos-endx {𝓁} : render-tile_f5-returns-then-xpos-endx-goal {𝓁}
+render-tile_f5-returns-then-xpos-endx known =
+  let e = known.args.p.old.endx in
+  let l = core known.loop-left.p in
+  let c = core known.borrow-check_win.new in
+  let k = known.loop-left.left - 1 in
+  let unfolds : known.loop-left.left ≡ suc k = omega only (known.sub-left.passed) in
+  let w : check_win_result l ≡ false = grind only (known.check_win.ensures.value, known.if-check_win.is) in
+  let hc : c ≡ check_win l = grind only (known.check_win.ensures.value) in
+  let sprite : ((render-f5_at c && (obj_en c || c.cgb)) ≡ false)
+      × (core known.if-sp_x_at-xpos.p ≡ cond (render-f5_at c) (skip_at_x 11 c) c) =
+    elim known.if-sp_x_at-xpos.branch [
+      inl way ↦
+        let a : render-f5_at c ≡ true = grind only (at, known.sp_x_at.ensures.value, way.if-sp_x_at-xpos.is) in
+        let o : obj_en c ≡ false = grind only (way.obj_en.ensures.value, way.if-obj_en.is) in
+        let g : c.cgb ≡ false = grind only (way.if-cgb.is) in
+        let s : core known.if-sp_x_at-xpos.p ≡ skip_at_x 11 c =
+          grind only (way.p-is, way.skip_sprites_at_x.ensures.value) in
+        (grind only (a, o, g),
+         subst (λ b. core known.if-sp_x_at-xpos.p ≡ cond b (skip_at_x 11 c) c) (sym a) s)
+    | inr way ↦
+        let a : render-f5_at c ≡ false = grind only (at, known.sp_x_at.ensures.value, way.if-sp_x_at-xpos.is) in
+        let s : core known.if-sp_x_at-xpos.p ≡ c = ap core way.p-is in
+        (grind only (a),
+         subst (λ b. core known.if-sp_x_at-xpos.p ≡ cond b (skip_at_x 11 c) c) (sym a) s)
+    ] in
+  let r = core known.borrow-plot_pixel.new in
+  let turn = render-f5_plot k l c (core known.if-sp_x_at-xpos.p) r e w hc sprite.0 sprite.1 known.plot_pixel.ensures.value in
+  let x : eqb r.xpos e ≡ true = grind only (known.if-xpos-endx.is) in
+  let ended : core known.args.p.new ≡ render-f5_end r e =
+    elim known.if-truncating_cast-lt168.branch [
+      inl way ↦
+        let lt : ltb e 168 ≡ true = grind only (way.if-truncating_cast-lt168.is) in
+        let n : core known.args.p.new ≡ next_call r (pos 1) PsTile0 = way.next_call.ensures.value in
+        subst (λ b. core known.args.p.new ≡ cond b (next_call r (pos 1) PsTile0) (xpos_end r)) (sym lt) n
+    | inr way ↦
+        let ge : ltb e 168 ≡ false = grind only (way.if-truncating_cast-lt168.is) in
+        let n : core known.args.p.new ≡ xpos_end r = way.xpos_end.ensures.value in
+        subst (λ b. core known.args.p.new ≡ cond b (next_call r (pos 1) PsTile0) (xpos_end r)) (sym ge) n
+    ] in
+  let t : tile_f5_turn k l e ≡ render-f5_end r e =
+    subst (λ b. tile_f5_turn k l e ≡ cond b (render-f5_end r e)
+        (cond (ltb_ℤ (render-f5_less r).cycles (pos 0)) (render-f5_less r) (tile_f5_top k (render-f5_less r) e))) x turn in
+  render-f5_conclude known.loop-left.left k l (core known.args.p.new) (tile_f5 (core known.args.p.old)) e unfolds
+    known.loop-left.invariant.0 (subst (λ z. core known.args.p.new ≡ z) (sym t) ended)
+
+pub render-tile_f5-returns-then-xpos-endx-clause-unnamed-2 {𝓁} : render-tile_f5-returns-then-xpos-endx-clause-unnamed-2-goal {𝓁}
+render-tile_f5-returns-then-xpos-endx-clause-unnamed-2 known =
+  let sp : (known.if-sp_x_at-xpos.p.render ≡ known.borrow-check_win.new.render)
+      × (known.if-sp_x_at-xpos.p.fifo ≡ known.borrow-check_win.new.fifo) =
+    elim known.if-sp_x_at-xpos.branch [
+      inl way ↦ (grind only (way.p-is, way.skip_sprites_at_x.ensures.unnamed-2),
+                 grind only (way.p-is, way.skip_sprites_at_x.ensures.unnamed-2))
+    | inr way ↦ (grind only (way.p-is), grind only (way.p-is))
+    ] in
+  let done : (known.args.p.new.render ≡ known.borrow-plot_pixel.new.render)
+      × (known.args.p.new.fifo ≡ known.borrow-plot_pixel.new.fifo) =
+    elim known.if-truncating_cast-lt168.branch [
+      inl way ↦ way.next_call.ensures.unnamed-2
+    | inr way ↦ way.xpos_end.ensures.unnamed-2
+    ] in
+  (grind only (done.0, known.plot_pixel.ensures.unnamed-2, sp.0, known.check_win.ensures.unnamed-2, known.loop-left.invariant.2),
+   grind only (done.1, known.plot_pixel.ensures.unnamed-2, sp.1, known.check_win.ensures.unnamed-2, known.loop-left.invariant.3))
+
+pub render-tile_f5-returns-then-cycles-lt0 {𝓁} : render-tile_f5-returns-then-cycles-lt0-goal {𝓁}
+render-tile_f5-returns-then-cycles-lt0 known =
+  let e = known.args.p.old.endx in
+  let l = core known.loop-left.p in
+  let c = core known.borrow-check_win.new in
+  let k = known.loop-left.left - 1 in
+  let unfolds : known.loop-left.left ≡ suc k = omega only (known.sub-left.passed) in
+  let w : check_win_result l ≡ false = grind only (known.check_win.ensures.value, known.if-check_win.is) in
+  let hc : c ≡ check_win l = grind only (known.check_win.ensures.value) in
+  let sprite : ((render-f5_at c && (obj_en c || c.cgb)) ≡ false)
+      × (core known.if-sp_x_at-xpos.p ≡ cond (render-f5_at c) (skip_at_x 11 c) c) =
+    elim known.if-sp_x_at-xpos.branch [
+      inl way ↦
+        let a : render-f5_at c ≡ true = grind only (at, known.sp_x_at.ensures.value, way.if-sp_x_at-xpos.is) in
+        let o : obj_en c ≡ false = grind only (way.obj_en.ensures.value, way.if-obj_en.is) in
+        let g : c.cgb ≡ false = grind only (way.if-cgb.is) in
+        let s : core known.if-sp_x_at-xpos.p ≡ skip_at_x 11 c =
+          grind only (way.p-is, way.skip_sprites_at_x.ensures.value) in
+        (grind only (a, o, g),
+         subst (λ b. core known.if-sp_x_at-xpos.p ≡ cond b (skip_at_x 11 c) c) (sym a) s)
+    | inr way ↦
+        let a : render-f5_at c ≡ false = grind only (at, known.sp_x_at.ensures.value, way.if-sp_x_at-xpos.is) in
+        let s : core known.if-sp_x_at-xpos.p ≡ c = ap core way.p-is in
+        (grind only (a),
+         subst (λ b. core known.if-sp_x_at-xpos.p ≡ cond b (skip_at_x 11 c) c) (sym a) s)
+    ] in
+  let r = core known.borrow-plot_pixel.new in
+  let turn = render-f5_plot k l c (core known.if-sp_x_at-xpos.p) r e w hc sprite.0 sprite.1 known.plot_pixel.ensures.value in
+  let x : eqb r.xpos e ≡ false = grind only (known.if-xpos-endx.is) in
+  let lt : ltb_ℤ (render-f5_less r).cycles (pos 0) ≡ true = grind only (known.if-cycles-lt0.is) in
+  let t1 : tile_f5_turn k l e
+      ≡ cond (ltb_ℤ (render-f5_less r).cycles (pos 0)) (render-f5_less r) (tile_f5_top k (render-f5_less r) e) =
+    subst (λ b. tile_f5_turn k l e ≡ cond b (render-f5_end r e)
+        (cond (ltb_ℤ (render-f5_less r).cycles (pos 0)) (render-f5_less r) (tile_f5_top k (render-f5_less r) e))) x turn in
+  let t2 : tile_f5_turn k l e ≡ render-f5_less r =
+    subst (λ b. tile_f5_turn k l e ≡ cond b (render-f5_less r) (tile_f5_top k (render-f5_less r) e)) lt t1 in
+  let n : core known.args.p.new ≡ render-f5_less r = ap core known.end-p in
+  render-f5_conclude known.loop-left.left k l (core known.args.p.new) (tile_f5 (core known.args.p.old)) e unfolds
+    known.loop-left.invariant.0 (subst (λ z. core known.args.p.new ≡ z) (sym t2) n)
+
+pub render-tile_f5-returns-then-cycles-lt0-clause-unnamed-2 {𝓁} : render-tile_f5-returns-then-cycles-lt0-clause-unnamed-2-goal {𝓁}
+render-tile_f5-returns-then-cycles-lt0-clause-unnamed-2 known =
+  let sp : (known.if-sp_x_at-xpos.p.render ≡ known.borrow-check_win.new.render)
+      × (known.if-sp_x_at-xpos.p.fifo ≡ known.borrow-check_win.new.fifo) =
+    elim known.if-sp_x_at-xpos.branch [
+      inl way ↦ (grind only (way.p-is, way.skip_sprites_at_x.ensures.unnamed-2),
+                 grind only (way.p-is, way.skip_sprites_at_x.ensures.unnamed-2))
+    | inr way ↦ (grind only (way.p-is), grind only (way.p-is))
+    ] in
+  (grind only (known.end-p, known.plot_pixel.ensures.unnamed-2, sp.0, known.check_win.ensures.unnamed-2, known.loop-left.invariant.2),
+   grind only (known.end-p, known.plot_pixel.ensures.unnamed-2, sp.1, known.check_win.ensures.unnamed-2, known.loop-left.invariant.3))
+
+pub render-tile_f5-loop-left-preserved {𝓁} : render-tile_f5-loop-left-preserved-goal {𝓁}
+render-tile_f5-loop-left-preserved known =
+  let e = known.args.p.old.endx in
+  let l = core known.loop-left.p in
+  let c = core known.borrow-check_win.new in
+  let k = known.loop-left.left - 1 in
+  let unfolds : known.loop-left.left ≡ suc k = omega only (known.sub-left.passed) in
+  let w : check_win_result l ≡ false = grind only (known.check_win.ensures.value, known.if-check_win.is) in
+  let hc : c ≡ check_win l = grind only (known.check_win.ensures.value) in
+  let sprite : ((render-f5_at c && (obj_en c || c.cgb)) ≡ false)
+      × (core known.if-sp_x_at-xpos.p ≡ cond (render-f5_at c) (skip_at_x 11 c) c) =
+    elim known.if-sp_x_at-xpos.branch [
+      inl way ↦
+        let a : render-f5_at c ≡ true = grind only (at, known.sp_x_at.ensures.value, way.if-sp_x_at-xpos.is) in
+        let o : obj_en c ≡ false = grind only (way.obj_en.ensures.value, way.if-obj_en.is) in
+        let g : c.cgb ≡ false = grind only (way.if-cgb.is) in
+        let s : core known.if-sp_x_at-xpos.p ≡ skip_at_x 11 c =
+          grind only (way.p-is, way.skip_sprites_at_x.ensures.value) in
+        (grind only (a, o, g),
+         subst (λ b. core known.if-sp_x_at-xpos.p ≡ cond b (skip_at_x 11 c) c) (sym a) s)
+    | inr way ↦
+        let a : render-f5_at c ≡ false = grind only (at, known.sp_x_at.ensures.value, way.if-sp_x_at-xpos.is) in
+        let s : core known.if-sp_x_at-xpos.p ≡ c = ap core way.p-is in
+        (grind only (a),
+         subst (λ b. core known.if-sp_x_at-xpos.p ≡ cond b (skip_at_x 11 c) c) (sym a) s)
+    ] in
+  let r = core known.borrow-plot_pixel.new in
+  let turn = render-f5_plot k l c (core known.if-sp_x_at-xpos.p) r e w hc sprite.0 sprite.1 known.plot_pixel.ensures.value in
+  let x : eqb r.xpos e ≡ false = grind only (known.if-xpos-endx.is) in
+  let ge : ltb_ℤ (render-f5_less r).cycles (pos 0) ≡ false = grind only (known.if-cycles-lt0.is) in
+  let t1 : tile_f5_turn k l e
+      ≡ cond (ltb_ℤ (render-f5_less r).cycles (pos 0)) (render-f5_less r) (tile_f5_top k (render-f5_less r) e) =
+    subst (λ b. tile_f5_turn k l e ≡ cond b (render-f5_end r e)
+        (cond (ltb_ℤ (render-f5_less r).cycles (pos 0)) (render-f5_less r) (tile_f5_top k (render-f5_less r) e))) x turn in
+  let t2 : tile_f5_turn k l e ≡ tile_f5_top k (render-f5_less r) e =
+    subst (λ b. tile_f5_turn k l e ≡ cond b (render-f5_less r) (tile_f5_top k (render-f5_less r) e)) ge t1 in
+  let next : tile_f5_top k (render-f5_less r) e ≡ tile_f5 (core known.args.p.old) =
+    render-f5_conclude known.loop-left.left k l (tile_f5_top k (render-f5_less r) e) (tile_f5 (core known.args.p.old)) e
+      unfolds known.loop-left.invariant.0 (sym t2) in
+  let sp : (known.if-sp_x_at-xpos.p.render ≡ known.borrow-check_win.new.render)
+      × (known.if-sp_x_at-xpos.p.fifo ≡ known.borrow-check_win.new.fifo) =
+    elim known.if-sp_x_at-xpos.branch [
+      inl way ↦ (grind only (way.p-is, way.skip_sprites_at_x.ensures.unnamed-2),
+                 grind only (way.p-is, way.skip_sprites_at_x.ensures.unnamed-2))
+    | inr way ↦ (grind only (way.p-is), grind only (way.p-is))
+    ] in
+  (next, refl,
+   grind only (known.plot_pixel.ensures.unnamed-2, sp.0, known.check_win.ensures.unnamed-2, known.loop-left.invariant.2),
+   grind only (known.plot_pixel.ensures.unnamed-2, sp.1, known.check_win.ensures.unnamed-2, known.loop-left.invariant.3),
+   grind (known.if-cycles-lt0.is))
+
+pub render-tile_f5-next_call-requires-clause-budget {𝓁} : render-tile_f5-next_call-requires-clause-budget-goal {𝓁}
+render-tile_f5-next_call-requires-clause-budget known =
+  let a : known.borrow-check_win.new.cycles ≡ known.loop-left.p.cycles =
+    grind (known.check_win.ensures.budget_kept) in
+  let b : known.if-sp_x_at-xpos.p.cycles ≡ known.borrow-check_win.new.cycles =
+    elim known.if-sp_x_at-xpos.branch [
+      inl way ↦ grind (way.p-is, way.skip_sprites_at_x.ensures.budget_kept)
+    | inr way ↦ grind (way.p-is)
+    ] in
+  grind (a, b, known.plot_pixel.ensures.budget_kept, known.loop-left.invariant.4)
+
+pub render-tile_f5-sub-cycles-allowed {𝓁} : render-tile_f5-sub-cycles-allowed-goal {𝓁}
+render-tile_f5-sub-cycles-allowed known =
+  let a : known.borrow-check_win.new.cycles ≡ known.loop-left.p.cycles =
+    grind (known.check_win.ensures.budget_kept) in
+  let b : known.if-sp_x_at-xpos.p.cycles ≡ known.borrow-check_win.new.cycles =
+    elim known.if-sp_x_at-xpos.branch [
+      inl way ↦ grind (way.p-is, way.skip_sprites_at_x.ensures.budget_kept)
+    | inr way ↦ grind (way.p-is)
+    ] in
+  grind (a, b, known.plot_pixel.ensures.budget_kept, known.loop-left.invariant.4)
+
+pub render-tile_f5-returns {𝓁} : render-tile_f5-returns-goal {𝓁}
+render-tile_f5-returns known =
+  let e = known.args.p.old.endx in
+  let l = core known.loop-left.p in
+  let z : known.loop-left.left ≡ 0 = omega only (known.loop-left-test.is) in
+  let at0 : l ≡ tile_f5 (core known.args.p.old) =
+    subst (λ n. tile_f5_top n l e ≡ tile_f5 (core known.args.p.old)) z known.loop-left.invariant.0 in
+  subst (λ x. core known.args.p.new ≡ x) at0 (ap core known.end-p)
+
+pub render-tile_f5-returns-clause-unnamed-2 {𝓁} : render-tile_f5-returns-clause-unnamed-2-goal {𝓁}
+render-tile_f5-returns-clause-unnamed-2 known =
+  (grind only (known.end-p, known.loop-left.invariant.2), grind only (known.end-p, known.loop-left.invariant.3))

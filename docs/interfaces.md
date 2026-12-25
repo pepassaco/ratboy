@@ -171,7 +171,7 @@ impl Gb {
     pub fn power_on(cart: Cart, boot: Vec<u8>, config: PowerOn) -> Gb;  // boot empty = post-boot state
     pub fn cycle(&mut self, input: Input, out: &mut Output);             // one M-cycle
     pub fn run_instruction(&mut self, input: Input, out: &mut Output);   // until cpu.at_fetch()
-    pub fn run_frame(&mut self, input: Input, out: &mut Output);         // until next VBlank start (or 70224 dots, LCD off)
+    pub fn run_frame(&mut self, input: Input, out: &mut Output);         // until next VBlank start (or 70224 dots, LCD off), at most 2^24 M-cycles
     pub fn peek(&self, addr: u16) -> u8;      // side-effect-free read of the CPU's view (for --peek and tests)
     pub fn key(&self, out: &mut Vec<u8>);
     pub counters: Counters,                   // ticks, cycles, frames, vblanks, instructions
@@ -237,6 +237,10 @@ ratboy run ROM [--boot FILE] [--model dmg|cgb] [--sram FILE] [--rtc FILE] [--mov
 ```
 - `--cycles N`: N M-cycles; `--frames N`: N calls of `run_frame`; `--ticks N`: until counters.ticks >= N.
   Default: `--frames 600`.
+- A frame ends as `run_frame` does: at the frame boundary, or after 2^24 M-cycles without one (software
+  that keeps switching the LCD off before VBlank has none), so `--frames N` always ends. Such a frame
+  counts in `--frames` and in the `frames:` line, and the picture is taken there. Movie inputs go by
+  ticks, not frames, and are not affected.
 - `--until-serial TEXT`: stop as soon as the captured serial output contains TEXT (blargg prints
   "Passed"/"Failed"). `--until-pc ADDR`: stop at the first opcode fetch at ADDR (hex).
 - Mooneye convention (`LD B,B` = opcode $40 at an instruction boundary, then registers

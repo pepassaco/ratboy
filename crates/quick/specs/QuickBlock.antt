@@ -92,6 +92,10 @@ byte_of (some v) = v
 abbrev pub byte_at : List ℕ → ℕ → ℕ
 byte_at l i = byte_of (get_elem? l i)
 
+-- A store that leaves the list as it is out of range (`block::put`).
+abbrev pub put_at : List ℕ → ℕ → ℕ → List ℕ
+put_at l i v = set l i v
+
 -- `usize` addition.
 abbrev pub wadd : ℕ → ℕ → ℕ
 wadd a b = (a + b) % 18446744073709551616

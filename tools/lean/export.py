@@ -31,11 +31,11 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 # Module names are shared by all of them: lean/RatboyModel/Spec/ is flat.
 CRATES = {
     "cpu": ["Alu", "Regs", "Step"],
-    "apu": ["ApuChannels", "ApuUnits", "ApuSquare", "ApuGsr", "ApuIface"],
+    "apu": ["ApuChannels", "ApuUnits", "ApuSquare", "ApuGsr", "ApuIface", "ApuRun", "ApuFlat"],
     "cart": ["CartBoard"],
-    "gb": ["GbTimer", "GbDma", "GbHdma", "GbConsole", "GbIrq"],
-    "ppu": ["PpuState", "PpuPort", "PpuLycnt", "PpuIrqs", "PpuPalette", "PpuLcd", "PpuVideo", "PpuRender", "PpuSprites", "PpuFifoA", "PpuFifoB"],
-    "quick": ["QuickTimer", "QuickBlock", "QuickBlockExec"],
+    "gb": ["GbTimer", "GbDma", "GbHdma", "GbConsole", "GbIrq", "GbMachine", "GbClock", "GbDmaMachine", "GbBoot", "GbBusMachine", "GbCycle", "GbPower"],
+    "ppu": ["PpuState", "PpuStateIo", "PpuPort", "PpuLycnt", "PpuIrqs", "PpuPalette", "PpuVideo", "PpuRender", "PpuOamBug", "PpuSprites", "PpuPredict", "PpuRenderRun", "PpuLcd", "PpuFast", "PpuFifoA", "PpuFifoB", "PpuPortLcd"],
+    "quick": ["QuickTimer", "QuickSync", "QuickBlock", "QuickBlockExec", "QuickBlockRun", "QuickBehind", "QuickLib", "QuickLibStep", "QuickMachine", "QuickStep"],
 }
 
 SKIPPED_MODULE_SUFFIXES = ("Facts",)
@@ -618,7 +618,7 @@ class Parser:
             if self.at_kw("abbrev"):
                 decls.append(self.parse_abbrev())
             elif self.at_kw("unfoldable"):
-                decls.append(self.skip_non_abbrev(kind="unfoldable"))
+                decls.append(self.parse_abbrev())
             elif self.at_kw("data") or (self.at_kw("pub") and self.peek().text == "data"):
                 decls.append(self.parse_data())
             elif self.at_kw("record") or (self.at_kw("pub") and self.peek().text == "record"):
@@ -790,7 +790,8 @@ class Parser:
         self.bump()
 
     def parse_abbrev(self) -> AbbrevDecl:
-        start_tok = self.expect_kw("abbrev")
+        # An `unfoldable` definition is opaque to Rattle's tactics only: translate it like an `abbrev`.
+        start_tok = self.expect_kw("unfoldable" if self.at_kw("unfoldable") else "abbrev")
         pub = False
         if self.at_kw("pub"):
             pub = True
@@ -1200,7 +1201,24 @@ class Parser:
             return self.parse_elim_expr()
 
         if self.at_sym("["):
-            raise self.err("bracketed list literal `[ a, b ]` or system `[ ... ]` is not supported")
+            # List literal `[ a, b, … ]`: exported as the cons chain `a ∷ b ∷ … ∷ []`.
+            self.bump()
+            saved = getattr(self, "_min_col", 0)
+            self._min_col = 0
+            try:
+                items: List[Expr] = []
+                while not self.at_sym("]"):
+                    items.append(self.parse_expr())
+                    if not self.at_sym(","):
+                        break
+                    self.bump()
+                self.expect_sym("]")
+            finally:
+                self._min_col = saved
+            out: Expr = EVar(name="[]")
+            for x in reversed(items):
+                out = EBinOp(op="∷", left=x, right=out)
+            return out
 
         if t.kind == "IDENT":
             if t.text in UNSUPPORTED_EXPR_TOKENS or t.text.startswith("?"):
@@ -1303,6 +1321,32 @@ class Parser:
 # ---------------------------------------------------------------------------
 # Emitter (AST -> Lean 4)
 # ---------------------------------------------------------------------------
+
+LONG_LIST = 64
+
+
+def cons_chain_len(e: object) -> int:
+    """Length of the longest `∷` chain in an expression (iterative: tables are long)."""
+    best = 0
+    stack = [e]
+    while stack:
+        x = stack.pop()
+        n = 0
+        while isinstance(x, EBinOp) and x.op == "∷":
+            n += 1
+            stack.append(x.left)
+            x = x.right
+        best = max(best, n)
+        if dataclasses.is_dataclass(x) and not isinstance(x, type):
+            for f in dataclasses.fields(x):
+                v = getattr(x, f.name)
+                for item in (v if isinstance(v, (list, tuple)) else [v]):
+                    if isinstance(item, tuple):
+                        stack.extend(i for i in item if isinstance(i, Expr))
+                    elif isinstance(item, Expr):
+                        stack.append(item)
+    return best
+
 
 def escape_ident(name: str) -> str:
     if name.startswith("«") and name.endswith("»"):
@@ -1487,14 +1531,17 @@ class Emitter:
 
         impl_s = (" " + self.emit_binders(implicits)) if implicits else ""
         ty_s = self.emit_expr(rest_ty)
+        # A long list (a 256-entry table) is a deep term: Lean needs a larger maxRecDepth.
+        deep = max((cons_chain_len(cl.body) for cl in a.clauses), default=0) >= LONG_LIST
+        opt = "set_option maxRecDepth 20000 in\n" if deep else ""
 
         # 0-argument definitions (constants, type synonyms like `Mem`, eta aliases)
         if len(a.clauses) == 1 and not a.clauses[0].pats:
             kw = "abbrev" if isinstance(rest_ty, EType0) else "def"
             body_s = self.emit_expr(a.clauses[0].body)
-            return [f"{kw} {nm}{impl_s} : {ty_s} :=\n  {body_s}"]
+            return [f"{opt}{kw} {nm}{impl_s} : {ty_s} :=\n  {body_s}"]
 
-        out = [f"def {nm}{impl_s} : {ty_s}"]
+        out = [f"{opt}def {nm}{impl_s} : {ty_s}"]
         for cl in a.clauses:
             pats_s = ", ".join(self.emit_pat(p) for p in cl.pats)
             body_s = self.emit_expr(cl.body)
@@ -1753,6 +1800,8 @@ def export_specs(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    # list literals are exported as cons chains, one recursion per item (the longest table: 540)
+    sys.setrecursionlimit(10000)
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
         "--root",

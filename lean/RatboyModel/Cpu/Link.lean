@@ -1682,4 +1682,36 @@ theorem clock_eq (c : Cpu) (data : UInt8) (irq : Irq) :
   | stopped => rfl
   | locked => rfl
 
+
+/-! ## The methods the console calls (`crates/cpu/src/lib.rt`) -/
+
+theorem pins_link (c : Cpu) : absAccess (pins c) = (abs c).next := rfl
+
+theorem ack_link (c : Cpu) :
+    (ack c).1.map UInt8.toNat = (abs c).irq_ack ∧ abs (ack c).2 = Spec.Step.acked (abs c) :=
+  ⟨rfl, rfl⟩
+
+theorem at_fetch_link (c : Cpu) : at_fetch c = Spec.Step.is_fetch (abs c).phase := by
+  show (c.phase == .fetch) = Spec.Step.is_fetch (absPhase c.phase)
+  cases c.phase <;> rfl
+
+theorem halted_link (c : Cpu) : (c.phase == .halted) = Spec.Step.is_halted (abs c).phase := by
+  show _ = Spec.Step.is_halted (absPhase c.phase)
+  cases c.phase <;> rfl
+
+theorem stopped_link (c : Cpu) : (c.phase == .stopped) = Spec.Step.is_stopped (abs c).phase := by
+  show _ = Spec.Step.is_stopped (absPhase c.phase)
+  cases c.phase <;> rfl
+
+theorem idu_addr_link (c : Cpu) : c.idu_addr.map UInt16.toNat = (abs c).idu_addr := rfl
+
+theorem leave_stop_link (c : Cpu) : abs (leave_stop c) = Spec.Step.leave_stop (abs c) := by
+  unfold leave_stop Spec.Step.leave_stop
+  have h : Spec.Step.is_stopped (abs c).phase = (c.phase == .stopped) := (stopped_link c).symm
+  dsimp only
+  rw [h]
+  cases c.phase == .stopped
+  · rfl
+  · exact finish_abs c
+
 end Ratboy.Cpu

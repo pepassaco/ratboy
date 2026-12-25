@@ -23,7 +23,7 @@ writes VRAM (see `StepAtV` for the version without it). -/
 structure StepAtW (chunk : Bool) (Good Idle : Gb P A → Prop) (q : Loop.Quick) (vbase : Nat)
     (c0 : Cart.Cart) (g : Gb P A) (n : Nat) : Prop where
   cond : PlainCond g (data q g)
-  room : g.counters.ticks.toNat + 8 < 2 ^ 64
+  room : g.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18
   owed : q.lag.apu_owed.toNat + hits g.tick_phase.toNat ((n + 4) * ticks_per_t g) 2 < 2 ^ 64
   pend : g.ie &&& (flushed chunk q.lag g).iflag &&& 0x1F = g.ie &&& g.iflag &&& 0x1F
   en : DmaPpu.hdma_enabled (flushed chunk q.lag g).ppu = false
@@ -406,7 +406,8 @@ structure PutLaws (P : Type) [LibPpu P] : Prop where
   view : ∀ (p : P) (i : Nat) (v : UInt8),
     LibPpu.render (put p i v) = LibPpu.render p ∧ QuickPpu.lcdc (put p i v) = QuickPpu.lcdc p ∧
     LibPpu.ly (put p i v) = LibPpu.ly p ∧ LibPpu.ly_time (put p i v) = LibPpu.ly_time p ∧
-    DmaPpu.cc (put p i v) = DmaPpu.cc p ∧ QuickPpu.ds (put p i v) = QuickPpu.ds p
+    DmaPpu.cc (put p i v) = DmaPpu.cc p ∧ QuickPpu.ds (put p i v) = QuickPpu.ds p ∧
+    LibPpu.wake (put p i v) = LibPpu.wake p
   index_put : ∀ (p : P) (i : Nat) (v : UInt8) (a : UInt16),
     LibPpu.vram_index (put p i v) a = LibPpu.vram_index p a
   index_off : ∀ (p : P) (a : UInt16), 0x8000 ≤ a.toNat → a.toNat < 0xA000 →
@@ -437,11 +438,11 @@ theorem mstep_view (pl : PutLaws P) (q : Loop.Quick) (vbase : Nat) (g : Gb P A) 
     · rfl
   rcases hp with e | ⟨i, v, e⟩
   · exact ⟨by unfold vram_until; dsimp only; rw [e, hph], by rw [e], by unfold vram_base; rw [e]⟩
-  · obtain ⟨a, b, c, d, f, g'⟩ := pl.view g.ppu i v
+  · obtain ⟨a, b, c, d, f, g', k⟩ := pl.view g.ppu i v
     refine ⟨?_, by rw [e, d], by unfold vram_base; rw [e, pl.index_put]⟩
     unfold vram_until
     dsimp only
-    rw [e, hph, a, b, c, d, f, g']
+    rw [e, hph, a, b, c, d, f, g', k]
 
 theorem msteps_view (pl : PutLaws P) (q : Loop.Quick) (vbase : Nat) :
     ∀ (j : Nat) (g : Gb P A), vram_until q (msteps q vbase j g) = vram_until q g ∧
@@ -456,18 +457,43 @@ theorem msteps_view (pl : PutLaws P) (q : Loop.Quick) (vbase : Nat) :
     have b := mstep_view pl q vbase g
     exact ⟨a.1.trans b.1, a.2.1.trans b.2.1, a.2.2.trans b.2.2⟩
 
+/-- One M-cycle keeps `LytOk` (the store leaves LCDC and `ly_time` alone). -/
+theorem mstep_lyt (pl : PutLaws P) (q : Loop.Quick) (vbase : Nat) (g : Gb P A) (h : LytOk g.ppu) :
+    LytOk (mstep q vbase g).ppu := by
+  have hp : (mstep q vbase g).ppu = g.ppu ∨ ∃ i v, (mstep q vbase g).ppu = put g.ppu i v := by
+    show (mem_next q vbase g).ppu = g.ppu ∨ ∃ i v, (mem_next q vbase g).ppu = put g.ppu i v
+    unfold mem_next
+    split
+    · unfold wr
+      split
+      · exact Or.inr ⟨_, _, rfl⟩
+      · split <;> exact Or.inl rfl
+    · exact Or.inl rfl
+  rcases hp with e | ⟨i, v, e⟩
+  · rw [e]; exact h
+  · obtain ⟨_, b, _, d, _, _, _⟩ := pl.view g.ppu i v
+    intro off
+    rw [e, b] at off
+    rw [e, d]
+    exact h off
+
+theorem msteps_lyt (pl : PutLaws P) (q : Loop.Quick) (vbase : Nat) :
+    ∀ (j : Nat) (g : Gb P A), LytOk g.ppu → LytOk (msteps q vbase j g).ppu
+  | 0, _, h => h
+  | j + 1, g, h => msteps_lyt pl q vbase j (mstep q vbase g) (mstep_lyt pl q vbase g h)
+
 /-- **(b)** `StepAtW.vram`, for an M-cycle that starts before `vram_until`. -/
 theorem vram_field (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P → Prop} (law : Laws Good Idle)
     (io : IoLaws Good Idle Caught) (pl : PutLaws P) {q : Loop.Quick} {vbase : Nat} {g : Gb P A} {n : Nat}
     {c0 : Cart.Cart} (h : LagW Good q.lag g n) (hbase : vbase = vram_base g)
     (cond : PlainCond g (data q g))
-    (room : g.counters.ticks.toNat + 8 < 2 ^ 64)
+    (room : g.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18)
     (owed : q.lag.apu_owed.toNat + hits g.tick_phase.toNat ((n + 4) * ticks_per_t g) 2 < 2 ^ 64)
     (pend : g.ie &&& (flushed chunk q.lag g).iflag &&& 0x1F = g.ie &&& g.iflag &&& 0x1F)
     (en : DmaPpu.hdma_enabled (flushed chunk q.lag g).ppu = false)
     (rq : DmaPpu.take_hdma_request (real chunk q.lag g).ppu = ((real chunk q.lag g).ppu, false))
     (idle : Idle (base q.lag g c0))
-    (hlt : (LibPpu.ly_time g.ppu).toNat + 2 < 2 ^ 64)
+    (hlt : LytOk g.ppu)
     (a : UInt16) (v : UInt8) (hn : g.cpu.next = .write a v) (h1 : 0x8000 ≤ a.toNat) (h2 : a.toNat < 0xA000)
     (hv : g.counters.ticks < vram_until q g) (out : Output) :
     m_cycle (real chunk q.lag g) out = (real chunk q.lag (mstep q vbase g), out) ∧
@@ -494,7 +520,7 @@ theorem vram_field (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P → 
 structure StepAtV (chunk : Bool) (Idle : Gb P A → Prop) (q : Loop.Quick) (c0 : Cart.Cart)
     (g : Gb P A) (n : Nat) : Prop where
   cond : PlainCond g (data q g)
-  far : g.counters.ticks.toNat + 48 < 2 ^ 64
+  far : g.counters.ticks.toNat + 48 < 2 ^ 59 - 2 ^ 18
   owed : q.lag.apu_owed.toNat + hits g.tick_phase.toNat ((n + 4) * ticks_per_t g) 2 < 2 ^ 64
   pend : g.ie &&& (flushed chunk q.lag g).iflag &&& 0x1F = g.ie &&& g.iflag &&& 0x1F
   en : DmaPpu.hdma_enabled (flushed chunk q.lag g).ppu = false
@@ -507,38 +533,52 @@ theorem msteps_real_v (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P �
     (hi : input.power = true) (out : Output) (q : Loop.Quick) (vbase : Nat) (c0 : Cart.Cart)
     (k : Nat) (g : Gb P A) (n : Nat) (h : LagW Good q.lag g n) (hmap : Map q g)
     (hpw : g.powered = true) (hbt : g.joypad.buttons = input.buttons) (ok : AllOk q vbase k g)
-    (hbase : vbase = vram_base g) (hlt : (LibPpu.ly_time g.ppu).toNat + 2 < 2 ^ 64)
+    (hbase : vbase = vram_base g) (hlt : LytOk g.ppu)
     (hv : ∀ j, j < k → VramAt q vbase g j)
-    (hat : ∀ j, j < k → StepAtV chunk Idle q c0 (msteps q vbase j g) (n + 4 * j)) :
+    (hat : ∀ j, j < k → LagW Good q.lag (msteps q vbase j g) (n + 4 * j) →
+      (real chunk q.lag (msteps q vbase j g), out) =
+        Sim.iter (fun s => Ratboy.Gb.cycle m_cycle s.1 input s.2) j (real chunk q.lag g, out) →
+      StepAtV chunk Idle q c0 (msteps q vbase j g) (n + 4 * j)) :
     (real chunk q.lag (msteps q vbase k g), out) =
         Sim.iter (fun s => Ratboy.Gb.cycle m_cycle s.1 input s.2) k (real chunk q.lag g, out) ∧
       LagW Good q.lag (msteps q vbase k g) (n + 4 * k) ∧ Map q (msteps q vbase k g) := by
   -- the invariant at each earlier M-cycle, by induction, then `msteps_real_w`
   have field : ∀ j, j < k → LagW Good q.lag (msteps q vbase j g) (n + 4 * j) →
+      (real chunk q.lag (msteps q vbase j g), out) =
+        Sim.iter (fun s => Ratboy.Gb.cycle m_cycle s.1 input s.2) j (real chunk q.lag g, out) →
       StepAtW chunk Good Idle q vbase c0 (msteps q vbase j g) (n + 4 * j) := by
-    intro j hj lg
-    have s := hat j hj
+    intro j hj lg re
+    have s := hat j hj lg re
     have view := msteps_view pl q vbase j g
-    have room : (msteps q vbase j g).counters.ticks.toNat + 8 < 2 ^ 64 := by have := s.far; omega
+    have room : (msteps q vbase j g).counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18 := by have := s.far; omega
     refine ⟨s.cond, room, s.owed, s.pend, s.en, s.rq, s.idle, ?_⟩
     intro a v hn h1 h2 out'
     exact vram_field chunk law io pl lg (by rw [view.2.2]; exact hbase) s.cond room s.owed s.pend s.en
-      s.rq s.idle (by rw [view.2.1]; exact hlt) a v hn h1 h2
-      (by rw [view.1]; exact hv j hj a v hn h2 s.far) out'
-  have lags : ∀ j, j ≤ k → LagW Good q.lag (msteps q vbase j g) (n + 4 * j) ∧ Map q (msteps q vbase j g) := by
+      s.rq s.idle (msteps_lyt pl q vbase j g hlt) a v hn h1 h2
+      (by rw [view.1]; exact hv j hj a v hn h2 (by have := s.far; omega)) out'
+  have all : ∀ j, j ≤ k → ∀ i, i ≤ j →
+      (real chunk q.lag (msteps q vbase i g), out) =
+          Sim.iter (fun s => Ratboy.Gb.cycle m_cycle s.1 input s.2) i (real chunk q.lag g, out) ∧
+        LagW Good q.lag (msteps q vbase i g) (n + 4 * i) ∧ Map q (msteps q vbase i g) := by
     intro j
     induction j with
-    | zero => intro _; exact ⟨h, hmap⟩
+    | zero =>
+      intro _ i hi0
+      have e : i = 0 := Nat.le_zero.mp hi0
+      subst e
+      exact ⟨rfl, h, hmap⟩
     | succ j ih =>
-      intro hj
-      obtain ⟨lg, mp⟩ := ih (by omega)
-      have st := (mstep_real_w chunk law lg mp (ok j (by omega)) (field j (by omega) lg) out).2
-      have e : msteps q vbase (j + 1) g = mstep q vbase (msteps q vbase j g) := by
-        rw [msteps_add]; rfl
-      rw [e, show n + 4 * (j + 1) = n + 4 * j + 4 by omega]
-      exact ⟨st, map_mstep mp⟩
-  exact msteps_real_w chunk law input hi out q vbase c0 k g n h hmap hpw hbt ok
-    (fun j hj => field j hj (lags j (by omega)).1)
+      intro hj i hij
+      rcases Nat.lt_or_ge i (j + 1) with c | c
+      · exact ih (Nat.le_of_succ_le hj) i (Nat.le_of_lt_succ c)
+      · have e : i = j + 1 := Nat.le_antisymm hij c
+        subst e
+        exact msteps_real_w chunk law input hi out q vbase c0 (j + 1) g n h hmap hpw hbt
+          (fun t ht => ok t (Nat.lt_of_lt_of_le ht hj))
+          (fun t ht => field t (Nat.lt_of_lt_of_le ht hj)
+            (ih (Nat.le_of_succ_le hj) t (Nat.le_of_lt_succ ht)).2.1
+            (ih (Nat.le_of_succ_le hj) t (Nat.le_of_lt_succ ht)).1)
+  exact all k (Nat.le_refl _) k (Nat.le_refl _)
 
 /-- **`block::run` = that many reference `Gb::cycle`s**, VRAM writes included. -/
 theorem blk_cycles_w' (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P → Prop} (law : Laws Good Idle)
@@ -546,7 +586,7 @@ theorem blk_cycles_w' (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P �
     (hi : input.power = true) (out : Output) (q : Loop.Quick) (gb : Gb P A) (n : Nat) (c0 : Cart.Cart)
     (h : LagW Good q.lag gb n) (hmap : Map q gb) (hpw : gb.powered = true)
     (hbt : gb.joypad.buttons = input.buttons) (hfin : finalize gb.cpu = gb.cpu)
-    (hlt : (LibPpu.ly_time gb.ppu).toNat + 2 < 2 ^ 64)
+    (hlt : LytOk gb.ppu)
     (limit room : UInt64) (single : Bool) (k : Nat) (gb' : Gb P A)
     (hb : blk q gb (m_ticks gb) limit room (gb.ie &&& gb.iflag &&& 0x1F) single = (k, gb'))
     (hat : ∀ j, j < k → StepAtV chunk Idle q c0 (msteps q (vram_base gb) j gb) (n + 4 * j)) :
@@ -557,6 +597,6 @@ theorem blk_cycles_w' (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P �
   obtain ⟨e, ok⟩ := blk_msteps q gb limit room single hfin k gb' hb
   subst e
   exact msteps_real_v chunk law io pl input hi out q (vram_base gb) c0 k gb n h hmap hpw hbt ok rfl hlt
-    hv hat
+    hv (fun j hj _ _ => hat j hj)
 
 end Ratboy.Quick.CaseBlockW

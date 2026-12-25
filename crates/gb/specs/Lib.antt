@@ -4,13 +4,22 @@
 -- compiler's types and is not exported.
 
 pub mod GbAbs
+pub mod GbBoot
+pub mod GbBootAbs
+pub mod GbBusMachine
+pub mod GbClock
+pub mod GbCycle
 pub mod GbConsole
 pub mod GbConsoleAbs
 pub mod GbDma
 pub mod GbDmaAbs
+pub mod GbDmaMachine
 pub mod GbHdma
 pub mod GbHdmaAbs
 pub mod GbIrq
+pub mod GbMachine
+pub mod GbPower
+pub mod GbMachineAbs
 pub mod GbTimer
 
 pub use Rattle.gb.specs.GbAbs as abs
@@ -22,7 +31,19 @@ pub use Rattle.gb.specs.GbDma as dma
 pub use Rattle.gb.specs.GbDmaAbs as dmaabs
 pub use Rattle.gb.specs.GbHdma as hdma
 pub use Rattle.gb.specs.GbHdmaAbs as hdmaabs
+pub use Rattle.gb.specs.GbMachine as machine
+pub use Rattle.gb.specs.GbMachineAbs as machineabs
+pub use Rattle.gb.specs.GbClock as clock
+pub use Rattle.gb.specs.GbDmaMachine as dmamachine
+pub use Rattle.gb.specs.GbCycle as mcycle
+pub use Rattle.gb.specs.GbPower as power
+pub use Rattle.gb.specs.GbBusMachine as busmachine
+pub use Rattle.cart.specs.CartAbs as cartabs
+pub use Rattle.gb.specs.GbBoot as boot
+pub use Rattle.gb.specs.GbBootAbs as bootabs
 pub use Rattle.apu.specs.ApuAbs as apuabs
 pub use Rattle.apu.specs.ApuGsr as apugsr
 pub use Rattle.ppu.specs.PpuAbs as ppuabs
 pub use Rattle.ppu.specs.PpuPort as ppuport
+pub use Rattle.ppu.specs.PpuState as ppustate
+pub use Rattle.apu.specs.ApuState as apustate

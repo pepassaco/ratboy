@@ -2,15 +2,84 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+pub mod OamBug
+from Rattle.ppu.specs.PpuFifoA use push_shift, push_pos, push_sorted
+from Prim.Native.Nat use ◌<◌
 pub mod Sprites
+pub mod Ports
+pub mod Lcd
+pub mod Predict
+pub mod Render
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, refl
+from Rattle.ppu.crate.needs use fifo-queue-apply_due-returns-goal, fifo-pixel-overlay_object_row-loop-p-preserved-goal, fifo-queue-write_lcdc-returns-goal
+from native.Bool use eqb, leb
+from std.Bool use Bool, false, not, ◌&&◌
+from Rattle.ppu.specs.PpuState use PpuCore, PpuFifo
+from Rattle.ppu.crate.needs use state-impl-St-a-bytes-loop-i-preserved-goal
+from Rattle.ppu.crate.needs use state-impl-St-a-bools-loop-i-preserved-goal
+from Rattle.ppu.crate.needs use state-impl-St-a-u16s-loop-i-preserved-goal
+from Rattle.ppu.crate.needs use state-impl-St-a-u32s-loop-i-preserved-goal
+from Rattle.ppu.crate.needs use state-impl-St-a-times-loop-i-preserved-goal
+from RattleGenerated.Prelude use true
+from Rattle.ppu.crate.needs use impl-Ppu-load_state-returns-then-not-times_ok-clause-loads-goal, impl-Ppu-load_state-returns-clause-loads-goal, state-in_bounds-returns-then-sprite_num-gt10-goal, state-in_bounds-returns-goal, state-in_bounds-returns-then-dot-ge456-goal, state-in_bounds-returns-then-sprite_map-gt78-goal
+from Rattle.ppu.specs.PpuStateIo use accepts, load, load_end, load_get, ppu_get, ppu_end, nums_ok, map_ok
+from std.Bool use cond
+from std.Path use sym
+from Rattle.ppu.specs.PpuState use PpuCore, PpuFifo
+from Rattle.ppu.specs.PpuStateIo use in_bounds, times_ok
+from std.Bool use not, ◌&&◌
+from native.Bool use ltb, leb
+from Rattle.ppu.specs.PpuAbs use fifo as abs_fifo
+from RattleGenerated.Prelude use ◌⊎◌
+from RattleGenerated.Prelude use false
+from Rattle.ppu.contracts use Ppu-Value
+from Rattle.ppu.crate.needs use state-visit-returns-clause-saves-goal, state-visit-returns-clause-loads-goal
+from Rattle.ppu.specs.PpuState use PpuState
+from Rattle.ppu.specs.PpuStateIo use head_onto, flags_onto, pending_onto, ppu_p1, ppu_r1, ppu_p2, ppu_r2, ppu_p3, ppu_r3, ppu_p4, ppu_r4, ppu_p5, ppu_r5, ppu_p6, ppu_r6, ppu_p7, ppu_r7, ppu_p8, ppu_r8, ppu_p9, ppu_r9, ppu_p10, ppu_r10
+from Rattle.ppu.specs.PpuAbs use list_set
+from native.List use set_of_length-le
+from native.List use get_elem?-eq-none, drop, length, set
+from Rattle.ppu.crate.needs use state-impl-St-a-u64s-loop-i-preserved-goal
+from Rattle.ppu.crate.needs use state-impl-St-a-u64s-returns-clause-loads-goal
+from Rattle.ppu.crate.needs use state-impl-St-a-get-returns-then-at-len-clause-loads-goal
+from Rattle.ppu.crate.needs use state-impl-St-a-bytes-returns-clause-loads-goal, state-impl-St-a-bools-returns-clause-loads-goal, state-impl-St-a-u16s-returns-clause-loads-goal, state-impl-St-a-u32s-returns-clause-loads-goal, state-impl-St-a-times-returns-clause-loads-goal
+from Rattle.ppu.specs.PpuStateIo use Rd, rd_byte, rd_seg, rd_bool, rd_bools, rd_bools_end, rd_le, rd_word, rd_words, rd_words_end
+from std.Path use ap, ◌∙◌, ◌≡◌
+from Rattle.ppu.crate.needs use impl-Ppu-peek-returns-goal
+from Rattle.ppu.specs.PpuLcd use cpu_read as lcd_cpu_read
+from std.List use List, [], ◌++◌
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.ppu.specs.PpuStateIo use ppu_onto, key_onto
+from Rattle.ppu.specs.PpuAbs use ppu
+from std.Option use Option, none, some
+from Rattle.alloc.contracts use alloc-impl-Allocator-for-Global-members, vec-impl-Clone-for-Vec-T-A-members
+from Rattle.alloc.crate.declarations use alloc-Global-Value
+from Rattle.core.contracts use clone-impl-Clone-for-T-members
+from Rattle.ppu.contracts use Chip-impl-Clone-members, PState-impl-Clone-members, fifo-Fifo-impl-Clone-members
+from Rattle.ppu.crate.needs use impl-Ppu-save_state-returns-goal, impl-Ppu-key-returns-goal
+from Rattle.ppu.specs.PpuStateIo use memories_onto, registers_onto, lcd_onto, render_onto, sprites_onto, le_onto, words_onto, fifo_onto, chip_code
+from Rattle.ppu.specs.PpuAbs use core, fifo as abs_fifo, chip as abs_chip
+from Rattle.ppu.specs.PpuStateIo use b_onto
+from Rattle.ppu.specs.PpuPalette use byte
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuAbs use core, fifo
+from Rattle.ppu.specs.PpuFifoA use apply_due_loop
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
 from RattleGenerated.Prelude use inl, inr, refl
 from Rattle.ppu.crate.needs use fifo-queue-pop_front-loop-i-preserved-goal, fifo-queue-pop_front-returns-goal
 
 from RattleGenerated.Prelude use inl, inr
+from Prim.Native.Nat use ℕ, suc, zero
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌, ◌++◌
+from native.List use set
+from Rattle.ppu.specs.PpuStateIo use bit_at, b_onto, bools_onto
+from RattleGenerated.Prelude use false
 from std.Path use ◌≡◌
 from native.List use get_elem?
 from native.Bits use bit_and-le_right
@@ -20,9 +89,98 @@ from Rattle.ppu.specs.PpuAbs use core
 from Prim.Native.Nat use bit_and, ◌%◌, ◌/◌, ◌^◌
 from RattleGenerated.Prelude use Some
 from Rattle.ppu.crate.needs use palette-power_on_palettes-returns-goal
-from Rattle.ppu.crate.needs use impl-Ppu-load_palettes-returns-goal
+from Rattle.ppu.crate.needs use impl-Ppu-load_palettes-returns-goal, take_pixel-returns-goal, take_pixel-returns-clause-unnamed-2-goal
 from Rattle.ppu.crate.needs use impl-Ppu-flush-loop-i-preserved-goal
 from Rattle.ppu.specs.PpuPalette use power_on_bg_upto, power_on_dmg_upto
+
+-- fifo-b: the pipeline's contracts name opaque specs; each proof opens its own.
+from Rattle.ppu.crate.needs use fifo-line-dot-returns-then-ln-ge144-clause-pipeline-goal,
+    fifo-line-dot-returns-then-ln-ge144-clause-picture-goal,
+    fifo-line-dot-returns-then-m3-clause-pipeline-goal,
+    fifo-line-dot-returns-then-m3-clause-picture-goal,
+    fifo-line-dot-returns-clause-pipeline-goal,
+    fifo-line-dot-returns-clause-picture-goal,
+    fifo-mode3-tick-returns-then-wait-gt1-clause-pipeline-goal,
+    fifo-mode3-tick-returns-then-wait-gt1-clause-picture-goal,
+    fifo-mode3-tick-returns-clause-pipeline-goal,
+    fifo-mode3-tick-returns-clause-picture-goal,
+    fifo-mode3-top-returns-then-not-cgb-clause-pipeline-goal,
+    fifo-mode3-top-returns-then-not-cgb-clause-picture-goal,
+    fifo-mode3-top-returns-clause-pipeline-goal,
+    fifo-mode3-top-returns-clause-picture-goal,
+    fifo-mode3-after_window-returns-clause-pipeline-goal,
+    fifo-mode3-after_window-returns-clause-picture-goal,
+    fifo-mode3-obj_check-returns-clause-pipeline-goal,
+    fifo-mode3-obj_check-returns-clause-picture-goal,
+    fifo-mode3-obj_d-returns-clause-pipeline-goal,
+    fifo-mode3-obj_d-returns-clause-picture-goal,
+    fifo-mode3-finish-returns-then-position_in_line-eq160-clause-pipeline-goal,
+    fifo-mode3-finish-returns-then-position_in_line-eq160-clause-picture-goal,
+    fifo-mode3-finish-returns-clause-pipeline-goal,
+    fifo-mode3-finish-returns-clause-picture-goal,
+    fifo-mode3-end-returns-clause-pipeline-goal,
+    fifo-mode3-end-returns-clause-picture-goal,
+    fifo-mode3-start-returns-clause-pipeline-goal,
+    fifo-mode3-start-returns-clause-picture-goal,
+    fifo-line-resync-returns-goal,
+    fifo-line-line_start-returns-clause-pipeline-goal,
+    fifo-line-line_start-returns-clause-picture-goal,
+    fifo-line-scheduled_wy_check-returns-then-line-ge144-goal,
+    fifo-line-scheduled_wy_check-returns-goal,
+    fifo-line-scan_dot-returns-then-first_line-goal,
+    fifo-line-scan_dot-returns-goal
+from Rattle.ppu.specs.PpuFifoB use after_window, dot, end, finish, line_start, obj_check, obj_d, resync, scan_dot, scheduled_wy_check, start, tick, top
+from Rattle.ppu.crate.needs use fifo-run-returns-clause-pipeline-goal, fifo-run-returns-clause-picture-goal,
+    fifo-mode3-end-loop-p-preserved-goal
+from Rattle.ppu.specs.PpuFifoB use run_loop, drawn, PpuDrawn
+from Rattle.ppu.specs.PpuVideoAbs use video as abs_video
+from Rattle.ppu.specs.PpuLycnt use w64
+from Rattle.ppu.crate.needs use fifo-pixel-overlay_object_row-returns-goal
+from Rattle.ppu.specs.PpuFifoA use overlay_object_row
+
+from native.List use length
+from Rattle.ppu.specs.PpuFifoA use atb
+
+from native.List use set
+from Rattle.ppu.crate.needs use fifo-mode3-object_due-returns-goal, fifo-mode3-obj_a-returns-clause-pipeline-goal, fifo-mode3-obj_b-returns-clause-pipeline-goal, fifo-mode3-obj_c-returns-clause-pipeline-goal, fifo-pixel-ram_color-returns-goal, fifo-pixel-bg_color-returns-goal, fifo-pixel-obj_color-returns-goal, fifo-pixel-pop_bg-returns-clause-values-goal, fifo-pixel-pop_ob-returns-clause-values-goal, fifo-pixel-render-returns-then-last_x-eq0-clause-pipeline-goal, fifo-pixel-render-returns-then-last_x-eq0-clause-picture-goal, fifo-mode3-drop_objects-loop-p-preserved-goal, impl-Video-put-returns-goal
+
+from Rattle.ppu.crate.needs use fifo-line-add_object-returns-goal, fifo-line-shift_up-loop-k-preserved-goal, fifo-queue-push-returns-then-n-gt16-goal
+
+from std.Bool use true
+
+-- A list read past its end.
+pub fifo_b_at_past : (l : List ℕ) → (i : ℕ) → length l ≤ i → at l i ≡ 0
+fifo_b_at_past [] i h = refl
+fifo_b_at_past (x ∷ xs) zero h = grind (h)
+fifo_b_at_past (x ∷ xs) (suc i) h = fifo_b_at_past xs i (grind (h))
+
+pub fifo_b_atb_past : (l : List Bool) → (i : ℕ) → length l ≤ i → atb l i ≡ false
+fifo_b_atb_past [] i h = refl
+fifo_b_atb_past (x ∷ xs) zero h = grind (h)
+fifo_b_atb_past (x ∷ xs) (suc i) h = fifo_b_atb_past xs i (grind (h))
+
+pub fifo_b_set_past : (l : List ℕ) → (i v : ℕ) → length l ≤ i → set l i v ≡ l
+fifo_b_set_past [] i v h = refl
+fifo_b_set_past (x ∷ xs) zero v h = grind (h)
+fifo_b_set_past (x ∷ xs) (suc i) v h = grind (fifo_b_set_past xs i v, h)
+
+pub fifo_b_shift_past : (n : ℕ) → (g : PpuFifo) → (due : ℕ) → 16 < n → length g.q_due ≡ 16
+    → push_shift due n g ≡ g
+fifo_b_shift_past zero g due h l = grind (h)
+fifo_b_shift_past (suc k) g due h l = grind (fifo_b_at_past g.q_due k, h, l)
+
+pub fifo_b_pos_past : (n : ℕ) → (g : PpuFifo) → (due : ℕ) → 16 < n → length g.q_due ≡ 16
+    → push_pos due n g ≡ n
+fifo_b_pos_past zero g due h l = grind (h)
+fifo_b_pos_past (suc k) g due h l = grind (fifo_b_at_past g.q_due k, h, l)
+
+pub fifo_b_push_past : (g : PpuFifo) → (due kind v : ℕ) → 16 < g.q_n → length g.q_due ≡ 16
+    → length g.q_kind ≡ 16 → length g.q_val ≡ 16
+    → push_sorted g due kind v ≡ record g { q_n = (g.q_n + 1) % 256 }
+fifo_b_push_past g due kind v h a b c =
+  grind (fifo_b_shift_past g.q_n g due h a, fifo_b_pos_past g.q_n g due h a,
+    fifo_b_set_past g.q_due g.q_n due, fifo_b_set_past g.q_kind g.q_n kind,
+    fifo_b_set_past g.q_val g.q_n v)
 
 -- palette.rt: the default tactic does not combine the two loops with the DMG branch.
 pub palette-power_on_palettes-returns {𝓁} : palette-power_on_palettes-returns-goal {𝓁}
@@ -48,22 +206,26 @@ impl-Ppu-load_palettes-returns known =
   grind only (known.refresh_palettes.ensures.value, known.refresh_palettes.ensures.unnamed-2,
     known.loop-i.invariant.0, n)
 
+pub take_pixel-returns {𝓁} : take_pixel-returns-goal {𝓁}
+take_pixel-returns known = grind (get_elem?-eq-none, at)
+
+pub take_pixel-returns-clause-unnamed-2 {𝓁} : take_pixel-returns-clause-unnamed-2-goal {𝓁}
+take_pixel-returns-clause-unnamed-2 known = grind (set_of_length-le, list_set)
+
 -- lib.rt `flush`, one queued pixel: the queue from `i` on is still the one at entry, so the pixel
 -- read is the specification's.
 pub impl-Ppu-flush-loop-i-preserved {𝓁} : impl-Ppu-flush-loop-i-preserved-goal {𝓁}
 impl-Ppu-flush-loop-i-preserved known =
-  let here : get_elem? known.args.self.old.pend_px known.loop-i.i ≡ Some known.element-self-pend_px.value =
-    grind (known.loop-i.invariant, known.element-self-pend_px.is) in
-  let read : at (core known.args.self.old).pend_px known.loop-i.i ≡ known.element-self-pend_px.value =
-    grind (here) in
-  let w = known.element-self-pend_px.value in
+  let read : at (core known.args.self.old).pend_px known.loop-i.i ≡ known.take_pixel-v.result =
+    grind (at, known.loop-i.invariant, known.take_pixel-v.ensures.value) in
+  let w = known.take_pixel-v.result in
   let mx : (bit_and w 255) % (2 ^ 32) ≡ bit_and w 255 = omega only (bit_and-le_right w 255) in
   let my : (bit_and (w / (2 ^ 8)) 255) % (2 ^ 32) ≡ bit_and (w / 256) 255 = omega only (bit_and-le_right (w / (2 ^ 8)) 255) in
   let mc : (bit_and (w / (2 ^ 16)) 65535) % (2 ^ 16) ≡ bit_and (w / 65536) 65535 = omega only (bit_and-le_right (w / (2 ^ 16)) 65535) in
-  (grind (known.loop-i.invariant, known.element-self-pend_px.is),
+  (grind (known.loop-i.invariant, known.take_pixel-v.ensures.value, known.take_pixel-v.ensures.unnamed-2, list_set),
    grind (known.put.ensures.value, known.loop-i.invariant, read, mx, my, mc),
    λ j. λ later. grind (at_set_other known.loop-i.self-pend_px known.loop-i.i j 0 (λ e. omega only (e, later)),
-     known.loop-i.invariant),
+     known.loop-i.invariant, known.take_pixel-v.ensures.unnamed-2, list_set),
    grind (known.loop-i-test.is))
 
 -- fifo/queue.rt `pop_front`, one step of the shift: the specification's loop unfolds once.
@@ -71,7 +233,7 @@ pub fifo-queue-pop_front-loop-i-preserved {𝓁} : fifo-queue-pop_front-loop-i-p
 fifo-queue-pop_front-loop-i-preserved known =
   let unfolds : known.n.result + 1 - known.loop-i.i
       ≡ suc (known.n.result + 1 - (known.loop-i.i + 1)) = omega in
-  grind (unfolds, known.loop-i.invariant, known.loop-i-test.is, known.sub.passed)
+  grind (unfolds, known.loop-i.invariant, known.loop-i-test.is, fifo_b_at_past, fifo_b_set_past)
 
 -- fifo/queue.rt `pop_front`, after the shift: the loop stopped at `i = n`.
 pub fifo-queue-pop_front-returns {𝓁} : fifo-queue-pop_front-returns-goal {𝓁}
@@ -81,3 +243,909 @@ fifo-queue-pop_front-returns known =
   let one : known.n.result + 1 - known.loop-i.i ≡ suc 0 = omega in
   grind (one, known.loop-i.invariant, known.apply.ensures.value, known.apply.ensures.count,
     known.if-n-eq0.is, known.n.is)
+
+-- fifo-a, fifo/queue.rt `apply_due`: the loop stops with entries still queued, which the
+-- specification's loop leaves too.
+pub fifo-a-apply_due_stop : (c : PpuCore) (t k : ℕ) (f : PpuFifo)
+    → (not (eqb f.q_n 0) && leb (at f.q_due 0) t) ≡ false → apply_due_loop c t k f ≡ f
+fifo-a-apply_due_stop c t zero f h = refl
+fifo-a-apply_due_stop c t (suc k) f h = grind (h)
+
+pub fifo-queue-apply_due-returns {𝓁} : fifo-queue-apply_due-returns-goal {𝓁}
+fifo-queue-apply_due-returns known =
+  elim known.not-then-q_n-ne0.branch [
+    inl way ↦ grind (known.loop-p.invariant, way.if-q_n-ne0.is, known.end-p,
+      fifo-a-apply_due_stop (core known.args.p.old) known.args.t known.loop-p.p.fifo.q_n
+        (fifo known.loop-p.p.fifo))
+  | inr way ↦ grind (known.loop-p.invariant, way.if-q_n-ne0.is, way.element-p-fifo-q_due.is,
+      way.if-q_due-t.is, known.end-p,
+      fifo-a-apply_due_stop (core known.args.p.old) known.args.t known.loop-p.p.fifo.q_n
+        (fifo known.loop-p.p.fifo))
+  ]
+
+-- fifo/pixel.rt `overlay_object_row`, padding: one step of the specification's loop.
+pub fifo-pixel-overlay_object_row-loop-p-preserved {𝓁}
+    : fifo-pixel-overlay_object_row-loop-p-preserved-goal {𝓁}
+fifo-pixel-overlay_object_row-loop-p-preserved known =
+  let unfolds : 8 - known.loop-p.p-fifo-ob_size
+      ≡ suc (8 - (known.loop-p.p-fifo-ob_size + 1)) = omega in
+  grind (unfolds, known.loop-p.invariant, known.loop-p-test.is)
+
+-- fifo/queue.rt `write_lcdc`: one arm of the specification at a time.
+pub fifo-queue-write_lcdc-returns {𝓁} : fifo-queue-write_lcdc-returns-goal {𝓁}
+fifo-queue-write_lcdc-returns known =
+  elim known.if-not-cgb.branch [
+    inl way ↦ grind only (way.if-not-cgb.is, way.saturating_sub.ensures.value,
+      way.push.ensures.value, way.saturating_sub-then-not-cgb.ensures.value,
+      way.push-then-not-cgb.ensures.value)
+  | inr way ↦ elim way.if-not-ds.branch [
+      inl w ↦ grind only (way.if-not-cgb.is, w.if-not-ds.is, w.write_lcdc_now.ensures.value,
+        w.write_lcdc_next.ensures.value)
+    | inr w ↦ grind only (way.if-not-cgb.is, w.if-not-ds.is,
+        w.saturating_sub-else-not-ds.ensures.value, w.push-else-not-ds.ensures.value,
+        w.push-else-not-ds-2.ensures.value)
+    ]
+  ]
+
+pub fifo-line-dot-returns-then-ln-ge144-clause-pipeline {𝓁} : fifo-line-dot-returns-then-ln-ge144-clause-pipeline-goal {𝓁}
+unfolding dot
+fifo-line-dot-returns-then-ln-ge144-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-line-dot-returns-then-ln-ge144-clause-picture {𝓁} : fifo-line-dot-returns-then-ln-ge144-clause-picture-goal {𝓁}
+unfolding dot
+fifo-line-dot-returns-then-ln-ge144-clause-picture known = grind_qf steps 12800000
+
+pub fifo-line-dot-returns-then-m3-clause-pipeline {𝓁} : fifo-line-dot-returns-then-m3-clause-pipeline-goal {𝓁}
+unfolding dot
+fifo-line-dot-returns-then-m3-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-line-dot-returns-then-m3-clause-picture {𝓁} : fifo-line-dot-returns-then-m3-clause-picture-goal {𝓁}
+unfolding dot
+fifo-line-dot-returns-then-m3-clause-picture known = grind_qf steps 12800000
+
+pub fifo-line-dot-returns-clause-pipeline {𝓁} : fifo-line-dot-returns-clause-pipeline-goal {𝓁}
+unfolding dot
+fifo-line-dot-returns-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-line-dot-returns-clause-picture {𝓁} : fifo-line-dot-returns-clause-picture-goal {𝓁}
+unfolding dot
+fifo-line-dot-returns-clause-picture known = grind_qf steps 12800000
+
+pub fifo-mode3-tick-returns-then-wait-gt1-clause-pipeline {𝓁} : fifo-mode3-tick-returns-then-wait-gt1-clause-pipeline-goal {𝓁}
+unfolding tick
+fifo-mode3-tick-returns-then-wait-gt1-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-mode3-tick-returns-then-wait-gt1-clause-picture {𝓁} : fifo-mode3-tick-returns-then-wait-gt1-clause-picture-goal {𝓁}
+unfolding tick
+fifo-mode3-tick-returns-then-wait-gt1-clause-picture known = grind_qf steps 12800000
+
+pub fifo-mode3-tick-returns-clause-pipeline {𝓁} : fifo-mode3-tick-returns-clause-pipeline-goal {𝓁}
+unfolding tick
+fifo-mode3-tick-returns-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-mode3-tick-returns-clause-picture {𝓁} : fifo-mode3-tick-returns-clause-picture-goal {𝓁}
+unfolding tick
+fifo-mode3-tick-returns-clause-picture known = grind_qf steps 12800000
+
+pub fifo-mode3-top-returns-then-not-cgb-clause-pipeline {𝓁} : fifo-mode3-top-returns-then-not-cgb-clause-pipeline-goal {𝓁}
+unfolding top
+fifo-mode3-top-returns-then-not-cgb-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-mode3-top-returns-then-not-cgb-clause-picture {𝓁} : fifo-mode3-top-returns-then-not-cgb-clause-picture-goal {𝓁}
+unfolding top
+fifo-mode3-top-returns-then-not-cgb-clause-picture known = grind_qf steps 12800000
+
+pub fifo-mode3-top-returns-clause-pipeline {𝓁} : fifo-mode3-top-returns-clause-pipeline-goal {𝓁}
+unfolding top
+fifo-mode3-top-returns-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-mode3-top-returns-clause-picture {𝓁} : fifo-mode3-top-returns-clause-picture-goal {𝓁}
+unfolding top
+fifo-mode3-top-returns-clause-picture known = grind_qf steps 12800000
+
+pub fifo-mode3-after_window-returns-clause-pipeline {𝓁} : fifo-mode3-after_window-returns-clause-pipeline-goal {𝓁}
+unfolding after_window
+fifo-mode3-after_window-returns-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-mode3-after_window-returns-clause-picture {𝓁} : fifo-mode3-after_window-returns-clause-picture-goal {𝓁}
+unfolding after_window
+fifo-mode3-after_window-returns-clause-picture known = grind_qf steps 12800000
+
+pub fifo-mode3-obj_check-returns-clause-pipeline {𝓁} : fifo-mode3-obj_check-returns-clause-pipeline-goal {𝓁}
+unfolding obj_check
+fifo-mode3-obj_check-returns-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-mode3-obj_check-returns-clause-picture {𝓁} : fifo-mode3-obj_check-returns-clause-picture-goal {𝓁}
+unfolding obj_check
+fifo-mode3-obj_check-returns-clause-picture known = grind_qf steps 12800000
+
+pub fifo-mode3-obj_d-returns-clause-pipeline {𝓁} : fifo-mode3-obj_d-returns-clause-pipeline-goal {𝓁}
+unfolding obj_d
+fifo-mode3-obj_d-returns-clause-pipeline known = grind (fifo_b_at_past)
+
+pub fifo-mode3-obj_d-returns-clause-picture {𝓁} : fifo-mode3-obj_d-returns-clause-picture-goal {𝓁}
+unfolding obj_d
+fifo-mode3-obj_d-returns-clause-picture known = grind (fifo_b_at_past)
+
+pub fifo-mode3-finish-returns-then-position_in_line-eq160-clause-pipeline {𝓁} : fifo-mode3-finish-returns-then-position_in_line-eq160-clause-pipeline-goal {𝓁}
+unfolding finish
+fifo-mode3-finish-returns-then-position_in_line-eq160-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-mode3-finish-returns-then-position_in_line-eq160-clause-picture {𝓁} : fifo-mode3-finish-returns-then-position_in_line-eq160-clause-picture-goal {𝓁}
+unfolding finish
+fifo-mode3-finish-returns-then-position_in_line-eq160-clause-picture known = grind_qf steps 12800000
+
+pub fifo-mode3-finish-returns-clause-pipeline {𝓁} : fifo-mode3-finish-returns-clause-pipeline-goal {𝓁}
+unfolding finish
+fifo-mode3-finish-returns-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-mode3-finish-returns-clause-picture {𝓁} : fifo-mode3-finish-returns-clause-picture-goal {𝓁}
+unfolding finish
+fifo-mode3-finish-returns-clause-picture known = grind_qf steps 12800000
+
+pub fifo-mode3-end-returns-clause-pipeline {𝓁} : fifo-mode3-end-returns-clause-pipeline-goal {𝓁}
+unfolding end
+fifo-mode3-end-returns-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-mode3-end-returns-clause-picture {𝓁} : fifo-mode3-end-returns-clause-picture-goal {𝓁}
+unfolding end
+fifo-mode3-end-returns-clause-picture known = grind_qf steps 12800000
+
+pub fifo-mode3-start-returns-clause-pipeline {𝓁} : fifo-mode3-start-returns-clause-pipeline-goal {𝓁}
+unfolding start
+fifo-mode3-start-returns-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-mode3-start-returns-clause-picture {𝓁} : fifo-mode3-start-returns-clause-picture-goal {𝓁}
+unfolding start
+fifo-mode3-start-returns-clause-picture known = grind_qf steps 12800000
+
+pub fifo-line-resync-returns {𝓁} : fifo-line-resync-returns-goal {𝓁}
+unfolding resync
+fifo-line-resync-returns known = grind_qf steps 12800000
+
+pub fifo-line-line_start-returns-clause-pipeline {𝓁} : fifo-line-line_start-returns-clause-pipeline-goal {𝓁}
+unfolding line_start
+fifo-line-line_start-returns-clause-pipeline known = grind_qf steps 12800000
+
+pub fifo-line-line_start-returns-clause-picture {𝓁} : fifo-line-line_start-returns-clause-picture-goal {𝓁}
+unfolding line_start
+fifo-line-line_start-returns-clause-picture known = grind_qf steps 12800000
+
+pub fifo-line-scheduled_wy_check-returns-then-line-ge144 {𝓁} : fifo-line-scheduled_wy_check-returns-then-line-ge144-goal {𝓁}
+unfolding scheduled_wy_check
+fifo-line-scheduled_wy_check-returns-then-line-ge144 known = grind_qf steps 12800000
+
+pub fifo-line-scheduled_wy_check-returns {𝓁} : fifo-line-scheduled_wy_check-returns-goal {𝓁}
+unfolding scheduled_wy_check
+fifo-line-scheduled_wy_check-returns known = grind_qf steps 12800000
+
+pub fifo-line-scan_dot-returns-then-first_line {𝓁} : fifo-line-scan_dot-returns-then-first_line-goal {𝓁}
+unfolding scan_dot
+fifo-line-scan_dot-returns-then-first_line known = grind_qf steps 12800000
+
+pub fifo-line-scan_dot-returns {𝓁} : fifo-line-scan_dot-returns-goal {𝓁}
+unfolding scan_dot
+fifo-line-scan_dot-returns known = grind_qf steps 12800000
+
+-- fifo.rt `run`: the loop's specification is done when the fuel or the room is.
+pub fifo_b_run_zero : (k : ℕ) → (c : PpuCore) → (target step : ℕ) → (d : PpuDrawn)
+    → k ≡ 0 → run_loop k c target step d ≡ d
+fifo_b_run_zero zero c target step d h = refl
+fifo_b_run_zero (suc k) c target step d h = grind (h)
+
+pub fifo_b_run_over : (k : ℕ) → (c : PpuCore) → (target step : ℕ) → (d : PpuDrawn)
+    → leb (w64 (d.fifo.cc + step)) target ≡ false → run_loop k c target step d ≡ d
+fifo_b_run_over zero c target step d h = refl
+fifo_b_run_over (suc k) c target step d h = grind (h)
+
+pub fifo-mode3-end-loop-p-preserved {𝓁} : fifo-mode3-end-loop-p-preserved-goal {𝓁}
+fifo-mode3-end-loop-p-preserved known =
+  let unfolds : 160 - known.loop-p.p-fifo-lcd_x
+      ≡ suc (160 - (known.loop-p.p-fifo-lcd_x + 1)) = omega in
+  grind (unfolds, known.loop-p.invariant, known.loop-p-test.is, known.put.ensures.value)
+
+pub fifo-run-returns-clause-pipeline {𝓁} : fifo-run-returns-clause-pipeline-goal {𝓁}
+fifo-run-returns-clause-pipeline known =
+  let d = drawn (fifo known.loop-n.p.fifo) (abs_video known.loop-n.video) in
+  let done : run_loop known.loop-n.n (core known.args.p.old) known.saturating_sub-target.result known.if-ds.step d ≡ d =
+    elim known.not-then-n-gt0.branch [
+      inl way ↦ fifo_b_run_zero _ _ _ _ _ (grind only (way.if-n-gt0.is))
+    | inr way ↦ fifo_b_run_over _ _ _ _ _ (grind (way.if-wrapping_add-target.is, way.wrapping_add.ensures.value))
+    ] in
+  grind (done, known.loop-n.invariant)
+
+pub fifo-run-returns-clause-picture {𝓁} : fifo-run-returns-clause-picture-goal {𝓁}
+fifo-run-returns-clause-picture known =
+  let d = drawn (fifo known.loop-n.p.fifo) (abs_video known.loop-n.video) in
+  let done : run_loop known.loop-n.n (core known.args.p.old) known.saturating_sub-target.result known.if-ds.step d ≡ d =
+    elim known.not-then-n-gt0.branch [
+      inl way ↦ fifo_b_run_zero _ _ _ _ _ (grind only (way.if-n-gt0.is))
+    | inr way ↦ fifo_b_run_over _ _ _ _ _ (grind (way.if-wrapping_add-target.is, way.wrapping_add.ensures.value))
+    ] in
+  grind (done, known.loop-n.invariant)
+
+pub fifo-pixel-overlay_object_row-returns {𝓁} : fifo-pixel-overlay_object_row-returns-goal {𝓁}
+unfolding overlay_object_row
+fifo-pixel-overlay_object_row-returns known = grind_qf
+
+-- state.rt (save mode): one item of an array.
+-- Writing back the item an array holds leaves it as it was.
+pub set_same : {A : Type 0} → (l : List A) → (i : ℕ) → (x : A) → get_elem? l i ≡ Some x → set l i x ≡ l
+set_same [] i x p = grind (p)
+set_same (y ∷ l) zero x p = grind (p)
+set_same (y ∷ l) (suc i) x p = grind (set_same l i x p)
+
+pub bit_of : (l : List Bool) → (i : ℕ) → (x : Bool) → get_elem? l i ≡ Some x → bit_at l i ≡ x
+bit_of [] i x p = grind (p)
+bit_of (y ∷ l) zero x p = grind (p)
+bit_of (y ∷ l) (suc i) x p = grind (bit_of l i x p)
+
+
+pub words_step : (o : List ℕ) → (w : ℕ) → (l : List ℕ) → (n v : ℕ) → get_elem? l n ≡ Some v
+    → words_onto o w l (suc n) ≡ le_onto (words_onto o w l n) w v
+words_step o w l n v p = grind (words_onto, at, byte, p)
+
+-- Writing item `i` of an array whose first `i` items are already new.
+pub set_step : {A : Type 0} → (pre v : List A) → (i : ℕ) → (x : A) → length pre ≡ i → i < length v
+    → set (pre ++ drop i v) i x ≡ (pre ++ (x ∷ [])) ++ drop (suc i) v
+set_step [] [] i x h lt = grind (lt)
+set_step [] (y ∷ v) zero x h lt = grind
+set_step [] (y ∷ v) (suc i) x h lt = grind (h)
+set_step (p ∷ pre) [] i x h lt = grind (lt)
+set_step (p ∷ pre) (y ∷ v) zero x h lt = grind (h)
+set_step (p ∷ pre) (y ∷ v) (suc i) x h lt = grind (set_step pre v i x (grind (h)) (grind (lt)))
+
+pub length_set : {A : Type 0} → (l : List A) → (i : ℕ) → (x : A) → length (set l i x) ≡ length l
+length_set [] i x = grind
+length_set (y ∷ l) zero x = grind
+length_set (y ∷ l) (suc i) x = grind (length_set l i x)
+
+pub length_snoc : {A : Type 0} → (l : List A) → (x : A) → length (l ++ (x ∷ [])) ≡ suc (length l)
+length_snoc [] x = grind
+length_snoc (y ∷ l) x = grind (length_snoc l x)
+
+pub len_seg : (inp : List ℕ) → (r : Rd) → (i : ℕ) → length (rd_seg inp r i) ≡ i
+len_seg inp r zero = grind
+len_seg inp r (suc i) = grind (len_seg inp r i, length_snoc (rd_seg inp r i) (rd_byte inp r i))
+
+pub len_bools : (inp : List ℕ) → (r : Rd) → (i : ℕ) → length (rd_bools inp r i) ≡ i
+len_bools inp r zero = grind
+len_bools inp r (suc i) = grind (len_bools inp r i, length_snoc (rd_bools inp r i) (rd_bool inp (rd_bools_end inp r i)))
+
+pub len_words : (inp : List ℕ) → (r : Rd) → (w i : ℕ) → length (rd_words inp r w i) ≡ i
+len_words inp r w zero = grind
+len_words inp r w (suc i) = grind (len_words inp r w i, length_snoc (rd_words inp r w i) (rd_word inp (rd_words_end inp r w i) w))
+
+pub at_out : (l : List ℕ) → (i : ℕ) → length l ≤ i → at l i ≡ 0
+at_out [] i h = grind
+at_out (y ∷ l) zero h = grind (h)
+at_out (y ∷ l) (suc i) h = grind (at_out l i (grind (h)))
+
+pub state-impl-St-a-bytes-loop-i-preserved {𝓁} : state-impl-St-a-bytes-loop-i-preserved-goal {𝓁}
+state-impl-St-a-bytes-loop-i-preserved known =
+  (grind (known.u8.ensures.mode.0, known.loop-i.invariant.0),
+   grind (known.u8.ensures.mode.1, known.loop-i.invariant.1),
+   λ r. 
+    let r2 : known.loop-i.self.reading ≡ false = grind (known.loop-i.invariant.0, r) in
+    let prev = known.loop-i.invariant.2 r in
+    let same : known.borrow-u8.new ≡ known.element-v.value = known.u8.ensures.kept r2 in
+    (grind (known.u8.ensures.saves r2, prev.0, prev.1, known.element-v.is),
+     grind (same, prev.1, set_same known.loop-i.v known.loop-i.i known.element-v.value known.element-v.is)),
+   grind (known.loop-i-test.is, known.len.ensures.value),
+   grind (known.u8.ensures.based, known.loop-i.invariant.4),
+   grind (known.u8.ensures.input, known.loop-i.invariant.5),
+   λ r.
+    let r2 : known.loop-i.self.reading ≡ true = grind (known.loop-i.invariant.0, r) in
+    let r0 : Rd = record { at = known.args.self.old.at; ok = known.args.self.old.ok } in
+    let prev = known.loop-i.invariant.6 r in
+    let got = known.u8.ensures.loads r2 in
+    let size : length known.loop-i.v ≡ length known.args.v.old = prev.2 in
+    let within : known.loop-i.i < length known.args.v.old = grind (known.loop-i-test.is, known.len.ensures.value, size) in
+    let step = set_step (rd_seg known.args.self.old.inp.now r0 known.loop-i.i) known.args.v.old known.loop-i.i known.borrow-u8.new (len_seg known.args.self.old.inp.now r0 known.loop-i.i) within in
+    (grind (got.0, got.1, prev.0, prev.1, known.loop-i.invariant.5, step, known.element-v.is),
+     grind (got.1, prev.1, known.loop-i.invariant.5),
+     grind (size, length_set known.loop-i.v known.loop-i.i known.borrow-u8.new)))
+
+pub state-impl-St-a-bools-loop-i-preserved {𝓁} : state-impl-St-a-bools-loop-i-preserved-goal {𝓁}
+state-impl-St-a-bools-loop-i-preserved known =
+  (grind (known.b.ensures.mode.0, known.loop-i.invariant.0),
+   grind (known.b.ensures.mode.1, known.loop-i.invariant.1),
+   λ r. 
+    let r2 : known.loop-i.self.reading ≡ false = grind (known.loop-i.invariant.0, r) in
+    let prev = known.loop-i.invariant.2 r in
+    let same : known.borrow-b.new ≡ known.element-v.value = known.b.ensures.kept r2 in
+    (grind (known.b.ensures.saves r2, prev.0, prev.1, bit_of known.args.v.old known.loop-i.i known.element-v.value (grind (prev.1, known.element-v.is))),
+     grind (same, prev.1, set_same known.loop-i.v known.loop-i.i known.element-v.value known.element-v.is)),
+   grind (known.loop-i-test.is, known.len.ensures.value),
+   grind (known.b.ensures.based, known.loop-i.invariant.4),
+   grind (known.b.ensures.input, known.loop-i.invariant.5),
+   λ r.
+    let r2 : known.loop-i.self.reading ≡ true = grind (known.loop-i.invariant.0, r) in
+    let r0 : Rd = record { at = known.args.self.old.at; ok = known.args.self.old.ok } in
+    let prev = known.loop-i.invariant.6 r in
+    let got = known.b.ensures.loads r2 in
+    let size : length known.loop-i.v ≡ length known.args.v.old = prev.2 in
+    let within : known.loop-i.i < length known.args.v.old = grind (known.loop-i-test.is, known.len.ensures.value, size) in
+    let step = set_step (rd_bools known.args.self.old.inp.now r0 known.loop-i.i) known.args.v.old known.loop-i.i known.borrow-b.new (len_bools known.args.self.old.inp.now r0 known.loop-i.i) within in
+    (grind (got.0, got.1, prev.0, prev.1, known.loop-i.invariant.5, step, known.element-v.is),
+     grind (got.1, prev.1, known.loop-i.invariant.5),
+     grind (size, length_set known.loop-i.v known.loop-i.i known.borrow-b.new)))
+
+pub state-impl-St-a-u16s-loop-i-preserved {𝓁} : state-impl-St-a-u16s-loop-i-preserved-goal {𝓁}
+state-impl-St-a-u16s-loop-i-preserved known =
+  (grind (known.u16.ensures.mode.0, known.loop-i.invariant.0),
+   grind (known.u16.ensures.mode.1, known.loop-i.invariant.1),
+   λ r. 
+    let r2 : known.loop-i.self.reading ≡ false = grind (known.loop-i.invariant.0, r) in
+    let prev = known.loop-i.invariant.2 r in
+    let same : known.borrow-u16.new ≡ known.element-v.value = known.u16.ensures.kept r2 in
+    (grind (known.u16.ensures.saves r2, prev.0, prev.1, known.element-v.is),
+     grind (same, prev.1, set_same known.loop-i.v known.loop-i.i known.element-v.value known.element-v.is)),
+   grind (known.loop-i-test.is, known.len.ensures.value),
+   grind (known.u16.ensures.based, known.loop-i.invariant.4),
+   grind (known.u16.ensures.input, known.loop-i.invariant.5),
+   λ r.
+    let r2 : known.loop-i.self.reading ≡ true = grind (known.loop-i.invariant.0, r) in
+    let r0 : Rd = record { at = known.args.self.old.at; ok = known.args.self.old.ok } in
+    let prev = known.loop-i.invariant.6 r in
+    let got = known.u16.ensures.loads r2 in
+    let size : length known.loop-i.v ≡ length known.args.v.old = prev.2 in
+    let within : known.loop-i.i < length known.args.v.old = grind (known.loop-i-test.is, known.len.ensures.value, size) in
+    let step = set_step (rd_words known.args.self.old.inp.now r0 2 known.loop-i.i) known.args.v.old known.loop-i.i known.borrow-u16.new (len_words known.args.self.old.inp.now r0 2 known.loop-i.i) within in
+    (grind (got.0, got.1, prev.0, prev.1, known.loop-i.invariant.5, step, known.element-v.is),
+     grind (got.1, prev.1, known.loop-i.invariant.5),
+     grind (size, length_set known.loop-i.v known.loop-i.i known.borrow-u16.new)))
+
+pub state-impl-St-a-u32s-loop-i-preserved {𝓁} : state-impl-St-a-u32s-loop-i-preserved-goal {𝓁}
+state-impl-St-a-u32s-loop-i-preserved known =
+  (grind (known.u32.ensures.mode.0, known.loop-i.invariant.0),
+   grind (known.u32.ensures.mode.1, known.loop-i.invariant.1),
+   λ r. 
+    let r2 : known.loop-i.self.reading ≡ false = grind (known.loop-i.invariant.0, r) in
+    let prev = known.loop-i.invariant.2 r in
+    let same : known.borrow-u32.new ≡ known.element-v.value = known.u32.ensures.kept r2 in
+    (grind (known.u32.ensures.saves r2, prev.0, prev.1, known.element-v.is),
+     grind (same, prev.1, set_same known.loop-i.v known.loop-i.i known.element-v.value known.element-v.is)),
+   grind (known.loop-i-test.is, known.len.ensures.value),
+   grind (known.u32.ensures.based, known.loop-i.invariant.4),
+   grind (known.u32.ensures.input, known.loop-i.invariant.5),
+   λ r.
+    let r2 : known.loop-i.self.reading ≡ true = grind (known.loop-i.invariant.0, r) in
+    let r0 : Rd = record { at = known.args.self.old.at; ok = known.args.self.old.ok } in
+    let prev = known.loop-i.invariant.6 r in
+    let got = known.u32.ensures.loads r2 in
+    let size : length known.loop-i.v ≡ length known.args.v.old = prev.2 in
+    let within : known.loop-i.i < length known.args.v.old = grind (known.loop-i-test.is, known.len.ensures.value, size) in
+    let step = set_step (rd_words known.args.self.old.inp.now r0 4 known.loop-i.i) known.args.v.old known.loop-i.i known.borrow-u32.new (len_words known.args.self.old.inp.now r0 4 known.loop-i.i) within in
+    (grind (got.0, got.1, prev.0, prev.1, known.loop-i.invariant.5, step, known.element-v.is),
+     grind (got.1, prev.1, known.loop-i.invariant.5),
+     grind (size, length_set known.loop-i.v known.loop-i.i known.borrow-u32.new)))
+
+pub state-impl-St-a-u64s-loop-i-preserved {𝓁} : state-impl-St-a-u64s-loop-i-preserved-goal {𝓁}
+state-impl-St-a-u64s-loop-i-preserved known =
+  (grind (known.u64.ensures.mode.0, known.loop-i.invariant.0),
+   grind (known.u64.ensures.mode.1, known.loop-i.invariant.1),
+   λ r. 
+    let r2 : known.loop-i.self.reading ≡ false = grind (known.loop-i.invariant.0, r) in
+    let prev = known.loop-i.invariant.2 r in
+    let same : known.borrow-u64.new ≡ known.element-v.value = known.u64.ensures.kept r2 in
+    (grind (known.u64.ensures.saves r2, prev.0, prev.1, known.element-v.is),
+     grind (same, prev.1, set_same known.loop-i.v known.loop-i.i known.element-v.value known.element-v.is)),
+   grind (known.loop-i-test.is, known.len.ensures.value),
+   grind (known.u64.ensures.based, known.loop-i.invariant.4),
+   grind (known.u64.ensures.input, known.loop-i.invariant.5),
+   λ r.
+    let r2 : known.loop-i.self.reading ≡ true = grind (known.loop-i.invariant.0, r) in
+    let r0 : Rd = record { at = known.args.self.old.at; ok = known.args.self.old.ok } in
+    let prev = known.loop-i.invariant.6 r in
+    let got = known.u64.ensures.loads r2 in
+    let size : length known.loop-i.v ≡ length known.args.v.old = prev.2 in
+    let within : known.loop-i.i < length known.args.v.old = grind (known.loop-i-test.is, known.len.ensures.value, size) in
+    let step = set_step (rd_words known.args.self.old.inp.now r0 8 known.loop-i.i) known.args.v.old known.loop-i.i known.borrow-u64.new (len_words known.args.self.old.inp.now r0 8 known.loop-i.i) within in
+    (grind (got.0, got.1, prev.0, prev.1, known.loop-i.invariant.5, step, known.element-v.is),
+     grind (got.1, prev.1, known.loop-i.invariant.5),
+     grind (size, length_set known.loop-i.v known.loop-i.i known.borrow-u64.new)))
+
+pub state-impl-St-a-times-loop-i-preserved {𝓁} : state-impl-St-a-times-loop-i-preserved-goal {𝓁}
+state-impl-St-a-times-loop-i-preserved known =
+  (grind (known.time.ensures.mode.0, known.loop-i.invariant.0),
+   grind (known.time.ensures.mode.1, known.loop-i.invariant.1),
+   λ r. λ k. 
+    let r2 : known.loop-i.self.reading ≡ false = grind (known.loop-i.invariant.0, r) in
+    let k2 : known.loop-i.self.key ≡ false = grind (known.loop-i.invariant.1, k) in
+    let prev = known.loop-i.invariant.2 r k in
+    let same : known.borrow-time.new ≡ known.element-v.value = known.time.ensures.kept r2 k2 in
+    (grind (known.time.ensures.saves r2 k2, prev.0, prev.1, known.element-v.is),
+     grind (same, prev.1, set_same known.loop-i.v known.loop-i.i known.element-v.value known.element-v.is)),
+   grind (known.loop-i-test.is, known.len.ensures.value),
+   grind (known.time.ensures.based, known.loop-i.invariant.4),
+   λ r. λ k.
+    let r2 : known.loop-i.self.reading ≡ false = grind (known.loop-i.invariant.0, r) in
+    let k2 : known.loop-i.self.key ≡ true = grind (known.loop-i.invariant.1, k) in
+    let prev = known.loop-i.invariant.5 r k in
+    let same : known.borrow-time.new ≡ known.element-v.value = known.time.ensures.kept_key r2 k2 in
+    (grind (known.time.ensures.keys r2 k2, prev.0, prev.1, known.element-v.is, known.loop-i.invariant.4),
+     grind (same, prev.1, set_same known.loop-i.v known.loop-i.i known.element-v.value known.element-v.is)),
+   grind (known.time.ensures.input, known.loop-i.invariant.6),
+   λ r. λ k.
+    let r2 : known.loop-i.self.reading ≡ true = grind (known.loop-i.invariant.0, r) in
+    let k2 : known.loop-i.self.key ≡ false = grind (known.loop-i.invariant.1, k) in
+    let r0 : Rd = record { at = known.args.self.old.at; ok = known.args.self.old.ok } in
+    let prev = known.loop-i.invariant.7 r k in
+    let got = known.time.ensures.loads r2 k2 in
+    let size : length known.loop-i.v ≡ length known.args.v.old = prev.2 in
+    let within : known.loop-i.i < length known.args.v.old = grind (known.loop-i-test.is, known.len.ensures.value, size) in
+    let step = set_step (rd_words known.args.self.old.inp.now r0 8 known.loop-i.i) known.args.v.old known.loop-i.i known.borrow-time.new (len_words known.args.self.old.inp.now r0 8 known.loop-i.i) within in
+    (grind (got.0, got.1, prev.0, prev.1, known.loop-i.invariant.6, step, known.element-v.is),
+     grind (got.1, prev.1, known.loop-i.invariant.6),
+     grind (size, length_set known.loop-i.v known.loop-i.i known.borrow-time.new)))
+
+-- lib.rt: the state wrappers.
+-- A derived `Clone`'s law (`exact`) computes to `some`; this takes it out.
+abbrev Found : {A : Type 0} → Option A → Type 0
+Found none = Unit
+Found {A} (some _) = A
+
+abbrev found : {A : Type 0} (o : Option A) → Found o
+found none = tt
+found (some x) = x
+
+pub impl-Ppu-save_state-returns {𝓁} : impl-Ppu-save_state-returns-goal {𝓁}
+impl-Ppu-save_state-returns known =
+    let same : known.clone-copy.result ≡ known.args.self.now =
+      known.clone-copy.ensures.value.1
+        (found (Chip-impl-Clone-members {𝓁}).exact,
+          (found (vec-impl-Clone-for-Vec-T-A-members ℕ alloc-Global-Value (clone-impl-Clone-for-T-members {𝓁} ℕ)
+            (alloc-impl-Allocator-for-Global-members {𝓁})).exact,
+          (found (PState-impl-Clone-members {𝓁}).exact, found (fifo-Fifo-impl-Clone-members {𝓁}).exact))) in
+    let added : known.args.out.new ≡ known.args.out.old ++ known.deref.result.now =
+      equal_appends known.extend_from_slice.ensures.value in
+    let wrote : known.borrow-visit-2.new.out ≡ ppu_onto known.new.result (ppu known.clone-copy.result) = known.visit.ensures.saves refl refl in
+    let seen : known.deref.result.now ≡ known.borrow-visit-2.new.out = known.deref.ensures.value in
+    let empty : known.new.result ≡ [] = known.new.ensures.value in
+    let whole : known.deref.result.now ≡ ppu_onto [] (ppu known.args.self.now) =
+      seen ∙ wrote ∙ (λ i. ppu_onto (empty i) (ppu (same i))) in
+    added ∙ ap (λ xs. known.args.out.old ++ xs) whole
+
+pub impl-Ppu-key-returns {𝓁} : impl-Ppu-key-returns-goal {𝓁}
+impl-Ppu-key-returns known =
+    let same : known.clone-copy.result ≡ known.args.self.now =
+      known.clone-copy.ensures.value.1
+        (found (Chip-impl-Clone-members {𝓁}).exact,
+          (found (vec-impl-Clone-for-Vec-T-A-members ℕ alloc-Global-Value (clone-impl-Clone-for-T-members {𝓁} ℕ)
+            (alloc-impl-Allocator-for-Global-members {𝓁})).exact,
+          (found (PState-impl-Clone-members {𝓁}).exact, found (fifo-Fifo-impl-Clone-members {𝓁}).exact))) in
+    let added : known.args.out.new ≡ known.args.out.old ++ known.deref.result.now =
+      equal_appends known.extend_from_slice.ensures.value in
+    let wrote : known.borrow-visit-2.new.out ≡ key_onto known.new.result (ppu known.clone-copy.result) known.args.self.now.cc = known.visit.ensures.keys refl refl in
+    let seen : known.deref.result.now ≡ known.borrow-visit-2.new.out = known.deref.ensures.value in
+    let empty : known.new.result ≡ [] = known.new.ensures.value in
+    let whole : known.deref.result.now ≡ key_onto [] (ppu known.args.self.now) known.args.self.now.cc =
+      seen ∙ wrote ∙ (λ i. key_onto (empty i) (ppu (same i)) known.args.self.now.cc) in
+    added ∙ ap (λ xs. known.args.out.old ++ xs) whole
+
+
+pub impl-Ppu-peek-returns {𝓁} : impl-Ppu-peek-returns-goal {𝓁}
+impl-Ppu-peek-returns known =
+    let same : known.clone-copy.result ≡ known.args.self.now =
+      known.clone-copy.ensures.value.1
+        (found (Chip-impl-Clone-members {𝓁}).exact,
+          (found (vec-impl-Clone-for-Vec-T-A-members ℕ alloc-Global-Value (clone-impl-Clone-for-T-members {𝓁} ℕ)
+            (alloc-impl-Allocator-for-Global-members {𝓁})).exact,
+          (found (PState-impl-Clone-members {𝓁}).exact, found (fifo-Fifo-impl-Clone-members {𝓁}).exact))) in
+    ap (λ r. r.1) known.cpu_read.ensures.value
+      ∙ (λ i. (lcd_cpu_read (core (same i)) known.args.addr).1)
+
+pub fifo-mode3-object_due-returns {𝓁} : fifo-mode3-object_due-returns-goal {𝓁}
+fifo-mode3-object_due-returns known = grind (fifo_b_at_past, fifo_b_atb_past)
+
+pub fifo-mode3-obj_a-returns-clause-pipeline {𝓁} : fifo-mode3-obj_a-returns-clause-pipeline-goal {𝓁}
+fifo-mode3-obj_a-returns-clause-pipeline known = grind (fifo_b_at_past, fifo_b_atb_past)
+
+pub fifo-mode3-obj_b-returns-clause-pipeline {𝓁} : fifo-mode3-obj_b-returns-clause-pipeline-goal {𝓁}
+fifo-mode3-obj_b-returns-clause-pipeline known = grind (fifo_b_at_past, fifo_b_atb_past)
+
+pub fifo-mode3-obj_c-returns-clause-pipeline {𝓁} : fifo-mode3-obj_c-returns-clause-pipeline-goal {𝓁}
+fifo-mode3-obj_c-returns-clause-pipeline known = grind (fifo_b_at_past, fifo_b_atb_past)
+
+pub fifo-pixel-ram_color-returns {𝓁} : fifo-pixel-ram_color-returns-goal {𝓁}
+fifo-pixel-ram_color-returns known = grind (fifo_b_at_past, fifo_b_atb_past)
+
+pub fifo-pixel-bg_color-returns {𝓁} : fifo-pixel-bg_color-returns-goal {𝓁}
+fifo-pixel-bg_color-returns known = grind (fifo_b_at_past)
+
+pub fifo-pixel-obj_color-returns {𝓁} : fifo-pixel-obj_color-returns-goal {𝓁}
+fifo-pixel-obj_color-returns known = grind (fifo_b_at_past)
+
+pub fifo-pixel-pop_bg-returns-clause-values {𝓁} : fifo-pixel-pop_bg-returns-clause-values-goal {𝓁}
+fifo-pixel-pop_bg-returns-clause-values known = grind (fifo_b_at_past, fifo_b_atb_past)
+
+pub fifo-pixel-pop_ob-returns-clause-values {𝓁} : fifo-pixel-pop_ob-returns-clause-values-goal {𝓁}
+fifo-pixel-pop_ob-returns-clause-values known = grind (fifo_b_at_past, fifo_b_atb_past)
+
+pub fifo-pixel-render-returns-then-last_x-eq0-clause-pipeline {𝓁} : fifo-pixel-render-returns-then-last_x-eq0-clause-pipeline-goal {𝓁}
+fifo-pixel-render-returns-then-last_x-eq0-clause-pipeline known = grind (fifo_b_at_past, fifo_b_atb_past)
+
+pub fifo-pixel-render-returns-then-last_x-eq0-clause-picture {𝓁} : fifo-pixel-render-returns-then-last_x-eq0-clause-picture-goal {𝓁}
+fifo-pixel-render-returns-then-last_x-eq0-clause-picture known = grind (fifo_b_at_past, fifo_b_atb_past)
+
+pub fifo-mode3-drop_objects-loop-p-preserved {𝓁} : fifo-mode3-drop_objects-loop-p-preserved-goal {𝓁}
+fifo-mode3-drop_objects-loop-p-preserved known = grind (fifo_b_at_past, fifo_b_atb_past)
+
+pub impl-Video-put-returns {𝓁} : impl-Video-put-returns-goal {𝓁}
+impl-Video-put-returns known = grind (fifo_b_set_past)
+
+pub fifo-line-add_object-returns {𝓁} : fifo-line-add_object-returns-goal {𝓁}
+fifo-line-add_object-returns known = grind (fifo_b_at_past, fifo_b_set_past)
+
+pub fifo-line-shift_up-loop-k-preserved {𝓁} : fifo-line-shift_up-loop-k-preserved-goal {𝓁}
+fifo-line-shift_up-loop-k-preserved known = grind (fifo_b_at_past, fifo_b_set_past)
+
+
+pub fifo-queue-push-returns-then-n-gt16 {𝓁} : fifo-queue-push-returns-then-n-gt16-goal {𝓁}
+fifo-queue-push-returns-then-n-gt16 known = grind (fifo_b_push_past)
+
+pub state-impl-St-a-get-returns-then-at-len-clause-loads {𝓁} : state-impl-St-a-get-returns-then-at-len-clause-loads-goal {𝓁}
+state-impl-St-a-get-returns-then-at-len-clause-loads known =
+    grind (at_out known.args.self.old.inp.now known.args.self.old.at (grind (known.if-at-len.is)))
+
+pub drop_all : {A : Type 0} → (l : List A) → drop (length l) l ≡ []
+drop_all [] = grind
+drop_all (y ∷ l) = grind (drop_all l)
+
+pub nil_end : {A : Type 0} → (l : List A) → l ++ [] ≡ l
+nil_end [] = grind
+nil_end (y ∷ l) = grind (nil_end l)
+
+pub state-impl-St-a-bytes-returns-clause-loads {𝓁} : state-impl-St-a-bytes-returns-clause-loads-goal {𝓁}
+state-impl-St-a-bytes-returns-clause-loads known =
+  λ r.
+    let r0 : Rd = record { at = known.args.self.old.at; ok = known.args.self.old.ok } in
+    let prev = known.loop-i.invariant.6 r in
+    let done : known.loop-i.i ≡ length known.args.v.old = grind (known.loop-i-test.is, known.len.ensures.value, prev.2, known.loop-i.invariant.3) in
+    grind (prev.0, prev.1, done, drop_all known.args.v.old, nil_end (rd_seg known.args.self.old.inp.now r0 known.loop-i.i), known.end-v, known.end-self)
+
+pub state-impl-St-a-bools-returns-clause-loads {𝓁} : state-impl-St-a-bools-returns-clause-loads-goal {𝓁}
+state-impl-St-a-bools-returns-clause-loads known =
+  λ r.
+    let r0 : Rd = record { at = known.args.self.old.at; ok = known.args.self.old.ok } in
+    let prev = known.loop-i.invariant.6 r in
+    let done : known.loop-i.i ≡ length known.args.v.old = grind (known.loop-i-test.is, known.len.ensures.value, prev.2, known.loop-i.invariant.3) in
+    grind (prev.0, prev.1, done, drop_all known.args.v.old, nil_end (rd_bools known.args.self.old.inp.now r0 known.loop-i.i), known.end-v, known.end-self)
+
+pub state-impl-St-a-u16s-returns-clause-loads {𝓁} : state-impl-St-a-u16s-returns-clause-loads-goal {𝓁}
+state-impl-St-a-u16s-returns-clause-loads known =
+  λ r.
+    let r0 : Rd = record { at = known.args.self.old.at; ok = known.args.self.old.ok } in
+    let prev = known.loop-i.invariant.6 r in
+    let done : known.loop-i.i ≡ length known.args.v.old = grind (known.loop-i-test.is, known.len.ensures.value, prev.2, known.loop-i.invariant.3) in
+    grind (prev.0, prev.1, done, drop_all known.args.v.old, nil_end (rd_words known.args.self.old.inp.now r0 2 known.loop-i.i), known.end-v, known.end-self)
+
+pub state-impl-St-a-u32s-returns-clause-loads {𝓁} : state-impl-St-a-u32s-returns-clause-loads-goal {𝓁}
+state-impl-St-a-u32s-returns-clause-loads known =
+  λ r.
+    let r0 : Rd = record { at = known.args.self.old.at; ok = known.args.self.old.ok } in
+    let prev = known.loop-i.invariant.6 r in
+    let done : known.loop-i.i ≡ length known.args.v.old = grind (known.loop-i-test.is, known.len.ensures.value, prev.2, known.loop-i.invariant.3) in
+    grind (prev.0, prev.1, done, drop_all known.args.v.old, nil_end (rd_words known.args.self.old.inp.now r0 4 known.loop-i.i), known.end-v, known.end-self)
+
+pub state-impl-St-a-u64s-returns-clause-loads {𝓁} : state-impl-St-a-u64s-returns-clause-loads-goal {𝓁}
+state-impl-St-a-u64s-returns-clause-loads known =
+  λ r.
+    let r0 : Rd = record { at = known.args.self.old.at; ok = known.args.self.old.ok } in
+    let prev = known.loop-i.invariant.6 r in
+    let done : known.loop-i.i ≡ length known.args.v.old = grind (known.loop-i-test.is, known.len.ensures.value, prev.2, known.loop-i.invariant.3) in
+    grind (prev.0, prev.1, done, drop_all known.args.v.old, nil_end (rd_words known.args.self.old.inp.now r0 8 known.loop-i.i), known.end-v, known.end-self)
+
+pub state-impl-St-a-times-returns-clause-loads {𝓁} : state-impl-St-a-times-returns-clause-loads-goal {𝓁}
+state-impl-St-a-times-returns-clause-loads known =
+  λ r. λ k.
+    let r0 : Rd = record { at = known.args.self.old.at; ok = known.args.self.old.ok } in
+    let prev = known.loop-i.invariant.7 r k in
+    let done : known.loop-i.i ≡ length known.args.v.old = grind (known.loop-i-test.is, known.len.ensures.value, prev.2, known.loop-i.invariant.3) in
+    grind (prev.0, prev.1, done, drop_all known.args.v.old, nil_end (rd_words known.args.self.old.inp.now r0 8 known.loop-i.i), known.end-v, known.end-self)
+
+pub state-visit-returns-clause-saves {𝓁} : state-visit-returns-clause-saves-goal {𝓁}
+state-visit-returns-clause-saves known =
+  λ r. λ k.
+  let inp : List ℕ = known.args.s.old.inp.now in
+  let r0 : Rd = record { at = known.args.s.old.at; ok = known.args.s.old.ok } in
+  let p0 : PpuState = ppu known.args.p.old in
+  let rd0 : known.args.s.old.reading ≡ false = r in
+  let ky0 : known.args.s.old.key ≡ false = k in
+  let rd1 : known.borrow-visit_head.new.reading ≡ false = grind (known.visit_head.ensures.mode.0, rd0) in
+  let ky1 : known.borrow-visit_head.new.key ≡ false = grind (known.visit_head.ensures.mode.1, ky0) in
+  let same1 : known.borrow-visit_head-2.new ≡ known.args.p.old = grind (known.visit_head.ensures.kept rd0) in
+  let rd2 : known.borrow-memories.new.reading ≡ false = grind (known.memories.ensures.mode.0, rd1) in
+  let ky2 : known.borrow-memories.new.key ≡ false = grind (known.memories.ensures.mode.1, ky1) in
+  let same2 : known.borrow-memories-2.new ≡ known.args.p.old = grind (known.memories.ensures.kept rd1, same1) in
+  let rd3 : known.borrow-registers.new.reading ≡ false = grind (known.registers.ensures.mode.0, rd2) in
+  let ky3 : known.borrow-registers.new.key ≡ false = grind (known.registers.ensures.mode.1, ky2) in
+  let same3 : known.borrow-registers-2.new ≡ known.args.p.old = grind (known.registers.ensures.kept rd2, same2) in
+  let rd4 : known.borrow-lcd.new.reading ≡ false = grind (known.lcd.ensures.mode.0, rd3) in
+  let ky4 : known.borrow-lcd.new.key ≡ false = grind (known.lcd.ensures.mode.1, ky3) in
+  let same4 : known.borrow-lcd-2.new ≡ known.args.p.old = grind (known.lcd.ensures.kept rd3, same3) in
+  let rd5 : known.borrow-render_state.new.reading ≡ false = grind (known.render_state.ensures.mode.0, rd4) in
+  let ky5 : known.borrow-render_state.new.key ≡ false = grind (known.render_state.ensures.mode.1, ky4) in
+  let same5 : known.borrow-render_state-2.new ≡ known.args.p.old = grind (known.render_state.ensures.kept rd4, same4) in
+  let rd6 : known.borrow-sprite_state.new.reading ≡ false = grind (known.sprite_state.ensures.mode.0, rd5) in
+  let ky6 : known.borrow-sprite_state.new.key ≡ false = grind (known.sprite_state.ensures.mode.1, ky5) in
+  let same6 : known.borrow-sprite_state-2.new ≡ known.args.p.old = grind (known.sprite_state.ensures.kept rd5, same5) in
+  let rd7 : known.borrow-visit_flags.new.reading ≡ false = grind (known.visit_flags.ensures.mode.0, rd6) in
+  let ky7 : known.borrow-visit_flags.new.key ≡ false = grind (known.visit_flags.ensures.mode.1, ky6) in
+  let same7 : known.borrow-visit_flags-2.new ≡ known.args.p.old = grind (known.visit_flags.ensures.kept rd6, same6) in
+  let o1 : known.borrow-visit_head.new.out ≡ head_onto (known.args.s.old.out) (ppu known.args.p.old) = grind (known.visit_head.ensures.saves rd0 ky0) in
+  let o2 : known.borrow-memories.new.out ≡ memories_onto (head_onto (known.args.s.old.out) (ppu known.args.p.old)) (core known.args.p.old) = grind (known.memories.ensures.saves rd1, o1, same1) in
+  let o3 : known.borrow-registers.new.out ≡ registers_onto (memories_onto (head_onto (known.args.s.old.out) (ppu known.args.p.old)) (core known.args.p.old)) (core known.args.p.old) = grind (known.registers.ensures.saves rd2, o2, same2) in
+  let o4 : known.borrow-lcd.new.out ≡ lcd_onto (registers_onto (memories_onto (head_onto (known.args.s.old.out) (ppu known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old) = grind (known.lcd.ensures.saves rd3 ky3, o3, same3) in
+  let o5 : known.borrow-render_state.new.out ≡ render_onto (lcd_onto (registers_onto (memories_onto (head_onto (known.args.s.old.out) (ppu known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old) = grind (known.render_state.ensures.saves rd4 ky4, o4, same4) in
+  let o6 : known.borrow-sprite_state.new.out ≡ sprites_onto (render_onto (lcd_onto (registers_onto (memories_onto (head_onto (known.args.s.old.out) (ppu known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old) = grind (known.sprite_state.ensures.saves rd5 ky5, o5, same5) in
+  let o7 : known.borrow-visit_flags.new.out ≡ flags_onto (sprites_onto (render_onto (lcd_onto (registers_onto (memories_onto (head_onto (known.args.s.old.out) (ppu known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old) = grind (known.visit_flags.ensures.saves rd6 ky6, o6, same6) in
+  elim known.if-not-key.branch [
+    inr way ↦ grind (way.if-not-key.is, ky7)
+  | inl way ↦
+    let len : length known.borrow-visit_flags-2.new.pend_px ≡ 32 = grind in
+    let w1 : way.borrow-u64s-then-not-key.new.reading ≡ false = grind (way.u64s.ensures.mode.0, rd7) in
+    let e1 : way.borrow-u64s-then-not-key.new.out ≡ words_onto (flags_onto (sprites_onto (render_onto (lcd_onto (registers_onto (memories_onto (head_onto (known.args.s.old.out) (ppu known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) 8 known.args.p.old.pend_px 32 = grind (way.u64s.ensures.saves rd7, o7, same7, len) in
+    let kept : way.borrow-u64s.new ≡ known.borrow-visit_flags-2.new.pend_px = way.u64s.ensures.kept rd7 in
+    let w2 : way.borrow-u8-then-not-key.new.reading ≡ false = grind (way.u8.ensures.mode.0, w1) in
+    let e2 : way.borrow-u8-then-not-key.new.out ≡ pending_onto (flags_onto (sprites_onto (render_onto (lcd_onto (registers_onto (memories_onto (head_onto (known.args.s.old.out) (ppu known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old)) (core known.args.p.old) = grind (way.u8.ensures.saves w1, e1, same7) in
+    grind (way.visit_fifo.ensures.saves w2, e2, same7)
+  ]
+
+pub state-visit-returns-clause-loads {𝓁} : state-visit-returns-clause-loads-goal {𝓁}
+state-visit-returns-clause-loads known =
+  λ r. λ k.
+  let inp : List ℕ = known.args.s.old.inp.now in
+  let r0 : Rd = record { at = known.args.s.old.at; ok = known.args.s.old.ok } in
+  let p0 : PpuState = ppu known.args.p.old in
+  let rd0 : known.args.s.old.reading ≡ true = r in
+  let ky0 : known.args.s.old.key ≡ false = k in
+  let in0 : known.args.s.old.inp.now ≡ inp = refl in
+  let rd1 : known.borrow-visit_head.new.reading ≡ true = grind (known.visit_head.ensures.mode.0, rd0) in
+  let ky1 : known.borrow-visit_head.new.key ≡ false = grind (known.visit_head.ensures.mode.1, ky0) in
+  let g1 = known.visit_head.ensures.loads rd0 ky0 in
+  let in1 : known.borrow-visit_head.new.inp.now ≡ inp = grind (known.visit_head.ensures.input, in0) in
+  let a1 : ppu known.borrow-visit_head-2.new ≡ ppu_p1 inp r0 p0 = g1.0 in
+  let q1 : (record { at = known.borrow-visit_head.new.at; ok = known.borrow-visit_head.new.ok }) ≡ ppu_r1 inp r0 p0 = g1.1 in
+  let rd2 : known.borrow-memories.new.reading ≡ true = grind (known.memories.ensures.mode.0, rd1) in
+  let ky2 : known.borrow-memories.new.key ≡ false = grind (known.memories.ensures.mode.1, ky1) in
+  let g2 = known.memories.ensures.loads rd1 ky1 in
+  let in2 : known.borrow-memories.new.inp.now ≡ inp = grind (known.memories.ensures.input, in1) in
+  let a2 : ppu known.borrow-memories-2.new ≡ ppu_p2 inp r0 p0 = grind (a1, q1, g2.0, g2.1, g2.2, g2.3, in1) in
+  let q2 : (record { at = known.borrow-memories.new.at; ok = known.borrow-memories.new.ok }) ≡ ppu_r2 inp r0 p0 = grind (a1, q1, g2.1, in1) in
+  let rd3 : known.borrow-registers.new.reading ≡ true = grind (known.registers.ensures.mode.0, rd2) in
+  let ky3 : known.borrow-registers.new.key ≡ false = grind (known.registers.ensures.mode.1, ky2) in
+  let g3 = known.registers.ensures.loads rd2 ky2 in
+  let in3 : known.borrow-registers.new.inp.now ≡ inp = grind (known.registers.ensures.input, in2) in
+  let a3 : ppu known.borrow-registers-2.new ≡ ppu_p3 inp r0 p0 = grind (a2, q2, g3.0, g3.1, g3.2, g3.3, in2) in
+  let q3 : (record { at = known.borrow-registers.new.at; ok = known.borrow-registers.new.ok }) ≡ ppu_r3 inp r0 p0 = grind (a2, q2, g3.1, in2) in
+  let rd4 : known.borrow-lcd.new.reading ≡ true = grind (known.lcd.ensures.mode.0, rd3) in
+  let ky4 : known.borrow-lcd.new.key ≡ false = grind (known.lcd.ensures.mode.1, ky3) in
+  let g4 = known.lcd.ensures.loads rd3 ky3 in
+  let in4 : known.borrow-lcd.new.inp.now ≡ inp = grind (known.lcd.ensures.input, in3) in
+  let a4 : ppu known.borrow-lcd-2.new ≡ ppu_p4 inp r0 p0 = grind (a3, q3, g4.0, g4.1, g4.2, g4.3, in3) in
+  let q4 : (record { at = known.borrow-lcd.new.at; ok = known.borrow-lcd.new.ok }) ≡ ppu_r4 inp r0 p0 = grind (a3, q3, g4.1, in3) in
+  let rd5 : known.borrow-render_state.new.reading ≡ true = grind (known.render_state.ensures.mode.0, rd4) in
+  let ky5 : known.borrow-render_state.new.key ≡ false = grind (known.render_state.ensures.mode.1, ky4) in
+  let g5 = known.render_state.ensures.loads rd4 ky4 in
+  let in5 : known.borrow-render_state.new.inp.now ≡ inp = grind (known.render_state.ensures.input, in4) in
+  let a5 : ppu known.borrow-render_state-2.new ≡ ppu_p5 inp r0 p0 = grind (a4, q4, g5.0, g5.1, g5.2, g5.3, in4) in
+  let q5 : (record { at = known.borrow-render_state.new.at; ok = known.borrow-render_state.new.ok }) ≡ ppu_r5 inp r0 p0 = grind (a4, q4, g5.1, in4) in
+  let rd6 : known.borrow-sprite_state.new.reading ≡ true = grind (known.sprite_state.ensures.mode.0, rd5) in
+  let ky6 : known.borrow-sprite_state.new.key ≡ false = grind (known.sprite_state.ensures.mode.1, ky5) in
+  let g6 = known.sprite_state.ensures.loads rd5 ky5 in
+  let in6 : known.borrow-sprite_state.new.inp.now ≡ inp = grind (known.sprite_state.ensures.input, in5) in
+  let a6 : ppu known.borrow-sprite_state-2.new ≡ ppu_p6 inp r0 p0 = grind (a5, q5, g6.0, g6.1, g6.2, g6.3, in5) in
+  let q6 : (record { at = known.borrow-sprite_state.new.at; ok = known.borrow-sprite_state.new.ok }) ≡ ppu_r6 inp r0 p0 = grind (a5, q5, g6.1, in5) in
+  let rd7 : known.borrow-visit_flags.new.reading ≡ true = grind (known.visit_flags.ensures.mode.0, rd6) in
+  let ky7 : known.borrow-visit_flags.new.key ≡ false = grind (known.visit_flags.ensures.mode.1, ky6) in
+  let g7 = known.visit_flags.ensures.loads rd6 ky6 in
+  let in7 : known.borrow-visit_flags.new.inp.now ≡ inp = grind (known.visit_flags.ensures.input, in6) in
+  let a7 : ppu known.borrow-visit_flags-2.new ≡ ppu_p7 inp r0 p0 = grind (a6, q6, g7.0, g7.1, g7.2, g7.3, in6) in
+  let q7 : (record { at = known.borrow-visit_flags.new.at; ok = known.borrow-visit_flags.new.ok }) ≡ ppu_r7 inp r0 p0 = grind (a6, q6, g7.1, in6) in
+  elim known.if-not-key.branch [
+    inr way ↦ grind (way.if-not-key.is, ky7)
+  | inl way ↦
+    let s8 : way.borrow-u64s-then-not-key.new.reading ≡ true = grind (way.u64s.ensures.mode.0, rd7) in
+    let g8 = way.u64s.ensures.loads rd7 in
+    let in8 : way.borrow-u64s-then-not-key.new.inp.now ≡ inp = grind (way.u64s.ensures.input, in7) in
+    let q8 : (record { at = way.borrow-u64s-then-not-key.new.at; ok = way.borrow-u64s-then-not-key.new.ok }) ≡ ppu_r8 inp r0 p0 = grind (g8.1, a7, q7, in7) in
+    let s9 : way.borrow-u8-then-not-key.new.reading ≡ true = grind (way.u8.ensures.mode.0, s8) in
+    let g9 = way.u8.ensures.loads s8 in
+    let in9 : way.borrow-u8-then-not-key.new.inp.now ≡ inp = grind (way.u8.ensures.input, in8) in
+    let U8 : Ppu-Value = record known.borrow-visit_flags-2.new { pend_px = way.borrow-u64s.new } in
+    let U9 : Ppu-Value = record U8 { pend_n = way.borrow-u8.new } in
+    let U10 : Ppu-Value = record U9 { fifo = way.borrow-visit_fifo.new } in
+    let a8 : ppu U8 ≡ ppu_p8 inp r0 p0 = grind (g8.0, a7, q7, in7) in
+    let q9 : (record { at = way.borrow-u8-then-not-key.new.at; ok = way.borrow-u8-then-not-key.new.ok }) ≡ ppu_r9 inp r0 p0 = grind (g9.1, a8, q8, in8) in
+    let a9 : ppu U9 ≡ ppu_p9 inp r0 p0 = grind (g9.0, a8, q8, in8) in
+    let k9 : way.borrow-u8-then-not-key.new.key ≡ false = grind (way.u8.ensures.mode.1, way.u64s.ensures.mode.1, ky7) in
+    let g10 = way.visit_fifo.ensures.loads s9 k9 in
+    let a10 : ppu U10 ≡ ppu_p10 inp r0 p0 = grind (g10.0, a9, q9, in9) in
+    let fin : known.args.p.new ≡ U10 = grind (known.end-p, way.p-pend_px-is, way.p-pend_n-is, way.p-fifo-is) in
+    (ap ppu fin ∙ a10, grind (g10.1, a9, q9, in9))
+  ]
+pub and_false : (a : Bool) → a && false ≡ false
+and_false false = refl
+and_false true = refl
+
+pub no_ok : (e : Rd) → (q : PpuState) → e.ok ≡ false → accepts e q ≡ false
+no_ok e q h = λ i. (h i && not q.core.r717_pixels && leb q.core.pend_n 32 && in_bounds q.core q.fifo && times_ok q.core q.render q.fifo.cc)
+
+pub no_r717 : (e : Rd) → (q : PpuState) → q.core.r717_pixels ≡ true → accepts e q ≡ false
+no_r717 e q h =
+    (λ i. (e.ok && not (h i) && leb q.core.pend_n 32 && in_bounds q.core q.fifo && times_ok q.core q.render q.fifo.cc))
+    ∙ (λ i. (and_false e.ok i && leb q.core.pend_n 32 && in_bounds q.core q.fifo && times_ok q.core q.render q.fifo.cc))
+
+pub no_pend : (e : Rd) → (q : PpuState) → leb q.core.pend_n 32 ≡ false → accepts e q ≡ false
+no_pend e q h =
+    (λ i. (e.ok && not q.core.r717_pixels && h i && in_bounds q.core q.fifo && times_ok q.core q.render q.fifo.cc))
+    ∙ (λ i. (and_false (e.ok && not q.core.r717_pixels) i && in_bounds q.core q.fifo && times_ok q.core q.render q.fifo.cc))
+
+pub no_bounds : (e : Rd) → (q : PpuState) → in_bounds q.core q.fifo ≡ false → accepts e q ≡ false
+no_bounds e q h =
+    (λ i. (e.ok && not q.core.r717_pixels && leb q.core.pend_n 32 && h i && times_ok q.core q.render q.fifo.cc))
+    ∙ (λ i. (and_false (e.ok && not q.core.r717_pixels && leb q.core.pend_n 32) i && times_ok q.core q.render q.fifo.cc))
+
+pub no_times : (e : Rd) → (q : PpuState) → times_ok q.core q.render q.fifo.cc ≡ false → accepts e q ≡ false
+no_times e q h =
+    (λ i. (e.ok && not q.core.r717_pixels && leb q.core.pend_n 32 && in_bounds q.core q.fifo && h i))
+    ∙ and_false (e.ok && not q.core.r717_pixels && leb q.core.pend_n 32 && in_bounds q.core q.fifo)
+
+
+pub accepts_is : (e : Rd) → (q : PpuState) → (b : Bool) → e.ok ≡ true → q.core.r717_pixels ≡ false
+    → leb q.core.pend_n 32 ≡ true → in_bounds q.core q.fifo ≡ true → times_ok q.core q.render q.fifo.cc ≡ b
+    → accepts e q ≡ b
+accepts_is e q b h1 h2 h3 h4 h5 = λ i. (h1 i && not (h2 i) && h3 i && h4 i && h5 i)
+
+pub load_no : (inp : List ℕ) → (a : ℕ) → (s : PpuState) → accepts (load_end inp a s) (load_get inp a s) ≡ false
+    → load inp a s ≡ record { state = s; at = a; ok = false }
+load_no inp a s h =
+    λ i. cond (h i) (record { state = load_get inp a s; at = (load_end inp a s).at; ok = true }) (record { state = s; at = a; ok = false })
+
+pub load_yes : (inp : List ℕ) → (a : ℕ) → (s : PpuState) → accepts (load_end inp a s) (load_get inp a s) ≡ true
+    → load inp a s ≡ record { state = load_get inp a s; at = (load_end inp a s).at; ok = true }
+load_yes inp a s h =
+    λ i. cond (h i) (record { state = load_get inp a s; at = (load_end inp a s).at; ok = true }) (record { state = s; at = a; ok = false })
+
+pub impl-Ppu-load_state-returns-then-not-times_ok-clause-loads {𝓁} : impl-Ppu-load_state-returns-then-not-times_ok-clause-loads-goal {𝓁}
+impl-Ppu-load_state-returns-then-not-times_ok-clause-loads known =
+    let same : known.clone-copy.result ≡ known.args.self.old =
+      known.clone-copy.ensures.value.1
+        (found (Chip-impl-Clone-members {𝓁}).exact,
+          (found (vec-impl-Clone-for-Vec-T-A-members ℕ alloc-Global-Value (clone-impl-Clone-for-T-members {𝓁} ℕ)
+            (alloc-impl-Allocator-for-Global-members {𝓁})).exact,
+          (found (PState-impl-Clone-members {𝓁}).exact, found (fifo-Fifo-impl-Clone-members {𝓁}).exact))) in
+    let inp : List ℕ = known.args.bytes.now in
+    let a0 : ℕ = known.args.at.old in
+    let old : PpuState = ppu known.args.self.old in
+    let got = known.visit.ensures.loads refl refl in
+    let st : (record { at = known.borrow-visit-2.new.at; ok = known.borrow-visit-2.new.ok }) ≡ load_end inp a0 old =
+      got.1 ∙ (λ i. ppu_end inp (record { at = a0; ok = true }) (ppu (same i))) in
+    let q : ppu known.borrow-visit.new ≡ load_get inp a0 old =
+      got.0 ∙ (λ i. ppu_get inp (record { at = a0; ok = true }) (ppu (same i))) in
+    let small : accepts (record { at = known.borrow-visit-2.new.at; ok = known.borrow-visit-2.new.ok }) (ppu known.borrow-visit.new) ≡ false =
+      elim known.after-if-not-ok-2.branch [
+        inl w2 ↦
+          elim w2.after-if-not-ok-3.branch [
+            inl w3 ↦
+              elim w3.after-if-not-ok-4.branch [
+                inl w4 ↦
+                  elim w4.after-if-not-ok-5.branch [
+                    inl w5 ↦ no_ok (record { at = known.borrow-visit-2.new.at; ok = known.borrow-visit-2.new.ok }) (ppu known.borrow-visit.new) w5.if-not-ok.is
+                  | inr w5 ↦ no_r717 (record { at = known.borrow-visit-2.new.at; ok = known.borrow-visit-2.new.ok }) (ppu known.borrow-visit.new) w5.if-r717_pixels.is
+                  ]
+              | inr w4 ↦ no_pend (record { at = known.borrow-visit-2.new.at; ok = known.borrow-visit-2.new.ok }) (ppu known.borrow-visit.new) (grind only (w4.if-pend_n-gt32.is))
+              ]
+          | inr w3 ↦ no_bounds (record { at = known.borrow-visit-2.new.at; ok = known.borrow-visit-2.new.ok }) (ppu known.borrow-visit.new) (sym w3.in_bounds.ensures.value ∙ w3.if-not-in_bounds.is)
+          ]
+      | inr w2 ↦ no_times (record { at = known.borrow-visit-2.new.at; ok = known.borrow-visit-2.new.ok }) (ppu known.borrow-visit.new) (sym w2.times_ok.ensures.value ∙ w2.if-not-times_ok.is)
+      ] in
+    let all : accepts (load_end inp a0 old) (load_get inp a0 old) ≡ false =
+      (λ i. accepts (sym st i) (sym q i)) ∙ small in
+    let done : load inp a0 old ≡ record { state = old; at = a0; ok = false } = load_no inp a0 old all in
+    (λ i. record { state = ppu (known.end-self i); at = known.end-at i; ok = false }) ∙ sym done
+
+pub impl-Ppu-load_state-returns-clause-loads {𝓁} : impl-Ppu-load_state-returns-clause-loads-goal {𝓁}
+impl-Ppu-load_state-returns-clause-loads known =
+    let same : known.clone-copy.result ≡ known.args.self.old =
+      known.clone-copy.ensures.value.1
+        (found (Chip-impl-Clone-members {𝓁}).exact,
+          (found (vec-impl-Clone-for-Vec-T-A-members ℕ alloc-Global-Value (clone-impl-Clone-for-T-members {𝓁} ℕ)
+            (alloc-impl-Allocator-for-Global-members {𝓁})).exact,
+          (found (PState-impl-Clone-members {𝓁}).exact, found (fifo-Fifo-impl-Clone-members {𝓁}).exact))) in
+    let inp : List ℕ = known.args.bytes.now in
+    let a0 : ℕ = known.args.at.old in
+    let old : PpuState = ppu known.args.self.old in
+    let got = known.visit.ensures.loads refl refl in
+    let st : (record { at = known.borrow-visit-2.new.at; ok = known.borrow-visit-2.new.ok }) ≡ load_end inp a0 old =
+      got.1 ∙ (λ i. ppu_end inp (record { at = a0; ok = true }) (ppu (same i))) in
+    let q : ppu known.borrow-visit.new ≡ load_get inp a0 old =
+      got.0 ∙ (λ i. ppu_get inp (record { at = a0; ok = true }) (ppu (same i))) in
+    let small : accepts (record { at = known.borrow-visit-2.new.at; ok = known.borrow-visit-2.new.ok }) (ppu known.borrow-visit.new) ≡ true =
+      accepts_is (record { at = known.borrow-visit-2.new.at; ok = known.borrow-visit-2.new.ok }) (ppu known.borrow-visit.new) true known.if-not-ok.is known.if-r717_pixels.is (grind only (known.if-pend_n-gt32.is))
+        (sym known.in_bounds.ensures.value ∙ known.if-not-in_bounds.is)
+        (sym known.times_ok.ensures.value ∙ known.if-not-times_ok.is) in
+    let all : accepts (load_end inp a0 old) (load_get inp a0 old) ≡ true =
+      (λ i. accepts (sym st i) (sym q i)) ∙ small in
+    let done : load inp a0 old ≡ record { state = load_get inp a0 old; at = (load_end inp a0 old).at; ok = true } = load_yes inp a0 old all in
+    let state : ppu known.args.self.new ≡ load_get inp a0 old = (λ i. ppu (known.end-self i)) ∙ q in
+    let moved : known.args.at.new ≡ (load_end inp a0 old).at = known.end-at ∙ (λ i. (st i).at) in
+    (λ i. record { state = state i; at = moved i; ok = true }) ∙ sym done
+
+pub at_some : (l : List ℕ) → (i v : ℕ) → get_elem? l i ≡ Some v → at l i ≡ v
+at_some l i v h = grind (at, byte, h)
+
+pub nat_cases : (i n : ℕ) → i < suc n → (i ≡ n) ⊎ (i < n)
+nat_cases zero zero lt = inl refl
+nat_cases zero (suc n) lt = inr (grind)
+nat_cases (suc i) zero lt = grind (lt)
+nat_cases (suc i) (suc n) lt =
+    elim (nat_cases i n (grind (lt))) [
+      inl same ↦ inl (ap suc same)
+    | inr below ↦ inr (grind (below))
+    ]
+
+pub state-in_bounds-returns-then-dot-ge456 {𝓁} : state-in_bounds-returns-then-dot-ge456-goal {𝓁}
+state-in_bounds-returns-then-dot-ge456 known =
+    elim known.after-if-truncating_cast-ge154-2.branch [
+      inl way ↦
+        elim way.after-if-truncating_cast-ge154-3.branch [
+          inl first ↦ grind (first.if-truncating_cast-ge154.is)
+        | inr second ↦ grind (second.if-line-ge154.is)
+        ]
+    | inr way ↦ grind (way.if-dot-ge456.is)
+    ]
+
+pub nums_fail : (l : List ℕ) → (i n : ℕ) → i < n → leb (bit_and (at l i) 127) 10 ≡ false → nums_ok l n ≡ false
+nums_fail l i zero lt h = grind (lt)
+nums_fail l i (suc n) lt h =
+    elim (nat_cases i n lt) [
+      inl same ↦ grind (nums_ok, same, h)
+    | inr below ↦ grind (nums_ok, nums_fail l i n below h)
+    ]
+
+pub map_fail : (l : List ℕ) → (i n : ℕ) → i < n → leb (at l i) 78 ≡ false → map_ok l n ≡ false
+map_fail l i zero lt h = grind (lt)
+map_fail l i (suc n) lt h =
+    elim (nat_cases i n lt) [
+      inl same ↦ grind (map_ok, same, h)
+    | inr below ↦ grind (map_ok, map_fail l i n below h)
+    ]
+
+pub reject_nums : (c : PpuCore) → (f : PpuFifo) → nums_ok c.sprite_num 144 ≡ false → in_bounds c f ≡ false
+reject_nums c f h = grind (in_bounds, h)
+
+pub reject_map : (c : PpuCore) → (f : PpuFifo) → map_ok c.sprite_map 1440 ≡ false → in_bounds c f ≡ false
+reject_map c f h = grind (in_bounds, h)
+
+pub accept_bounds : (c : PpuCore) → (f : PpuFifo) → c.ly < 154 → f.line < 154 → f.dot < 456
+    → nums_ok c.sprite_num 144 ≡ true → map_ok c.sprite_map 1440 ≡ true → in_bounds c f ≡ true
+accept_bounds c f a b d e g =
+    let x : ltb c.ly 154 ≡ true = grind only (a) in
+    let y : ltb f.line 154 ≡ true = grind only (b) in
+    let z : ltb f.dot 456 ≡ true = grind only (d) in
+    λ i. (x i && y i && z i && e i && g i)
+
+pub state-in_bounds-returns-then-sprite_num-gt10 {𝓁} : state-in_bounds-returns-then-sprite_num-gt10-goal {𝓁}
+state-in_bounds-returns-then-sprite_num-gt10 known =
+    let got = at_some known.args.p.now.sprite_num known.loop-i.i known.element-p-sprite_num.value known.element-p-sprite_num.is in
+    let bad = nums_fail known.args.p.now.sprite_num known.loop-i.i 144 known.loop-i-test.is (grind (got, known.if-sprite_num-gt10.is)) in
+    sym (reject_nums (core known.args.p.now) (abs_fifo known.args.p.now.fifo) bad)
+
+pub state-in_bounds-returns-then-sprite_map-gt78 {𝓁} : state-in_bounds-returns-then-sprite_map-gt78-goal {𝓁}
+state-in_bounds-returns-then-sprite_map-gt78 known =
+    let got = at_some known.args.p.now.sprite_map known.loop-j.j known.element-p-sprite_map.value known.element-p-sprite_map.is in
+    let bad = map_fail known.args.p.now.sprite_map known.loop-j.j 1440 known.loop-j-test.is (grind (got, known.if-sprite_map-gt78.is)) in
+    sym (reject_map (core known.args.p.now) (abs_fifo known.args.p.now.fifo) bad)
+
+pub state-in_bounds-returns {𝓁} : state-in_bounds-returns-goal {𝓁}
+state-in_bounds-returns known =
+    let ei : known.loop-i.i ≡ 144 = grind (known.loop-i-test.is, known.loop-i.invariant.0) in
+    let ej : known.loop-j.j ≡ 1440 = grind (known.loop-j-test.is, known.loop-j.invariant.0) in
+    let nums : nums_ok known.args.p.now.sprite_num 144 ≡ true =
+      sym (λ i. nums_ok known.args.p.now.sprite_num (ei i)) ∙ known.loop-i.invariant.1 in
+    let maps : map_ok known.args.p.now.sprite_map 1440 ≡ true =
+      sym (λ i. map_ok known.args.p.now.sprite_map (ej i)) ∙ known.loop-j.invariant.1 in
+    sym (accept_bounds (core known.args.p.now) (abs_fifo known.args.p.now.fifo) known.if-truncating_cast-ge154.is known.if-line-ge154.is known.if-dot-ge456.is nums maps)

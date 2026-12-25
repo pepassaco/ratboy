@@ -75,20 +75,50 @@ pub fn hits(p: u64, len: u64, m: u64) -> u64
 /// wrap, as the console's counter does.
 #[total]
 pub fn dot_tick(now: u64, p: u64, k: u64) -> u64
-    ensures { (1 ≤ k) → (now + 2 * k < 18446744073709551616) → result ≡ specs.behind.dot_tick now p k }
+    requires { 1 ≤ k }
+    ensures { result ≡ specs.behind.dot_tick now p k }
 {
     let first: u64 = if p & 1 == 0 { 2 } else { 1 };
     now.wrapping_add(first).wrapping_add(k.wrapping_sub(1).wrapping_mul(2))
 }
 
 /// Brings everything but the CPU and the APU to `counters.ticks`.
-pub fn sync(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
+#[total]
+pub fn sync(q: &mut Quick, gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.quicksync.sync_gb specs.machineabs.port specs.machineabs.timing out.old.want_video q.old.synced
+            (record (specs.machineabs.gb gb.old) { cart = (specs.machineabs.gb gb.new).cart })
+    }
+    ensures cart {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.cartabs.cart gb.new.cart
+                ≡ cond (eqb gb.old.counters.ticks q.old.synced) (specs.cartabs.cart gb.old.cart)
+                    (specs.behind.cart_ticks
+                        (specs.behind.cart_periods gb.old.tick_phase q.old.synced q.old.cart_at
+                            gb.old.counters.ticks)
+                        (specs.cartabs.cart gb.old.cart)))
+            × specs.cartabs.hardware gb.new.cart.mbc
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures quick {
+        q.new ≡ record q.old {
+            synced = gb.old.counters.ticks;
+            cart_at = cond (eqb gb.old.counters.ticks q.old.synced) q.old.cart_at gb.old.counters.ticks;
+            apu_owed = cond (eqb gb.old.counters.ticks q.old.synced) q.old.apu_owed
+                (specs.quicksync.owed
+                    (specs.quicksync.dots_done specs.machineabs.port specs.machineabs.timing out.old.want_video q.old.synced
+                        (record (specs.machineabs.gb gb.old) { cart = (specs.machineabs.gb gb.new).cart })).stop_mode
+                    q.old.apu_owed
+                    (specs.quicksync.behind_dots q.old.synced (specs.machineabs.gb gb.old)));
+        }
+    }
+{
     let now = gb.counters.ticks;
     if now == q.synced {
         return;
     }
     cart_sync(q, gb);
-    let len = now - q.synced;
+    let len = now.wrapping_sub(q.synced);
     let p = gb.tick_phase as u64;
     let tpt: u64 = if gb.double_speed { 1 } else { 2 };
     let nt = div2(len, tpt);
@@ -102,14 +132,22 @@ pub fn sync(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
     ppu_dots(q, gb, out, dots);
     // STOP mode halts the clock the sound unit runs on (clock.rt `dot`).
     if !gb.stop_mode {
-        q.apu_owed = q.apu_owed + dots;
+        q.apu_owed = q.apu_owed.wrapping_add(dots);
     }
-    gb.tick_phase = ((p + len) & 0xFF) as u8;
+    gb.tick_phase = p.wrapping_add(len) as u8;
     q.synced = now;
 }
 
 #[total]
-fn serial(gb: &mut Gb, nt: u64) {
+fn serial(gb: &mut Gb, nt: u64)
+    ensures {
+        (gb.new ≡ record gb.old { serial = gb.new.serial; iflag = gb.new.iflag })
+        × (specs.consoleabs.serial gb.new.serial
+            ≡ (specs.behind.serial_run nt (specs.consoleabs.serial gb.old.serial) gb.old.iflag).serial)
+        × (gb.new.iflag
+            ≡ (specs.behind.serial_run nt (specs.consoleabs.serial gb.old.serial) gb.old.iflag).iflag)
+    }
+{
     let mut i: u64 = 0;
     while i < nt && gb.serial.active {
         if gb.serial.tick() {
@@ -121,7 +159,19 @@ fn serial(gb: &mut Gb, nt: u64) {
 
 /// The cartridge crystal (once every 256 ticks) up to `counters.ticks`.
 #[total]
-pub fn cart_sync(q: &mut Quick, gb: &mut Gb) {
+pub fn cart_sync(q: &mut Quick, gb: &mut Gb)
+    ensures {
+        (q.new ≡ record q.old { cart_at = gb.old.counters.ticks })
+        × (gb.new ≡ record gb.old { cart = gb.new.cart })
+        × (specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.cartabs.cart gb.new.cart
+                ≡ specs.behind.cart_ticks
+                    (specs.behind.cart_periods gb.old.tick_phase q.old.synced q.old.cart_at
+                        gb.old.counters.ticks)
+                    (specs.cartabs.cart gb.old.cart))
+            × specs.cartabs.hardware gb.new.cart.mbc)
+    }
+{
     let now = gb.counters.ticks;
     if now == q.cart_at {
         return;
@@ -138,7 +188,15 @@ pub fn cart_sync(q: &mut Quick, gb: &mut Gb) {
 
 /// The APU's owed dots.
 #[total]
-pub fn apu_flush(q: &mut Quick, gb: &mut Gb) {
+pub fn apu_flush(q: &mut Quick, gb: &mut Gb)
+    ensures {
+        (q.new ≡ record q.old { apu_owed = 0 })
+        × (gb.new ≡ record gb.old { apu = gb.new.apu })
+        × (specs.apuabs.apu gb.new.apu
+            ≡ cond (ltb 0 q.old.apu_owed) (specs.apurun.apu_run q.old.apu_owed (specs.apuabs.apu gb.old.apu))
+                (specs.apuabs.apu gb.old.apu))
+    }
+{
     if q.apu_owed > 0 {
         gb.apu.run(q.apu_owed);
     }
@@ -149,30 +207,62 @@ pub fn apu_flush(q: &mut Quick, gb: &mut Gb) {
 /// interrupt request coming due), at least 1.
 #[total]
 fn dots_to_event(gb: &Gb) -> u64
-    ensures { 1 ≤ result }
+    ensures {
+        (1 ≤ result)
+        × (result ≡ specs.behind.dots_to_event (specs.ppuabs.core gb.now.ppu) gb.now.ppu_irq_hold
+            gb.now.ppu_irq_due)
+    }
 {
     let p = &gb.ppu;
     // Requests flagged since the last dot (by a register write) are taken at the next one.
     if p.irq != 0 {
         return 1;
     }
-    let step: u64 = if p.ds { 2 } else { 1 };
-    let mut best = DISABLED;
-    if p.lcdc & 0x80 == 0 {
-        let frame = if p.ds { FRAME_CYCLES * 2 } else { FRAME_CYCLES };
-        best = p.cc.wrapping_add(frame.saturating_sub(p.off_cycles));
-    } else {
-        let mut i: usize = 0;
-        while i < NUM_EVENTS {
-            if p.ev[i] < best {
-                best = p.ev[i];
-            }
-            i = i + 1;
-        }
-    }
-    if gb.ppu_irq_hold != 0 && gb.ppu_irq_due < best {
-        best = gb.ppu_irq_due;
-    }
+    let best = if p.lcdc & 0x80 == 0 { off_end(p) } else { first_event(p) };
+    event_dots(p, with_hold(gb, best))
+}
+
+/// The clock at which the frame of a switched-off LCD ends.
+#[inline(always)]
+#[total]
+fn off_end(p: &ppu::Ppu) -> u64
+    ensures { result ≡ specs.behind.off_end (specs.ppuabs.core p.now) }
+{
+    let frame = if p.ds { FRAME_CYCLES * 2 } else { FRAME_CYCLES };
+    p.cc.wrapping_add(frame.saturating_sub(p.off_cycles))
+}
+
+/// The earliest of the LCD events.
+#[inline(always)]
+#[total]
+fn first_event(p: &ppu::Ppu) -> u64
+    ensures { result ≡ specs.behind.min_upto 8 (specs.ppuabs.core p.now) }
+{
+    let mut best = take_ev(p, DISABLED, 0);
+    best = take_ev(p, best, 1);
+    best = take_ev(p, best, 2);
+    best = take_ev(p, best, 3);
+    best = take_ev(p, best, 4);
+    best = take_ev(p, best, 5);
+    best = take_ev(p, best, 6);
+    take_ev(p, best, 7)
+}
+
+/// A held request coming due counts as an event.
+#[inline(always)]
+#[total]
+fn with_hold(gb: &Gb, best: u64) -> u64
+    ensures { result ≡ specs.behind.with_hold gb.now.ppu_irq_hold gb.now.ppu_irq_due best }
+{
+    if gb.ppu_irq_hold != 0 && gb.ppu_irq_due < best { gb.ppu_irq_due } else { best }
+}
+
+/// Dots from the PPU's clock to the dot at which the event at `best` is taken.
+#[inline(always)]
+#[total]
+fn event_dots(p: &ppu::Ppu, best: u64) -> u64
+    ensures { (1 ≤ result) × (result ≡ specs.behind.event_dots (specs.ppuabs.core p.now) best) }
+{
     if best == DISABLED {
         return u64::MAX;
     }
@@ -180,11 +270,19 @@ fn dots_to_event(gb: &Gb) -> u64
         return 1;
     }
     // `(best - cc) / step`, rounded up.
-    div2(best - p.cc - 1, step) + 1
+    div2(best - p.cc - 1, if p.ds { 2 } else { 1 }) + 1
 }
 
 /// `n` calls of `clock.rt`'s `dot` but for the APU tick, stepping straight to each PPU event.
-fn ppu_dots(q: &Quick, gb: &mut Gb, out: &mut Output, n: u64) {
+#[total]
+fn ppu_dots(q: &Quick, gb: &mut Gb, out: &mut Output, n: u64)
+    ensures {
+        specs.machineabs.gb gb.new ≡ specs.quicksync.ppu_dots n specs.machineabs.port specs.machineabs.timing out.old.want_video n (specs.machineabs.gb gb.old)
+    }
+    ensures { gb.new.cart ≡ gb.old.cart }
+    ensures { out.new.want_video ≡ out.old.want_video }
+{
+    let want = out.want_video;
     let mut left = n;
     while left > 0 {
         let step: u64 = if gb.ppu.ds { 2 } else { 1 };
@@ -192,13 +290,13 @@ fn ppu_dots(q: &Quick, gb: &mut Gb, out: &mut Output, n: u64) {
         if k > left {
             k = left;
         }
-        if out.want_video && gb.ppu.lcdc & 0x80 != 0 && k > CHUNK {
+        if want && gb.ppu.lcdc & 0x80 != 0 && k > CHUNK {
             k = CHUNK;
         }
-        let skip = step * (k - 1);
-        gb.ppu.cc = gb.ppu.cc + skip;
+        let skip = step.wrapping_mul(k - 1);
+        gb.ppu.cc = gb.ppu.cc.wrapping_add(skip);
         if gb.ppu.lcdc & 0x80 == 0 {
-            gb.ppu.off_cycles = gb.ppu.off_cycles + skip;
+            gb.ppu.off_cycles = gb.ppu.off_cycles.wrapping_add(skip);
         }
         gb.ppu.dot(&mut out.video);
         after_dot(gb, out);
@@ -208,7 +306,14 @@ fn ppu_dots(q: &Quick, gb: &mut Gb, out: &mut Output, n: u64) {
 
 /// What crates/gb/src/clock.rt `dot` does after `Ppu::dot`, but the APU tick (kept in step with
 /// it).
-pub fn after_dot(gb: &mut Gb, out: &mut Output) {
+#[total]
+pub fn after_dot(gb: &mut Gb, out: &mut Output)
+    ensures { specs.machineabs.gb gb.new ≡ specs.quicksync.after_dot specs.machineabs.port (specs.machineabs.gb gb.old) }
+    ensures { gb.new.cart ≡ gb.old.cart }
+    ensures { out.new.want_video ≡ out.old.want_video }
+{
+    // `blit` writes the picture only; the prover is told by putting the switch back.
+    let want = out.want_video;
     clock::take_ppu_irqs(gb);
     if gb.ppu.vblank_started() {
         clock::blit(gb, out);
@@ -217,6 +322,7 @@ pub fn after_dot(gb: &mut Gb, out: &mut Output) {
             gb.counters.vblanks = gb.counters.vblanks.wrapping_add(1);
         }
     }
+    out.want_video = want;
 }
 
 /// The first LCD event at or after `ev` that can raise the STAT request, or move one that can.
@@ -226,82 +332,162 @@ pub fn after_dot(gb: &mut Gb, out: &mut Output) {
 /// scheduled (or HBlank DMA's). The LY counter's own event (`ev_ly`) only moves LY, which a
 /// read sees caught up; HBlank DMA requests are not IF bits but count, to be safe.
 #[total]
-fn stat_event(pp: &ppu::Ppu, start: u64) -> u64 {
-    let mut ev = start;
-    let firing = [ppu::EV_ONESHOT_STATIRQ, ppu::EV_M1IRQ, ppu::EV_LYCIRQ, ppu::EV_M2IRQ, ppu::EV_M0IRQ, ppu::EV_HDMA];
-    let mut i: usize = 0;
-    while i < firing.len() {
-        if pp.ev[firing[i]] < ev {
-            ev = pp.ev[firing[i]];
-        }
-        i = i + 1;
-    }
+fn stat_event(pp: &ppu::Ppu, start: u64) -> u64
+    ensures { result ≡ specs.behind.stat_event (specs.ppuabs.core pp.now) start }
+{
+    let mut ev = take_ev(pp, start, ppu::EV_ONESHOT_STATIRQ);
+    ev = take_ev(pp, ev, ppu::EV_M1IRQ);
+    ev = take_ev(pp, ev, ppu::EV_LYCIRQ);
+    ev = take_ev(pp, ev, ppu::EV_M2IRQ);
+    ev = take_ev(pp, ev, ppu::EV_M0IRQ);
+    ev = take_ev(pp, ev, ppu::EV_HDMA);
     if pp.ev[ppu::EV_M0IRQ] != DISABLED || pp.ev[ppu::EV_HDMA] != DISABLED {
-        if pp.ev[ppu::EV_SPRITEMAP] < ev {
-            ev = pp.ev[ppu::EV_SPRITEMAP];
-        }
-        if pp.ev[ppu::EV_ONESHOT_UPDATEWY2] < ev {
-            ev = pp.ev[ppu::EV_ONESHOT_UPDATEWY2];
-        }
+        ev = take_ev(pp, ev, ppu::EV_SPRITEMAP);
+        ev = take_ev(pp, ev, ppu::EV_ONESHOT_UPDATEWY2);
     }
     ev
+}
+
+/// The earlier of `ev` and LCD event `i`.
+#[inline(always)]
+#[total]
+fn take_ev(pp: &ppu::Ppu, ev: u64, i: usize) -> u64
+    requires { i < 8 }
+    ensures { result ≡ specs.behind.take_ev (specs.ppuabs.core pp.now) ev i }
+{
+    if pp.ev[i] < ev { pp.ev[i] } else { ev }
 }
 
 /// The first tick at or after which the CPU might see something new: an interrupt request in a
 /// source IE enables, a frame boundary, or a timer overflow sequence under way. Everything must be
 /// counted from `synced`, where the parts that are behind stand.
 #[total]
-pub fn next_event(gb: &Gb, q: &Quick) -> u64 {
+pub fn next_event(gb: &Gb, q: &Quick) -> u64
+    ensures {
+        result ≡ specs.behind.next_event_for
+            record {
+                ppu = specs.ppuabs.core gb.now.ppu; hold = gb.now.ppu_irq_hold; due = gb.now.ppu_irq_due;
+                timer = specs.gbabs.timer gb.now.timer; serial = specs.consoleabs.serial gb.now.serial;
+                double_speed = gb.now.double_speed; synced = q.now.synced; phase = gb.now.tick_phase;
+            } gb.now.ie
+    }
+{
     next_event_for(gb, q, gb.ie)
 }
 
 /// `next_event` as if IE were `ie`: with 0x1F, the first tick at or after which any IF bit may
 /// be set, so before it `iflag` is exact in every bit (it was at `synced`).
 #[total]
-pub fn next_event_for(gb: &Gb, q: &Quick, ie: u8) -> u64 {
+pub fn next_event_for(gb: &Gb, q: &Quick, ie: u8) -> u64
+    ensures {
+        result ≡ specs.behind.next_event_for
+            record {
+                ppu = specs.ppuabs.core gb.now.ppu; hold = gb.now.ppu_irq_hold; due = gb.now.ppu_irq_due;
+                timer = specs.gbabs.timer gb.now.timer; serial = specs.consoleabs.serial gb.now.serial;
+                double_speed = gb.now.double_speed; synced = q.now.synced; phase = gb.now.tick_phase;
+            } ie
+    }
+{
     let now = q.synced;
+    let tpt: u64 = if gb.double_speed { 1 } else { 2 };
+    let ppu = next_ppu(gb, ppu_event(gb, ie), now);
+    let timer = with_reload(gb, now, with_timer(gb, ie, now, tpt, ppu));
+    with_serial(gb, ie, now, tpt, timer)
+}
+
+/// The PPU clock of the first event of the PPU's that `ie` lets the CPU see.
+#[inline(always)]
+#[total]
+fn ppu_event(gb: &Gb, ie: u8) -> u64
+    ensures {
+        result ≡ specs.behind.ppu_event (specs.ppuabs.core gb.now.ppu) gb.now.ppu_irq_hold
+            gb.now.ppu_irq_due ie
+    }
+{
+    let pp = &gb.ppu;
+    let ev = if pp.lcdc & 0x80 == 0 {
+        off_end(pp)
+    } else if ie & 0x02 != 0 {
+        stat_event(pp, take_m1(pp))
+    } else {
+        take_m1(pp)
+    };
+    with_hold(gb, ev)
+}
+
+#[inline(always)]
+#[total]
+fn take_m1(pp: &ppu::Ppu) -> u64
+    ensures { result ≡ specs.ppuirqs.ev_at (specs.ppuabs.core pp.now) 2 }
+{
+    pp.ev[ppu::EV_M1IRQ]
+}
+
+/// The tick at which the dot of the PPU event at clock `ev` comes.
+#[inline(always)]
+#[total]
+fn next_ppu(gb: &Gb, ev: u64, now: u64) -> u64
+    ensures {
+        result ≡ specs.behind.next_ppu (specs.ppuabs.core gb.now.ppu) ev now gb.now.tick_phase
+    }
+{
     let p = gb.tick_phase as u64;
     let pp = &gb.ppu;
-    let step: u64 = if pp.ds { 2 } else { 1 };
-    let mut best = u64::MAX;
-    let mut ev = DISABLED;
-    if pp.lcdc & 0x80 == 0 {
-        let frame = if pp.ds { FRAME_CYCLES * 2 } else { FRAME_CYCLES };
-        ev = pp.cc.wrapping_add(frame.saturating_sub(pp.off_cycles));
-    } else {
-        ev = pp.ev[ppu::EV_M1IRQ];
-        if ie & 0x02 != 0 {
-            ev = stat_event(pp, ev);
-        }
-    }
-    if gb.ppu_irq_hold != 0 && gb.ppu_irq_due < ev {
-        ev = gb.ppu_irq_due;
-    }
-    if ev != DISABLED {
-        let k = if ev <= pp.cc { 1 } else { div2(ev - pp.cc - 1, step) + 1 };
-        best = dot_tick(now, p, k);
-    }
     // Requests flagged by a register write wait for the next dot's `take_ppu_irqs`.
     if pp.irq != 0 {
-        best = dot_tick(now, p, 1);
+        return dot_tick(now, p, 1);
     }
-    let tpt: u64 = if gb.double_speed { 1 } else { 2 };
+    if ev == DISABLED {
+        return u64::MAX;
+    }
+    let step: u64 = if pp.ds { 2 } else { 1 };
+    let k = if ev <= pp.cc { 1 } else { div2(ev - pp.cc - 1, step) + 1 };
+    dot_tick(now, p, k)
+}
+
+#[inline(always)]
+#[total]
+fn with_timer(gb: &Gb, ie: u8, now: u64, tpt: u64, best: u64) -> u64
+    ensures {
+        result ≡ specs.behind.with_timer (specs.gbabs.timer gb.now.timer) ie now tpt best
+    }
+{
     if ie & 0x04 != 0 && gb.timer.tac & 4 != 0 {
         let t = match crate::timer::until_overflow(&gb.timer) {
             Some(n) => now.wrapping_add(n.wrapping_mul(tpt)),
             None => now.wrapping_add(1),
         };
         if t < best {
-            best = t;
+            return t;
         }
     }
+    best
+}
+
+/// An overflow sequence under way is watched tick by tick.
+#[inline(always)]
+#[total]
+fn with_reload(gb: &Gb, now: u64, best: u64) -> u64
+    ensures { result ≡ specs.behind.with_reload (specs.gbabs.timer gb.now.timer) now best }
+{
     if !matches!(gb.timer.reload, gb::timer::Reload::Idle) && now.wrapping_add(1) < best {
-        best = now.wrapping_add(1);
+        return now.wrapping_add(1);
     }
+    best
+}
+
+#[inline(always)]
+#[total]
+fn with_serial(gb: &Gb, ie: u8, now: u64, tpt: u64, best: u64) -> u64
+    requires { tpt ≤ 2 }
+    ensures {
+        result ≡ specs.behind.with_serial (specs.consoleabs.serial gb.now.serial) ie now tpt best
+    }
+{
     if ie & 0x08 != 0 && gb.serial.active {
         let t = now.wrapping_add((gb.serial.left as u64) * tpt);
         if t < best {
-            best = t;
+            return t;
         }
     }
     best

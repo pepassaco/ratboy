@@ -1,0 +1,719 @@
+-- Proofs of bus.rt's contracts that the default tactic leaves. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod Bus ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from native.List use get_elem?, set
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ◌≡◌, ap, subst, sym, ◌∙◌
+from Prim.Native.Nat use bit_and, bit_or, ◌+◌, ◌-◌, ◌%◌
+from native.Bits use bit_and-two-pow-sub-one, mul-two-pow-bit_or
+from RattleGenerated.Prelude use inl, inr, refl
+from Prim.Native.Nat use ◌<◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from Rattle.gb.specs.GbMachineAbs use timing, port, apu_ops
+from Rattle.gb.specs.GbBusMachine use
+    write_plain, cart_written, ppu_written, wram_written, write_unusable, hram_written,
+    write_irq_register, ppu_register_written, write_io, lcd_turned_on, cpu_write, dma_hides, dma_clashes, conflict_write
+from Rattle.gb.specs.GbDmaMachine use step_during_hdma, took_source, took_dest, read_source
+from Rattle.gb.specs.GbDmaMachine use
+    poll, enabled_period, enabled_high, speed_note, speed_drop, prefetch_if, pc_back, keep_prefetch,
+    prefetch_noted, speed_switch_after, speed_switch_polled
+from Rattle.gb.specs.GbHdma use GbReq, waits_hblank
+from Rattle.gb.specs.GbBusMachine use reads, read_plain, read_plain_result, ppu_read, oam_read_asked
+from Rattle.gb.specs.GbHdma use speed_dropped
+from Rattle.gb.specs.GbDmaMachine use copy_if, copy_byte, copy_cycle, window_double, window_single
+from Rattle.gb.specs.GbClock use run_t
+from Rattle.gb.specs.GbHdmaAbs use hdma, request
+from Rattle.gb.specs.GbHdma use dest_address, source_taken, dest_taken
+from Rattle.gb.specs.GbConsole use is_ppu_register, put_at, wram_index
+from Rattle.cart.specs.CartBoard use cart_write
+from native.List use length
+from Rattle.ppu.specs.PpuState use PpuState
+from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.gb.specs.GbMachine use GbCore
+from Rattle.gb.specs.GbMachineAbs use gb
+from Rattle.ppu.specs.PpuAbs use ppu
+from Rattle.cart.specs.CartAbs use cart, hardware
+from Rattle.apu.specs.ApuAbs use apu
+from Rattle.gb.crate.needs use
+    bus-byte-returns-goal, bus-set_byte-returns-goal, bus-write_plain-returns-clause-machine-goal, bus-write_plain-returns-clause-hw-goal,
+    bus-cpu_write-returns-then-addr-lt65280-clause-machine-goal, bus-cpu_write-returns-clause-machine-goal,
+    hdma-copy_byte-returns-clause-machine-goal, hdma-speed_switch-returns-clause-machine-goal,
+    hdma-copy_if_left-returns-clause-machine-goal, hdma-copy_cycle-returns-clause-machine-goal,
+    hdma-copy_cycle-returns-clause-answer-goal
+
+-- Past the end there is no element, and storing changes nothing.
+pub bus-get_past : (l : List ℕ) (i : ℕ) → length l ≤ i → get_elem? l i ≡ none
+bus-get_past [] i h = refl
+bus-get_past (y ∷ rest) zero h = grind (h)
+bus-get_past (y ∷ rest) (suc i) h = bus-get_past rest i (omega only (h))
+
+pub bus-set_past : (l : List ℕ) (i x : ℕ) → length l ≤ i → set l i x ≡ l
+bus-set_past [] i x h = refl
+bus-set_past (y ∷ rest) zero x h = grind (h)
+bus-set_past (y ∷ rest) (suc i) x h = ap (λ t. y ∷ t) (bus-set_past rest i x (omega only (h)))
+
+pub bus-byte-returns {𝓁} : bus-byte-returns-goal {𝓁}
+bus-byte-returns known =
+  elim known.if-i-len.branch [
+    inl way ↦ way.value-is
+      ∙ sym (ap (λ o. elim o [ none ↦ 0 | some y ↦ y ]) way.element-v.is)
+  | inr way ↦
+      let past : length known.args.v.now ≤ known.args.i =
+        grind (known.len.ensures.value, way.if-i-len.is) in
+      way.value-is
+        ∙ sym (ap (λ o. elim o [ none ↦ 0 | some y ↦ y ])
+            (bus-get_past known.args.v.now known.args.i past))
+  ]
+
+pub bus-set_byte-returns {𝓁} : bus-set_byte-returns-goal {𝓁}
+bus-set_byte-returns known =
+  known.end-v ∙ elim known.if-i-len.branch [
+    inl way ↦ way.v-is
+  | inr way ↦
+      let past : length known.args.v.old ≤ known.args.i =
+        grind (known.len.ensures.value, way.if-i-len.is) in
+      way.v-is ∙ sym (bus-set_past known.args.v.old known.args.i known.args.x past)
+  ]
+
+-- ---- write_plain: which of the specification's parts an address takes.
+
+pub bus-ppu_parts : (p q : PpuState) → p.core ≡ q.core → p.render ≡ q.render → p.fifo ≡ q.fifo → p ≡ q
+bus-ppu_parts p q c r f =
+    ap (λ x. record p { core = x }) c ∙ ap (λ x. record p { core = q.core; render = x }) r
+        ∙ ap (λ x. record p { core = q.core; render = q.render; fifo = x }) f
+
+pub bus-wp_cart_low : (g : _) (a v : ℕ) → a < 32768
+    → write_plain port timing apu_ops g a v ≡ cart_written g a v
+bus-wp_cart_low g a v h =
+  let f0 : ltb a 32768 ≡ true = grind only (h) in
+  rw (write_plain, f0)
+
+pub bus-wp_vram : (g : _) (a v : ℕ) → 32768 ≤ a → a < 40960
+    → write_plain port timing apu_ops g a v ≡ ppu_written timing g a v
+bus-wp_vram g a v h k =
+  let f0 : ltb a 32768 ≡ false = grind only (h, k) in
+  let f1 : ltb a 40960 ≡ true = grind only (h, k) in
+  rw (write_plain, f0, f1)
+
+pub bus-wp_sram : (g : _) (a v : ℕ) → 40960 ≤ a → a < 49152
+    → write_plain port timing apu_ops g a v ≡ cart_written g a v
+bus-wp_sram g a v h k =
+  let f0 : ltb a 32768 ≡ false = grind only (h, k) in
+  let f1 : ltb a 40960 ≡ false = grind only (h, k) in
+  let f2 : ltb a 49152 ≡ true = grind only (h, k) in
+  rw (write_plain, f0, f1, f2)
+
+pub bus-wp_wram : (g : _) (a v : ℕ) → 49152 ≤ a → a < 65024
+    → write_plain port timing apu_ops g a v ≡ wram_written g a v
+bus-wp_wram g a v h k =
+  let f0 : ltb a 32768 ≡ false = grind only (h, k) in
+  let f1 : ltb a 40960 ≡ false = grind only (h, k) in
+  let f2 : ltb a 49152 ≡ false = grind only (h, k) in
+  let f3 : ltb a 65024 ≡ true = grind only (h, k) in
+  rw (write_plain, f0, f1, f2, f3)
+
+pub bus-wp_oam : (g : _) (a v : ℕ) → 65024 ≤ a → a < 65184
+    → write_plain port timing apu_ops g a v ≡ ppu_written timing g a v
+bus-wp_oam g a v h k =
+  let f0 : ltb a 32768 ≡ false = grind only (h, k) in
+  let f1 : ltb a 40960 ≡ false = grind only (h, k) in
+  let f2 : ltb a 49152 ≡ false = grind only (h, k) in
+  let f3 : ltb a 65024 ≡ false = grind only (h, k) in
+  let f4 : ltb a 65184 ≡ true = grind only (h, k) in
+  rw (write_plain, f0, f1, f2, f3, f4)
+
+pub bus-wp_unusable : (g : _) (a v : ℕ) → 65184 ≤ a → a < 65280
+    → write_plain port timing apu_ops g a v ≡ write_unusable timing g a v
+bus-wp_unusable g a v h k =
+  let f0 : ltb a 32768 ≡ false = grind only (h, k) in
+  let f1 : ltb a 40960 ≡ false = grind only (h, k) in
+  let f2 : ltb a 49152 ≡ false = grind only (h, k) in
+  let f3 : ltb a 65024 ≡ false = grind only (h, k) in
+  let f4 : ltb a 65184 ≡ false = grind only (h, k) in
+  let f5 : ltb a 65280 ≡ true = grind only (h, k) in
+  rw (write_plain, f0, f1, f2, f3, f4, f5)
+
+pub bus-wp_hram : (g : _) (a v : ℕ) → 65408 ≤ a → a < 65535
+    → write_plain port timing apu_ops g a v ≡ hram_written g a v
+bus-wp_hram g a v h k =
+  let f0 : ltb a 32768 ≡ false = grind only (h, k) in
+  let f1 : ltb a 40960 ≡ false = grind only (h, k) in
+  let f2 : ltb a 49152 ≡ false = grind only (h, k) in
+  let f3 : ltb a 65024 ≡ false = grind only (h, k) in
+  let f4 : ltb a 65184 ≡ false = grind only (h, k) in
+  let f5 : ltb a 65280 ≡ false = grind only (h, k) in
+  let f6 : leb 65408 a && ltb a 65535 ≡ true = grind only (h, k) in
+  rw (write_plain, f0, f1, f2, f3, f4, f5, f6)
+
+pub bus-wp_ie : (g : _) (a v : ℕ) → a ≡ 65535
+    → write_plain port timing apu_ops g a v ≡ write_irq_register port timing apu_ops g a v
+bus-wp_ie g a v h =
+  let f0 : ltb a 32768 ≡ false = grind only (h) in
+  let f1 : ltb a 40960 ≡ false = grind only (h) in
+  let f2 : ltb a 49152 ≡ false = grind only (h) in
+  let f3 : ltb a 65024 ≡ false = grind only (h) in
+  let f4 : ltb a 65184 ≡ false = grind only (h) in
+  let f5 : ltb a 65280 ≡ false = grind only (h) in
+  let f6 : leb 65408 a && ltb a 65535 ≡ false = grind only (h) in
+  let f7 : eqb a 65535 ≡ true = grind only (h) in
+  rw (write_plain, f0, f1, f2, f3, f4, f5, f6, f7)
+
+pub bus-wp_apu : (g : _) (a v : ℕ) → 65296 ≤ a → a < 65344
+    → write_plain port timing apu_ops g a v ≡ record g { apu = apu_ops.write g.apu a v }
+bus-wp_apu g a v h k =
+  let f0 : ltb a 32768 ≡ false = grind only (h, k) in
+  let f1 : ltb a 40960 ≡ false = grind only (h, k) in
+  let f2 : ltb a 49152 ≡ false = grind only (h, k) in
+  let f3 : ltb a 65024 ≡ false = grind only (h, k) in
+  let f4 : ltb a 65184 ≡ false = grind only (h, k) in
+  let f5 : ltb a 65280 ≡ false = grind only (h, k) in
+  let f6 : leb 65408 a && ltb a 65535 ≡ false = grind only (h, k) in
+  let f7 : eqb a 65535 ≡ false = grind only (h, k) in
+  let f8 : leb 65296 a && ltb a 65344 ≡ true = grind only (h, k) in
+  rw (write_plain, f0, f1, f2, f3, f4, f5, f6, f7, f8)
+
+pub bus-wp_register : (g : _) (a v : ℕ) → 65280 ≤ a → (leb 65408 a && ltb a 65535) ≡ false → eqb a 65535 ≡ false → (leb 65296 a && ltb a 65344) ≡ false → is_ppu_register a ≡ true
+    → write_plain port timing apu_ops g a v ≡ ppu_register_written port timing g a v
+bus-wp_register g a v h1 h2 h3 h4 h5 =
+  let f0 : ltb a 32768 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f1 : ltb a 40960 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f2 : ltb a 49152 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f3 : ltb a 65024 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f4 : ltb a 65184 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f5 : ltb a 65280 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f6 : leb 65408 a && ltb a 65535 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f7 : eqb a 65535 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f8 : leb 65296 a && ltb a 65344 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f9 : is_ppu_register a ≡ true = grind only (h1, h2, h3, h4, h5) in
+  rw (write_plain, f0, f1, f2, f3, f4, f5, f6, f7, f8, f9) refl steps 32000000
+
+pub bus-wp_port : (g : _) (a v : ℕ) → 65280 ≤ a → (leb 65408 a && ltb a 65535) ≡ false → eqb a 65535 ≡ false → (leb 65296 a && ltb a 65344) ≡ false → is_ppu_register a ≡ false
+    → write_plain port timing apu_ops g a v ≡ write_io port timing apu_ops g a v
+bus-wp_port g a v h1 h2 h3 h4 h5 =
+  let f0 : ltb a 32768 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f1 : ltb a 40960 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f2 : ltb a 49152 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f3 : ltb a 65024 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f4 : ltb a 65184 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f5 : ltb a 65280 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f6 : leb 65408 a && ltb a 65535 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f7 : eqb a 65535 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f8 : leb 65296 a && ltb a 65344 ≡ false = grind only (h1, h2, h3, h4, h5) in
+  let f9 : is_ppu_register a ≡ false = grind only (h1, h2, h3, h4, h5) in
+  rw (write_plain, f0, f1, f2, f3, f4, f5, f6, f7, f8, f9) refl steps 32000000
+
+
+pub bus-write_plain-returns-clause-machine {𝓁} : bus-write_plain-returns-clause-machine-goal {𝓁}
+bus-write_plain-returns-clause-machine known = λ hw.
+  let g = gb known.args.gb.old in
+  let a = known.args.addr in
+  let v = known.args.v in
+  elim known.if-addr-lt32768.branch [
+    inl way ↦
+      let c : cart way.borrow-write.new ≡ cart_write (cart known.args.gb.old.cart) a v =
+        (way.write.ensures.value hw).0 in
+      ap gb way.end-gb ∙ ap (λ x. record g { cart = x }) c
+        ∙ sym (bus-wp_cart_low g a v way.if-addr-lt32768.is)
+  | inr w0 ↦
+      elim w0.if-addr-lt40960.branch [
+        inl way ↦
+          let q : ppu way.borrow-write-then-addr-lt40960.new ≡ timing.write g.ppu a v =
+            bus-ppu_parts (ppu way.borrow-write-then-addr-lt40960.new) (timing.write g.ppu a v)
+              way.write-then-addr-lt40960.ensures.value
+              way.write-then-addr-lt40960.ensures.unnamed-3
+              way.write-then-addr-lt40960.ensures.unnamed-2 in
+          ap gb way.end-gb ∙ ap (λ x. record g { ppu = x }) q
+            ∙ sym (bus-wp_vram g a v w0.if-addr-lt32768.is way.if-addr-lt40960.is)
+      | inr w1 ↦
+          elim w1.if-addr-lt49152.branch [
+            inl way ↦
+              let c : cart way.borrow-write-then-addr-lt49152.new
+                  ≡ cart_write (cart known.args.gb.old.cart) a v =
+                (way.write-then-addr-lt49152.ensures.value hw).0 in
+              ap gb way.end-gb ∙ ap (λ x. record g { cart = x }) c
+                ∙ sym (bus-wp_sram g a v w1.if-addr-lt40960.is way.if-addr-lt49152.is)
+          | inr w2 ↦
+              elim w2.if-addr-lt65024.branch [
+                inl way ↦
+                  let m : way.borrow-deref_mut.new
+                      ≡ put_at g.wram (wram_index a g.cgb_mode g.svbk (length g.wram)) v =
+                    grind (way.deref_mut.ensures.before, way.deref_mut.ensures.after,
+                        way.set_byte.ensures.value, way.wram_index-i.ensures.value) in
+                  ap gb way.end-gb ∙ ap (λ x. record g { wram = x }) m
+                    ∙ sym (bus-wp_wram g a v w2.if-addr-lt49152.is way.if-addr-lt65024.is)
+              | inr w3 ↦
+                  elim w3.if-addr-lt65184.branch [
+                    inl way ↦
+                      let q : ppu way.borrow-write-then-addr-lt65184.new ≡ timing.write g.ppu a v =
+                        bus-ppu_parts (ppu way.borrow-write-then-addr-lt65184.new)
+                          (timing.write g.ppu a v)
+                          way.write-then-addr-lt65184.ensures.value
+                          way.write-then-addr-lt65184.ensures.unnamed-3
+                          way.write-then-addr-lt65184.ensures.unnamed-2 in
+                      ap gb way.end-gb ∙ ap (λ x. record g { ppu = x }) q
+                        ∙ sym (bus-wp_oam g a v w3.if-addr-lt65024.is way.if-addr-lt65184.is)
+                  | inr w4 ↦
+                      elim w4.if-addr-lt65280.branch [
+                        inl way ↦ way.write_unusable.ensures.machine
+                          ∙ sym (bus-wp_unusable g a v w4.if-addr-lt65184.is way.if-addr-lt65280.is)
+                      | inr w5 ↦ elim w5.after-if-addr-ge65408.branch [
+                            inl way ↦
+                              ap gb way.end-gb
+                                ∙ sym (bus-wp_hram g a v way.if-addr-ge65408.is way.if-addr-lt65535.is)
+                          | inr w6 ↦
+                              elim w6.if-addr-eq65535.branch [
+                                inl way ↦ way.write_irq_register.ensures.machine
+                                  ∙ sym (bus-wp_ie g a v way.if-addr-eq65535.is)
+                              | inr w7 ↦
+                                  elim w7.after-if-addr-ge65296.branch [
+                                    inl way ↦
+                                      ap gb way.end-gb
+                                        ∙ ap (λ x. record g { apu = x })
+                                            way.write-then-addr-lt65344.ensures.value
+                                        ∙ sym (bus-wp_apu g a v way.if-addr-ge65296.is
+                                              way.if-addr-lt65344.is)
+                                  | inr w8 ↦
+                                      let f2 : (leb 65408 a && ltb a 65535) ≡ false =
+                                        grind (w6.not-then-addr-ge65408.branch) in
+                                      let f4 : (leb 65296 a && ltb a 65344) ≡ false =
+                                        grind (w8.not-then-addr-ge65296.branch) in
+                                      elim w8.if-is_ppu_register.branch [
+                                        inl way ↦
+                                          let h3 : eqb a 65535 ≡ false =
+                                            grind (w7.if-addr-eq65535.is) in
+                                          let h5 : is_ppu_register a ≡ true =
+                                            sym w8.is_ppu_register.ensures.value
+                                              ∙ way.if-is_ppu_register.is in
+                                          let q : ppu way.borrow-write-then-is_ppu_register.new
+                                              ≡ timing.write g.ppu a v =
+                                            bus-ppu_parts
+                                              (ppu way.borrow-write-then-is_ppu_register.new)
+                                              (timing.write g.ppu a v)
+                                              way.write-then-is_ppu_register.ensures.value
+                                              way.write-then-is_ppu_register.ensures.unnamed-3
+                                              way.write-then-is_ppu_register.ensures.unnamed-2 in
+                                          let sp = sym (bus-wp_register g a v w5.if-addr-lt65280.is
+                                                  f2 h3 f4 h5) in
+                                          elim way.if-addr-eq65344.branch [
+                                            inl x ↦
+                                              let e : eqb a 65344 ≡ true =
+                                                grind (x.if-addr-eq65344.is) in
+                                              let mid : gb (record known.args.gb.old {
+                                                      ppu = way.borrow-write-then-is_ppu_register.new;
+                                                  }) ≡ ppu_written timing g a v =
+                                                ap (λ t. record g { ppu = t }) q in
+                                              ap gb (way.end-gb ∙ x.gb-is)
+                                                ∙ x.lcd_turned_on.ensures.machine
+                                                ∙ ap (lcd_turned_on port timing) mid
+                                                ∙ sym (ap (λ c. cond c
+                                                      (lcd_turned_on port timing (ppu_written timing g a v))
+                                                      (ppu_written timing g a v)) e)
+                                                ∙ sp
+                                          | inr x ↦
+                                              let e : eqb a 65344 ≡ false =
+                                                grind (x.if-addr-eq65344.is) in
+                                              ap gb (way.end-gb ∙ x.gb-is)
+                                                ∙ ap (λ t. record g { ppu = t }) q
+                                                ∙ sym (ap (λ c. cond c
+                                                      (lcd_turned_on port timing (ppu_written timing g a v))
+                                                      (ppu_written timing g a v)) e)
+                                                ∙ sp
+                                          ]
+                                      | inr way ↦
+                                          let h3 : eqb a 65535 ≡ false =
+                                            grind (w7.if-addr-eq65535.is) in
+                                          let h5 : is_ppu_register a ≡ false =
+                                            sym w8.is_ppu_register.ensures.value
+                                              ∙ way.if-is_ppu_register.is in
+                                          way.write_io.ensures.machine
+                                            ∙ sym (bus-wp_port g a v w5.if-addr-lt65280.is f2 h3 f4 h5)
+                                      ]
+                                  ]
+                              ]
+                          ]
+                      ]
+                  ]
+              ]
+          ]
+      ]
+  ]
+
+-- ---- cpu_write: during an OAM DMA the bus is the DMA's.
+
+pub bus-cw_hidden : (g : _) (a v : ℕ) → dma_hides g a ≡ true
+    → cpu_write port timing apu_ops g a v ≡ g
+bus-cw_hidden g a v h =
+  rw (cpu_write, h)
+
+pub bus-cw_plain : (g : _) (a v : ℕ) → dma_hides g a ≡ false → dma_clashes g a ≡ false
+    → cpu_write port timing apu_ops g a v ≡ write_plain port timing apu_ops g a v
+bus-cw_plain g a v h k =
+  rw (cpu_write, h, k)
+
+pub bus-cpu_write-returns-then-addr-lt65280-clause-machine
+    {𝓁} : bus-cpu_write-returns-then-addr-lt65280-clause-machine-goal {𝓁}
+bus-cpu_write-returns-then-addr-lt65280-clause-machine known = λ hw.
+  let h : dma_hides (gb known.args.gb.old) known.args.addr ≡ true =
+    grind (dma_hides, known.busy.ensures.value, known.if-busy.is, known.if-addr-ge65024.is,
+        known.if-addr-lt65280.is) in
+  ap gb known.end-gb ∙ sym (bus-cw_hidden (gb known.args.gb.old) known.args.addr known.args.v h)
+
+pub bus-cpu_write-returns-clause-machine {𝓁} : bus-cpu_write-returns-clause-machine-goal {𝓁}
+bus-cpu_write-returns-clause-machine known = λ hw.
+  let g = gb known.args.gb.old in
+  let a = known.args.addr in
+  let v = known.args.v in
+  let both : (dma_hides g a ≡ false) × (dma_clashes g a ≡ false) =
+    elim known.if-busy.branch [
+      inl way ↦
+        ( grind (dma_hides, way.not-then-addr-ge65024.branch)
+        , grind (dma_clashes, way.in_conflict_area.ensures.value, way.if-in_conflict_area.is,
+              way.is_cgb.ensures.value) )
+    | inr way ↦
+        ( grind (dma_hides, known.busy.ensures.value, way.if-busy.is)
+        , grind (dma_clashes, known.busy.ensures.value, way.if-busy.is) )
+    ] in
+  known.write_plain.ensures.machine hw
+    ∙ sym (bus-cw_plain g a v both.0 both.1)
+
+-- ---- copy_byte: the byte the HDMA moves goes through the VRAM write.
+
+pub bus-dest_vram : (h : _) → (32768 ≤ dest_address h) × (dest_address h < 40960)
+bus-dest_vram h =
+  let m : bit_and h.dst 8191 ≡ h.dst % 8192 = bit_and-two-pow-sub-one 13 h.dst ∙ refl in
+  let j : bit_or 32768 (h.dst % 8192) ≡ 32768 + h.dst % 8192 =
+    mul-two-pow-bit_or 15 1 (h.dst % 8192) omega ∙ omega in
+  let d : dest_address h ≡ 32768 + h.dst % 8192 = ap (bit_or 32768) m ∙ j in
+  ( subst (λ a. 32768 ≤ a) (sym d) omega, subst (λ a. a < 40960) (sym d) omega )
+
+pub hdma-copy_byte-returns-clause-machine {𝓁} : hdma-copy_byte-returns-clause-machine-goal {𝓁}
+hdma-copy_byte-returns-clause-machine known = λ hw.
+  let old = known.args.gb.old in
+  let g = gb old in
+  let s1 = record old { hdma = known.borrow-take_dest.new } in
+  let taken : gb s1 ≡ took_dest (took_source g) =
+    ap (λ h. record g { hdma = h }) (known.take_dest-dst.ensures.value.1
+      ∙ ap dest_taken known.take_source-src.ensures.value.1) in
+  let v : known.read_source-v.result
+      ≡ read_source (reads timing apu_ops) (took_dest (took_source g)) g.hdma.src =
+    known.read_source-v.ensures.machine hw
+      ∙ ap (λ x. read_source (reads timing apu_ops) x known.take_source-src.result) taken
+      ∙ ap (λ a. read_source (reads timing apu_ops) (took_dest (took_source g)) a)
+          known.take_source-src.ensures.value.0 in
+  let dst : known.take_dest-dst.result ≡ dest_address g.hdma =
+    known.take_dest-dst.ensures.value.0
+      ∙ ap dest_address known.take_source-src.ensures.value.1 in
+  let range = bus-dest_vram g.hdma in
+  let lo : 32768 ≤ known.take_dest-dst.result = subst (λ d. 32768 ≤ d) (sym dst) range.0 in
+  let hi : known.take_dest-dst.result < 40960 = subst (λ d. d < 40960) (sym dst) range.1 in
+  let mid : (gb known.if-oam_step.gb
+          ≡ cond known.args.oam_step
+              (step_during_hdma port timing (took_dest (took_source g)) g.hdma.src
+                  (read_source (reads timing apu_ops) (took_dest (took_source g)) g.hdma.src))
+              (took_dest (took_source g)))
+      × (known.if-oam_step.gb.cart ≡ old.cart) =
+    elim known.if-oam_step.branch [
+      inl way ↦
+        ( ap gb way.gb-is ∙ way.step_during_hdma.ensures.machine
+            ∙ ap (λ x. step_during_hdma port timing x known.take_source-src.result
+                  known.read_source-v.result) taken
+            ∙ ap (λ a. step_during_hdma port timing (took_dest (took_source g)) a
+                  known.read_source-v.result) known.take_source-src.ensures.value.0
+            ∙ ap (λ b. step_during_hdma port timing (took_dest (took_source g)) g.hdma.src b) v
+            ∙ sym (ap (λ c. cond c
+                  (step_during_hdma port timing (took_dest (took_source g)) g.hdma.src
+                      (read_source (reads timing apu_ops) (took_dest (took_source g)) g.hdma.src))
+                  (took_dest (took_source g))) way.if-oam_step.is)
+        , ap (λ x. x.cart) way.gb-is ∙ way.step_during_hdma.ensures.keeps_cart )
+    | inr way ↦
+        ( ap gb way.gb-is ∙ taken
+            ∙ sym (ap (λ c. cond c
+                  (step_during_hdma port timing (took_dest (took_source g)) g.hdma.src
+                      (read_source (reads timing apu_ops) (took_dest (took_source g)) g.hdma.src))
+                  (took_dest (took_source g))) way.if-oam_step.is)
+        , ap (λ x. x.cart) way.gb-is )
+    ] in
+  let hw2 : hardware known.if-oam_step.gb.cart.mbc =
+    subst (λ c. hardware c.mbc) (sym mid.1) hw in
+  known.write_plain.ensures.machine hw2
+    ∙ bus-wp_vram (gb known.if-oam_step.gb) known.take_dest-dst.result known.read_source-v.result lo hi
+    ∙ ap (λ x. ppu_written timing x known.take_dest-dst.result known.read_source-v.result) mid.0
+    ∙ ap (λ d. ppu_written timing
+          (cond known.args.oam_step
+              (step_during_hdma port timing (took_dest (took_source g)) g.hdma.src
+                  (read_source (reads timing apu_ops) (took_dest (took_source g)) g.hdma.src))
+              (took_dest (took_source g)))
+          d known.read_source-v.result) dst
+    ∙ ap (λ b. ppu_written timing
+          (cond known.args.oam_step
+              (step_during_hdma port timing (took_dest (took_source g)) g.hdma.src
+                  (read_source (reads timing apu_ops) (took_dest (took_source g)) g.hdma.src))
+              (took_dest (took_source g)))
+          (dest_address g.hdma) b) v
+
+-- ---- speed_switch: the request is polled, the period noted, and a waiting request keeps the
+-- prefetched byte.
+
+pub bus-period_noted : (g : GbCore PpuState ApuCore) → port.hdma_enabled g.ppu ≡ true
+    → enabled_period port timing g ≡ record g { ppu = timing.hdma_period g.ppu }
+bus-period_noted g h = rw (enabled_period, h)
+
+pub bus-read_plain_ds : (g : GbCore PpuState ApuCore) (a : ℕ)
+    → (read_plain timing g a).double_speed ≡ g.double_speed
+bus-read_plain_ds g a = grind (read_plain, ppu_read, oam_read_asked)
+
+pub bus-period_skipped : (g : GbCore PpuState ApuCore) → port.hdma_enabled g.ppu ≡ false → enabled_period port timing g ≡ g
+bus-period_skipped g h = rw (enabled_period, h)
+
+pub hdma-speed_switch-returns-clause-machine
+    {𝓁} : hdma-speed_switch-returns-clause-machine-goal {𝓁}
+hdma-speed_switch-returns-clause-machine known = λ hw.
+  let g = gb known.args.gb.old in
+  let a = gb known.borrow-poll.new in
+  let polled : a ≡ poll port g = known.poll.ensures.machine in
+  let e = enabled_period port timing a in
+  let h = enabled_high port timing a in
+  let asked : port.hdma_enabled a.ppu ≡ known.hdma_enabled.result =
+    sym known.hdma_enabled.ensures.value in
+  let kept : known.borrow-poll.new.cart ≡ known.args.gb.old.cart = known.poll.ensures.keeps_cart in
+  let after : (gb known.after-if-hdma_enabled.gb ≡ e) × (known.after-if-hdma_enabled.high ≡ h)
+      × (known.after-if-hdma_enabled.gb.cart ≡ known.args.gb.old.cart) =
+    elim known.after-if-hdma_enabled.branch [
+      inl way ↦
+        let en : port.hdma_enabled a.ppu ≡ true = asked ∙ way.if-hdma_enabled.is in
+        ( ap gb way.gb-is ∙ way.hdma_period.ensures.machine ∙ sym (bus-period_noted a en)
+        , grind (enabled_high, way.high-is, way.hdma_period.ensures.answer, way.if-hdma_period.is,
+              en)
+        , ap (λ x. x.cart) way.gb-is ∙ way.hdma_period.ensures.keeps_cart ∙ kept )
+    | inr way ↦
+        elim way.not-then-hdma_enabled.branch [
+          inl w ↦
+            let en : port.hdma_enabled a.ppu ≡ false = asked ∙ w.if-hdma_enabled.is in
+            ( ap gb (way.gb-is ∙ w.gb-is) ∙ sym (bus-period_skipped a en)
+            , grind (enabled_high, way.high-is, en)
+            , ap (λ x. x.cart) (way.gb-is ∙ w.gb-is) ∙ kept )
+        | inr w ↦
+            let en : port.hdma_enabled a.ppu ≡ true = asked ∙ w.if-hdma_enabled.is in
+            ( ap gb (way.gb-is ∙ w.gb-is) ∙ w.hdma_period.ensures.machine
+                ∙ sym (bus-period_noted a en)
+            , grind (enabled_high, way.high-is, w.hdma_period.ensures.answer, w.if-hdma_period.is,
+                  en)
+            , ap (λ x. x.cart) (way.gb-is ∙ w.gb-is) ∙ w.hdma_period.ensures.keeps_cart ∙ kept )
+        ]
+    ] in
+  let skip = waits_hblank a.hdma.request in
+  let sk : known.matches!match-request.skip ≡ skip =
+    elim known.matches!match-request.branch [
+      inl way ↦ way.skip-is
+        ∙ sym (ap (λ r. waits_hblank (request r)) way.matches!in-Hblank.is)
+    | inr way ↦ way.skip-is
+        ∙ sym (elim way.matches!in_default.is [
+              inl x ↦ ap (λ r. waits_hblank (request r)) x.is
+            | inr x ↦ ap (λ r. waits_hblank (request r)) x.is
+            ])
+    ] in
+  let gbN = record known.after-if-hdma_enabled.gb { hdma = known.borrow-note_speed_switch.new } in
+  let noted : gb gbN ≡ speed_note e h =
+    ap (λ hd. record (gb known.after-if-hdma_enabled.gb) { hdma = hd })
+        known.note_speed_switch.ensures.value
+      ∙ ap (λ x. speed_note x known.after-if-hdma_enabled.high) after.0
+      ∙ ap (λ t. speed_note e t) after.1 in
+  let kept2 : (gb known.if-skip.gb ≡ prefetch_if (reads timing apu_ops) skip (speed_note e h))
+      × (known.if-skip.gb.double_speed ≡ known.after-if-hdma_enabled.gb.double_speed) =
+    elim known.if-skip.branch [
+      inl way ↦
+        let yes : skip ≡ true = sym sk ∙ way.if-skip.is in
+        let pc : way.wrapping_sub-pc.result ≡ (known.after-if-hdma_enabled.gb.cpu.pc + 65535) % 65536 =
+          grind (way.wrapping_sub-pc.ensures.value) in
+        let before = record gbN { cpu = record gbN.cpu { pc = way.wrapping_sub-pc.result } } in
+        let back : gb before ≡ pc_back (speed_note e h) =
+          ap (λ q. record (gb gbN) { cpu = record (gb gbN).cpu { pc = q } }) pc ∙ ap pc_back noted in
+        let hb : hardware before.cart.mbc = subst (λ c. hardware c.mbc) (sym after.2) hw in
+        let read : gb way.borrow-read_plain.new
+            ≡ read_plain timing (pc_back (speed_note e h)) (pc_back (speed_note e h)).cpu.pc =
+          way.read_plain-halt_opcode.ensures.machine
+            ∙ ap (λ x. read_plain timing x way.wrapping_sub-pc.result) back
+            ∙ ap (λ q. read_plain timing (pc_back (speed_note e h)) q)
+                (ap (λ x. x.cpu.pc) back) in
+        let byte : way.read_plain-halt_opcode.result
+            ≡ read_plain_result timing apu_ops (pc_back (speed_note e h))
+                (pc_back (speed_note e h)).cpu.pc =
+          way.read_plain-halt_opcode.ensures.answer hb
+            ∙ ap (λ x. read_plain_result timing apu_ops x way.wrapping_sub-pc.result) back
+            ∙ ap (λ q. read_plain_result timing apu_ops (pc_back (speed_note e h)) q)
+                (ap (λ x. x.cpu.pc) back) in
+        ( ap gb way.gb-is
+            ∙ ap (λ x. prefetch_noted x way.read_plain-halt_opcode.result) read
+            ∙ ap (λ v. prefetch_noted
+                  (read_plain timing (pc_back (speed_note e h)) (pc_back (speed_note e h)).cpu.pc) v)
+                byte
+            ∙ sym (ap (λ c. cond c (keep_prefetch (reads timing apu_ops) (speed_note e h))
+                  (speed_note e h)) yes)
+        , ap (λ x. x.double_speed) way.gb-is ∙ ap (λ x. x.double_speed) read
+            ∙ bus-read_plain_ds (pc_back (speed_note e h)) (pc_back (speed_note e h)).cpu.pc
+            ∙ sym (ap (λ x. x.double_speed) after.0) )
+    | inr way ↦
+        let no : skip ≡ false = sym sk ∙ way.if-skip.is in
+        ( ap gb way.gb-is ∙ noted
+            ∙ sym (ap (λ c. cond c (keep_prefetch (reads timing apu_ops) (speed_note e h))
+                  (speed_note e h)) no)
+        , ap (λ x. x.double_speed) way.gb-is )
+    ] in
+  let end : gb known.args.gb.new ≡ speed_drop (gb known.if-skip.gb) known.matches!match-request.skip =
+    ap gb known.end-gb
+      ∙ ap (λ hd. record (gb known.if-skip.gb) { hdma = hd }) known.drop_for_speed.ensures.value
+      ∙ ap (λ d. record (gb known.if-skip.gb) {
+              hdma = speed_dropped (gb known.if-skip.gb).hdma known.matches!match-request.skip d;
+          }) (sym kept2.1) in
+  end
+    ∙ ap (λ x. speed_drop x known.matches!match-request.skip) kept2.0
+    ∙ ap (λ b. speed_drop (prefetch_if (reads timing apu_ops) skip (speed_note e h)) b) sk
+    ∙ ap (λ x. speed_switch_after port timing (reads timing apu_ops) x
+            (waits_hblank x.hdma.request)) polled
+
+pub bus-write_plain-returns-clause-hw {𝓁} : bus-write_plain-returns-clause-hw-goal {𝓁}
+bus-write_plain-returns-clause-hw known = λ hw.
+  let same : known.args.gb.new.cart ≡ known.args.gb.old.cart
+      → hardware known.args.gb.new.cart.mbc =
+    λ k. subst (λ c. hardware c.mbc) (sym k) hw in
+  elim known.if-addr-lt32768.branch [
+    inl way ↦ subst (λ g. hardware g.cart.mbc) (sym way.end-gb) (way.write.ensures.value hw).1
+  | inr w0 ↦
+      elim w0.if-addr-lt40960.branch [
+        inl way ↦ same (ap (λ g. g.cart) way.end-gb)
+      | inr w1 ↦
+          elim w1.if-addr-lt49152.branch [
+            inl way ↦ subst (λ g. hardware g.cart.mbc) (sym way.end-gb)
+              (way.write-then-addr-lt49152.ensures.value hw).1
+          | inr w2 ↦
+              elim w2.if-addr-lt65024.branch [
+                inl way ↦ same (ap (λ g. g.cart) way.end-gb)
+              | inr w3 ↦
+                  elim w3.if-addr-lt65184.branch [
+                    inl way ↦ same (ap (λ g. g.cart) way.end-gb)
+                  | inr w4 ↦
+                      elim w4.if-addr-lt65280.branch [
+                        inl way ↦ same way.write_unusable.ensures.keeps_cart
+                      | inr w5 ↦
+                          elim w5.after-if-addr-ge65408.branch [
+                            inl way ↦ same (ap (λ g. g.cart) way.end-gb)
+                          | inr w6 ↦
+                              elim w6.if-addr-eq65535.branch [
+                                inl way ↦ same way.write_irq_register.ensures.keeps_cart
+                              | inr w7 ↦
+                                  elim w7.after-if-addr-ge65296.branch [
+                                    inl way ↦ same (ap (λ g. g.cart) way.end-gb)
+                                  | inr w8 ↦
+                                      elim w8.if-is_ppu_register.branch [
+                                        inl way ↦
+                                          elim way.if-addr-eq65344.branch [
+                                            inl x ↦ same (ap (λ g. g.cart) (way.end-gb ∙ x.gb-is)
+                                              ∙ x.lcd_turned_on.ensures.keeps_cart)
+                                          | inr x ↦ same (ap (λ g. g.cart) (way.end-gb ∙ x.gb-is))
+                                          ]
+                                      | inr way ↦ same way.write_io.ensures.keeps_cart
+                                      ]
+                                  ]
+                              ]
+                          ]
+                      ]
+                  ]
+              ]
+          ]
+      ]
+  ]
+
+-- ---- copy_if_left.
+
+pub hdma-copy_if_left-returns-clause-machine
+    {𝓁} : hdma-copy_if_left-returns-clause-machine-goal {𝓁}
+hdma-copy_if_left-returns-clause-machine known = λ hw.
+  let g = gb known.args.gb.old in
+  let bus = reads timing apu_ops in
+  elim known.if-bytes_left-gt0.branch [
+    inl way ↦
+      let c : ltb 0 g.hdma.bytes_left ≡ true = grind (way.if-bytes_left-gt0.is) in
+      way.copy_byte.ensures.machine hw
+        ∙ sym (ap (λ b. cond b (copy_byte port timing bus g known.args.oam_step) g) c)
+  | inr way ↦
+      let c : ltb 0 g.hdma.bytes_left ≡ false = grind (way.if-bytes_left-gt0.is) in
+      ap gb way.end-gb ∙ sym (ap (λ b. cond b (copy_byte port timing bus g known.args.oam_step) g) c)
+  ]
+
+-- ---- copy_cycle: the T-cycles of a held M-cycle and the bytes moved among them.
+
+pub hdma-copy_cycle-returns-clause-machine {𝓁} : hdma-copy_cycle-returns-clause-machine-goal {𝓁}
+hdma-copy_cycle-returns-clause-machine known = λ hw.
+  let g = gb known.args.gb.old in
+  let bus = reads timing apu_ops in
+  let main : gb known.if-double_speed.gb ≡ copy_cycle port timing apu_ops bus g =
+    elim known.if-double_speed.branch [
+      inl way ↦
+        let d : g.double_speed ≡ true = way.if-double_speed.is in
+        let r = way.run_t.ensures.machine hw in
+        let c = way.copy_if_left.ensures.machine r.1 in
+        ap gb way.gb-is ∙ c ∙ ap (λ x. copy_if port timing bus x true) r.0
+          ∙ sym (ap (λ b. cond b (window_double port timing apu_ops bus g)
+                (window_single port timing apu_ops bus g)) d)
+    | inr way ↦
+        let d : g.double_speed ≡ false = way.if-double_speed.is in
+        let two : way.half.result ≡ 2 = way.half.is in
+        let rest : 4 - way.half.result ≡ 2 = ap (λ h. 4 - h) two in
+        let r1 = way.run_t-else-double_speed.ensures.machine hw in
+        let c1 = way.copy_if_left-else-double_speed.ensures.machine r1.1 in
+        let h1 = way.copy_if_left-else-double_speed.ensures.hw r1.1 in
+        let r2 = way.run_t-else-double_speed-2.ensures.machine h1 in
+        let c2 = way.copy_if_left-else-double_speed-2.ensures.machine r2.1 in
+        let first : gb way.borrow-copy_if_left-else-double_speed-2.new
+            ≡ copy_if port timing bus (run_t 2 port timing apu_ops g) false =
+          c1 ∙ ap (λ x. copy_if port timing bus x false)
+              (r1.0 ∙ ap (λ n. run_t n port timing apu_ops g) two) in
+        ap gb way.gb-is ∙ c2
+          ∙ ap (λ x. copy_if port timing bus x true)
+              (r2.0 ∙ ap (λ n. run_t n port timing apu_ops
+                      (gb way.borrow-copy_if_left-else-double_speed-2.new)) rest
+                  ∙ ap (run_t 2 port timing apu_ops) first)
+          ∙ sym (ap (λ b. cond b (window_double port timing apu_ops bus g)
+                (window_single port timing apu_ops bus g)) d)
+    ] in
+  ap gb known.end-gb ∙ main
+
+pub hdma-copy_cycle-returns-clause-answer {𝓁} : hdma-copy_cycle-returns-clause-answer-goal {𝓁}
+hdma-copy_cycle-returns-clause-answer known = λ hw.
+  let g = gb known.args.gb.old in
+  let bus = reads timing apu_ops in
+  let main : gb known.if-double_speed.gb ≡ copy_cycle port timing apu_ops bus g =
+    elim known.if-double_speed.branch [
+      inl way ↦
+        let d : g.double_speed ≡ true = way.if-double_speed.is in
+        let r = way.run_t.ensures.machine hw in
+        let c = way.copy_if_left.ensures.machine r.1 in
+        ap gb way.gb-is ∙ c ∙ ap (λ x. copy_if port timing bus x true) r.0
+          ∙ sym (ap (λ b. cond b (window_double port timing apu_ops bus g)
+                (window_single port timing apu_ops bus g)) d)
+    | inr way ↦
+        let d : g.double_speed ≡ false = way.if-double_speed.is in
+        let two : way.half.result ≡ 2 = way.half.is in
+        let rest : 4 - way.half.result ≡ 2 = ap (λ h. 4 - h) two in
+        let r1 = way.run_t-else-double_speed.ensures.machine hw in
+        let c1 = way.copy_if_left-else-double_speed.ensures.machine r1.1 in
+        let h1 = way.copy_if_left-else-double_speed.ensures.hw r1.1 in
+        let r2 = way.run_t-else-double_speed-2.ensures.machine h1 in
+        let c2 = way.copy_if_left-else-double_speed-2.ensures.machine r2.1 in
+        let first : gb way.borrow-copy_if_left-else-double_speed-2.new
+            ≡ copy_if port timing bus (run_t 2 port timing apu_ops g) false =
+          c1 ∙ ap (λ x. copy_if port timing bus x false)
+              (r1.0 ∙ ap (λ n. run_t n port timing apu_ops g) two) in
+        ap gb way.gb-is ∙ c2
+          ∙ ap (λ x. copy_if port timing bus x true)
+              (r2.0 ∙ ap (λ n. run_t n port timing apu_ops
+                      (gb way.borrow-copy_if_left-else-double_speed-2.new)) rest
+                  ∙ ap (run_t 2 port timing apu_ops) first)
+          ∙ sym (ap (λ b. cond b (window_double port timing apu_ops bus g)
+                (window_single port timing apu_ops bus g)) d)
+    ] in
+  ap (λ x. eqb x.hdma.bytes_left 0) main

@@ -8,7 +8,60 @@
 
 use crate::Ppu;
 
-fn byte_at(p: &Ppu, i: usize) -> u8 {
+#[total]
+pub(crate) fn vram_get(p: &Ppu, i: usize) -> u8
+    ensures { result ≡ specs.palette.at (specs.ppu_abs.core p.now).vram i }
+{
+    if i < p.vram.len() { p.vram[i] } else { 0 }
+}
+
+#[total]
+pub(crate) fn vram_put(p: &mut Ppu, i: usize, v: u8)
+    ensures { specs.ppu_abs.core p.new ≡ specs.ppu_abs.set_vram (specs.ppu_abs.core p.old) i v }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
+    if i < p.vram.len() {
+        p.vram[i] = v;
+    }
+}
+
+#[total]
+pub(crate) fn oam_get(p: &Ppu, i: usize) -> u8
+    ensures { result ≡ specs.palette.at (specs.ppu_abs.core p.now).oam i }
+{
+    if i < 160 { p.oam[i] } else { 0 }
+}
+
+#[total]
+fn arr_put(oam: &mut [u8; 160], i: usize, v: u8)
+    ensures { oam.new ≡ specs.ppu_abs.list_set oam.old i v }
+{
+    if i < 160 {
+        oam[i] = v;
+    }
+}
+
+#[total]
+pub(crate) fn extra_oam_get(p: &Ppu, i: usize) -> u8
+    ensures { result ≡ specs.palette.at (specs.ppu_abs.core p.now).extra_oam i }
+{
+    if i < 96 { p.extra_oam[i] } else { 0 }
+}
+
+#[total]
+pub(crate) fn extra_oam_put(p: &mut Ppu, i: usize, v: u8)
+    ensures { specs.ppu_abs.core p.new ≡ specs.ppu_abs.set_extra_oam (specs.ppu_abs.core p.old) i v }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
+    if i < 96 {
+        p.extra_oam[i] = v;
+    }
+}
+
+#[total]
+fn byte_at(p: &Ppu, i: usize) -> u8
+    ensures { result ≡ specs.oam_bug.byte_at (specs.ppu_abs.core p.now) i }
+{
     if i < 160 {
         p.oam[i]
     } else if i - 160 < 96 {
@@ -18,7 +71,11 @@ fn byte_at(p: &Ppu, i: usize) -> u8 {
     }
 }
 
-fn set_byte(p: &mut Ppu, i: usize, v: u8) {
+#[total]
+fn set_byte(p: &mut Ppu, i: usize, v: u8)
+    ensures { specs.ppu_abs.core p.new ≡ specs.oam_bug.set_byte (specs.ppu_abs.core p.old) i v }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     if i < 160 {
         p.oam[i] = v;
     } else if i - 160 < 96 {
@@ -27,29 +84,50 @@ fn set_byte(p: &mut Ppu, i: usize, v: u8) {
 }
 
 /// The 16-bit little-endian word at byte offset `i`.
-fn word(p: &Ppu, i: usize) -> u16 {
+#[total]
+fn word(p: &Ppu, i: usize) -> u16
+    requires index { i < 256 }
+    ensures { result ≡ specs.oam_bug.word (specs.ppu_abs.core p.now) i }
+{
     (byte_at(p, i) as u16) | ((byte_at(p, i + 1) as u16) << 8)
 }
 
-fn set_word(p: &mut Ppu, i: usize, v: u16) {
+#[total]
+fn set_word(p: &mut Ppu, i: usize, v: u16)
+    requires index { i < 256 }
+    ensures { specs.ppu_abs.core p.new ≡ specs.oam_bug.set_word (specs.ppu_abs.core p.old) i v }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     set_byte(p, i, (v & 0xFF) as u8);
     set_byte(p, i + 1, (v >> 8) as u8);
 }
 
-fn glitch(a: u16, b: u16, c: u16) -> u16 {
+#[total]
+fn glitch(a: u16, b: u16, c: u16) -> u16
+    ensures { result ≡ specs.oam_bug.glitch a b c }
+{
     ((a ^ c) & (b ^ c)) ^ c
 }
 
-fn glitch_read(a: u16, b: u16, c: u16) -> u16 {
+#[total]
+fn glitch_read(a: u16, b: u16, c: u16) -> u16
+    ensures { result ≡ specs.oam_bug.glitch_read a b c }
+{
     b | (a & c)
 }
 
-fn glitch_read_secondary(a: u16, b: u16, c: u16, d: u16) -> u16 {
+#[total]
+fn glitch_read_secondary(a: u16, b: u16, c: u16, d: u16) -> u16
+    ensures { result ≡ specs.oam_bug.glitch_read_secondary a b c d }
+{
     (b & (a | c | d)) | (a & c & d)
 }
 
 /// The three tertiary read formulas (`which` 1, 2, 3).
-fn glitch_tertiary(which: u8, a: u16, b: u16, c: u16, d: u16, e: u16) -> u16 {
+#[total]
+fn glitch_tertiary(which: u8, a: u16, b: u16, c: u16, d: u16, e: u16) -> u16
+    ensures { result ≡ specs.oam_bug.glitch_tertiary which a b c d e }
+{
     match which {
         1 => c | (a & b & d & e),
         2 => (c & (a | b | d | e)) | (a & b & d & e),
@@ -58,7 +136,10 @@ fn glitch_tertiary(which: u8, a: u16, b: u16, c: u16, d: u16, e: u16) -> u16 {
 }
 
 /// The quaternary read formula, for DMGs that read zeros in the unstable cases.
-fn glitch_quaternary(b: u16, c: u16, d: u16, e: u16, f: u16, g: u16, h: u16) -> u16 {
+#[total]
+fn glitch_quaternary(b: u16, c: u16, d: u16, e: u16, f: u16, g: u16, h: u16) -> u16
+    ensures { result ≡ specs.oam_bug.glitch_quaternary b c d e f g h }
+{
     (e & (h | g | (!d & f) | c | b)) | (c & g & h)
 }
 
@@ -66,12 +147,17 @@ fn glitch_quaternary(b: u16, c: u16, d: u16, e: u16, f: u16, g: u16, h: u16) -> 
 /// rows for the 20 M-cycles of mode 2, row 0 first (it corrupts nothing: objects 0 and 1 are not
 /// affected, Pan Docs); 0xFF outside mode 2. In Gambatte's line timing the CPU's mode 2 starts 4
 /// cycles before the line counter wraps (lcd.rt `oam_readable`). Pinned by blargg `oam_bug/*`.
-fn accessed_row(p: &Ppu) -> u8 {
+#[total]
+fn accessed_row(p: &Ppu) -> u8
+    ensures { result ≡ specs.oam_bug.accessed_row (specs.ppu_abs.core p.now) }
+{
     if p.lcdc & 0x80 == 0 {
         return 0xFF;
     }
     let mut line = p.ly as u64;
-    let mut pos = crate::lycnt::line_cycles(p, p.cc) + 4;
+    // The PPU may be a few cycles past `cc`, on the next line already: `line_cycles` is then
+    // negative (as u32) and the offset brings it back.
+    let mut pos = crate::lycnt::line_cycles(p, p.cc).wrapping_add(4);
     if pos >= 456 {
         pos = pos - 456;
         line = if line + 1 >= crate::LINES_PER_FRAME { 0 } else { line + 1 };
@@ -83,7 +169,11 @@ fn accessed_row(p: &Ppu) -> u8 {
 }
 
 /// Entry point for `Ppu::oam_bug`.
-pub fn trigger(p: &mut Ppu, addr: u16, kind: u8) {
+#[total]
+pub fn trigger(p: &mut Ppu, addr: u16, kind: u8)
+    ensures { specs.ppu_abs.core p.new ≡ specs.oam_bug.trigger (specs.ppu_abs.core p.old) addr kind }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     if p.is_cgb() || addr < 0xFE00 || addr > 0xFEFF {
         return;
     }
@@ -105,7 +195,10 @@ pub fn trigger(p: &mut Ppu, addr: u16, kind: u8) {
     write_corruption(p);
 }
 
-fn scan_row(p: &Ppu) -> Option<usize> {
+#[total]
+fn scan_row(p: &Ppu) -> Option<usize>
+    ensures { result ≡ specs.oam_bug.scan_row (specs.ppu_abs.core p.now) }
+{
     let row = p.accessed_oam_row;
     if row == 0xFF || row < 8 {
         None
@@ -116,7 +209,11 @@ fn scan_row(p: &Ppu) -> Option<usize> {
 
 /// A write or an IDU access: the row's first word becomes a mix of itself and the row before,
 /// the rest of the row a copy of the row before.
-fn write_corruption(p: &mut Ppu) {
+#[total]
+fn write_corruption(p: &mut Ppu)
+    ensures { specs.ppu_abs.core p.new ≡ specs.oam_bug.write_corruption (specs.ppu_abs.core p.old) }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let row = match scan_row(p) {
         Some(r) => r,
         None => return,
@@ -124,7 +221,7 @@ fn write_corruption(p: &mut Ppu) {
     let v = glitch(word(p, row), word(p, row - 8), word(p, row - 4));
     set_word(p, row, v);
     let mut i: usize = 2;
-    while i < 8 {
+    'rest: while i < 8 {
         let b = byte_at(p, row - 8 + i);
         set_byte(p, row + i, b);
         i = i + 1;
@@ -132,7 +229,11 @@ fn write_corruption(p: &mut Ppu) {
 }
 
 /// A read while the scan reads a row.
-fn read_corruption(p: &mut Ppu) {
+#[total]
+fn read_corruption(p: &mut Ppu)
+    ensures { specs.ppu_abs.core p.new ≡ specs.oam_bug.read_corruption (specs.ppu_abs.core p.old) }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let row = match scan_row(p) {
         Some(r) => r,
         None => return,
@@ -160,55 +261,77 @@ fn read_corruption(p: &mut Ppu) {
     }
 }
 
-fn copy_row(p: &mut Ppu, from: usize, to: usize) {
+#[total]
+fn copy_row(p: &mut Ppu, from: usize, to: usize)
+    requires source { from < 256 }
+    requires target { to < 256 }
+    ensures { specs.ppu_abs.core p.new ≡ specs.oam_bug.copy_row (specs.ppu_abs.core p.old) from to }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let mut i: usize = 0;
-    while i < 8 {
+    'copy: while i < 8 {
         let b = byte_at(p, from + i);
         set_byte(p, to + i, b);
         i = i + 1;
     }
 }
 
-fn secondary(p: &mut Ppu, row: usize) {
+#[total]
+fn secondary(p: &mut Ppu, row: usize)
+    ensures { specs.ppu_abs.core p.new ≡ specs.oam_bug.secondary (specs.ppu_abs.core p.old) row }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     if row >= 0x98 {
         return;
     }
-    let v = glitch_read_secondary(word(p, row - 16), word(p, row - 8), word(p, row), word(p, row - 4));
-    set_word(p, row - 8, v);
-    copy_row(p, row - 8, row - 16);
+    let v = glitch_read_secondary(word(p, row.saturating_sub(16)), word(p, row.saturating_sub(8)), word(p, row), word(p, row.saturating_sub(4)));
+    set_word(p, row.saturating_sub(8), v);
+    copy_row(p, row.saturating_sub(8), row.saturating_sub(16));
 }
 
-fn tertiary(p: &mut Ppu, row: usize, which: u8) {
+#[total]
+fn tertiary(p: &mut Ppu, row: usize, which: u8)
+    ensures { specs.ppu_abs.core p.new ≡ specs.oam_bug.tertiary (specs.ppu_abs.core p.old) row which }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     if row >= 0x98 {
         return;
     }
-    let v = glitch_tertiary(which, word(p, row), word(p, row - 4), word(p, row - 8), word(p, row - 16), word(p, row - 32));
-    set_word(p, row - 8, v);
-    copy_row(p, row - 8, row - 16);
-    copy_row(p, row - 8, row - 32);
+    let v = glitch_tertiary(which, word(p, row), word(p, row.saturating_sub(4)), word(p, row.saturating_sub(8)), word(p, row.saturating_sub(16)), word(p, row.saturating_sub(32)));
+    set_word(p, row.saturating_sub(8), v);
+    copy_row(p, row.saturating_sub(8), row.saturating_sub(16));
+    copy_row(p, row.saturating_sub(8), row.saturating_sub(32));
 }
 
-fn quaternary(p: &mut Ppu, row: usize) {
+#[total]
+fn quaternary(p: &mut Ppu, row: usize)
+    ensures { specs.ppu_abs.core p.new ≡ specs.oam_bug.quaternary (specs.ppu_abs.core p.old) row }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     if row >= 0x98 {
         return;
     }
     let v = glitch_quaternary(
         word(p, row),
-        word(p, row - 4),
-        word(p, row - 6),
-        word(p, row - 8),
-        word(p, row - 14),
-        word(p, row - 16),
-        word(p, row - 32),
+        word(p, row.saturating_sub(4)),
+        word(p, row.saturating_sub(6)),
+        word(p, row.saturating_sub(8)),
+        word(p, row.saturating_sub(14)),
+        word(p, row.saturating_sub(16)),
+        word(p, row.saturating_sub(32)),
     );
-    set_word(p, row - 8, v);
-    copy_row(p, row - 8, row - 16);
-    copy_row(p, row - 8, row - 32);
+    set_word(p, row.saturating_sub(8), v);
+    copy_row(p, row.saturating_sub(8), row.saturating_sub(16));
+    copy_row(p, row.saturating_sub(8), row.saturating_sub(32));
 }
 
 /// A read while OAM reads are blocked but the scan is at its edges (row 0 before it, row 0xA0
 /// after it).
-fn edge_read(p: &mut Ppu, addr: u16) {
+#[total]
+fn edge_read(p: &mut Ppu, addr: u16)
+    ensures { specs.ppu_abs.core p.new ≡ specs.oam_bug.edge_read (specs.ppu_abs.core p.old) addr }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let a = (addr & 0xFF) as usize;
     if a >= 0xA0 {
         return;
@@ -218,7 +341,7 @@ fn edge_read(p: &mut Ppu, addr: u16) {
         set_word(p, a & 0xF8, v);
         set_word(p, 0, v);
         let mut i: usize = 2;
-        while i < 8 {
+        'edge: while i < 8 {
             let b = byte_at(p, (a & 0xF8) + i);
             set_byte(p, i, b);
             i = i + 1;
@@ -228,7 +351,11 @@ fn edge_read(p: &mut Ppu, addr: u16) {
     }
 }
 
-fn edge_read_last(p: &mut Ppu, a: usize) {
+#[total]
+fn edge_read_last(p: &mut Ppu, a: usize)
+    ensures { specs.ppu_abs.core p.new ≡ specs.oam_bug.edge_read_last (specs.ppu_abs.core p.old) a }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let target = (a & 7) | 0x98;
     let wa = word(p, 0x9C);
     let wb = word(p, target & 0xFE);
@@ -249,18 +376,23 @@ fn edge_read_last(p: &mut Ppu, a: usize) {
 }
 
 /// A DMG CPU write to OAM that is not blocked, at the scan's edges (SameBoy write_high_memory).
-pub fn dmg_edge_write(p: &mut Ppu, a: u8, v: u8) {
+#[total]
+pub fn dmg_edge_write(p: &mut Ppu, a: u8, v: u8)
+    ensures { specs.ppu_abs.core p.new ≡ specs.oam_bug.dmg_edge_write (specs.ppu_abs.core p.old) a v }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let ai = a as usize;
     if ai < 0xA0 {
         if p.accessed_oam_row == 0xA0 {
             let mut i: usize = 0;
-            while i < 8 {
+            'last: while i < 8 {
                 let dst = (ai & 0xF8) + i;
                 if (i & 6) != (ai & 6) {
-                    p.oam[dst] = p.oam[0x98 + i];
+                    let x = oam_get(p, 0x98 + i);
+                    arr_put(&mut p.oam, dst, x);
                 } else {
-                    let g = glitch(p.oam[dst] as u16, p.oam[0x9C] as u16, p.oam[0x98 + i] as u16);
-                    p.oam[dst] = (g & 0xFF) as u8;
+                    let g = glitch(oam_get(p, dst) as u16, oam_get(p, 0x9C) as u16, oam_get(p, 0x98 + i) as u16);
+                    arr_put(&mut p.oam, dst, (g & 0xFF) as u8);
                 }
                 i = i + 1;
             }
@@ -268,13 +400,14 @@ pub fn dmg_edge_write(p: &mut Ppu, a: u8, v: u8) {
         p.oam[ai] = v;
         if p.accessed_oam_row == 0 {
             let b = ai & 0xF8;
-            let g0 = glitch(p.oam[0] as u16, p.oam[b] as u16, p.oam[ai & 0xFE] as u16);
+            let g0 = glitch(oam_get(p, 0) as u16, oam_get(p, b) as u16, oam_get(p, ai & 0xFE) as u16);
             p.oam[0] = (g0 & 0xFF) as u8;
-            let g1 = glitch(p.oam[1] as u16, p.oam[b + 1] as u16, p.oam[(ai & 0xFE) | 1] as u16);
+            let g1 = glitch(oam_get(p, 1) as u16, oam_get(p, b + 1) as u16, oam_get(p, (ai & 0xFE) | 1) as u16);
             p.oam[1] = (g1 & 0xFF) as u8;
             let mut i: usize = 2;
-            while i < 8 {
-                p.oam[i] = p.oam[b + i];
+            'first: while i < 8 {
+                let x = oam_get(p, b + i);
+                arr_put(&mut p.oam, i, x);
                 i = i + 1;
             }
         }

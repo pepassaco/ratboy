@@ -16,6 +16,7 @@ pub const S_OBJ_B: u8 = 4;
 pub const S_OBJ_C: u8 = 5;
 pub const S_OBJ_D: u8 = 6;
 
+#[total]
 fn sleep(p: &mut Ppu, next: u8, dots: u16)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_b.sleep (specs.ppu_abs.fifo p.old.fifo) next dots } }
 {
@@ -23,6 +24,7 @@ fn sleep(p: &mut Ppu, next: u8, dots: u16)
     p.fifo.wait = dots;
 }
 
+#[total]
 pub fn stop(p: &mut Ppu)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.stop (specs.ppu_abs.fifo p.old.fifo) } }
 {
@@ -34,7 +36,11 @@ pub fn stop(p: &mut Ppu)
 
 /// Dot 89 (SameBoy `mode_3_start`): both FIFOs empty but for 8 junk background pixels, which
 /// are dropped with the SCX & 7 fine-scroll pixels.
-pub fn start(p: &mut Ppu, video: &mut Video) {
+#[total]
+pub fn start(p: &mut Ppu, video: &mut Video)
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = (specs.fifo_b.start (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).fifo } }
+    ensures picture { specs.video_abs.video video.new ≡ (specs.fifo_b.start (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).video }
+{
     p.fifo.disable_window_pixel_insertion_glitch = false;
     pixel::bg_clear(p);
     pixel::ob_clear(p);
@@ -58,7 +64,11 @@ pub fn start(p: &mut Ppu, video: &mut Video) {
 }
 
 /// A dot of mode 3.
-pub fn tick(p: &mut Ppu, video: &mut Video) {
+#[total]
+pub fn tick(p: &mut Ppu, video: &mut Video)
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = (specs.fifo_b.tick (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).fifo } }
+    ensures picture { specs.video_abs.video video.new ≡ (specs.fifo_b.tick (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).video }
+{
     if p.fifo.wait > 1 {
         p.fifo.wait = p.fifo.wait - 1;
         return;
@@ -85,7 +95,11 @@ pub fn tick(p: &mut Ppu, video: &mut Video) {
 }
 
 /// The top of a mode-3 dot: the window may start here.
-fn top(p: &mut Ppu, video: &mut Video) {
+#[total]
+fn top(p: &mut Ppu, video: &mut Video)
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = (specs.fifo_b.top (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).fifo } }
+    ensures picture { specs.video_abs.video video.new ≡ (specs.fifo_b.top (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).video }
+{
     if p.fifo.wy_just_checked {
         p.fifo.wy_just_checked = false;
     } else if p.fifo.win_start_req {
@@ -117,6 +131,7 @@ fn top(p: &mut Ppu, video: &mut Video) {
 /// DMG also x + 6 unless WX was just written (the LCD then shifts one pixel left). WX >= 166
 /// (167 on CGB) never starts it. Pan Docs "Scrolling" (WX 0 and 166); mealybug `m3_wx_*`,
 /// `m3_window_timing*`.
+#[total]
 fn window_should_start(p: &mut Ppu) -> bool
     ensures {
         (specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_b.window_should_start (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) })
@@ -150,6 +165,7 @@ fn window_should_start(p: &mut Ppu) -> bool
     false
 }
 
+#[total]
 fn window_tail(p: &mut Ppu)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_b.window_tail (specs.ppu_abs.fifo p.old.fifo) } }
 {
@@ -159,6 +175,7 @@ fn window_tail(p: &mut Ppu)
 }
 
 /// SameBoy `x_for_object_match`.
+#[total]
 fn x_match(p: &Ppu) -> u8
     ensures { result ≡ specs.fifo_b.x_match (specs.ppu_abs.fifo p.now.fifo) }
 {
@@ -168,7 +185,11 @@ fn x_match(p: &Ppu) -> u8
 
 /// The window's blank-pixel insertion: SameBoy limits it to DMG (or WX = 0) on CGB; CPU CGB C
 /// inserts it too (mealybug `m3_wx_4_change_sprites`, CGB).
-fn after_window(p: &mut Ppu, video: &mut Video) {
+#[total]
+fn after_window(p: &mut Ppu, video: &mut Video)
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = (specs.fifo_b.after_window (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).fifo } }
+    ensures picture { specs.video_abs.video video.new ≡ (specs.fifo_b.after_window (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).video }
+{
     let insert = {
         let f = &p.fifo;
         f.wx == f.position_in_line.wrapping_add(7)
@@ -182,15 +203,28 @@ fn after_window(p: &mut Ppu, video: &mut Video) {
     }
     // Objects left of this x that were never fetched are dropped.
     let x = x_match(p);
-    while p.fifo.n_vis != 0 && p.fifo.vis_x[(p.fifo.n_vis - 1) as usize] < x {
-        p.fifo.n_vis = p.fifo.n_vis - 1;
-    }
+    drop_objects(p, x);
     p.fifo.during_object_fetch = true;
     obj_check(p, video);
 }
 
+/// Drops the objects at the list's end that are left of `x`.
+#[total]
+fn drop_objects(p: &mut Ppu, x: u8)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_b.drop_objects (specs.ppu_abs.fifo p.old.fifo) x } }
+{
+    while p.fifo.n_vis != 0 {
+        let k = (p.fifo.n_vis - 1) as usize;
+        if (if k < 10 { p.fifo.vis_x[k] } else { 0 }) >= x {
+            break;
+        }
+        p.fifo.n_vis = p.fifo.n_vis - 1;
+    }
+}
+
 /// Whether the next object is fetched now. With LCDC bit 1 clear the DMG skips objects; the CGB
 /// fetches them and drops the pixels later.
+#[total]
 fn object_due(p: &Ppu) -> bool
     ensures { result ≡ specs.fifo_b.object_due (specs.ppu_abs.core p.now) (specs.ppu_abs.fifo p.now.fifo) }
 {
@@ -201,10 +235,15 @@ fn object_due(p: &Ppu) -> bool
     if p.fifo.lcdc & 0x02 == 0 && !p.cgb {
         return false;
     }
-    p.fifo.vis_x[(n - 1) as usize] == x_match(p)
+    let k = (n - 1) as usize;
+    (if k < 10 { p.fifo.vis_x[k] } else { 0 }) == x_match(p)
 }
 
-fn obj_check(p: &mut Ppu, video: &mut Video) {
+#[total]
+fn obj_check(p: &mut Ppu, video: &mut Video)
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = (specs.fifo_b.obj_check (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).fifo } }
+    ensures picture { specs.video_abs.video video.new ≡ (specs.fifo_b.obj_check (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).video }
+{
     if object_due(p) {
         obj_wait(p);
     } else {
@@ -214,7 +253,10 @@ fn obj_check(p: &mut Ppu, video: &mut Video) {
 
 /// The background fetcher runs on until it has read the high byte and its FIFO is not empty;
 /// then one more fetcher dot, then the object fetch.
-fn obj_wait(p: &mut Ppu) {
+#[total]
+fn obj_wait(p: &mut Ppu)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_b.obj_wait (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) } }
+{
     if p.fifo.fetcher_state < fetch::HIGH_T2 || p.fifo.bg_size == 0 {
         fetch::advance(p);
         sleep(p, S_OBJ_WAIT, 1);
@@ -225,13 +267,18 @@ fn obj_wait(p: &mut Ppu) {
 }
 
 /// Object fetch: the tile number and flags from OAM.
-fn obj_a(p: &mut Ppu, video: &mut Video) {
+#[total]
+fn obj_a(p: &mut Ppu, video: &mut Video)
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = (specs.fifo_b.obj_a (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).fifo } }
+    ensures picture { specs.video_abs.video video.new ≡ (specs.fifo_b.obj_a (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).video }
+{
     if p.fifo.object_fetch_aborted {
         finish(p, video);
         return;
     }
     fetch::advance(p);
-    let i = p.fifo.vis_idx[(p.fifo.n_vis - 1) as usize] as usize;
+    let k = p.fifo.n_vis.wrapping_sub(1) as usize;
+    let i = (if k < 10 { p.fifo.vis_idx[k] } else { 0 }) as usize;
     p.fifo.obj_tile = obj_oam(p, i * 4 + 2);
     p.fifo.obj_flags = obj_oam(p, i * 4 + 3);
     sleep(p, S_OBJ_B, 2);
@@ -241,6 +288,7 @@ fn obj_a(p: &mut Ppu, video: &mut Video) {
 /// writing: byte `(dest & !1) | (addr & 1)`, `dest` the next byte the DMA writes (strikethrough
 /// test, DMG and CGB; SameBoy display.c `oam_read`, `dma_current_dest`). `dest` and the byte's
 /// value are taken at the pipeline's own time.
+#[total]
 fn obj_oam(p: &Ppu, addr: usize) -> u8
     ensures { result ≡ specs.fifo_b.obj_oam (specs.ppu_abs.core p.now) (specs.ppu_abs.fifo p.now.fifo) addr }
 {
@@ -261,12 +309,17 @@ fn obj_oam(p: &Ppu, addr: usize) -> u8
 }
 
 /// Object fetch: the low byte.
-fn obj_b(p: &mut Ppu, video: &mut Video) {
+#[total]
+fn obj_b(p: &mut Ppu, video: &mut Video)
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = (specs.fifo_b.obj_b (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).fifo } }
+    ensures picture { specs.video_abs.video video.new ≡ (specs.fifo_b.obj_b (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).video }
+{
     if p.fifo.object_fetch_aborted {
         finish(p, video);
         return;
     }
-    let y = p.fifo.vis_y[(p.fifo.n_vis - 1) as usize];
+    let k = p.fifo.n_vis.wrapping_sub(1) as usize;
+    let y = if k < 10 { p.fifo.vis_y[k] } else { 0 };
     let a = fetch::object_line_address(p, y, p.fifo.obj_tile, p.fifo.obj_flags);
     p.fifo.obj_addr = a;
     p.fifo.obj_data[0] = fetch::vram_byte(p, a);
@@ -274,13 +327,18 @@ fn obj_b(p: &mut Ppu, video: &mut Video) {
 }
 
 /// Object fetch: the high byte (the address is formed again: LCDC bit 2 may have changed).
-fn obj_c(p: &mut Ppu, video: &mut Video) {
+#[total]
+fn obj_c(p: &mut Ppu, video: &mut Video)
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = (specs.fifo_b.obj_c (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).fifo } }
+    ensures picture { specs.video_abs.video video.new ≡ (specs.fifo_b.obj_c (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).video }
+{
     if p.fifo.object_fetch_aborted {
         finish(p, video);
         return;
     }
     p.fifo.during_object_fetch = false;
-    let y = p.fifo.vis_y[(p.fifo.n_vis - 1) as usize];
+    let k = p.fifo.n_vis.wrapping_sub(1) as usize;
+    let y = if k < 10 { p.fifo.vis_y[k] } else { 0 };
     let a = fetch::object_line_address(p, y, p.fifo.obj_tile, p.fifo.obj_flags);
     p.fifo.obj_addr = a;
     p.fifo.obj_data[1] = fetch::vram_byte(p, a.wrapping_add(1));
@@ -288,23 +346,28 @@ fn obj_c(p: &mut Ppu, video: &mut Video) {
 }
 
 /// The row goes into the object FIFO; another object may be due at the same x.
-fn obj_d(p: &mut Ppu, video: &mut Video) {
-    let last = (p.fifo.n_vis - 1) as usize;
+#[total]
+fn obj_d(p: &mut Ppu, video: &mut Video)
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = (specs.fifo_b.obj_d (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).fifo } }
+    ensures picture { specs.video_abs.video video.new ≡ (specs.fifo_b.obj_d (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).video }
+{
+    let last = p.fifo.n_vis.wrapping_sub(1) as usize;
     let flags = p.fifo.obj_flags;
     let pal: u8 = if p.cgb && !p.cgb_dmg { flags & 7 } else if flags & 0x10 != 0 { 1 } else { 0 };
-    let order = if priority_by_x(p) { 0 } else { p.fifo.vis_idx[last] };
+    let order = if priority_by_x(p) || last >= 10 { 0 } else { p.fifo.vis_idx[last] };
     let lo = p.fifo.obj_data[0];
     let hi = p.fifo.obj_data[1];
     pixel::overlay_object_row(p, lo, hi, pal, flags & 0x80 != 0, order, flags & 0x20 != 0);
     let a = p.fifo.obj_addr.wrapping_add(1);
     p.fifo.data_for_sel_glitch = fetch::vram_byte(p, a);
-    p.fifo.n_vis = p.fifo.n_vis - 1;
+    p.fifo.n_vis = p.fifo.n_vis.wrapping_sub(1);
     obj_check(p, video);
 }
 
 /// Objects are ordered by X (DMG, and a CGB in DMG compatibility mode, which the boot ROM sets
 /// through OPRI bit 0) or by OAM index (CGB mode). Pan Docs "Drawing priority"; mooneye
 /// `manual-only/sprite_priority`.
+#[total]
 fn priority_by_x(p: &Ppu) -> bool
     ensures { result ≡ specs.fifo_b.priority_by_x (specs.ppu_abs.core p.now) }
 {
@@ -312,7 +375,11 @@ fn priority_by_x(p: &Ppu) -> bool
 }
 
 /// The end of a mode-3 dot: a pixel, a fetcher step, and the end of mode 3 after pixel 159.
-fn finish(p: &mut Ppu, video: &mut Video) {
+#[total]
+fn finish(p: &mut Ppu, video: &mut Video)
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = (specs.fifo_b.finish (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).fifo } }
+    ensures picture { specs.video_abs.video video.new ≡ (specs.fifo_b.finish (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).video }
+{
     p.fifo.object_fetch_aborted = false;
     p.fifo.during_object_fetch = false;
     pixel::render(p, video);
@@ -325,7 +392,11 @@ fn finish(p: &mut Ppu, video: &mut Video) {
 }
 
 /// Mode 3 is over (SameBoy `skip_slow_mode_3`).
-fn end(p: &mut Ppu, video: &mut Video) {
+#[total]
+fn end(p: &mut Ppu, video: &mut Video)
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = (specs.fifo_b.end (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).fifo } }
+    ensures picture { specs.video_abs.video video.new ≡ (specs.fifo_b.end (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) (specs.video_abs.video video.old)).video }
+{
     p.fifo.m3_end = p.fifo.dot;
     p.fifo.position_in_line = 0xF0;
     p.fifo.line_has_fractional_scrolling = false;
@@ -355,7 +426,11 @@ fn end(p: &mut Ppu, video: &mut Video) {
 }
 
 /// Mode 3 ran into the next line: the rest of `line` is white (UNPINNED; SameBoy "display9").
-pub fn abort_line(p: &mut Ppu, line: u8, video: &mut Video) {
+#[total]
+pub fn abort_line(p: &mut Ppu, line: u8, video: &mut Video)
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = (specs.fifo_b.abort_line (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) line (specs.video_abs.video video.old)).fifo } }
+    ensures picture { specs.video_abs.video video.new ≡ (specs.fifo_b.abort_line (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) line (specs.video_abs.video video.old)).video }
+{
     let white: u16 = if p.cgb { 0x7FFF } else { 0 };
     while p.fifo.lcd_x < 160 {
         video.put(p.fifo.lcd_x as u32, line as u32, white);

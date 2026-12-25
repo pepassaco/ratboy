@@ -56,8 +56,9 @@ def ppu_owned (addr : UInt16) : Bool :=
 def compat_hidden (gb : Gb P A) (addr : UInt16) : Bool :=
   (addr == 0xFF6B || addr == 0xFF6C) && gb.config.is_cgb && !gb.cgb_mode && !gb.boot_mapped
 
-/-- The byte of `fea0` a CGB-C access to $FEA0-$FEFF reaches (bits 3-4 ignored). -/
-def unusable_index (addr : UInt16) : Nat := ((addr &&& 0xFFE7) - 0xFEA0).toNat
+/-- The byte of `fea0` a CGB-C access to $FEA0-$FEFF reaches (bits 3-4 ignored); 0 below, where
+`bus.rt` saturates. -/
+def unusable_index (addr : UInt16) : Nat := (addr &&& 0xFFE7).toNat - 0xFEA0
 
 def read_unusable (gb : Gb P A) (addr : UInt16) : UInt8 :=
   match gb.config.model with

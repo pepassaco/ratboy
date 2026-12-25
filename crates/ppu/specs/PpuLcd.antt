@@ -8,8 +8,25 @@ from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from native.List use length, set
 from Rattle.ppu.specs.PpuState use PpuCore
-from Rattle.ppu.specs.PpuLycnt use frame_cycles, line_time, next_frame_cycle, next_line_cycle, shl_ds, sub64, w64
-from Rattle.ppu.specs.PpuIrqs use disabled, ev_at, ms_do_m2_flag, ms_set
+from Rattle.ppu.specs.PpuLycnt use line_time, next_frame_cycle, next_line_cycle, shl_ds, sub64, w64
+from Rattle.ppu.specs.PpuIrqs use disabled, ev_at, ms_do_m2_flag, ms_set, ms_do_m0_flag, ms_do_m1_flag,
+    lyc_flag, lyc_do_event_state, lyc_reschedule
+from Rattle.ppu.specs.PpuSprites use schedule, do_event, do_event_result
+from Rattle.ppu.specs.PpuPredict use predicted_next_xpos_time
+from Rattle.ppu.specs.PpuLycnt use line_cycles, ly_event
+from Rattle.ppu.specs.PpuRenderRun use update
+from Rattle.ppu.specs.PpuSprites use inactive_after_enable
+from Rattle.ppu.specs.PpuLycnt use reset, frame_cycles
+from Rattle.ppu.specs.PpuSprites use reader_update
+from Rattle.ppu.specs.PpuPalette use at
+from RattleIntegers.Integer use floor_div
+from Prim.Native.Nat use bit_xor, ◌/◌
+from std.List use List, ◌∷◌, []
+from Rattle.ppu.specs.PpuSprites use change
+from Rattle.ppu.specs.PpuPalette use dmg_palette_change, cgb_color_change
+from Rattle.ppu.specs.PpuIrqs use lyc_stat_change, lyc_lyc_change, lyc_lcd_reset, ms_lyc_change, ms_stat_change
+from Rattle.ppu.specs.PpuRenderRun use set_lcdc
+from Rattle.ppu.specs.PpuPort use refresh_ev_next
 
 abbrev pub dsu : PpuCore → ℕ
 dsu p = cond p.ds 1 0
@@ -166,3 +183,728 @@ next_mem_event_upto p (suc k) =
 
 abbrev pub next_mem_event : PpuCore → ℕ × ℕ
 next_mem_event p = next_mem_event_upto p 8
+
+-- ---- Events and schedules that need the mode-0 prediction ----
+
+abbrev pub set_ev : PpuCore → ℕ → ℕ → PpuCore
+set_ev p i v = record p { ev = set p.ev i v }
+
+-- `p.ev[i] = predictedNextXposTime(x)`.
+abbrev pub predict_ev : PpuCore → ℕ → ℕ → PpuCore
+predict_ev p i x =
+    let r = predicted_next_xpos_time p x in
+    set_ev r.0 i r.1
+
+-- `p.next_m0_time = predictedNextXposTime(167)`.
+abbrev pub predict_m0 : PpuCore → PpuCore
+predict_m0 p =
+    let r = predicted_next_xpos_time p 167 in
+    record r.0 { next_m0_time = r.1 }
+
+-- `p.next_m0_time = predictedNextXposTime(167); p.ev[EV_HDMA] = p.next_m0_time`.
+abbrev pub predict_hdma : PpuCore → PpuCore
+predict_hdma p =
+    let q = predict_m0 p in
+    set_ev q 5 q.next_m0_time
+
+abbrev pub mode3_m0 : PpuCore → PpuCore
+mode3_m0 p =
+    cond (not (eqb (ev_at p 7) disabled) && ltb p.now (ev_at p 7)) (predict_ev p 7 166) p
+
+abbrev pub mode3_hdma : PpuCore → PpuCore
+mode3_hdma p =
+    cond (not (eqb (ev_at p 5) disabled) && ltb p.last_m0_time (ev_at p 5)) (predict_hdma p) p
+
+abbrev pub mode3_cycles_change : PpuCore → PpuCore
+mode3_cycles_change p = mode3_hdma (mode3_m0 (record p { next_m0_time = 0 }))
+
+abbrev pub mem_m1 : PpuCore → ℕ → PpuCore
+mem_m1 p t =
+    let q = flag_irq (ms_set p p.ms_lyc p.stat_reg) (cond (ms_do_m1_flag p p.stat_reg) 3 1) t in
+    record (set_ev q 2 (w64 (t + shl_ds q 70224))) { vblank_edge = true }
+
+abbrev pub mem_lyc : PpuCore → ℕ → PpuCore
+mem_lyc p t =
+    let q = lyc_do_event_state p in
+    let q2 = cond (lyc_flag p) (flag_irq q 2 t) q in
+    set_ev q2 3 q2.lyc_time
+
+abbrev pub mem_spritemap : PpuCore → ℕ → PpuCore
+mem_spritemap p t =
+    mode3_cycles_change (set_ev (do_event p t) 4 (do_event_result p t))
+
+abbrev pub mem_m0_flagged : PpuCore → ℕ → PpuCore
+mem_m0_flagged p t =
+    let q = ms_set p p.lyc_src p.stat_reg in
+    cond (ms_do_m0_flag p p.ly p.stat_reg) (flag_irq q 2 t) q
+
+abbrev pub mem_m0 : PpuCore → ℕ → PpuCore
+mem_m0 p t =
+    let q = mem_m0_flagged p t in
+    cond (not (eqb (bit_and q.stat_reg 8) 0)) (predict_ev q 7 166) (set_ev q 7 disabled)
+
+abbrev pub mem_wy2 : PpuCore → PpuCore
+mem_wy2 p = set_ev (mode3_cycles_change (record p { wy2 = p.wy })) 1 disabled
+
+abbrev pub mem_event : PpuCore → ℕ → ℕ → PpuCore
+mem_event p idx t =
+    cond (eqb idx 2) (mem_m1 p t)
+    (cond (eqb idx 3) (mem_lyc p t)
+    (cond (eqb idx 4) (mem_spritemap p t)
+    (cond (eqb idx 5) (predict_hdma (flag_hdma_video p))
+    (cond (eqb idx 6) (mode2_irq_event p t)
+    (cond (eqb idx 7) (mem_m0 p t)
+    (cond (eqb idx 0) (set_ev (flag_irq p 2 0) 0 disabled)
+    (mem_wy2 p)))))))
+
+abbrev pub schedule_events : PpuCore → ℕ → PpuCore
+schedule_events p t =
+    let c = set_ev p 4 (schedule p t) in
+    let c2 = set_ev c 3 c.lyc_time in
+    let c3 = set_ev c2 2 (mode1_irq_schedule c2 t) in
+    set_ev c3 6 (mode2_irq_schedule c3 c3.stat_reg t)
+
+abbrev pub schedule_m0 : PpuCore → Bool → PpuCore
+schedule_m0 p from_m0 =
+    cond (cond from_m0 (not (eqb (ev_at p 7) disabled)) (not (eqb (bit_and p.stat_reg 8) 0)))
+        (predict_ev p 7 166)
+        p
+
+abbrev pub schedule_hdma : PpuCore → PpuCore
+schedule_hdma p = cond (not (eqb (ev_at p 5) disabled)) (set_ev p 5 p.next_m0_time) p
+
+abbrev pub schedule_all : PpuCore → ℕ → Bool → PpuCore
+schedule_all p t from_m0 =
+    let a = lyc_reschedule (predict_m0 p) t in
+    let b = record a { ev_ly = a.ly_time } in
+    schedule_hdma (schedule_m0 (schedule_events b t) from_m0)
+
+-- ---- Catching up: the event loop and what reads the mode-0 time. ----
+
+-- The LY counter's event.
+abbrev pub ly_turn : PpuCore → PpuCore
+ly_turn p =
+    let q = ly_event p in
+    record q { ev_ly = q.ly_time }
+
+-- One turn of `update`: the renderer up to the event's time, then the event.
+abbrev pub update_step : PpuCore → ℕ → Bool → ℕ → PpuCore
+update_step p idx ly_first t =
+    let q = update p t in
+    cond ly_first (ly_turn q) (mem_event q idx t)
+
+abbrev pub update_loop : ℕ → PpuCore → ℕ → PpuCore
+update_loop zero p tc = p
+update_loop (suc k) p tc =
+    let me = next_mem_event p in
+    let ly_first = leb p.ev_ly me.0 in
+    let t = cond ly_first p.ev_ly me.0 in
+    cond (ltb tc t) p (update_loop k (update_step p me.1 ly_first t) tc)
+
+abbrev pub lcd_off : PpuCore → Bool
+lcd_off p = eqb (bit_and p.lcdc 128) 0
+
+unfoldable pub catch_up : PpuCore → ℕ → PpuCore
+catch_up p tc = cond (lcd_off p) p (update (update_loop 10000 p tc) tc)
+
+abbrev pub m0_refresh : PpuCore → ℕ → PpuCore
+m0_refresh p tc = cond (leb p.next_m0_time tc) (predict_m0 (catch_up p tc)) p
+
+abbrev pub m0_result : PpuCore → ℕ
+m0_result p = cond (ltb p.next_m0_time p.ly_time) p.next_m0_time p.last_m0_time
+
+abbrev pub m0_time : PpuCore → ℕ → PpuCore × ℕ
+m0_time p tc =
+    let q = m0_refresh p tc in
+    (q, m0_result q)
+
+abbrev pub hdma_at : PpuCore × ℕ → ℕ → PpuCore × Bool
+hdma_at r tc = (r.0, hdma_period r.0 r.1 tc)
+
+abbrev pub is_hdma_period : PpuCore → ℕ → PpuCore × Bool
+is_hdma_period p tc = cond (lcd_off p) (p, false) (hdma_at (m0_time (catch_up p tc) tc) tc)
+
+abbrev pub enable_hdma_on : PpuCore × ℕ → ℕ → PpuCore
+enable_hdma_on r tc =
+    let s = cond (hdma_period r.0 r.1 (w64 (tc + 4))) (flag_hdma_video r.0) r.0 in
+    set_ev s 5 s.next_m0_time
+
+abbrev pub enable_hdma : PpuCore → PpuCore
+enable_hdma p =
+    cond (lcd_off p)
+        (record p { hdma_request = true })
+        (enable_hdma_on (m0_time (catch_up p p.cc) p.cc) p.cc)
+
+-- ---- Blocking (LCD::vramReadable etc.) ----
+
+abbrev pub inactive : PpuCore → ℕ → Bool
+inactive p tc = inactive_after_enable p tc
+
+-- Accessible from `from` on: two cycles before the mode-0 time of this line.
+abbrev pub from_m0 : PpuCore × ℕ → ℕ → PpuCore × Bool
+from_m0 r tc = (r.0, leb r.1 (w64 (tc + 2)))
+
+abbrev pub vram_at : PpuCore → ℕ → ℕ → PpuCore × Bool
+vram_at q tc limit =
+    cond (lcd_off q || leb 144 q.ly)
+        (q, true)
+        (cond (inactive q (w64 (sub64 (w64 (tc + 1)) (cgbu q) + dsu q)))
+            (q, true)
+            (cond (ltb (line_cycles q tc + dsu q) limit)
+                (q, true)
+                (from_m0 (m0_time q tc) tc)))
+
+abbrev pub vram_readable : PpuCore → ℕ → PpuCore × Bool
+vram_readable p tc =
+    let q = catch_up p tc in
+    vram_at q tc (76 + 3 * cgbu q)
+
+abbrev pub vram_writable : PpuCore → ℕ → PpuCore × Bool
+vram_writable p tc = vram_at (catch_up p tc) tc 79
+
+abbrev pub cgbp_after : PpuCore × ℕ → ℕ → PpuCore × Bool
+cgbp_after r tc = (r.0, leb (w64 (r.1 + 2)) tc)
+
+abbrev pub cgbp_at : PpuCore → ℕ → PpuCore × Bool
+cgbp_at q tc =
+    cond (lcd_off q || leb 144 q.ly || inactive q tc)
+        (q, true)
+        (cond (ltb (line_cycles q tc + dsu q) 80)
+            (q, true)
+            (cgbp_after (m0_time q tc) tc))
+
+abbrev pub cgbp_accessible : PpuCore → ℕ → PpuCore × Bool
+cgbp_accessible p tc = cgbp_at (catch_up p tc) tc
+
+-- The last cycles of a line: OAM belongs to the next one.
+abbrev pub oam_next_line : PpuCore → Bool
+oam_next_line p = leb 143 p.ly && ltb p.ly 153
+
+abbrev pub oam_readable_at : PpuCore → ℕ → PpuCore × Bool
+oam_readable_at q tc =
+    cond (leb (456 + dsu q) (line_cycles q tc + 4))
+        (q, oam_next_line q)
+        (cond (leb 144 q.ly) (q, true) (from_m0 (m0_time q tc) tc))
+
+abbrev pub oam_readable : PpuCore → ℕ → PpuCore × Bool
+oam_readable p tc =
+    cond (lcd_off p || inactive p (w64 (tc + 4)))
+        (p, true)
+        (oam_readable_at (catch_up p tc) tc)
+
+abbrev pub oam_write_end : PpuCore × ℕ → ℕ → Bool → PpuCore × Bool
+oam_write_end r tc late = (r.0, leb r.1 (w64 (tc + 2)) || late)
+
+abbrev pub oam_writable_at : PpuCore → ℕ → PpuCore × Bool
+oam_writable_at q tc =
+    let lc = line_cycles q tc in
+    cond (leb 456 (lc + 3 + cgbu q))
+        (q, oam_next_line q)
+        (cond (leb 144 q.ly)
+            (q, true)
+            (oam_write_end (m0_time q tc) tc (eqb lc 76 && not q.cgb)))
+
+abbrev pub oam_writable : PpuCore → ℕ → PpuCore × Bool
+oam_writable p tc =
+    cond (lcd_off p || inactive p (w64 (tc + 4 + dsu p)))
+        (p, true)
+        (oam_writable_at (catch_up p tc) tc)
+
+-- ---- CPU reads. ----
+
+-- The comparator's LY=LYC bit, added to the mode bits.
+abbrev pub stat_lyc : PpuCore × ℕ → ℕ → ℕ → PpuCore × ℕ
+stat_lyc r lyc tc =
+    let c = lyc_cmp_ly r.0 tc in
+    (r.0, cond (eqb lyc c.0 && ltb_ℤ (pos 2) c.1) (bit_or r.1 4) r.1)
+
+abbrev pub stat_vblank : PpuCore → ℤ → PpuCore × ℕ
+stat_vblank q frame =
+    (q, cond (leb_ℤ (pos 65662) frame && ltb_ℤ frame (pos (70220 + dsu q))) 1 0)
+
+abbrev pub stat_oam : PpuCore → ℕ → PpuCore × ℕ
+stat_oam q tc = (q, cond (not (inactive q (w64 (tc + 1)))) 2 0)
+
+abbrev pub stat_draw : PpuCore × ℕ → ℕ → PpuCore × ℕ
+stat_draw r tc = (r.0, cond (ltb (w64 (tc + 2)) r.1 && not (inactive r.0 (w64 (tc + 1)))) 3 0)
+
+abbrev pub stat_mode_at : PpuCore → ℤ → ℤ → ℕ → PpuCore × ℕ
+stat_mode_at q line frame tc =
+    cond (leb_ℤ (pos 65661) frame && ltb_ℤ frame (pos 70221))
+        (stat_vblank q frame)
+        (cond (ltb_ℤ line (pos 77) || leb_ℤ (pos 453) line)
+            (stat_oam q tc)
+            (stat_draw (m0_time q tc) tc))
+
+abbrev pub stat_line : PpuCore → ℕ → ℤ
+stat_line q tc =
+    let t = time_to_next_ly q tc in
+    pos 456 -ℤ cond q.ds (floor_div t 2) t
+
+abbrev pub get_stat_at : PpuCore → ℕ → ℕ → PpuCore × ℕ
+get_stat_at q lyc tc =
+    let line = stat_line q tc in
+    stat_lyc (stat_mode_at q line (pos (q.ly * 456) +ℤ line) tc) lyc tc
+
+abbrev pub get_stat : PpuCore → ℕ → ℕ → PpuCore × ℕ
+get_stat p lyc tc = cond (lcd_off p) (p, 0) (get_stat_at (catch_up p tc) lyc tc)
+
+abbrev pub ly_refresh : PpuCore → ℕ → PpuCore
+ly_refresh p tc = cond (leb p.ly_time tc) (catch_up p tc) p
+
+abbrev pub ly_read : PpuCore → ℕ → PpuCore × ℕ
+ly_read q tc = (q, ly_value q tc)
+
+abbrev pub get_ly_reg : PpuCore → ℕ → PpuCore × ℕ
+get_ly_reg p tc = cond (lcd_off p) (p, 0) (ly_read (ly_refresh p tc) tc)
+
+abbrev pub color_at : PpuCore × Bool → Bool → PpuCore × ℕ
+color_at r bg =
+    cond (not r.1)
+        (r.0, 255)
+        (cond bg
+            (r.0, at r.0.bg_pal (bit_and r.0.io_bcps 63))
+            (r.0, at r.0.obj_pal (bit_and r.0.io_ocps 63)))
+
+abbrev pub read_color : PpuCore → Bool → ℕ → PpuCore × ℕ
+read_color p bg tc = cond (not p.cgb) (p, 255) (color_at (cgbp_accessible p tc) bg)
+
+-- The registers a read takes as they are.
+abbrev pub io_value : PpuCore → ℕ → ℕ
+io_value p addr =
+    cond (eqb addr 65344) p.io_lcdc
+    (cond (eqb addr 65346) p.io_scy
+    (cond (eqb addr 65347) p.io_scx
+    (cond (eqb addr 65349) p.io_lyc
+    (cond (eqb addr 65350) p.io_dma
+    (cond (eqb addr 65351) p.io_bgp
+    (cond (eqb addr 65352) p.io_obp0
+    (cond (eqb addr 65353) p.io_obp1
+    (cond (eqb addr 65354) p.io_wy
+    (cond (eqb addr 65355) p.io_wx
+    (cond (eqb addr 65359) p.io_vbk
+    (cond (eqb addr 65384) p.io_bcps
+    (cond (eqb addr 65386) p.io_ocps
+    (cond (eqb addr 65388) p.io_opri 255)))))))))))))
+
+abbrev pub stat_reg_read : PpuCore × ℕ → ℕ → PpuCore × ℕ
+stat_reg_read r io = (r.0, bit_or io r.1)
+
+abbrev pub read_reg : PpuCore → ℕ → ℕ → PpuCore × ℕ
+read_reg p addr tc =
+    cond (eqb addr 65345)
+        (stat_reg_read (get_stat p p.io_lyc tc) p.io_stat)
+        (cond (eqb addr 65348)
+            (get_ly_reg p tc)
+            (cond (eqb addr 65385)
+                (read_color p true tc)
+                (cond (eqb addr 65387)
+                    (read_color p false tc)
+                    (p, io_value p addr))))
+
+abbrev pub vram_read : PpuCore × Bool → ℕ → PpuCore × ℕ
+vram_read r addr =
+    cond (not r.1) (r.0, 255) (r.0, at r.0.vram (vram_index r.0 addr))
+
+abbrev pub oam_byte : PpuCore → ℕ → ℕ
+oam_byte p a = cond (ltb a 160) (at p.oam a) (at p.extra_oam (a - 160))
+
+abbrev pub oam_read : PpuCore × Bool → ℕ → PpuCore × ℕ
+oam_read r addr =
+    cond (not r.1 || r.0.oam_dma) (r.0, 255) (r.0, oam_byte r.0 (bit_and addr 255))
+
+abbrev pub cpu_read : PpuCore → ℕ → PpuCore × ℕ
+cpu_read p addr =
+    cond (leb 32768 addr && leb addr 40959)
+        (vram_read (vram_readable p p.cc) addr)
+        (cond (leb 65024 addr && leb addr 65279)
+            (oam_read (oam_readable p p.cc) addr)
+            (read_reg p addr p.cc))
+
+-- ---- The speed switch. ----
+
+abbrev pub speed_vc : PpuCore → ℕ
+speed_vc p = cond (lcd_off p) 0 (frame_cycles p p.now)
+
+abbrev pub speed_scan : PpuCore → PpuCore
+speed_scan p =
+    let now0 = p.now in
+    let q = reader_update (record p { now = sub64 now0 (dsu p) }) now0 in
+    let r = record q { oam_lu = sub64 q.oam_lu (sub64 now0 q.now) } in
+    record r { ds = not r.ds }
+
+abbrev pub speed_again : PpuCore → PpuCore
+speed_again p = cond (lcd_off p) p (schedule_all p p.now true)
+
+abbrev pub speed_reset : PpuCore → ℕ → PpuCore
+speed_reset p vc =
+    let q = speed_scan p in
+    speed_again (reset q vc q.now)
+
+abbrev pub speed_switched : PpuCore → PpuCore
+speed_switched p = speed_reset p (speed_vc p)
+
+abbrev pub speed_change : PpuCore → ℕ → PpuCore
+speed_change p tc = speed_switched (catch_up p tc)
+
+-- ---- Register and memory writes. ----
+
+abbrev pub lcd_io_off : PpuCore → Bool
+lcd_io_off p = eqb (bit_and p.io_lcdc 128) 0
+
+abbrev pub changed : ℕ → ℕ → ℕ → Bool
+changed old d mask = not (eqb (bit_and (bit_xor old d) mask) 0)
+
+abbrev pub scx_change : PpuCore → ℕ → ℕ → PpuCore
+scx_change p v tc =
+    mode3_cycles_change (record (catch_up p (w64 (tc + 2 * cgbu p))) { scx = v })
+
+abbrev pub scy_change : PpuCore → ℕ → ℕ → PpuCore
+scy_change p v tc = record (catch_up p (w64 (tc + 2 * cgbu p))) { scy = v }
+
+abbrev pub wx_change : PpuCore → ℕ → ℕ → PpuCore
+wx_change p v tc =
+    mode3_cycles_change (record (catch_up p (w64 (tc + 1 + cgbu p))) { wx = v })
+
+abbrev pub wy_now : PpuCore → PpuCore
+wy_now p = mode3_cycles_change (record p { wy2 = p.wy })
+
+abbrev pub wy_later : PpuCore → ℕ → PpuCore
+wy_later q tc =
+    cond (q.cgb && not (lcd_off q))
+        (set_ev q 1 (sub64 (w64 (tc + 6)) (dsu q)))
+        (wy_now (catch_up q (w64 (tc + 2))))
+
+abbrev pub wy_change : PpuCore → ℕ → ℕ → PpuCore
+wy_change p v tc = wy_later (record (catch_up p (w64 (tc + 1 + cgbu p))) { wy = v }) tc
+
+abbrev pub oam_scan_again : PpuCore → ℕ → PpuCore
+oam_scan_again q tc =
+    let r = change q tc in
+    set_ev r 4 (schedule r tc)
+
+abbrev pub oam_change : PpuCore → ℕ → PpuCore
+oam_change p tc = cond (lcd_off p) p (oam_scan_again (catch_up p tc) tc)
+
+abbrev pub dmg_store : PpuCore → ℕ → ℕ → PpuCore
+dmg_store p which v =
+    cond (eqb which 0)
+        (record p { io_bgp = v })
+        (cond (eqb which 1) (record p { io_obp0 = v }) (record p { io_obp1 = v }))
+
+abbrev pub dmg_recolor : PpuCore → ℕ → ℕ → ℕ → PpuCore
+dmg_recolor p which v tc =
+    cond (not p.cgb || p.cgb_dmg) (dmg_palette_change (catch_up p tc) which v) p
+
+abbrev pub write_dmg_palette : PpuCore → ℕ → ℕ → ℕ → PpuCore
+write_dmg_palette p which v tc = dmg_store (dmg_recolor p which v tc) which v
+
+abbrev pub color_store : PpuCore × Bool → Bool → ℕ → ℕ → ℕ → PpuCore
+color_store r bg index v tc =
+    cond r.1 (cgb_color_change (catch_up r.0 tc) bg index v) r.0
+
+abbrev pub color_set : PpuCore → Bool → ℕ → ℕ → ℕ → ℕ → PpuCore
+color_set p bg index current v tc =
+    cond (eqb current v) p (color_store (cgbp_accessible p tc) bg index v tc)
+
+abbrev pub color_index : PpuCore → Bool → ℕ → PpuCore
+color_index p bg next =
+    cond bg (record p { io_bcps = next }) (record p { io_ocps = next })
+
+abbrev pub color_next : ℕ → Bool → ℕ
+color_next reg compat =
+    bit_or (bit_and reg 192) (bit_and ((bit_and reg 63 + cond compat 0 (reg / 128)) % 256) 63)
+
+abbrev pub color_current : PpuCore → Bool → ℕ → ℕ
+color_current p bg index = cond bg (at p.bg_pal index) (at p.obj_pal index)
+
+abbrev pub color_reg : PpuCore → Bool → ℕ
+color_reg p bg = cond bg p.io_bcps p.io_ocps
+
+abbrev pub color_write : PpuCore → Bool → ℕ → ℕ → ℕ → PpuCore
+color_write p bg reg v tc =
+    color_index
+        (color_set p bg (bit_and reg 63) (color_current p bg (bit_and reg 63)) v tc)
+        bg (color_next reg p.cgb_dmg)
+
+abbrev pub write_color : PpuCore → Bool → ℕ → ℕ → PpuCore
+write_color p bg v tc = cond (not p.cgb) p (color_write p bg (color_reg p bg) v tc)
+
+-- ---- STAT and LYC writes. ----
+
+abbrev pub dmg_m0_late : PpuCore × ℕ → PpuCore × ℕ
+dmg_m0_late r = (r.0, r.1)
+
+abbrev pub dmg_m0 : PpuCore → ℕ → ℕ → PpuCore × ℕ
+dmg_m0 p m0 tc =
+    cond (eqb m0 disabled && ltb (sub64 p.ly_time tc) 216)
+        (predicted_next_xpos_time (catch_up p tc) 166)
+        (p, m0)
+
+abbrev pub dmg_draw : PpuCore × ℕ → ℕ → Bool → PpuCore × Bool
+dmg_draw r old hit =
+    cond (eqb r.1 disabled || ltb r.1 r.0.ly_time)
+        (r.0, hit && eqb (bit_and old 64) 0)
+        (r.0, eqb (bit_and old 8) 0 && not (hit && not (eqb (bit_and old 64) 0)))
+
+abbrev pub dmg_trigger : PpuCore → ℕ → Bool → ℕ → PpuCore × Bool
+dmg_trigger p old hit tc =
+    cond (ltb p.ly 144)
+        (dmg_draw (dmg_m0 p (ev_at p 7) tc) old hit)
+        (p, eqb (bit_and old 16) 0 && not (hit && not (eqb (bit_and old 64) 0)))
+
+abbrev pub stat_triggers_dmg : PpuCore → ℕ → ℕ → PpuCore × Bool
+stat_triggers_dmg p old tc =
+    dmg_trigger p old (eqb (lyc_cmp_ly p tc).0 p.lyc_src) tc
+
+abbrev pub stat_fire : PpuCore × Bool → PpuCore
+stat_fire r = cond r.1 (flag_irq r.0 2 0) r.0
+
+abbrev pub stat_m0_on : PpuCore → ℕ → ℕ → PpuCore
+stat_m0_on p d tc =
+    cond (not (eqb (bit_and d 8) 0) && eqb (ev_at p 7) disabled)
+        (predict_ev (catch_up p tc) 7 166)
+        p
+
+abbrev pub stat_events : PpuCore → ℕ → ℕ → PpuCore
+stat_events p d tc =
+    let q = set_ev p 6 (mode2_irq_schedule p d tc) in
+    set_ev q 3 q.lyc_time
+
+abbrev pub stat_check : PpuCore → ℕ → ℕ → ℕ → PpuCore
+stat_check p old d tc =
+    cond p.cgb
+        (stat_fire (p, stat_triggers_cgb p old d tc))
+        (stat_fire (stat_triggers_dmg p old tc))
+
+abbrev pub stat_on : PpuCore → ℕ → ℕ → ℕ → PpuCore
+stat_on p old d tc = stat_check (stat_events (stat_m0_on p d tc) d tc) old d tc
+
+abbrev pub stat_apply : PpuCore → ℕ → ℕ → ℕ → PpuCore
+stat_apply p old d tc = cond (lcd_off p) p (stat_on p old d tc)
+
+abbrev pub stat_changed : PpuCore → ℕ → ℕ → ℕ → PpuCore
+stat_changed q old d tc =
+    ms_stat_change (stat_apply (lyc_stat_change (record q { stat_reg = d }) d tc) old d tc) d tc
+
+abbrev pub lcdstat_change : PpuCore → ℕ → ℕ → PpuCore
+lcdstat_change p d tc =
+    let q = catch_up p tc in
+    stat_changed q q.stat_reg d tc
+
+abbrev pub stat_off_irq : PpuCore → ℕ → PpuCore
+stat_off_irq q mask =
+    cond (lcd_io_off q && not (eqb (bit_and q.io_stat 4) 0) && eqb (bit_and q.io_stat 64) 0
+            && not (eqb (bit_and mask 64) 0))
+        (flag_irq q 2 0)
+        q
+
+abbrev pub stat_store : PpuCore → ℕ → PpuCore
+stat_store q d =
+    record q { io_stat = bit_or (bit_and q.io_stat 135) (bit_and d 120) }
+
+abbrev pub write_stat_on : PpuCore → ℕ → PpuCore
+write_stat_on q d = stat_store (stat_off_irq q (cond q.cgb d 255)) d
+
+abbrev pub write_stat : PpuCore → ℕ → ℕ → PpuCore
+write_stat p d tc = write_stat_on (lcdstat_change p d tc) d
+
+abbrev pub lyc_fire : PpuCore → ℕ → PpuCore
+lyc_fire p tc =
+    cond (p.cgb && not p.ds) (set_ev p 0 (w64 (tc + 5))) (flag_irq p 2 0)
+
+abbrev pub lyc_on : PpuCore → ℕ → ℕ → ℕ → PpuCore
+lyc_on p old d tc = cond (lyc_triggers p old d tc) (lyc_fire p tc) p
+
+abbrev pub lyc_apply : PpuCore → ℕ → ℕ → ℕ → PpuCore
+lyc_apply p old d tc = cond (lcd_off p) p (lyc_on (set_ev p 3 p.lyc_time) old d tc)
+
+abbrev pub lyc_changed : PpuCore → ℕ → ℕ → ℕ → PpuCore
+lyc_changed q old d tc =
+    lyc_apply (ms_lyc_change (lyc_lyc_change q d tc) d tc) old d tc
+
+abbrev pub lyc_change : PpuCore → ℕ → ℕ → PpuCore
+lyc_change p d tc =
+    cond (eqb d p.lyc_src) p (lyc_changed (catch_up p tc) p.lyc_src d tc)
+
+-- ---- LCDC writes. ----
+
+abbrev pub no_events : List ℕ
+no_events =
+    disabled ∷ disabled ∷ disabled ∷ disabled ∷ disabled ∷ disabled ∷ disabled ∷ disabled ∷ []
+
+abbrev pub power_clear : PpuCore → PpuCore
+power_clear q = record q { ev = set no_events 5 (ev_at q 5) }
+
+abbrev pub power_on : PpuCore → ℕ → PpuCore
+power_on q tc =
+    let a = lyc_lcd_reset q in
+    schedule_all (power_clear (record a { ms_lyc = a.lyc_src })) tc false
+
+abbrev pub lcdc_power : PpuCore → ℕ → ℕ → PpuCore
+lcdc_power q d tc =
+    cond (eqb (bit_and d 128) 0) (record q { ev = no_events }) (power_on q tc)
+
+abbrev pub mode3_if : Bool → PpuCore → PpuCore
+mode3_if go p = cond go (mode3_cycles_change p) p
+
+abbrev pub sprites_at : PpuCore → ℕ → PpuCore
+sprites_at p t = set_ev p 4 (schedule p t)
+
+abbrev pub sprites_if : Bool → PpuCore → ℕ → PpuCore
+sprites_if go p t = cond go (sprites_at p t) p
+
+abbrev pub lcdc_cgb_late : PpuCore → ℕ → ℕ → ℕ → PpuCore
+lcdc_cgb_late a old d tc =
+    let b = set_lcdc (catch_up a (w64 (tc + 2))) d (w64 (tc + 2)) in
+    mode3_if (changed old d 32) (sprites_if (changed old d 4) b (w64 (tc + 2)))
+
+abbrev pub lcdc_cgb : PpuCore → ℕ → ℕ → ℕ → PpuCore
+lcdc_cgb p old d tc =
+    lcdc_cgb_late
+        (set_lcdc (catch_up p (w64 (tc + 1))) (bit_or (bit_and old 239) (bit_and d 16)) (w64 (tc + 1)))
+        old d tc
+
+abbrev pub lcdc_dmg_size : PpuCore → ℕ → ℕ → PpuCore
+lcdc_dmg_size a d tc =
+    sprites_at (set_lcdc (catch_up a (w64 (tc + 2))) d (w64 (tc + 2))) (w64 (tc + 2))
+
+abbrev pub lcdc_dmg_late : PpuCore → ℕ → ℕ → ℕ → PpuCore
+lcdc_dmg_late a old d tc =
+    mode3_if (changed old d 34) (cond (changed old d 4) (lcdc_dmg_size a d tc) a)
+
+abbrev pub lcdc_dmg : PpuCore → ℕ → ℕ → ℕ → PpuCore
+lcdc_dmg p old d tc =
+    lcdc_dmg_late (set_lcdc (catch_up p tc) (bit_or (bit_and old 4) (bit_and d 251)) tc) old d tc
+
+abbrev pub lcdc_same_power : PpuCore → ℕ → ℕ → ℕ → PpuCore
+lcdc_same_power p old d tc =
+    cond (eqb (bit_and d 128) 0)
+        (set_lcdc (catch_up p tc) d tc)
+        (cond p.cgb (lcdc_cgb p old d tc) (lcdc_dmg p old d tc))
+
+abbrev pub lcdc_change : PpuCore → ℕ → ℕ → PpuCore
+lcdc_change p d tc =
+    cond (changed p.lcdc d 128)
+        (lcdc_power (set_lcdc (catch_up p tc) d tc) d tc)
+        (lcdc_same_power p p.lcdc d tc)
+
+abbrev pub lcd_on_irq : PpuCore → ℕ → PpuCore
+lcd_on_irq q stat =
+    cond (not (eqb (bit_and q.io_stat 64) 0) && eqb q.io_lyc 0 && eqb (bit_and stat 4) 0)
+        (flag_irq q 2 0)
+        q
+
+abbrev pub lcd_off_blank : PpuCore → Bool → PpuCore
+lcd_off_blank q hdma =
+    let b = record q { off_cycles = sub64 (shl_ds q 70224) (shl_ds q 1824) } in
+    cond hdma (record b { hdma_request = true }) b
+
+abbrev pub lcd_off_state : PpuCore → ℕ → Bool → PpuCore
+lcd_off_state q stat hdma =
+    lcd_off_blank (record q { io_stat = bit_or q.io_stat (bit_and stat 4) }) hdma
+
+abbrev pub lcdc_after : PpuCore → ℕ → ℕ → Bool → PpuCore
+lcdc_after q d stat hdma =
+    let a = record q { io_stat = bit_and q.io_stat 248 } in
+    cond (eqb (bit_and d 128) 0) (lcd_off_state a stat hdma) (lcd_on_irq a stat)
+
+abbrev pub lcdc_switch_from : PpuCore × ℕ → ℕ → ℕ → PpuCore
+lcdc_switch_from r d tc =
+    lcdc_after (lcdc_change r.0 d tc) d r.1 (not (eqb (ev_at r.0 5) disabled))
+
+abbrev pub lcdc_stat : PpuCore → ℕ → ℕ → PpuCore × ℕ
+lcdc_stat p d tc =
+    cond (eqb (bit_and d 128) 0) (get_stat p p.io_lyc tc) (p, p.io_stat)
+
+abbrev pub lcdc_written : PpuCore → ℕ → ℕ → PpuCore
+lcdc_written p d tc =
+    cond (changed p.io_lcdc d 128)
+        (lcdc_switch_from (lcdc_stat p d tc) d tc)
+        (lcdc_change p d tc)
+
+abbrev pub lcdc_store : PpuCore → ℕ → PpuCore
+lcdc_store q d = record q { io_lcdc = d }
+
+abbrev pub write_lcdc : PpuCore → ℕ → ℕ → PpuCore
+write_lcdc p d tc =
+    cond (eqb p.io_lcdc d) p (lcdc_store (lcdc_written p d tc) d)
+
+-- ---- The write port. ----
+
+-- The registers a write only stores.
+abbrev pub io_store : PpuCore → ℕ → ℕ → PpuCore
+io_store p addr v =
+    cond (eqb addr 65350) (record p { io_dma = v })
+    (cond (eqb addr 65359)
+        (cond (p.cgb && not p.cgb_dmg)
+            (record p { vram_bank = bit_and v 1; io_vbk = bit_or 254 v }) p)
+    (cond (eqb addr 65384) (cond p.cgb (record p { io_bcps = bit_or v 64 }) p)
+    (cond (eqb addr 65386) (cond p.cgb (record p { io_ocps = bit_or v 64 }) p)
+    (cond (eqb addr 65388) (cond p.cgb (record p { io_opri = bit_or v 254 }) p) p))))
+
+abbrev pub reg_scy : PpuCore → ℕ → ℕ → PpuCore
+reg_scy p v tc = record (scy_change p v tc) { io_scy = v }
+
+abbrev pub reg_scx : PpuCore → ℕ → ℕ → PpuCore
+reg_scx p v tc = record (scx_change p v tc) { io_scx = v }
+
+abbrev pub reg_lyc : PpuCore → ℕ → ℕ → PpuCore
+reg_lyc p v tc = record (lyc_change p v tc) { io_lyc = v }
+
+abbrev pub reg_wy : PpuCore → ℕ → ℕ → PpuCore
+reg_wy p v tc = record (wy_change p v tc) { io_wy = v }
+
+abbrev pub reg_wx : PpuCore → ℕ → ℕ → PpuCore
+reg_wx p v tc = record (wx_change p v tc) { io_wx = v }
+
+abbrev pub write_reg_high : PpuCore → ℕ → ℕ → ℕ → PpuCore
+write_reg_high p addr v tc =
+    cond (eqb addr 65351) (write_dmg_palette p 0 v tc)
+    (cond (eqb addr 65352) (write_dmg_palette p 1 v tc)
+    (cond (eqb addr 65353) (write_dmg_palette p 2 v tc)
+    (cond (eqb addr 65354) (reg_wy p v tc)
+    (cond (eqb addr 65355) (reg_wx p v tc)
+    (cond (eqb addr 65385) (write_color p true v tc)
+    (cond (eqb addr 65387) (write_color p false v tc)
+        (io_store p addr v)))))))
+
+abbrev pub write_reg : PpuCore → ℕ → ℕ → ℕ → PpuCore
+write_reg p addr v tc =
+    cond (eqb addr 65344) (write_lcdc p v tc)
+    (cond (eqb addr 65345) (write_stat p v tc)
+    (cond (eqb addr 65346) (reg_scy p v tc)
+    (cond (eqb addr 65347) (reg_scx p v tc)
+    (cond (eqb addr 65349) (reg_lyc p v tc)
+        (write_reg_high p addr v tc)))))
+
+abbrev pub vram_store : PpuCore → ℕ → ℕ → PpuCore
+vram_store p addr v = record p { vram = set p.vram (vram_index p addr) v }
+
+abbrev pub vram_written : PpuCore × Bool → ℕ → ℕ → ℕ → PpuCore
+vram_written r tc addr v =
+    cond r.1 (vram_store (catch_up r.0 tc) addr v) r.0
+
+abbrev pub oam_store : PpuCore → ℕ → ℕ → PpuCore
+oam_store p a v =
+    cond (ltb a 160)
+        (record p { oam = set p.oam a v })
+        (record p { extra_oam = set p.extra_oam (a - 160) v })
+
+abbrev pub oam_written : PpuCore × Bool → ℕ → ℕ → ℕ → PpuCore
+oam_written r tc a v =
+    cond (r.1 && not r.0.oam_dma && (ltb a 160 || r.0.cgb))
+        (oam_store (oam_change r.0 tc) a v)
+        r.0
+
+abbrev pub cpu_write : PpuCore → ℕ → ℕ → PpuCore
+cpu_write p addr v =
+    cond (leb 32768 addr && leb addr 40959)
+        (vram_written (vram_writable p p.cc) p.cc addr v)
+        (cond (leb 65024 addr && leb addr 65279)
+            (oam_written (oam_writable p p.cc) p.cc (bit_and addr 255) v)
+            (write_reg p addr v p.cc))
+
+-- The write port: the timing state after a CPU write.
+abbrev pub write_port : PpuCore → ℕ → ℕ → PpuCore
+write_port p addr v = refresh_ev_next (cpu_write p addr v)

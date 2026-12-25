@@ -6,7 +6,7 @@
 from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
 from native.Bool use eqb, leb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.Option use some
+from std.Option use none, some
 from Rattle.cpu.specs.Alu use
     add_a, add_f, add_hl_f, add_hl_value, bit_f, carry_in, daa_a, daa_f, dec_f, dec_value, flags,
     inc_f, inc_value, pair, shift_f, shift_value, signed, sp_offset_f, sp_offset_value, sub_a, sub_f
@@ -14,7 +14,7 @@ from Rattle.cpu.specs.Regs use
     condition, dec16, finish, get_r, get_rr, hi8, hl, idle, inc16, lo8, pop, push, read, read_imm,
     set_r, set_rr, write, wz
 from Rattle.cpu.specs.State use
-    Core, PExec, PFetch, PHalted, PInterrupt, PLocked, PStopped, Phase
+    ARead, Core, PExec, PFetch, PHalted, PInterrupt, PLocked, PStopped, Phase
 
 -- ---- The ALU on the state ----
 
@@ -585,3 +585,67 @@ clock cpu byte pending =
       | PStopped ↦ cpu
       | PLocked ↦ cpu
     ]
+
+-- The phase tests of the console (crates/cpu/src/lib.rt `at_fetch`, `halted`, `stopped`, `locked`).
+abbrev pub is_fetch : Phase → Bool
+is_fetch PFetch = true
+is_fetch PExec = false
+is_fetch PInterrupt = false
+is_fetch PHalted = false
+is_fetch PStopped = false
+is_fetch PLocked = false
+
+abbrev pub is_halted : Phase → Bool
+is_halted PHalted = true
+is_halted PFetch = false
+is_halted PExec = false
+is_halted PInterrupt = false
+is_halted PStopped = false
+is_halted PLocked = false
+
+abbrev pub is_stopped : Phase → Bool
+is_stopped PStopped = true
+is_stopped PFetch = false
+is_stopped PExec = false
+is_stopped PInterrupt = false
+is_stopped PHalted = false
+is_stopped PLocked = false
+
+abbrev pub is_locked : Phase → Bool
+is_locked PLocked = true
+is_locked PFetch = false
+is_locked PExec = false
+is_locked PInterrupt = false
+is_locked PHalted = false
+is_locked PStopped = false
+
+-- STOP mode or a speed switch's pause ends.
+abbrev pub leave_stop : Core → Core
+leave_stop cpu = cond (is_stopped cpu.phase) (finish cpu) cpu
+
+-- The dispatch's acknowledged IF bit, taken (crates/cpu/src/lib.rt `ack`).
+abbrev pub acked : Core → Core
+acked cpu = record cpu { irq_ack = none }
+
+-- A restart at `pc`: the next cycle fetches there (crates/cpu/src/lib.rt `jump`).
+abbrev pub jump_to : Core → ℕ → Core
+jump_to cpu pc = finish (record cpu { pc = pc })
+
+-- All registers zero, about to fetch from $0000 (lib.rt `power_on`).
+abbrev pub power_on : Core
+power_on = record {
+  a = 0; f = 0; b = 0; c = 0; d = 0; e = 0; h = 0; l = 0; sp = 0; pc = 0; ime = false;
+  ime_scheduled = false; halt_bug = false; phase = PFetch; next = ARead 0; opcode = 0;
+  cb_opcode = 0; step = 0; z = 0; w = 0; irq_latch = 0; irq_ack = none; joypad_held = false;
+  idu_addr = none; gambatte_halt = false;
+}
+
+-- The hand-off from a boot ROM (lib.rt `with_regs`): the arguments are A, F, B, C, D, E, H, L,
+-- SP, PC and IME; F keeps its upper nibble.
+abbrev pub with_regs : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Core
+with_regs a f b c d e h l sp pc ime =
+    jump_to
+        (record power_on {
+            a = a; f = bit_and f 240; b = b; c = c; d = d; e = e; h = h; l = l; sp = sp; ime = ime;
+        })
+        pc

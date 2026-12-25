@@ -8,7 +8,8 @@ functions are the model's own (Gb/Dma.lean, Gb/Hdma.lean).
 
     CONSOLECHECK       the Rattle tool (default as for timercheck)
     LEAN_CONSOLECHECK  the Lean executable (default lean/.lake/build/bin/ratboy-console-check)
-    RATBOY_DIFF_CASES  cases (default 3000)
+    RATBOY_DIFF_CASES    cases (default 3000)
+    RATBOY_DIFF_TIMEOUT  seconds per checker run (default 900)
 
 The test is skipped if either executable is missing (the sandbox has no Lean), and fails instead
 with RATBOY_REQUIRE_ROMS set.
@@ -122,7 +123,8 @@ def console_case(rng):
 
 
 def run(command, data):
-    done = subprocess.run(command, input=data, capture_output=True, timeout=900)
+    limit = int(os.environ.get("RATBOY_DIFF_TIMEOUT", "900"))
+    done = subprocess.run(command, input=data, capture_output=True, timeout=limit)
     if done.returncode != 0:
         raise AssertionError((command, done.returncode, done.stderr[-2000:]))
     return done.stdout.decode("ascii").split("\n")[:-1]

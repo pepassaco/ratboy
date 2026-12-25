@@ -27,7 +27,12 @@ structure Inv (Good : Gb P A → Prop) (l : Final.L P A) : Prop where
   quiet : ∀ c, Stop.Quiet l.1 l.2.1 c
   map : l.1.boot = l.2.1.boot_mapped ∧ l.1.rom_lo = l.2.1.cart.rom_offset 0 ∧
     l.1.rom_hi = l.2.1.cart.rom_offset 0x4000 ∧ l.1.wram_hi = wram_index l.2.1 0xD000
-  room : l.2.1.counters.ticks.toNat < 2 ^ 62
+  room : l.2.1.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18
+  hold : ∀ c, Stop.QuietH l.1 l.2.1 c
+  /-- The window holds for every VRAM content (a VRAM store keeps it). -/
+  vq : ∀ c b, Stop.Win l.1.next_event l.2.1.ie l.1 (Stop.vr l.2.1 b) c
+  /-- The IF cache is exact: no IF bit moves before `if_until`, for every VRAM content. -/
+  ifc : l.1.if_valid = true → ∀ c b, Stop.Win l.1.if_until 0x1F l.1 (Stop.vr l.2.1 b) c
 
 theorem bounds {Good : Gb P A → Prop} {l : Final.L P A} (h : Inv Good l) :
     l.1.lag.synced.toNat ≤ l.1.lag.cart_at.toNat ∧ l.1.lag.cart_at.toNat ≤ l.2.1.counters.ticks.toNat := by
@@ -45,7 +50,7 @@ theorem obs_keeps_real (chunk : Bool) (stop : Stop) {Good : Gb P A → Prop} {l 
 byte at PC is not peeked or PC is in plain memory. -/
 theorem stop_agrees (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good Idle) (stop : Stop)
     (f0 : UInt64) (s0 : Nat) {l : Final.L P A} (h : Inv Good l)
-    (hlt : l.2.1.counters.ticks.toNat < l.1.next_event.toNat)
+    (hlt : l.2.1.counters.ticks.toNat < l.1.next_event.toNat ∨ l.1.lag.synced = l.2.1.counters.ticks)
     (hpk : decide (stop.opcode ≤ 0xFF) = true → plain_pc l.2.1.cpu.pc = true) :
     should_stop (real chunk l.1.lag l.2.1) l.2.2 stop f0 s0 = should_stop l.2.1 l.2.2 stop f0 s0 := by
   obtain ⟨n, w⟩ := h.lag
@@ -61,9 +66,18 @@ theorem stop_agrees (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Goo
   have hfr : (real chunk l.1.lag l.2.1).counters.frames = l.2.1.counters.frames := by
     show (flushed chunk l.1.lag l.2.1).counters.frames = _
     rw [f]
-    have e : l.1.lag.synced.toNat + n * ticks_per_t l.2.1 < l.1.next_event.toNat := by
-      have := w.len; have := w.sync; have := w.cart; omega
-    exact (h.quiet l.2.1.cart n e).2
+    rcases hlt with hlt | hsy
+    · have e : l.1.lag.synced.toNat + n * ticks_per_t l.2.1 < l.1.next_event.toNat := by
+        have := w.len; have := w.sync; have := w.cart; omega
+      exact (h.quiet l.2.1.cart n e (by have := w.len; have := w.sync; have := w.cart; have := w.tick; omega)).2
+    · have hn : n * ticks_per_t l.2.1 = 0 := by have := w.len; rw [hsy] at this; omega
+      have hn0 : n = 0 := by
+        have : 0 < ticks_per_t l.2.1 := by unfold ticks_per_t; split <;> omega
+        rcases Nat.eq_zero_or_pos n with h0 | h0
+        · exact h0
+        · exact absurd hn (Nat.pos_iff_ne_zero.mp (Nat.mul_pos h0 this))
+      subst hn0
+      rfl
   have hrom : CartRom.SameRom l.2.1.cart (real chunk l.1.lag l.2.1).cart := by
     show CartRom.SameRom l.2.1.cart (flushed chunk l.1.lag l.2.1).cart
     rw [f]
@@ -98,6 +112,77 @@ theorem stop_caught (stop : Stop) (f0 : UInt64) (s0 : Nat) (g : Gb P A) (out : O
     else read_other (tail g) g.cpu.pc) = _
   rw [hpeek]
   rfl
+
+/-- **The stop condition agrees after the loop head**, given the invariant there and that peeking
+ignores the PPU's halt flag. -/
+theorem stop_eq_obs (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good Idle) (stop : Stop)
+    (f0 : UInt64) (s0 : Nat) (l : Final.L P A) (hI : Inv Good (Final.obs chunk stop l))
+    (hpeek : ∀ (p : P) (b : Bool) (a : UInt16), PpuPort.peek (DmaPpu.set_halted p b) a = PpuPort.peek p a) :
+    should_stop (Final.obs chunk stop l).2.1 (Final.obs chunk stop l).2.2 stop f0 s0 =
+      should_stop (real chunk (Final.obs chunk stop l).1.lag (Final.obs chunk stop l).2.1)
+        (Final.obs chunk stop l).2.2 stop f0 s0 := by
+  obtain ⟨q, gb, out⟩ := l
+  revert hI
+  unfold Final.obs
+  dsimp only
+  -- the first catch-up
+  generalize hc1 : (if decide (gb.counters.ticks ≥ q.next_event) then catch_up chunk q gb else (q, gb)) = r1
+  obtain ⟨q1, gb1⟩ := r1
+  have f1 : gb1.counters.ticks.toNat < q1.next_event.toNat ∨ q1.lag.synced = gb1.counters.ticks := by
+    split at hc1
+    · right
+      injection hc1 with e1 e2
+      subst e1 e2
+      show (sync chunk q.lag gb).1.synced = (sync chunk q.lag gb).2.counters.ticks
+      exact ((Final.sync_ticks chunk q.lag gb).2).trans ((Final.sync_ticks chunk q.lag gb).1).symm
+    · left
+      injection hc1 with e1 e2
+      subst e1 e2
+      rename_i hn
+      have : ¬ (q.next_event.toNat ≤ gb.counters.ticks.toNat) := by
+        intro h; apply hn; simp only [decide_eq_true_eq, ge_iff_le, UInt64.le_iff_toNat_le]; exact h
+      omega
+  dsimp only
+  split
+  · -- the full catch-up before a peek outside plain memory
+    intro _
+    have hsy : (catch_up chunk q1 gb1).1.lag.synced = (catch_up chunk q1 gb1).2.counters.ticks := by
+      show (sync chunk q1.lag gb1).1.synced = (sync chunk q1.lag gb1).2.counters.ticks
+      exact ((Final.sync_ticks chunk q1.lag gb1).2).trans ((Final.sync_ticks chunk q1.lag gb1).1).symm
+    generalize catch_up chunk q1 gb1 = r2 at hsy
+    obtain ⟨q2, gb2⟩ := r2
+    dsimp only at hsy ⊢
+    have ec := CaseCart.cart_sync_eq q2.lag gb2
+    generalize cart_sync q2.lag gb2 = r3 at ec
+    obtain ⟨l3, g3⟩ := r3
+    injection ec with el eg
+    subst el eg
+    dsimp only
+    have hreal : real chunk (apu_flush { q2.lag with cart_at := gb2.counters.ticks }
+        (CaseCart.Sc (iter Cart.Cart.tick (hits (phase_at gb2 q2.lag q2.lag.cart_at)
+          (gb2.counters.ticks - q2.lag.cart_at).toNat 256) gb2.cart) gb2)).1
+        (apu_flush { q2.lag with cart_at := gb2.counters.ticks }
+        (CaseCart.Sc (iter Cart.Cart.tick (hits (phase_at gb2 q2.lag q2.lag.cart_at)
+          (gb2.counters.ticks - q2.lag.cart_at).toNat 256) gb2.cart) gb2)).2 =
+        tail (apu_flush { q2.lag with cart_at := gb2.counters.ticks }
+        (CaseCart.Sc (iter Cart.Cart.tick (hits (phase_at gb2 q2.lag q2.lag.cart_at)
+          (gb2.counters.ticks - q2.lag.cart_at).toNat 256) gb2.cart) gb2)).2 := by
+      apply real_caught
+      · show q2.lag.synced = _
+        rw [Stop.ticks_apu_flush]; exact hsy
+      · show gb2.counters.ticks = _
+        rw [Stop.ticks_apu_flush]; rfl
+      · rfl
+    rw [hreal, stop_caught stop f0 s0 _ out hpeek]
+  · intro hI
+    rename_i hw
+    symm
+    apply stop_agrees chunk law stop f0 s0 hI f1
+    intro hd
+    simp only [hd, Bool.true_and, Bool.not_eq_true', Bool.eq_false_iff, ne_eq] at hw
+    cases h : plain_pc gb1.cpu.pc
+    · exact (hw (by rw [h]; exact Bool.false_ne_true)).elim
+    · rfl
 
 /-! ## What one step of `quick::run` is -/
 

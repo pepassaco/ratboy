@@ -25,6 +25,18 @@ class Cli(unittest.TestCase):
             self.assertEqual((regs(out)["B"], regs(out)["C"]), (0x12, 0x34))
             self.assertEqual(int(fields(out)["frames"]), 2)
 
+    def test_frames_ends_without_a_frame_boundary(self):
+        # LCD on, LCD off, for ever: no VBlank and no 70224 dots with the LCD off. A frame then ends
+        # after 2^24 M-cycles, as Gb::run_frame does.
+        image = rom("again: ld a,$91\nldh ($40),a\nxor a\nldh ($40),a\njr again")
+        for engine in ([], ["--reference"]):
+            res = run_rom(image, "--frames", "3", *engine, timeout=600)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            out = fields(res.stdout)
+            self.assertEqual(int(out["frames"]), 3)
+            self.assertGreaterEqual(int(out["cycles"]), 3 << 24)
+            self.assertLess(int(out["cycles"]), (3 << 24) + 100)
+
     def test_serial(self):
         image = rom("ld a,$4f\ncall send\nld a,$4b\ncall send\nhang: jr hang\n" + SERIAL)
         out = self.run_ok(image, "--frames", "10", "--serial-out")

@@ -2,10 +2,18 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from RattleIntegers.Integer use magnitude, pos
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌≤◌, ◌<◌, bit_and
 from std.Path use ◌≡◌
-from native.List use get_elem?, length
-from Rattle.ppu.crate.given use palette-set_dmg-given, palette-refresh_palettes-given,
+from native.List use get_elem?, length, drop
+from std.List use ◌++◌
+from Rattle.ppu.specs.PpuStateIo use rd_le, rd_skip, rd_seg, rd_bools, rd_bools_end, rd_words, rd_words_end
+from std.Bool use false, true
+from Rattle.ppu.specs.PpuStateIo use nums_ok, map_ok
+from Rattle.ppu.crate.given use state-impl-St-a-u64n-given, state-impl-St-a-bytes-given, state-impl-St-a-bools-given, state-impl-St-a-u16s-given,
+    state-impl-St-a-u32s-given, state-impl-St-a-u64s-given, state-impl-St-a-times-given
+from Rattle.ppu.specs.PpuStateIo use le_onto, bytes_onto, bools_onto, words_onto, times_key_onto
+from Rattle.ppu.crate.given use state-in_bounds-given, palette-set_dmg-given, palette-refresh_palettes-given,
     palette-power_on_palettes-given, palette-copy_cgb_palettes_to_dmg-given
 from Rattle.ppu.crate.given use lcd-next_mem_event-given
 from Rattle.ppu.specs.PpuLcd use next_mem_event_upto
@@ -30,24 +38,63 @@ from Rattle.ppu.crate.given use
     sprites-copy_scanned-given, sprites-map_sprites-given, sprites-map_lines-given,
     sprites-ensure_sorted-given, sprites-sort_down-given
 from Rattle.ppu.specs.PpuSprites use copy_run, map_run, map_lines, sort_run, sort_shift, sort_down
+from Prim.Native.Nat use ◌+◌
+from Rattle.ppu.crate.given use fifo-pixel-overlay_object_row-given
+from Rattle.ppu.specs.PpuAbs use ppu, fifo
+from Rattle.ppu.specs.PpuFifoA use pop_shift, apply_all, apply_all_loop, apply_due, apply_due_loop, push_shift, push_pos, push_room, bg_row_upto, overlay_pad, overlay_upto
+from Prim.Native.Nat use ◌+◌
+from Rattle.ppu.crate.given use fifo-queue-apply_due-given
+from Rattle.ppu.specs.PpuAbs use ppu, fifo
+from Rattle.ppu.specs.PpuFifoA use pop_shift, apply_all, apply_all_loop, apply_due, apply_due_loop, push_shift, push_pos, push_room, bg_row_upto, overlay_pad, overlay_upto
+from Rattle.ppu.crate.given use predict-add_sprite_cycles-given
+from Rattle.ppu.specs.PpuPredict use add_loop
+
+from Rattle.ppu.crate.given use oam_bug-write_corruption-given, oam_bug-copy_row-given,
+    oam_bug-edge_read-given, oam_bug-dmg_edge_write-given
+from Rattle.ppu.specs.PpuOamBug use copy_run as spec_copy_run, copy_row as spec_copy_row, write_at as spec_write_at, scan_row as spec_scan_row, edge_read as spec_edge_read, edge_run as spec_edge_run, oam_run as spec_oam_run, dmg_edge_write as spec_dmg_edge_write
+from Rattle.ppu.crate.given use fifo-run-given, fifo-mode3-end-given, fifo-mode3-abort_line-given,
+    fifo-mode3-drop_objects-given
+from Rattle.ppu.specs.PpuFifoB use run_loop, run_step, drawn, fill, end_start, blank, abort_white,
+    drop_to
+
+
+from RattleIntegers.Integer use pos, ◌+ℤ◌, leb_ℤ, ◌≤ℤ◌
+from Rattle.ppu.crate.given use render-m3_start_f1-given, render-load_sprite_list-given,
+    render-shift_sprites-given, render-mix_sprites-given, render-skip_sprites_at_x-given,
+    render-skip_pixels-given, render-whole_tile-given, render-tile_f5-given, render-expand-given, lcd-position_state-given, impl-Ppu-next_event_cc-given
+from Rattle.ppu.specs.PpuRender use m3_start_loop, m3_start_left, nat_of, shift_down, mix_down, skip_at_x, skip_down,
+    plot_n, whole_tile_pre, whole_tile_word, tile_f5_top, tile_f5_tail, tile_f5
+from Rattle.ppu.specs.PpuRenderRun use load_sprites_upto
+from Rattle.ppu.specs.PpuSprites use ensure_sorted, num_sprites
+from Rattle.ppu.crate.given use render-run-given
+from Rattle.ppu.specs.PpuRenderRun use run_upto, run
+from Rattle.ppu.crate.given use lcd-update-given
+from Rattle.ppu.specs.PpuLcd use update_loop
+from Rattle.ppu.types use Ppu, predict-Pos as Pos
+from RattleOwnership.References use MutValue
+from Prim.Native.Nat use ◌*◌
+from RattleGenerated.Prelude use ℤ, Bool
 
 abbrev pub palette-set_dmg {𝓁} : palette-set_dmg-given {𝓁, _}
 palette-set_dmg = record {
   loop-i = λ now.
       (core now.p.old ≡ set_dmg_upto now.i (core now.args.p.old) now.args.which now.args.data)
       × (now.i ≤ 4);
+  loop-i-measure = λ now. 4 - now.i;
 }
 
 abbrev pub palette-refresh_palettes {𝓁} : palette-refresh_palettes-given {𝓁, _}
 palette-refresh_palettes = record {
   loop-i = λ now.
       (core now.p.old ≡ refresh_cgb_upto now.i (core now.args.p.old)) × (now.i ≤ 32);
+  loop-i-measure = λ now. 32 - now.i;
 }
 
 abbrev pub lcd-next_mem_event {𝓁} : lcd-next_mem_event-given {𝓁, _}
 lcd-next_mem_event = record {
   loop-i = λ now.
       ((now.best, now.idx) ≡ next_mem_event_upto (core now.args.p.now) now.i) × (now.i ≤ 8);
+  loop-i-measure = λ now. 8 - now.i;
 }
 
 abbrev pub palette-power_on_palettes {𝓁} : palette-power_on_palettes-given {𝓁, _}
@@ -63,13 +110,17 @@ palette-power_on_palettes = record {
       × ((now.p.old.bg_pal ≡ power_on_bg_upto 64 now.args.p.old.bg_pal)
       × ((now.p.old.dmg_colors ≡ power_on_dmg_upto now.k now.args.p.old.dmg_colors)
       × (now.k ≤ 12)));
+  loop-i-measure = λ now. 64 - now.i;
+  loop-k-measure = λ now. 12 - now.k;
 }
 
 abbrev pub palette-copy_cgb_palettes_to_dmg {𝓁} : palette-copy_cgb_palettes_to_dmg-given {𝓁, _}
 palette-copy_cgb_palettes_to_dmg = record {
   loop-i = λ now. (core now.p.old ≡ copy_bg_upto now.i (core now.args.p.old)) × (now.i ≤ 4);
+  loop-i-measure = λ now. 4 - now.i;
   loop-k = λ now.
       (core now.p.old ≡ copy_obj_upto now.k (copy_bg_upto 4 (core now.args.p.old))) × (now.k ≤ 8);
+  loop-k-measure = λ now. 8 - now.k;
 }
 
 -- The OAM scan's sorted insertion: the search for the slot, then the shifting.
@@ -79,6 +130,7 @@ fifo-line-find_slot = record {
       (slot_from (now.n - now.j) now.x now.j now.p.now.fifo.vis_x
           ≡ slot_from now.n now.x 0 now.p.now.fifo.vis_x)
       × (now.j ≤ now.n);
+  loop-j-measure = λ now. now.n - now.j;
 }
 
 abbrev pub fifo-line-shift_up {𝓁} : fifo-line-shift_up-given {𝓁, _}
@@ -97,6 +149,7 @@ fifo-line-shift_up = record {
       × (shifted (now.k - now.j) now.k now.p.old.fifo.vis_y
           ≡ shifted (now.n - now.j) now.n now.args.p.old.fifo.vis_y)
       × (now.k ≤ now.n);
+  loop-k-measure = λ now. now.k;
 }
 
 -- lib.rt
@@ -106,6 +159,7 @@ impl-Ppu-refresh_ev_next = record {
   loop-i = λ now.
       (core now.self.old ≡ core now.args.self.old)
       × (now.m ≡ ev_min_upto now.i (core now.args.self.old)) × (now.i ≤ 8);
+  loop-i-measure = λ now. 8 - now.i;
 }
 
 abbrev pub impl-Ppu-load_extra_oam {𝓁} : impl-Ppu-load_extra_oam-given {𝓁, _}
@@ -113,6 +167,7 @@ impl-Ppu-load_extra_oam = record {
   loop-i = λ now.
       (core now.self.old ≡ extra_oam_upto now.i (core now.args.self.old) now.args.bytes.now)
       × (now.i ≤ 96) × (now.i ≤ length now.args.bytes.now);
+  loop-i-measure = λ now. 96 - now.i;
 }
 
 abbrev pub impl-Ppu-load_palettes {𝓁} : impl-Ppu-load_palettes-given {𝓁, _}
@@ -121,6 +176,7 @@ impl-Ppu-load_palettes = record {
       (core now.self.old
           ≡ palettes_upto now.i (core now.args.self.old) now.args.bg.now now.args.obj.now)
       × (now.i ≤ 64);
+  loop-i-measure = λ now. 64 - now.i;
 }
 
 abbrev pub impl-Ppu-flush {𝓁} : impl-Ppu-flush-given {𝓁, _}
@@ -132,6 +188,7 @@ impl-Ppu-flush = record {
       × ((j : ℕ) → now.i ≤ j
           → get_elem? now.self.old.pend_px j ≡ get_elem? now.args.self.old.pend_px j)
       × (now.i ≤ now.args.self.old.pend_n);
+  loop-i-measure = λ now. now.self.pend_n - now.i;
 }
 
 -- fifo-a: the lower layer of the pixel pipeline (fifo/{queue,pixel}.rt).
@@ -141,6 +198,7 @@ fifo-queue-apply_all = record {
       (ppu now.p.old ≡ record (ppu now.args.p.old) { fifo = fifo now.p.old.fifo })
       × (apply_all_loop (core now.args.p.old) now.p.old.fifo.q_n (fifo now.p.old.fifo)
           ≡ apply_all (core now.args.p.old) (fifo now.args.p.old.fifo));
+  loop-p-measure = λ now. now.p.fifo.q_n;
 }
 
 abbrev pub fifo-queue-pop_front {𝓁} : fifo-queue-pop_front-given {𝓁, _}
@@ -152,6 +210,7 @@ fifo-queue-pop_front = record {
       × (now.n ≡ now.args.p.old.fifo.q_n)
       × (now.p.old.fifo.q_n ≡ now.args.p.old.fifo.q_n)
       × (1 ≤ now.i) × (now.i ≤ now.n);
+  loop-i-measure = λ now. now.n - now.i;
 }
 
 abbrev pub fifo-queue-push {𝓁} : fifo-queue-push-given {𝓁, _}
@@ -162,9 +221,10 @@ fifo-queue-push = record {
           ≡ push_shift now.args.due now.n (push_room (core now.args.p.old) (fifo now.args.p.old.fifo)))
       × (push_pos now.args.due now.i (fifo now.p.old.fifo)
           ≡ push_pos now.args.due now.n (push_room (core now.args.p.old) (fifo now.args.p.old.fifo)))
-      × (now.n ≡ (push_room (core now.args.p.old) (fifo now.args.p.old.fifo)).q_n)
+      × (now.n ≡ (push_room (core now.args.p.old) (fifo now.args.p.old.fifo)).q_n) × (now.n < 16)
       × (now.p.old.fifo.q_n ≡ now.n)
       × (now.i ≤ now.n);
+  loop-i-measure = λ now. now.i;
 }
 
 abbrev pub fifo-pixel-push_bg_row {𝓁} : fifo-pixel-push_bg_row-given {𝓁, _}
@@ -175,6 +235,7 @@ fifo-pixel-push_bg_row = record {
           ≡ bg_row_upto now.i (record (fifo now.args.p.old.fifo) { bg_size = 8; bg_read = 0 })
               now.args.lo now.args.hi now.args.pal now.args.pri now.args.flip)
       × (now.i ≤ 8);
+  loop-i-measure = λ now. 8 - now.i;
 }
 
 -- sprites.rt
@@ -182,8 +243,10 @@ fifo-pixel-push_bg_row = record {
 abbrev pub sprites-copy_scanned {𝓁} : sprites-copy_scanned-given {𝓁, _}
 sprites-copy_scanned = record {
   copy = λ now.
-      copy_run now.left now.pos (core now.p.old)
-          ≡ copy_run now.args.distance now.args.start (core now.args.p.old);
+      (copy_run now.left now.pos (core now.p.old)
+          ≡ copy_run now.args.distance now.args.start (core now.args.p.old))
+      × (now.pos ≤ 80) × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo);
+  copy-measure = λ now. now.left;
 }
 
 abbrev pub sprites-map_sprites {𝓁} : sprites-map_sprites-given {𝓁, _}
@@ -191,7 +254,9 @@ sprites-map_sprites = record {
   entries = λ now.
       (map_run now.left now.i (core now.p.old)
           ≡ map_run 40 0 (record (core now.args.p.old) { sprite_num = replicate 144 128 }))
-      × (now.left + now.i ≡ 40);
+      × (now.left + now.i ≡ 40)
+      × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo);
+  entries-measure = λ now. now.left;
 }
 
 abbrev pub sprites-map_lines {𝓁} : sprites-map_lines-given {𝓁, _}
@@ -199,7 +264,9 @@ sprites-map_lines = record {
   lines = λ now.
       (map_lines (now.args.end - now.ly) now.args.i now.ly (core now.p.old)
           ≡ map_lines (now.args.end - now.args.from) now.args.i now.args.from (core now.args.p.old))
-      × (now.ly ≤ now.args.end);
+      × (now.ly ≤ now.args.end)
+      × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo);
+  lines-measure = λ now. now.args.end - now.ly;
 }
 
 abbrev pub sprites-ensure_sorted {𝓁} : sprites-ensure_sorted-given {𝓁, _}
@@ -208,7 +275,10 @@ sprites-ensure_sorted = record {
       (sort_run (now.n - now.a) now.a now.ly (core now.p.old)
           ≡ sort_run (now.n - 1) 1 now.ly
               (record (core now.args.p.old) { sprite_num = set (core now.args.p.old).sprite_num now.ly now.n }))
-      × (1 ≤ now.a);
+      × (1 ≤ now.a)
+      × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo)
+      × (now.p.old.cycles ≡ now.args.p.old.cycles);
+  sort-measure = λ now. now.n - now.a;
 }
 
 abbrev pub sprites-sort_down {𝓁} : sprites-sort_down-given {𝓁, _}
@@ -216,5 +286,384 @@ sprites-sort_down = record {
   shift = λ now.
       (sort_shift now.args.ly now.e now.ex now.b (core now.p.old)
           ≡ sort_down (core now.args.p.old) now.args.ly now.args.a)
-      × (now.b ≤ now.args.a);
+      × (now.b ≤ now.args.a)
+      × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo)
+      × (now.p.old.cycles ≡ now.args.p.old.cycles);
+  shift-measure = λ now. now.b;
+}
+
+-- fifo-a: the lower layer of the pixel pipeline (fifo/{queue,pixel}.rt).
+abbrev pub fifo-pixel-overlay_object_row {𝓁} : fifo-pixel-overlay_object_row-given {𝓁, _}
+fifo-pixel-overlay_object_row = record {
+  loop-p = λ now.
+      (ppu now.p.old ≡ record (ppu now.args.p.old) { fifo = fifo now.p.old.fifo })
+      × (overlay_pad (8 - now.p.old.fifo.ob_size) (fifo now.p.old.fifo)
+          ≡ overlay_pad (8 - now.args.p.old.fifo.ob_size) (fifo now.args.p.old.fifo));
+  loop-i = λ now.
+      (ppu now.p.old ≡ record (ppu now.args.p.old) { fifo = fifo now.p.old.fifo })
+      × (fifo now.p.old.fifo
+          ≡ overlay_upto now.i
+              (overlay_pad (8 - now.args.p.old.fifo.ob_size) (fifo now.args.p.old.fifo))
+              now.args.lo now.args.hi now.args.pal now.args.pri now.args.order now.args.flip)
+      × (now.i ≤ 8);
+  loop-p-measure = λ now. 8 - now.p.fifo.ob_size;
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+-- fifo-a: the lower layer of the pixel pipeline (fifo/{queue,pixel}.rt).
+abbrev pub fifo-queue-apply_due {𝓁} : fifo-queue-apply_due-given {𝓁, _}
+fifo-queue-apply_due = record {
+  loop-p = λ now.
+      (ppu now.p.old ≡ record (ppu now.args.p.old) { fifo = fifo now.p.old.fifo })
+      × (apply_due_loop (core now.args.p.old) now.args.t now.p.old.fifo.q_n (fifo now.p.old.fifo)
+          ≡ apply_due (core now.args.p.old) (fifo now.args.p.old.fifo) now.args.t);
+  loop-p-measure = λ now. now.p.fifo.q_n;
+}
+
+abbrev pub predict-add_sprite_cycles {𝓁} : predict-add_sprite_cycles-given {𝓁, _}
+predict-add_sprite_cycles = record {
+  loop-k = λ now.
+      (add_loop (core now.args.p.now) now.args.ly now.args.end now.args.max_spx now.args.first_tile_x
+          (now.args.end - now.k) now.k now.prev now.sum
+        ≡ add_loop (core now.args.p.now) now.args.ly now.args.end now.args.max_spx
+          now.args.first_tile_x (now.args.end - now.args.start) now.args.start now.args.prev_tile
+          (pos 0))
+      × (pos 0 ≤ℤ now.sum) × (now.sum ≤ℤ pos (11 * now.k));
+  loop-k-measure = λ now. now.args.end - now.k;
+}
+
+-- oam_bug.rt
+abbrev pub oam_bug-write_corruption {𝓁} : oam_bug-write_corruption-given {𝓁, _}
+oam_bug-write_corruption = record {
+  rest = λ now.
+      (spec_copy_run (8 - now.i) (now.row - 8 + now.i) (now.row + now.i) (core now.p.old)
+          ≡ spec_write_at (core now.args.p.old) (spec_scan_row (core now.args.p.old)))
+      × (now.i ≤ 8)
+      × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo);
+  rest-measure = λ now. 8 - now.i;
+}
+
+abbrev pub oam_bug-copy_row {𝓁} : oam_bug-copy_row-given {𝓁, _}
+oam_bug-copy_row = record {
+  copy = λ now.
+      (spec_copy_run (8 - now.i) (now.args.from + now.i) (now.args.to + now.i) (core now.p.old)
+          ≡ spec_copy_row (core now.args.p.old) now.args.from now.args.to)
+      × (now.i ≤ 8)
+      × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo);
+  copy-measure = λ now. 8 - now.i;
+}
+
+abbrev pub oam_bug-edge_read {𝓁} : oam_bug-edge_read-given {𝓁, _}
+oam_bug-edge_read = record {
+  edge = λ now.
+      (spec_copy_run (8 - now.i) (bit_and now.a 248 + now.i) now.i (core now.p.old)
+          ≡ spec_edge_read (core now.args.p.old) now.args.addr)
+      × (now.i ≤ 8)
+      × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo);
+  edge-measure = λ now. 8 - now.i;
+}
+
+abbrev pub oam_bug-dmg_edge_write {𝓁} : oam_bug-dmg_edge_write-given {𝓁, _}
+oam_bug-dmg_edge_write = record {
+  last = λ now.
+      (spec_edge_run (8 - now.i) now.args.a now.i (core now.p.old)
+          ≡ spec_edge_run 8 now.args.a 0 (core now.args.p.old))
+      × (now.i ≤ 8)
+      × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo);
+  first = λ now.
+      (spec_oam_run (8 - now.i) (bit_and now.args.a 248) now.i (core now.p.old)
+          ≡ spec_dmg_edge_write (core now.args.p.old) now.args.a now.args.v)
+      × (now.i ≤ 8)
+      × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo);
+  last-measure = λ now. 8 - now.i;
+  first-measure = λ now. 8 - now.i;
+}
+
+-- The pipeline's run loop: what is left to do, from here, is what there was to do at the start.
+abbrev pub fifo-run {𝓁} : fifo-run-given {𝓁, _}
+fifo-run = record {
+  loop-n = λ now.
+      (abs_ppu now.p.old ≡ record (abs_ppu now.args.p.old) { fifo = abs_fifo now.p.old.fifo })
+      × (run_loop now.n (core now.args.p.old) now.target now.step
+            (drawn (abs_fifo now.p.old.fifo) (abs_video now.video.old))
+          ≡ run_loop ((now.target - now.args.p.old.fifo.cc) / now.step) (core now.args.p.old)
+                now.target now.step
+                (drawn (abs_fifo now.args.p.old.fifo) (abs_video now.args.video.old)));
+  loop-n-measure = λ now. now.n;
+}
+
+abbrev pub fifo-mode3-end {𝓁} : fifo-mode3-end-given {𝓁, _}
+fifo-mode3-end = record {
+  loop-p = λ now.
+      (abs_ppu now.p.old ≡ record (abs_ppu now.args.p.old) { fifo = abs_fifo now.p.old.fifo })
+      × (fill (160 - now.p.old.fifo.lcd_x) (core now.args.p.old)
+            (drawn (abs_fifo now.p.old.fifo) (abs_video now.video.old))
+          ≡ fill (160 - now.args.p.old.fifo.lcd_x) (core now.args.p.old)
+                (drawn (end_start (abs_fifo now.args.p.old.fifo)) (abs_video now.args.video.old)));
+  loop-p-measure = λ now. 160 - now.p.fifo.lcd_x;
+}
+
+abbrev pub fifo-mode3-abort_line {𝓁} : fifo-mode3-abort_line-given {𝓁, _}
+fifo-mode3-abort_line = record {
+  loop-p = λ now.
+      (abs_ppu now.p.old ≡ record (abs_ppu now.args.p.old) {
+          fifo = record (abs_fifo now.args.p.old.fifo) { lcd_x = now.p.old.fifo.lcd_x } })
+      × (now.p.old.fifo.lcd_x + (160 - now.p.old.fifo.lcd_x)
+          ≡ now.args.p.old.fifo.lcd_x + (160 - now.args.p.old.fifo.lcd_x))
+      × (blank (160 - now.p.old.fifo.lcd_x) now.p.old.fifo.lcd_x now.args.line
+            (abort_white (core now.args.p.old)) (abs_video now.video.old)
+          ≡ blank (160 - now.args.p.old.fifo.lcd_x) now.args.p.old.fifo.lcd_x now.args.line
+              (abort_white (core now.args.p.old)) (abs_video now.args.video.old));
+  loop-p-measure = λ now. 160 - now.p.fifo.lcd_x;
+}
+
+abbrev pub fifo-mode3-drop_objects {𝓁} : fifo-mode3-drop_objects-given {𝓁, _}
+fifo-mode3-drop_objects = record {
+  loop-p = λ now.
+      (abs_ppu now.p.old ≡ record (abs_ppu now.args.p.old) {
+          fifo = record (abs_fifo now.args.p.old.fifo) { n_vis = now.p.old.fifo.n_vis } })
+      × (drop_to now.p.old.fifo.n_vis now.args.x now.args.p.old.fifo.vis_x
+          ≡ drop_to now.args.p.old.fifo.n_vis now.args.x now.args.p.old.fifo.vis_x);
+  loop-p-measure = λ now. now.p.fifo.n_vis;
+}
+
+
+-- render.rt
+
+abbrev pub render-expand {𝓁} : render-expand-given {𝓁, _}
+render-expand = record {
+  loop-k = λ now. now.k ≤ 8;
+  loop-k-measure = λ now. 8 - now.k;
+}
+
+abbrev pub render-m3_start_f1 {𝓁} : render-m3_start_f1-given {𝓁, _}
+render-m3_start_f1 = record {
+  loop-left = λ now.
+      (m3_start_loop now.left (core now.p.old) ≡ m3_start_loop (m3_start_left (core now.args.p.old)) (core now.args.p.old))
+      × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo)
+      × (now.left ≤ 80 - now.p.old.xpos) × (pos 0 ≤ℤ now.p.old.cycles);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub render-load_sprite_list {𝓁} : render-load_sprite_list-given {𝓁, _}
+render-load_sprite_list = record {
+  loop-i = λ now.
+      (core now.p.old
+          ≡ load_sprites_upto now.i (ensure_sorted (core now.args.p.old) now.args.p.old.ly) now.args.p.old.ly)
+      × (now.n ≡ num_sprites (ensure_sorted (core now.args.p.old) now.args.p.old.ly) now.args.p.old.ly)
+      × (now.ly ≡ now.args.p.old.ly)
+      × (now.i ≤ now.n) × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo)
+      × (now.p.old.cycles ≡ now.args.p.old.cycles);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub render-shift_sprites {𝓁} : render-shift_sprites-given {𝓁, _}
+render-shift_sprites = record {
+  loop-i = λ now.
+      (shift_down (nat_of (now.i +ℤ pos 1)) (core now.p.old) now.args.xpos
+          ≡ shift_down (nat_of (now.args.first +ℤ pos 1)) (core now.args.p.old) now.args.xpos)
+      × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo)
+      × (now.p.old.cycles ≡ now.args.p.old.cycles);
+  loop-i-measure = λ now. magnitude (now.i +ℤ pos 1);
+}
+
+abbrev pub render-mix_sprites {𝓁} : render-mix_sprites-given {𝓁, _}
+render-mix_sprites = record {
+  loop-i = λ now.
+      (mix_down (nat_of (now.i +ℤ pos 1)) (core now.p.old) now.args.xpos now.spdata now.attrib now.min_id
+          ≡ mix_down (nat_of (now.args.first +ℤ pos 1)) (core now.args.p.old) now.args.xpos 0 0 255)
+      × (now.spdata ≤ 3) × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo)
+      × (now.p.old.cycles ≡ now.args.p.old.cycles);
+  loop-i-measure = λ now. magnitude (now.i +ℤ pos 1);
+}
+
+abbrev pub render-skip_sprites_at_x {𝓁} : render-skip_sprites_at_x-given {𝓁, _}
+render-skip_sprites_at_x = record {
+  loop-p = λ now. (skip_at_x now.left (core now.p.old) ≡ skip_at_x 11 (core now.args.p.old)) × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo)
+      × (now.p.old.cycles ≡ now.args.p.old.cycles);
+  loop-p-measure = λ now. now.left;
+}
+
+abbrev pub render-skip_pixels {𝓁} : render-skip_pixels-given {𝓁, _}
+render-skip_pixels = record {
+  loop-i = λ now.
+      (skip_down (nat_of (now.i +ℤ pos 1)) (core now.p.old) now.x0 now.args.n now.min_x
+          ≡ skip_down now.args.p.old.next_sprite (core now.args.p.old) (pos now.args.p.old.xpos) now.args.n (pos 1000))
+      × (now.x0 ≡ pos now.args.p.old.xpos)
+      × (now.p.old.xpos ≡ now.args.p.old.xpos)
+      × (now.p.old.tileword ≡ now.args.p.old.tileword) × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo)
+      × (now.p.old.cycles ≡ now.args.p.old.cycles)
+      × (pos 0 ≤ℤ now.min_x) × (now.min_x ≤ℤ pos 1000);
+  loop-i-measure = λ now. magnitude (now.i +ℤ pos 1);
+}
+
+abbrev pub render-whole_tile {𝓁} : render-whole_tile-given {𝓁, _}
+render-whole_tile = record {
+  loop-k = λ now.
+      (core now.p.old ≡ plot_n now.k (whole_tile_pre (core now.args.p.old)))
+      × (now.next_word ≡ whole_tile_word (core now.args.p.old))
+      × (now.k ≤ 8) × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo)
+      × (now.p.old.cycles ≡ now.args.p.old.cycles);
+  loop-k-measure = λ now. 8 - now.k;
+}
+
+abbrev pub render-tile_f5 {𝓁} : render-tile_f5-given {𝓁, _}
+render-tile_f5 = record {
+  loop-left = λ now.
+      (tile_f5_top now.left (core now.p.old) now.endx ≡ tile_f5 (core now.args.p.old))
+      × (now.endx ≡ now.args.p.old.endx) × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo)
+      × (pos 0 ≤ℤ now.p.old.cycles);
+  loop-left-measure = λ now. now.left;
+}
+
+
+abbrev pub render-run {𝓁} : render-run-given {𝓁, _}
+render-run = record {
+  loop-p = λ now. (run_upto now.left (core now.p.old) ≡ run (core now.args.p.old)) × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo);
+  loop-p-measure = λ now. now.left;
+}
+
+-- state.rt (save mode): the loops
+abbrev pub state-impl-St-a-u64n {𝓁} : state-impl-St-a-u64n-given {𝓁, _}
+state-impl-St-a-u64n = record {
+  loop-i = λ now.
+      (now.self.old.reading ≡ now.args.self.old.reading) × (now.self.old.key ≡ now.args.self.old.key)
+      × (now.self.old.base ≡ now.args.self.old.base)
+      × (now.self.old.inp.now ≡ now.args.self.old.inp.now)
+      × (now.x ≡ rd_le now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) now.i) × ((record { at = now.self.old.at; ok = now.self.old.ok }) ≡ rd_skip now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) now.i) × (now.i ≤ now.n);
+  loop-i-else-reading = λ now.
+      (now.self.old.out ≡ le_onto now.args.self.old.out now.i now.args.v.old) × (now.i ≤ now.n);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-i-else-reading-measure = λ now. now.n - now.i;
+}
+
+abbrev pub state-impl-St-a-bytes {𝓁} : state-impl-St-a-bytes-given {𝓁, _}
+state-impl-St-a-bytes = record {
+  loop-i = λ now.
+      (now.self.old.reading ≡ now.args.self.old.reading) × (now.self.old.key ≡ now.args.self.old.key)
+      × (now.args.self.old.reading ≡ false → ((now.self.old.out ≡ bytes_onto now.args.self.old.out now.args.v.old now.i) × (now.v.old ≡ now.args.v.old)))
+      × (now.i ≤ length now.args.v.old)
+      × (now.self.old.base ≡ now.args.self.old.base)
+      × (now.self.old.inp.now ≡ now.args.self.old.inp.now)
+      × (now.args.self.old.reading ≡ true → ((now.v.old ≡ rd_seg now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) now.i ++ drop now.i now.args.v.old) × ((record { at = now.self.old.at; ok = now.self.old.ok }) ≡ rd_skip now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) now.i) × (length now.v.old ≡ length now.args.v.old)));
+  loop-i-measure = λ now. length now.args.v - now.i;
+}
+
+abbrev pub state-impl-St-a-bools {𝓁} : state-impl-St-a-bools-given {𝓁, _}
+state-impl-St-a-bools = record {
+  loop-i = λ now.
+      (now.self.old.reading ≡ now.args.self.old.reading) × (now.self.old.key ≡ now.args.self.old.key)
+      × (now.args.self.old.reading ≡ false → ((now.self.old.out ≡ bools_onto now.args.self.old.out now.args.v.old now.i) × (now.v.old ≡ now.args.v.old)))
+      × (now.i ≤ length now.args.v.old)
+      × (now.self.old.base ≡ now.args.self.old.base)
+      × (now.self.old.inp.now ≡ now.args.self.old.inp.now)
+      × (now.args.self.old.reading ≡ true → ((now.v.old ≡ rd_bools now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) now.i ++ drop now.i now.args.v.old) × ((record { at = now.self.old.at; ok = now.self.old.ok }) ≡ rd_bools_end now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) now.i) × (length now.v.old ≡ length now.args.v.old)));
+  loop-i-measure = λ now. length now.args.v - now.i;
+}
+
+abbrev pub state-impl-St-a-u16s {𝓁} : state-impl-St-a-u16s-given {𝓁, _}
+state-impl-St-a-u16s = record {
+  loop-i = λ now.
+      (now.self.old.reading ≡ now.args.self.old.reading) × (now.self.old.key ≡ now.args.self.old.key)
+      × (now.args.self.old.reading ≡ false → ((now.self.old.out ≡ words_onto now.args.self.old.out 2 now.args.v.old now.i) × (now.v.old ≡ now.args.v.old)))
+      × (now.i ≤ length now.args.v.old)
+      × (now.self.old.base ≡ now.args.self.old.base)
+      × (now.self.old.inp.now ≡ now.args.self.old.inp.now)
+      × (now.args.self.old.reading ≡ true → ((now.v.old ≡ rd_words now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) 2 now.i ++ drop now.i now.args.v.old) × ((record { at = now.self.old.at; ok = now.self.old.ok }) ≡ rd_words_end now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) 2 now.i) × (length now.v.old ≡ length now.args.v.old)));
+  loop-i-measure = λ now. length now.args.v - now.i;
+}
+
+abbrev pub state-impl-St-a-u32s {𝓁} : state-impl-St-a-u32s-given {𝓁, _}
+state-impl-St-a-u32s = record {
+  loop-i = λ now.
+      (now.self.old.reading ≡ now.args.self.old.reading) × (now.self.old.key ≡ now.args.self.old.key)
+      × (now.args.self.old.reading ≡ false → ((now.self.old.out ≡ words_onto now.args.self.old.out 4 now.args.v.old now.i) × (now.v.old ≡ now.args.v.old)))
+      × (now.i ≤ length now.args.v.old)
+      × (now.self.old.base ≡ now.args.self.old.base)
+      × (now.self.old.inp.now ≡ now.args.self.old.inp.now)
+      × (now.args.self.old.reading ≡ true → ((now.v.old ≡ rd_words now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) 4 now.i ++ drop now.i now.args.v.old) × ((record { at = now.self.old.at; ok = now.self.old.ok }) ≡ rd_words_end now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) 4 now.i) × (length now.v.old ≡ length now.args.v.old)));
+  loop-i-measure = λ now. length now.args.v - now.i;
+}
+
+abbrev pub state-impl-St-a-u64s {𝓁} : state-impl-St-a-u64s-given {𝓁, _}
+state-impl-St-a-u64s = record {
+  loop-i = λ now.
+      (now.self.old.reading ≡ now.args.self.old.reading) × (now.self.old.key ≡ now.args.self.old.key)
+      × (now.args.self.old.reading ≡ false → ((now.self.old.out ≡ words_onto now.args.self.old.out 8 now.args.v.old now.i) × (now.v.old ≡ now.args.v.old)))
+      × (now.i ≤ length now.args.v.old)
+      × (now.self.old.base ≡ now.args.self.old.base)
+      × (now.self.old.inp.now ≡ now.args.self.old.inp.now)
+      × (now.args.self.old.reading ≡ true → ((now.v.old ≡ rd_words now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) 8 now.i ++ drop now.i now.args.v.old) × ((record { at = now.self.old.at; ok = now.self.old.ok }) ≡ rd_words_end now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) 8 now.i) × (length now.v.old ≡ length now.args.v.old)));
+  loop-i-measure = λ now. length now.args.v - now.i;
+}
+
+abbrev pub state-impl-St-a-times {𝓁} : state-impl-St-a-times-given {𝓁, _}
+state-impl-St-a-times = record {
+  loop-i = λ now.
+      (now.self.old.reading ≡ now.args.self.old.reading) × (now.self.old.key ≡ now.args.self.old.key)
+      × (now.args.self.old.reading ≡ false → now.args.self.old.key ≡ false → ((now.self.old.out ≡ words_onto now.args.self.old.out 8 now.args.v.old now.i) × (now.v.old ≡ now.args.v.old)))
+      × (now.i ≤ length now.args.v.old)
+      × (now.self.old.base ≡ now.args.self.old.base)
+      × (now.args.self.old.reading ≡ false → now.args.self.old.key ≡ true → ((now.self.old.out ≡ times_key_onto now.args.self.old.out now.args.v.old now.args.self.old.base now.i) × (now.v.old ≡ now.args.v.old)))
+      × (now.self.old.inp.now ≡ now.args.self.old.inp.now)
+      × (now.args.self.old.reading ≡ true → now.args.self.old.key ≡ false → ((now.v.old ≡ rd_words now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) 8 now.i ++ drop now.i now.args.v.old) × ((record { at = now.self.old.at; ok = now.self.old.ok }) ≡ rd_words_end now.args.self.old.inp.now (record { at = now.args.self.old.at; ok = now.args.self.old.ok }) 8 now.i) × (length now.v.old ≡ length now.args.v.old)));
+  loop-i-measure = λ now. length now.args.v - now.i;
+}
+
+abbrev pub state-in_bounds {𝓁} : state-in_bounds-given {𝓁, _}
+state-in_bounds = record {
+  loop-i = λ now. (now.i ≤ 144) × (nums_ok now.p.now.sprite_num now.i ≡ true);
+  loop-i-measure = λ now. 144 - now.i;
+  loop-j = λ now. (now.j ≤ 1440) × (map_ok now.p.now.sprite_map now.j ≡ true);
+  loop-j-measure = λ now. 1440 - now.j;
+}
+
+-- lcd.rt
+
+abbrev pub lcd-update {𝓁} : lcd-update-given {𝓁, _}
+lcd-update = record {
+  loop-guard = λ now.
+      (update_loop (10000 - now.guard) (core now.p.old) now.args.cc
+        ≡ update_loop 10000 (core now.args.p.old) now.args.cc)
+      × (now.guard ≤ 10000)
+      × (now.p.old.render ≡ now.args.p.old.render) × (now.p.old.fifo ≡ now.args.p.old.fifo);
+  loop-guard-measure = λ now. 10000 - now.guard;
+}
+
+-- predict.rt: the mutually recursive functions; every call passes `fuel - 1`.
+
+abbrev pub predict-next_line-size : MutValue Ppu → ℕ → ℤ → ℕ → ℕ
+predict-next_line-size _ _ _ fuel = fuel
+
+abbrev pub predict-tile-size : MutValue Ppu → Pos → ℤ → ℕ → ℕ → ℕ
+predict-tile-size _ _ _ _ fuel = fuel
+
+abbrev pub predict-win-size : MutValue Ppu → Pos → ℤ → ℕ → ℕ → ℕ
+predict-win-size _ _ _ _ fuel = fuel
+
+abbrev pub predict-m3_start_f1-size : MutValue Ppu → ℕ → ℕ → Bool → ℕ → ℤ → ℕ → ℕ → ℕ
+predict-m3_start_f1-size _ _ _ _ _ _ _ fuel = fuel
+
+abbrev pub predict-m3_start_f0-size : MutValue Ppu → ℕ → Bool → ℕ → ℤ → ℕ → ℕ → ℕ
+predict-m3_start_f0-size _ _ _ _ _ _ fuel = fuel
+
+abbrev pub predict-m2_ly0-size : MutValue Ppu → ℕ → ℤ → ℕ → ℕ → ℕ
+predict-m2_ly0-size _ _ _ _ fuel = fuel
+
+abbrev pub predict-m2_lynon0_f1-size : MutValue Ppu → Bool → ℕ → ℤ → ℕ → ℕ → ℕ
+predict-m2_lynon0_f1-size _ _ _ _ _ fuel = fuel
+
+abbrev pub predict-m2_lynon0_f0-size : MutValue Ppu → ℕ → ℤ → ℕ → ℕ → ℕ
+predict-m2_lynon0_f0-size _ _ _ _ fuel = fuel
+
+abbrev pub lcd-position_state {𝓁} : lcd-position_state-given {𝓁, _}
+lcd-position_state = record {
+  loop-pos = λ now. now.pos ≤ 4;
+  loop-pos-measure = λ now. 4 - now.pos;
+}
+
+abbrev pub impl-Ppu-next_event_cc {𝓁} : impl-Ppu-next_event_cc-given {𝓁, _}
+impl-Ppu-next_event_cc = record {
+  loop-i = λ now. now.i ≤ 8;
+  loop-i-measure = λ now. 8 - now.i;
 }

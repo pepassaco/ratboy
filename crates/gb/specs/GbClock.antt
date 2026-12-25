@@ -1,0 +1,206 @@
+-- The order of events inside one M-cycle (crates/gb/src/clock.rt, derived from
+-- Gambatte-Speedrun r717 libgambatte/src/memory.cpp; sources cited there), over the whole console
+-- (GbMachine.antt). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPort
+from Rattle.cpu.specs.Step use clock, is_fetch, is_halted, is_stopped
+from Rattle.cart.specs.CartBoard use cart_tick
+from Rattle.gb.specs.GbDma use ticks_per_t
+from Rattle.gb.specs.GbHdma use held
+from Rattle.cpu.specs.State use Phase, PExec, PFetch, PHalted, PInterrupt, PLocked, PStopped
+from Rattle.gb.specs.GbIrq use
+    GbFlagsCore, clear, counter_if, counter_serial, counter_timer, due, flags_of, latch_serial,
+    latch_serial_if, mark_due, pending, ppu_irqs, released, request
+
+-- `clear_if`: the acknowledged bit leaves IF.
+abbrev pub clear_if : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+clear_if g mask = record g { iflag = clear g.iflag mask }
+
+-- `release_held`: PPU requests still held for their time go to IF now.
+abbrev pub release_held : {P A : Type 0} → GbCore P A → GbCore P A
+release_held g = record g { iflag = released g.iflag g.ppu_irq_hold; ppu_irq_hold = 0 }
+
+abbrev pub with_flags : {P A : Type 0} → GbCore P A → GbFlagsCore → GbCore P A
+with_flags g f = record g { iflag = f.iflag; ppu_irq_hold = f.hold; ppu_irq_due = f.hold_due; irq_time = f.irq_time }
+
+-- `apply_ppu_irqs`: the PPU asked for `bits` of IF, due at `due`, its clock at `now`.
+abbrev pub apply_ppu_irqs : {P A : Type 0} → GbCore P A → ℕ → ℕ → ℕ → GbCore P A
+apply_ppu_irqs g due bits now =
+    with_flags g (ppu_irqs (flags_of g.iflag g.ppu_irq_hold g.ppu_irq_due g.irq_time) due bits now)
+
+-- `apply_ppu_irqs` with the PPU's clock as it stands.
+abbrev pub ppu_irqs_now : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → ℕ → GbCore P A
+ppu_irqs_now port g due bits = apply_ppu_irqs g due bits (port.cc g.ppu)
+
+-- `take_ppu_irqs`: the due time, then the requests (read and cleared), then the clock.
+abbrev pub take_ppu_irqs : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+take_ppu_irqs port g =
+    ppu_irqs_now port (record g { ppu = port.irq_lines g.ppu }) (port.irq_cc g.ppu)
+        (bit_and (port.irq_lines_result g.ppu) 3)
+
+-- The CPU is held by the reset stall or a speed switch's pause (the picture of a boundary is black).
+abbrev pub blit_held : {P A : Type 0} → GbCore P A → Bool
+blit_held g = not (eqb g.stall 0) || (is_stopped g.cpu.phase && not (eqb g.switch_pause 0))
+
+abbrev pub blank_colour : {P A : Type 0} → GbCore P A → ℕ
+blank_colour g = cond (blit_held g) (cond g.config.cgb 0 3) (cond g.config.cgb 32767 0)
+
+-- What the picture shows at a frame boundary when the PPU drew nothing.
+abbrev pub paint_blank : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+paint_blank port g =
+    cond (blit_held g || g.blank_lcd) (record g { ppu = port.paint g.ppu (blank_colour g) }) g
+
+-- `blit`: the picture (output only), and whether the LCD was off at this boundary.
+abbrev pub blit : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+blit port g =
+    record (cond (port.lcd_on g.ppu || g.blank_lcd) (paint_blank port g) g) {
+        blank_lcd = not (port.lcd_on g.ppu)
+    }
+
+abbrev pub is_exec : Phase → Bool
+is_exec PExec = true
+is_exec PFetch = false
+is_exec PHalted = false
+is_exec PInterrupt = false
+is_exec PStopped = false
+is_exec PLocked = false
+
+abbrev pub wrap64 : ℕ → ℕ
+wrap64 n = n % 18446744073709551616
+
+-- ---- The T-cycles (`run_t`, `t_cycle`, `counter_t`, `tick`, `dot`) ----
+
+-- `counter_t`: the system counter and the serial clock, unless STOP mode stands them still.
+abbrev pub counter_t : {P A : Type 0} → GbCore P A → GbCore P A
+counter_t g =
+    record g {
+        timer = counter_timer g.timer g.stop_mode;
+        serial = counter_serial g.serial g.stop_mode;
+        iflag = counter_if g.iflag g.timer g.serial g.stop_mode;
+    }
+
+abbrev pub frame_counted : {P A : Type 0} → GbCore P A → GbCore P A
+frame_counted g = record g { counters = record g.counters { frames = wrap64 (g.counters.frames + 1) } }
+
+abbrev pub vblank_counted : {P A : Type 0} → GbCore P A → GbCore P A
+vblank_counted g = record g { counters = record g.counters { vblanks = wrap64 (g.counters.vblanks + 1) } }
+
+abbrev pub count_vblank : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+count_vblank port g = cond (port.lcd_on g.ppu) (vblank_counted g) g
+
+-- A frame boundary: the picture, the frame counter, the VBlank counter with the LCD on.
+abbrev pub count_frame : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+count_frame port g = count_vblank port (frame_counted (blit port g))
+
+abbrev pub frame_dot : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+frame_dot port g = cond (port.vblank_started g.ppu) (count_frame port g) g
+
+-- The sound unit stands still in STOP mode.
+abbrev pub apu_dot : {P A : Type 0} → GbApuOps A → GbCore P A → GbCore P A
+apu_dot apu g = cond g.stop_mode g (record g { apu = apu.tick g.apu })
+
+-- `dot`: the PPU's dot, its requests, the frame boundary, the APU's tick.
+abbrev pub dot : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+dot port core apu g = apu_dot apu (frame_dot port (take_ppu_irqs port (record g { ppu = core.dot g.ppu })))
+
+abbrev pub ticked : {P A : Type 0} → GbCore P A → GbCore P A
+ticked g =
+    record g {
+        tick_phase = (g.tick_phase + 1) % 256;
+        counters = record g.counters { ticks = wrap64 (g.counters.ticks + 1) };
+    }
+
+abbrev pub dot_on_even : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+dot_on_even port core apu g = cond (eqb (bit_and g.tick_phase 1) 0) (dot port core apu g) g
+
+abbrev pub crystal : {P A : Type 0} → GbCore P A → GbCore P A
+crystal g = cond (eqb g.tick_phase 0) (record g { cart = cart_tick g.cart }) g
+
+-- `tick`: a dot on every second tick, the cartridge crystal on every 256th.
+abbrev pub tick : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+tick port core apu g = crystal (dot_on_even port core apu (ticked g))
+
+-- `n` ticks, the last one outermost (a `for` loop counting up).
+abbrev pub ticks_n : {P A : Type 0} → ℕ → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+ticks_n zero port core apu g = g
+ticks_n (suc n) port core apu g = tick port core apu (ticks_n n port core apu g)
+
+-- `t_cycle`: the counter, then the ticks of absolute time it spans.
+abbrev pub t_cycle : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+t_cycle port core apu g =
+    ticks_n (ticks_per_t (counter_t g).double_speed) port core apu (counter_t g)
+
+-- `run_t`: `n` T-cycles, the last one outermost.
+abbrev pub run_t : {P A : Type 0} → ℕ → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+run_t zero port core apu g = g
+run_t (suc n) port core apu g = t_cycle port core apu (run_t n port core apu g)
+
+-- ---- The interrupt acknowledge and the CPU's completion ----
+
+abbrev pub cgb_bit : {P A : Type 0} → GbCore P A → ℕ
+cgb_bit g = cond g.config.cgb 1 0
+
+-- `latch_serial`: a serial transfer due within `lim` T-cycles ends now.
+abbrev pub latch_serial_g : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+latch_serial_g g lim =
+    record g { serial = latch_serial g.serial lim; iflag = latch_serial_if g.iflag g.serial lim }
+
+-- `ack_timer`: a timer request due within 3 + CGB T-cycles is latched.
+abbrev pub ack_timer_g : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+ack_timer_g g cgb =
+    record g { timer = mark_due g.timer (3 + cgb); iflag = request g.iflag (due g.timer (3 + cgb)) 4 }
+
+abbrev pub ack_latched : {P A : Type 0} → GbCore P A → GbCore P A
+ack_latched g = ack_timer_g (latch_serial_g g (3 + cgb_bit g)) (cgb_bit g)
+
+abbrev pub ack_synced : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+ack_synced port core g = take_ppu_irqs port (record g { ppu = core.sync_ahead g.ppu 2 })
+
+-- `ack_irq`: requests due within the next few T-cycles are latched, then the bit clears.
+abbrev pub ack_irq : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → GbCore P A
+ack_irq port core g mask = clear_if (release_held (ack_synced port core (ack_latched g))) mask
+
+-- `held`: HALT, a speed switch's pause, or STOP mode.
+abbrev pub held_g : {P A : Type 0} → GbCore P A → Bool
+held_g g = held (is_halted g.cpu.phase) (is_stopped g.cpu.phase) g.switch_pause g.stop_mode
+
+-- `m_cycle_tail`: the PPU learns whether the CPU is held.
+abbrev pub m_cycle_tail : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+m_cycle_tail port g = record g { ppu = port.set_halted g.ppu (held_g g) }
+
+-- HALT's second cycle (its check).
+abbrev pub halt_checking : {P A : Type 0} → GbCore P A → Bool
+halt_checking g = is_exec g.cpu.phase && eqb g.cpu.opcode 118 && eqb g.cpu.step 1
+
+-- `halt_prefetch`: HALT's second cycle when it will not halt.
+abbrev pub halt_prefetch : {P A : Type 0} → GbCore P A → Bool
+halt_prefetch g = halt_checking g && not (eqb (bit_and (bit_and g.ie (bit_or g.iflag g.ppu_irq_hold)) 31) 0)
+
+abbrev pub sat32_inc : ℕ → ℕ
+sat32_inc n = cond (eqb n 4294967295) n (n + 1)
+
+-- How long ago the last PPU request came, on the PPU's clock (wrapping).
+abbrev pub irq_age : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ
+irq_age port g = (port.cc g.ppu + 18446744073709551616 - g.irq_time) % 18446744073709551616
+
+abbrev pub early_wake : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+early_wake port g =
+    cond (g.config.cgb || ltb g.halt_cycles 2 || eqb (pending g.ie g.iflag) 0) g
+        (cond (leb 2 (irq_age port g) && ltb (irq_age port g) 4)
+            (record g { cpu = clock g.cpu 255 (pending g.ie g.iflag) })
+            g)
+
+-- `dmg_early_wake`: r717's DMG HALT wake one M-cycle early.
+abbrev pub dmg_early_wake : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+dmg_early_wake port g =
+    cond (is_halted g.cpu.phase)
+        (early_wake port (record g { halt_cycles = sat32_inc g.halt_cycles }))
+        (record g { halt_cycles = 0 })
+
+-- `shorten_pause`: a transfer inside a speed switch's pause counts toward it.
+abbrev pub shorten_pause_g : {P A : Type 0} → GbCore P A → GbCore P A
+shorten_pause_g g =
+    cond (is_stopped g.cpu.phase && ltb 17 g.switch_pause) (record g { switch_pause = g.switch_pause - 17 }) g

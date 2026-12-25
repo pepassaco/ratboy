@@ -3,13 +3,17 @@
 -- of the renderer and its state functions. `shl_ds`, `w64` and `sub64` are in PpuLycnt. `i64` is ℤ.
 -- SPDX-License-Identifier: GPL-2.0-only.
 
-from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
-from RattleIntegers.Integer use modulo, pos, ℤ, eqb_ℤ, ◌+ℤ◌, ◌-ℤ◌
+from Prim.Native.Nat use suc, zero, min, bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleIntegers.Integer use difference, negsuc, neg_ℤ, modulo, pos, ℤ, eqb_ℤ, leb_ℤ, ltb_ℤ, ◌+ℤ◌, ◌-ℤ◌
 from native.Bool use eqb, leb, ltb
-from native.List use length
+from native.List use length, set
+from std.List use List, ◌∷◌, []
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from Rattle.ppu.specs.PpuState use PpuCore, PpuPState
-from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuState use PpuCore, PpuPState, PsM2Ly0, PsM2LyNon0F0, PsM2LyNon0F1,
+    PsM3StartF0, PsM3StartF1, PsTile0, PsTile1, PsTile2, PsTile3, PsTile4, PsTile5, PsLoad0, PsLoad1,
+    PsLoad2, PsLoad3, PsLoad4, PsLoad5, PsWin0, PsWin1, PsWin2, PsWin3, PsWin4, PsWin5
+from Rattle.ppu.specs.PpuPalette use at, cgb_sp_color
+from Rattle.ppu.specs.PpuPort use push_pixel
 from Rattle.ppu.specs.PpuLycnt use w64, sub64, shl_ds, line_time
 
 -- What the PPU reads from VRAM (0 beyond its end).
@@ -95,3 +99,454 @@ wx0_extra p xpos wds =
     cond (eqb p.wx 0 && eqb_ℤ xpos (pos 1) && not (eqb (bit_and p.scx 7) 0)
             && not (eqb (bit_and wds 2) 0) && win_en p)
         1 0
+
+-- ---- Tile words (fast.rt's tables; `render::tile_word` and `fast::tile_word`) ----
+
+-- `render::expand(b, false)` for every byte, and `render::expand(b, true)`.
+abbrev pub expand_table : List ℕ
+expand_table = [
+    0, 16384, 4096, 20480, 1024, 17408, 5120, 21504, 256, 16640, 4352, 20736, 1280, 17664, 5376, 21760,
+    64, 16448, 4160, 20544, 1088, 17472, 5184, 21568, 320, 16704, 4416, 20800, 1344, 17728, 5440, 21824,
+    16, 16400, 4112, 20496, 1040, 17424, 5136, 21520, 272, 16656, 4368, 20752, 1296, 17680, 5392, 21776,
+    80, 16464, 4176, 20560, 1104, 17488, 5200, 21584, 336, 16720, 4432, 20816, 1360, 17744, 5456, 21840,
+    4, 16388, 4100, 20484, 1028, 17412, 5124, 21508, 260, 16644, 4356, 20740, 1284, 17668, 5380, 21764,
+    68, 16452, 4164, 20548, 1092, 17476, 5188, 21572, 324, 16708, 4420, 20804, 1348, 17732, 5444, 21828,
+    20, 16404, 4116, 20500, 1044, 17428, 5140, 21524, 276, 16660, 4372, 20756, 1300, 17684, 5396, 21780,
+    84, 16468, 4180, 20564, 1108, 17492, 5204, 21588, 340, 16724, 4436, 20820, 1364, 17748, 5460, 21844,
+    1, 16385, 4097, 20481, 1025, 17409, 5121, 21505, 257, 16641, 4353, 20737, 1281, 17665, 5377, 21761,
+    65, 16449, 4161, 20545, 1089, 17473, 5185, 21569, 321, 16705, 4417, 20801, 1345, 17729, 5441, 21825,
+    17, 16401, 4113, 20497, 1041, 17425, 5137, 21521, 273, 16657, 4369, 20753, 1297, 17681, 5393, 21777,
+    81, 16465, 4177, 20561, 1105, 17489, 5201, 21585, 337, 16721, 4433, 20817, 1361, 17745, 5457, 21841,
+    5, 16389, 4101, 20485, 1029, 17413, 5125, 21509, 261, 16645, 4357, 20741, 1285, 17669, 5381, 21765,
+    69, 16453, 4165, 20549, 1093, 17477, 5189, 21573, 325, 16709, 4421, 20805, 1349, 17733, 5445, 21829,
+    21, 16405, 4117, 20501, 1045, 17429, 5141, 21525, 277, 16661, 4373, 20757, 1301, 17685, 5397, 21781,
+    85, 16469, 4181, 20565, 1109, 17493, 5205, 21589, 341, 16725, 4437, 20821, 1365, 17749, 5461, 21845 ]
+
+abbrev pub expand_flip_table : List ℕ
+expand_flip_table = [
+    0, 1, 4, 5, 16, 17, 20, 21, 64, 65, 68, 69, 80, 81, 84, 85,
+    256, 257, 260, 261, 272, 273, 276, 277, 320, 321, 324, 325, 336, 337, 340, 341,
+    1024, 1025, 1028, 1029, 1040, 1041, 1044, 1045, 1088, 1089, 1092, 1093, 1104, 1105, 1108, 1109,
+    1280, 1281, 1284, 1285, 1296, 1297, 1300, 1301, 1344, 1345, 1348, 1349, 1360, 1361, 1364, 1365,
+    4096, 4097, 4100, 4101, 4112, 4113, 4116, 4117, 4160, 4161, 4164, 4165, 4176, 4177, 4180, 4181,
+    4352, 4353, 4356, 4357, 4368, 4369, 4372, 4373, 4416, 4417, 4420, 4421, 4432, 4433, 4436, 4437,
+    5120, 5121, 5124, 5125, 5136, 5137, 5140, 5141, 5184, 5185, 5188, 5189, 5200, 5201, 5204, 5205,
+    5376, 5377, 5380, 5381, 5392, 5393, 5396, 5397, 5440, 5441, 5444, 5445, 5456, 5457, 5460, 5461,
+    16384, 16385, 16388, 16389, 16400, 16401, 16404, 16405, 16448, 16449, 16452, 16453, 16464, 16465, 16468, 16469,
+    16640, 16641, 16644, 16645, 16656, 16657, 16660, 16661, 16704, 16705, 16708, 16709, 16720, 16721, 16724, 16725,
+    17408, 17409, 17412, 17413, 17424, 17425, 17428, 17429, 17472, 17473, 17476, 17477, 17488, 17489, 17492, 17493,
+    17664, 17665, 17668, 17669, 17680, 17681, 17684, 17685, 17728, 17729, 17732, 17733, 17744, 17745, 17748, 17749,
+    20480, 20481, 20484, 20485, 20496, 20497, 20500, 20501, 20544, 20545, 20548, 20549, 20560, 20561, 20564, 20565,
+    20736, 20737, 20740, 20741, 20752, 20753, 20756, 20757, 20800, 20801, 20804, 20805, 20816, 20817, 20820, 20821,
+    21504, 21505, 21508, 21509, 21520, 21521, 21524, 21525, 21568, 21569, 21572, 21573, 21584, 21585, 21588, 21589,
+    21760, 21761, 21764, 21765, 21776, 21777, 21780, 21781, 21824, 21825, 21828, 21829, 21840, 21841, 21844, 21845 ]
+
+-- The 2-bits-per-pixel word of a tile row, by table.
+abbrev pub tile_word : ℕ → ℕ → ℕ → ℕ
+tile_word lo hi attrib =
+    cond (not (eqb (bit_and attrib 32) 0))
+        (at expand_flip_table lo + at expand_flip_table hi * 2)
+        (at expand_table lo + at expand_table hi * 2)
+
+-- ---- Mode 2 ----
+
+-- `M2_Ly0::f0`: line 0's WY check, then wait for mode 3.
+abbrev pub m2_ly0 : PpuCore → PpuCore
+m2_ly0 p =
+    let q = record p { we_master = win_en p && eqb p.wy 0; win_ypos = 255 } in
+    next_call q (m3_start_line_cycle q -ℤ we_master_check_ly0 q) PsM3StartF0
+
+-- `M2_LyNon0::f0` at line cycle 450.
+abbrev pub m2_lynon0_f0 : PpuCore → PpuCore
+m2_lynon0_f0 p =
+    let q = cond (win_en p && eqb p.ly p.wy) (record p { we_master = true }) p in
+    next_call q (pos 454 -ℤ pos 450) PsM2LyNon0F1
+
+-- `M2_LyNon0::f1` at line cycle 454: WY = LY + 1.
+abbrev pub m2_lynon0_f1 : PpuCore → PpuCore
+m2_lynon0_f1 p =
+    let q = cond (win_en p && eqb (p.ly + 1) p.wy) (record p { we_master = true }) p in
+    next_call q (pos 456 -ℤ pos 454 +ℤ m3_start_line_cycle q) PsM3StartF0
+
+-- ---- M3Start ----
+
+-- `M3Start::f0`: a window requested on the previous line starts at x = 0.
+abbrev pub m3_start_f0 : PpuCore → PpuCore
+m3_start_f0 p =
+    let q = record p { xpos = 0 } in
+    let r = cond (not (eqb (bit_and q.win_draw_state 1) 0) && win_en q)
+        (record q { win_draw_state = 2; wscx = 8 + bit_and q.scx 7; win_ypos = (q.win_ypos + 1) % 256 })
+        (record q { win_draw_state = 0 }) in
+    record r { state = PsM3StartF1 }
+
+-- One cycle of `M3Start::f1`'s first-tile fetch (by phase `xpos & 7`).
+abbrev pub m3_start_fetch : PpuCore → PpuCore
+m3_start_fetch p =
+    let phase = bit_and p.xpos 7 in
+    cond (eqb phase 0)
+        (cond (not (eqb (bit_and p.win_draw_state 2) 0))
+            (fetch_map p (win_map_row p + (p.wscx / 8) % 32))
+            (fetch_map p (bg_map_row p + p.scx / 8)))
+        (cond (eqb phase 2) (record p { reg0 = tile_byte p false })
+            (cond (eqb phase 4) (record p { ntileword = tile_word p.reg0 (tile_byte p true) p.nattrib }) p))
+
+abbrev pub m3_start_step : PpuCore → PpuCore
+m3_start_step p =
+    let q = m3_start_fetch p in record q { xpos = q.xpos + 1; cycles = q.cycles -ℤ pos 1 }
+
+-- `k` more turns of `M3Start::f1`'s loop; true when the budget ran out inside it.
+abbrev pub m3_start_loop : ℕ → PpuCore → PpuCore × Bool
+m3_start_loop zero p = (p, false)
+m3_start_loop (suc k) p =
+    cond (eqb (bit_and p.xpos 7) (bit_and p.scx 7)) (p, false)
+        (let q = m3_start_step p in
+            cond (ltb_ℤ q.cycles (pos 0)) (q, true) (m3_start_loop k q))
+
+-- How many turns `M3Start::f1`'s loop has left: 80 - xpos.
+abbrev pub m3_start_left : PpuCore → ℕ
+m3_start_left p = cond (ltb p.xpos 80) (80 - p.xpos) 0
+
+-- The first tile state after M3Start (by SCX & 7).
+abbrev pub tile_state_for : ℕ → PpuPState
+tile_state_for s =
+    cond (eqb s 0) PsTile0 (cond (eqb s 1) PsTile1 (cond (eqb s 2) PsTile2
+        (cond (eqb s 3) PsTile3 (cond (eqb s 4) PsTile4 PsTile5))))
+
+-- ---- Pixels ----
+
+-- An `i32`/`i64` that is not negative as a number (0 for a negative one).
+abbrev pub nat_of : ℤ → ℕ
+nat_of (pos n) = n
+nat_of (negsuc n) = 0
+
+-- A `u64` as `i64` (two's complement).
+abbrev pub signed64 : ℕ → ℤ
+signed64 m = cond (ltb m 9223372036854775808) (pos m) (difference m 18446744073709551616)
+
+-- The window start check of `plotPixel` at `xpos`.
+abbrev pub plot_window : PpuCore → ℤ → PpuCore
+plot_window p xpos =
+    let wy_hit = p.we_master || (eqb p.wy2 p.ly && win_en p) in
+    cond (eqb_ℤ (pos p.wx) xpos && wy_hit && ltb_ℤ xpos (pos 167))
+        (cond (eqb p.win_draw_state 0 && win_en p)
+            (record p { win_draw_state = 3; win_ypos = (p.win_ypos + 1) % 256 })
+            (cond (not p.cgb && (eqb p.win_draw_state 0 || eqb_ℤ xpos (pos 166)))
+                (record p { win_draw_state = bit_or p.win_draw_state 1 }) p))
+        p
+
+-- The sprite-word shifts of `plotPixel` over list entries `k - 1` down to 0, while they overlap.
+abbrev pub shift_down : ℕ → PpuCore → ℤ → PpuCore
+shift_down zero p xpos = p
+shift_down (suc k) p xpos =
+    cond (ltb_ℤ (xpos -ℤ pos 8) (pos (at p.sp_x k)))
+        (shift_down k (record p { sp_word = set p.sp_word k (at p.sp_word k / 4) }) xpos)
+        p
+
+abbrev pub shift_sprites : PpuCore → ℤ → ℤ → PpuCore
+shift_sprites p first xpos = shift_down (nat_of (first +ℤ pos 1)) p xpos
+
+-- The loop of `mix_sprites`: (state, spdata, attrib, min_id).
+abbrev pub mix_down : ℕ → PpuCore → ℤ → ℕ → ℕ → ℕ → PpuCore × (ℕ × (ℕ × ℕ))
+mix_down zero p xpos sd a mi = (p, (sd, (a, mi)))
+mix_down (suc k) p xpos sd a mi =
+    cond (ltb_ℤ (xpos -ℤ pos 8) (pos (at p.sp_x k)))
+        (let d = bit_and (at p.sp_word k) 3 in
+         let take = cond p.cgb (not (eqb d 0) && ltb (at p.sp_oampos k) mi) (not (eqb d 0)) in
+         mix_down k (record p { sp_word = set p.sp_word k (at p.sp_word k / 4) }) xpos
+            (cond take d sd) (cond take (at p.sp_attrib k) a) (cond (take && p.cgb) (at p.sp_oampos k) mi))
+        (p, (sd, (a, mi)))
+
+abbrev pub mix_sprites : PpuCore → ℤ → ℤ → ℕ → ℕ → PpuCore
+mix_sprites p first xpos twdata bg = (mix_down (nat_of (first +ℤ pos 1)) p xpos 0 0 255).0
+
+abbrev pub mix_sprites_result : PpuCore → ℤ → ℤ → ℕ → ℕ → ℕ
+mix_sprites_result p first xpos twdata bg =
+    let r = mix_down (nat_of (first +ℤ pos 1)) p xpos 0 0 255 in
+    let q = r.0 in
+    let t = r.1 in
+    let spdata = t.0 in
+    let u = t.1 in
+    let attrib = u.0 in
+    cond (eqb spdata 0 || not (obj_en q)) bg
+        (cond q.cgb
+            (cond (not (not (eqb (bit_and (bit_or attrib q.attrib) 128) 0)) || eqb twdata 0
+                    || eqb (bit_and q.lcdc 1) 0)
+                (cgb_sp_color q attrib spdata) bg)
+            (cond (eqb (bit_and attrib 128) 0 || eqb twdata 0)
+                (at q.sp_palette (cond (not (eqb (bit_and attrib 16) 0)) 4 0 + spdata)) bg))
+
+-- `plotPixel`: the window start check, the background pixel, sprite mixing, output.
+abbrev pub plot_pixel : PpuCore → PpuCore
+plot_pixel p =
+    let xpos = pos p.xpos in
+    let tileword = p.tileword in
+    let q = plot_window p xpos in
+    let twdata = bit_and tileword (cond (not (eqb (bit_and q.lcdc 1) 0) || q.cgb) 3 0) in
+    let i = pos q.next_sprite -ℤ pos 1 in
+    let r = cond (not q.r717_pixels) (shift_sprites q i xpos)
+        (let pixel = at q.bg_palette (twdata + bit_and q.attrib 7 * 4) in
+         let hit = leb_ℤ (pos 0) i && ltb_ℤ (xpos -ℤ pos 8) (pos (at q.sp_x (modulo i 18446744073709551616))) in
+         let m = cond hit (mix_sprites q i xpos twdata pixel) q in
+         let px = cond hit (mix_sprites_result q i xpos twdata pixel) pixel in
+         cond (leb_ℤ (pos 8) xpos) (push_pixel m (modulo (xpos -ℤ pos 8) 4294967296) m.fb_line px) m) in
+    record r { xpos = (r.xpos + 1) % 256; tileword = tileword / 4 }
+
+-- Skips the list entries due at `xpos` (at most `k`).
+abbrev pub skip_at_x : ℕ → PpuCore → PpuCore
+skip_at_x zero p = p
+skip_at_x (suc k) p =
+    cond (eqb (at p.sp_x p.next_sprite) p.xpos) (skip_at_x k (record p { next_sprite = (p.next_sprite + 1) % 256 })) p
+
+-- `plotPixelIfNoSprite`.
+abbrev pub plot_pixel_if_no_sprite : PpuCore → PpuCore
+plot_pixel_if_no_sprite p =
+    cond (eqb (at p.sp_x p.next_sprite) p.xpos)
+        (cond (not (obj_en p || p.cgb)) (plot_pixel (skip_at_x 11 p)) p)
+        (plot_pixel p)
+
+-- `xposEnd`: mode 3 is over; record when, and wait for the next line's M2 state.
+abbrev pub xpos_end : PpuCore → PpuCore
+xpos_end p =
+    let q = record p { last_m0_time = sub64 p.now (shl_ds p (modulo p.cycles 18446744073709551616)) } in
+    let nextm2 = next_m2_time q in
+    let c = cond (leb nextm2 q.now)
+        (let d = q.now - nextm2 in signed64 (cond q.ds (d / 2) d))
+        (let d = nextm2 - q.now in signed64 (modulo (neg_ℤ (signed64 (cond q.ds (d / 2) d))) 18446744073709551616)) in
+    next_call (record q { cycles = c }) (pos 0) (cond (eqb q.ly 143) PsM2Ly0 PsM2LyNon0F0)
+
+-- The window-start check at the top of most M3Loop states: the new state ...
+abbrev pub check_win : PpuCore → PpuCore
+check_win p =
+    cond (eqb (bit_and p.win_draw_state 1) 0) p
+        (let q = record p { win_draw_state = win_start_req p p.xpos p.win_draw_state } in
+         cond (win_start_req_result p p.xpos p.win_draw_state) (record q { state = PsWin0 }) q)
+
+-- ... and whether it switched to `StartWindowDraw::f0`.
+abbrev pub check_win_result : PpuCore → Bool
+check_win_result p =
+    cond (eqb (bit_and p.win_draw_state 1) 0) false (win_start_req_result p p.xpos p.win_draw_state)
+
+-- After `endx`: on to the next tile, or the end of mode 3 at x = 168.
+abbrev pub end_of_tile : PpuCore → PpuCore
+end_of_tile p = cond (ltb p.xpos 168) (next_call p (pos 1) PsTile0) (xpos_end p)
+
+-- `n` pixels without drawing: the sprite words over list entries `k - 1` down to 0.
+abbrev pub skip_down : ℕ → PpuCore → ℤ → ℕ → ℤ → PpuCore
+skip_down zero p x0 n mx = p
+skip_down (suc k) p x0 n mx =
+    let sx = pos (at p.sp_x k) in
+    let mx2 = cond (ltb_ℤ sx mx) sx mx in
+    let count = mx2 +ℤ pos 8 -ℤ x0 in
+    cond (leb_ℤ count (pos 0)) p
+        (let c = cond (ltb n (nat_of count)) n (nat_of count) in
+         skip_down k (record p { sp_word = set p.sp_word k
+                (cond (leb 32 (2 * c)) 0 (at p.sp_word k / 2 ^ (2 * c))) }) x0 n mx2)
+
+abbrev pub skip_pixels : PpuCore → ℕ → PpuCore
+skip_pixels p n =
+    let q = skip_down p.next_sprite p (pos p.xpos) n (pos 1000) in
+    record q { xpos = (q.xpos + n % 256) % 256; tileword = cond (leb 32 (2 * n)) 0 (q.tileword / 2 ^ (2 * n)) }
+
+-- ---- M3Loop::Tile ----
+
+-- Where a tile that starts at `x` ends: `min(XPOS_END, x + 8)`.
+abbrev pub end_of_tile_x : ℕ → ℕ
+end_of_tile_x x = cond (leb 168 (x + 8)) 168 (x + 8)
+
+-- The map address `Tile::f0` fetches at `xpos == x` (background or window).
+abbrev pub tile_map_addr : PpuCore → ℕ → ℕ
+tile_map_addr p x =
+    cond (not (eqb (bit_and p.win_draw_state 2) 0))
+        (win_map_row p + ((x + p.wscx) / 8) % 32)
+        (bg_map_row p + bit_and ((p.scx + x + 1 - cond p.cgb 1 0) / 8) 31)
+
+abbrev pub tile_inc : PpuCore → PpuPState → PpuCore
+tile_inc p nx =
+    let q = plot_pixel_if_no_sprite p in
+    cond (eqb q.xpos 168) (xpos_end q) (next_call q (pos 1) nx)
+
+-- `k` pixels, drawn (`whole_tile` with r717's pixels).
+abbrev pub plot_n : ℕ → PpuCore → PpuCore
+plot_n zero p = p
+plot_n (suc k) p = plot_pixel (plot_n k p)
+
+abbrev pub whole_tile_ok : PpuCore → Bool
+whole_tile_ok p =
+    let x = p.xpos in
+    let wx = p.wx in
+    let wy_hit = p.we_master || (eqb p.wy2 p.ly && win_en p) in
+    not (ltb_ℤ p.cycles (pos 7) || leb 168 (x + 8)) && not (ltb (at p.sp_x p.next_sprite) (x + 8))
+        && not (wy_hit && leb x wx && ltb wx (x + 8) && ltb wx 167)
+
+-- `whole_tile` up to its pixels: `Tile::f0`'s latch and fetch, `f2` and `f4`'s bytes.
+abbrev pub whole_tile_pre : PpuCore → PpuCore
+whole_tile_pre p =
+    let x = p.xpos in
+    let q = record p { tileword = p.ntileword; attrib = p.nattrib; endx = (x + 8) % 256 } in
+    let r = fetch_map q (tile_map_addr q x) in
+    record r { reg0 = tile_byte r false }
+
+abbrev pub whole_tile_word : PpuCore → ℕ
+whole_tile_word p = let q = whole_tile_pre p in tile_word q.reg0 (tile_byte q true) q.nattrib
+
+abbrev pub whole_tile : PpuCore → PpuCore
+whole_tile p =
+    cond (whole_tile_ok p)
+        (let q = whole_tile_pre p in
+         let r = cond q.r717_pixels (plot_n 8 q) (skip_pixels q 8) in
+         record r { ntileword = whole_tile_word p; cycles = r.cycles -ℤ pos 8; state = PsTile0 })
+        p
+
+abbrev pub whole_tile_result : PpuCore → Bool
+whole_tile_result p = whole_tile_ok p
+
+-- `Tile::f0` after the window check.
+abbrev pub tile_f0_fetch : PpuCore → PpuCore
+tile_f0_fetch p =
+    let q = record p { tileword = p.ntileword; attrib = p.nattrib; endx = end_of_tile_x p.xpos } in
+    tile_inc (fetch_map q (tile_map_addr q q.xpos)) PsTile1
+
+abbrev pub tile_f0 : PpuCore → PpuCore
+tile_f0 p =
+    let c = check_win p in
+    cond (check_win_result p) c
+        (cond c.r717_pixels (cond (whole_tile_result c) (whole_tile c) (tile_f0_fetch c)) (tile_f0_fetch c))
+
+abbrev pub tile_simple : PpuCore → PpuPState → PpuCore
+tile_simple p nx = let c = check_win p in cond (check_win_result p) c (tile_inc c nx)
+
+abbrev pub tile_f2 : PpuCore → PpuCore
+tile_f2 p =
+    let c = check_win p in cond (check_win_result p) c (tile_inc (record c { reg0 = tile_byte c false }) PsTile3)
+
+abbrev pub tile_f4 : PpuCore → PpuCore
+tile_f4 p =
+    let c = check_win p in
+    cond (check_win_result p) c
+        (tile_inc (record c { ntileword = tile_word c.reg0 (tile_byte c true) c.nattrib }) PsTile5)
+
+-- The rest of a turn of `Tile::f5`'s loop after the sprite check (the pixel, the end of the tile,
+-- the budget), then `k` more turns.
+abbrev pub tile_f5_tail : ℕ → PpuCore → ℕ → PpuCore
+tile_f5_tail zero q e =
+    let r = plot_pixel q in
+    cond (eqb r.xpos e) (cond (ltb e 168) (next_call r (pos 1) PsTile0) (xpos_end r))
+        (record r { cycles = r.cycles -ℤ pos 1 })
+tile_f5_tail (suc k) q e =
+    let r = plot_pixel q in
+    cond (eqb r.xpos e) (cond (ltb e 168) (next_call r (pos 1) PsTile0) (xpos_end r))
+        (let t = record r { cycles = r.cycles -ℤ pos 1 } in
+         cond (ltb_ℤ t.cycles (pos 0)) t
+            (let c = check_win t in
+             cond (check_win_result t) c
+                (let at_sprite = eqb (at c.sp_x c.next_sprite) c.xpos in
+                 cond (at_sprite && (obj_en c || c.cgb))
+                    (record c { current_sprite = c.next_sprite; state = PsLoad0 })
+                    (tile_f5_tail k (cond at_sprite (skip_at_x 11 c) c) e))))
+
+-- One turn of `Tile::f5`'s loop (the window check, the sprite check), and `k` more.
+abbrev pub tile_f5_turn : ℕ → PpuCore → ℕ → PpuCore
+tile_f5_turn k p e =
+    let c = check_win p in
+    cond (check_win_result p) c
+        (let at_sprite = eqb (at c.sp_x c.next_sprite) c.xpos in
+         cond (at_sprite && (obj_en c || c.cgb)) (record c { current_sprite = c.next_sprite; state = PsLoad0 })
+            (tile_f5_tail k (cond at_sprite (skip_at_x 11 c) c) e))
+
+-- `Tile::f5`'s loop at its top with `k` turns left.
+abbrev pub tile_f5_top : ℕ → PpuCore → ℕ → PpuCore
+tile_f5_top zero p e = p
+tile_f5_top (suc k) p e = tile_f5_turn k p e
+
+-- `Tile::f5`: pixels until the tile ends, stopping for a sprite or the window.
+abbrev pub tile_f5 : PpuCore → PpuCore
+tile_f5 p = tile_f5_top 512 (record p { state = PsTile5 }) p.endx
+
+-- ---- M3Loop::LoadSprites ----
+
+abbrev pub load_inc : PpuCore → PpuPState → PpuCore
+load_inc p nx =
+    let q = plot_pixel_if_no_sprite p in
+    cond (eqb q.xpos q.endx) (end_of_tile q) (next_call q (pos 1) nx)
+
+abbrev pub cur : PpuCore → ℕ
+cur p = p.current_sprite
+
+abbrev pub load_f0 : PpuCore → PpuCore
+load_f0 p = next_call (record p { reg1 = oam_at p (at p.sp_oampos (cur p) + 2) }) (pos 1) PsLoad1
+
+abbrev pub load_f1 : PpuCore → PpuCore
+load_f1 p =
+    let c = check_win p in
+    cond (check_win_result p) c
+        (let k = cur c in
+         load_inc (record c { sp_attrib = set c.sp_attrib k (oam_at c (at c.sp_oampos k + 3)) }) PsLoad2)
+
+-- The VRAM address of the sprite row (`LoadSprites::f2/f4`); `x & !16` on `usize`.
+abbrev pub sprite_row_addr : PpuCore → ℕ
+sprite_row_addr p =
+    let k = cur p in
+    let attrib = at p.sp_attrib k in
+    let line = at p.sp_line k in
+    let spline = cond (not (eqb (bit_and attrib 64) 0)) (bit_xor line 15) line * 2 in
+    let bank = cond (p.cgb && not (eqb (bit_and attrib 8) 0)) 8192 0 in
+    let t = p.reg1 * 16 in
+    (bank + cond (not (eqb (bit_and p.lcdc 4) 0)) (bit_or (bit_and t 18446744073709551599) spline)
+        (bit_or t (bit_and spline 18446744073709551599))) % 18446744073709551616
+
+abbrev pub load_byte : PpuCore → Bool → PpuCore
+load_byte p high =
+    let c = check_win p in
+    cond (check_win_result p) c
+        (let a = sprite_row_addr c in
+         cond high (load_inc (record c { reg1 = vram_at c (a + 1) }) PsLoad5)
+            (load_inc (record c { reg0 = vram_at c a }) PsLoad3))
+
+abbrev pub load_f3 : PpuCore → PpuCore
+load_f3 p = let c = check_win p in cond (check_win_result p) c (load_inc c PsLoad4)
+
+-- `LoadSprites::f5`: the sprite joins the list of sprites being drawn.
+abbrev pub load_f5 : PpuCore → PpuCore
+load_f5 p =
+    let c = check_win p in
+    cond (check_win_result p) c
+        (let q = plot_pixel_if_no_sprite c in
+         let k = cur q in
+         let same = eqb k q.next_sprite in
+         let entry = cond same k (q.next_sprite - 1) in
+         let r = cond same (record q { next_sprite = (q.next_sprite + 1) % 256 })
+            (record q {
+                sp_x = set q.sp_x entry (at q.sp_x k);
+                sp_oampos = set q.sp_oampos entry (at q.sp_oampos k);
+                sp_line = set q.sp_line entry (at q.sp_line k);
+                sp_attrib = set q.sp_attrib entry (at q.sp_attrib k);
+            }) in
+         let s = record r { sp_word = set r.sp_word entry (tile_word r.reg0 r.reg1 (at r.sp_attrib entry)) } in
+         let t = record s { sp_x = set s.sp_x entry s.xpos } in
+         cond (eqb t.xpos t.endx) (end_of_tile t) (next_call t (pos 1) PsTile5))
+
+-- ---- M3Loop::StartWindowDraw ----
+
+abbrev pub win_inc : PpuCore → PpuPState → PpuCore
+win_inc p nx =
+    cond (not (win_en p) && p.cgb)
+        (let q = plot_pixel_if_no_sprite p in
+         cond (eqb q.xpos q.endx) (end_of_tile q) (next_call q (pos 1) nx))
+        (next_call p (pos 1) nx)
+
+-- `StartWindowDraw::f0`: the first window tile (column 0).
+abbrev pub win_f0 : PpuCore → PpuCore
+win_f0 p =
+    let q = cond (eqb p.xpos p.endx)
+        (record p { tileword = p.ntileword; attrib = p.nattrib; endx = end_of_tile_x p.xpos }) p in
+    let r = record q { wscx = (8 + 256 - q.xpos) % 256 } in
+    let s = cond (not (eqb (bit_and r.win_draw_state 2) 0)) (fetch_map r (win_map_row r))
+        (fetch_map r (bg_map_row r)) in
+    cond (not (eqb (wx0_extra s (pos s.xpos) s.win_draw_state) 0)) (next_call s (pos 2) PsWin1)
+        (win_inc s PsWin1)
+
+abbrev pub win_f2 : PpuCore → PpuCore
+win_f2 p = win_inc (record p { reg0 = tile_byte p false }) PsWin3
+
+abbrev pub win_f4 : PpuCore → PpuCore
+win_f4 p = win_inc (record p { ntileword = tile_word p.reg0 (tile_byte p true) p.nattrib }) PsWin5

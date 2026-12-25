@@ -1,0 +1,348 @@
+-- The state a boot ROM leaves, set without running one (crates/gb/src/power.rt `apply_io`,
+-- `post_boot` and their parts, init.rt `boot_choice`). SPDX-License-Identifier: GPL-2.0-only.
+--
+-- The display and sound units are inputs: the states their own operations leave. The tables below
+-- are the ones in init.rt (data derived by running the CGB boot ROM).
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, set
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.cpu.specs.State use Core
+from Rattle.cpu.specs.Step use with_regs
+from Rattle.cart.specs.CartState use CartCore
+from Rattle.cart.specs.CartBoard use header_byte
+from Rattle.cart.specs.CartHuc3 use byte_at
+from Rattle.gb.specs.GbConsole use GbRegsCore, post_boot_regs
+from Rattle.gb.specs.GbMachine use GbCore
+
+-- ---- Tables (init.rt) ----
+
+abbrev pub palettes : List ℕ
+palettes = [
+  32767, 7151, 24960, 0, 32767, 16927, 7410, 0, 32767, 16927, 7410, 0,
+  32767, 12991, 208, 0, 32767, 32396, 31744, 0, 32767, 7151, 512, 0,
+  32767, 12991, 208, 0, 32767, 12991, 208, 0, 32767, 12991, 208, 0,
+  32767, 28209, 17738, 0, 8991, 863, 242, 9, 8991, 863, 242, 9,
+  32767, 1023, 31, 0, 32767, 1023, 31, 0, 32767, 32491, 31, 31744,
+  32767, 16927, 7410, 0, 32767, 7151, 512, 0, 32767, 16927, 7410, 0,
+  32767, 1023, 31, 0, 32767, 1023, 31, 0, 32767, 1023, 31, 0,
+  32767, 7151, 512, 0, 32767, 16927, 7410, 0, 32767, 32396, 31744, 0,
+  32767, 28209, 17738, 0, 8991, 863, 242, 9, 32767, 32491, 31, 31744,
+  32767, 639, 31, 0, 32767, 16927, 7410, 0, 32767, 16927, 7410, 0,
+  32372, 1023, 384, 0, 10655, 26, 12, 0, 10655, 26, 12, 0,
+  32372, 1023, 384, 0, 10655, 26, 12, 0, 31744, 32767, 16383, 32256,
+  0, 16896, 895, 32767, 0, 16896, 895, 32767, 0, 16896, 895, 32767,
+  32767, 7151, 512, 0, 32767, 16927, 7410, 0, 32767, 16927, 7410, 0,
+  32767, 1007, 470, 0, 32767, 16927, 7410, 0, 32767, 16927, 7410, 0,
+  874, 543, 1023, 32767, 32767, 32767, 32396, 31744, 32767, 16927, 7410, 0,
+  32767, 12991, 208, 0, 32767, 32396, 31744, 0, 32767, 32396, 31744, 0,
+  32767, 32396, 31744, 0, 32767, 32396, 31744, 0, 32767, 16927, 7410, 0,
+  32767, 1002, 287, 0, 32767, 16927, 7410, 0, 32767, 16927, 7410, 0,
+  32767, 639, 31, 0, 32767, 639, 31, 0, 32767, 32491, 31, 31744,
+  32470, 19455, 8565, 0, 0, 32767, 16927, 7410, 0, 32767, 16927, 7410,
+  32767, 32396, 31744, 0, 1023, 31, 12, 0, 32767, 7151, 512, 0,
+  32767, 32396, 31744, 0, 32767, 16927, 7410, 0, 32767, 16383, 32256, 31,
+  32767, 21140, 10570, 0, 32767, 21140, 10570, 0, 32767, 21140, 10570, 0,
+  32767, 17077, 15816, 0, 32767, 479, 274, 0, 32767, 32491, 31, 31744,
+  32767, 32396, 31744, 0, 32767, 16927, 7410, 0, 32767, 32396, 31744, 0,
+  32767, 831, 403, 0, 32767, 831, 403, 0, 32767, 831, 403, 0,
+  32767, 16927, 7410, 0, 32767, 992, 518, 288, 32767, 32396, 31744, 0,
+  32767, 639, 31, 0, 32767, 639, 31, 0, 32767, 639, 31, 0,
+  20479, 32466, 14924, 7392, 8991, 863, 242, 9, 32767, 16927, 7410, 0,
+  32372, 1023, 384, 0, 32372, 1023, 384, 0, 32372, 1023, 384, 0,
+  32767, 17077, 15816, 0, 32767, 479, 274, 0, 32767, 17077, 15816, 0,
+  32767, 1002, 287, 0, 32767, 1002, 287, 0, 32767, 32491, 31, 31744,
+  32767, 28209, 17738, 0, 32767, 28209, 17738, 0, 8991, 863, 242, 9,
+  32767, 28209, 17738, 0, 32767, 16927, 7410, 0, 32767, 12991, 208, 0,
+  32767, 12991, 208, 0, 32767, 7151, 512, 0, 32767, 32396, 31744, 0,
+  32767, 12991, 208, 0, 32767, 7151, 512, 0, 32767, 7151, 512, 0,
+  32767, 7151, 24960, 0, 32767, 16927, 7410, 0, 32767, 7151, 24960, 0,
+  32767, 17077, 15816, 0, 32767, 479, 274, 0, 32767, 479, 274, 0,
+  32767, 28209, 17738, 0, 32767, 16927, 7410, 0, 32767, 16927, 7410, 0,
+  1005, 32767, 9567, 0, 32767, 32767, 32396, 31744, 32767, 12991, 208, 0,
+  26623, 30636, 6675, 11627, 32767, 479, 274, 0, 32767, 32396, 31744, 0,
+  32767, 17077, 15816, 0, 32767, 12991, 208, 0, 32767, 32396, 31744, 0,
+  32767, 28209, 17738, 0, 32767, 16927, 7410, 0, 32767, 28209, 17738, 0,
+  32767, 7151, 24960, 0, 32767, 16927, 7410, 0, 32767, 32396, 31744, 0 ]
+
+abbrev pub row_sum : List ℕ
+row_sum = [
+  0, 1, 12, 13, 13, 13, 16, 20, 21, 22, 23, 24,
+  24, 24, 25, 29, 39, 39, 39, 40, 40, 40, 41, 52,
+  53, 54, 57, 60, 61, 62, 63, 67, 70, 70, 70, 73,
+  75, 78, 82, 88, 89, 92, 93, 97, 97, 97, 102, 102,
+  102, 103, 104, 105, 106, 106, 106, 107, 109, 111, 112, 113,
+  117, 134, 136, 139, 140, 144, 146, 149, 151, 153, 154, 156,
+  157, 162, 165, 165, 165, 168, 170, 179, 179, 179, 179, 183,
+  189, 191, 191, 191, 198, 198, 198, 201, 206, 209, 211, 211,
+  211, 219, 224, 232, 240, 242, 244, 244, 244, 246, 247, 255 ]
+
+abbrev pub row_letter : List ℕ
+row_letter = [
+  256, 256, 256, 69, 82, 256, 256, 256, 256, 256, 256, 73,
+  75, 256, 256, 256, 66, 78, 256, 65, 70, 256, 256, 256,
+  256, 256, 256, 256, 256, 256, 256, 256, 69, 82, 256, 256,
+  256, 256, 256, 256, 256, 256, 256, 65, 69, 256, 69, 76,
+  256, 256, 256, 256, 73, 75, 256, 256, 256, 256, 256, 256,
+  256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256,
+  256, 256, 65, 82, 256, 256, 256, 66, 82, 85, 256, 256,
+  256, 32, 67, 256, 32, 65, 256, 256, 256, 256, 73, 82,
+  256, 256, 256, 256, 256, 256, 32, 45, 256, 256, 256, 256 ]
+
+abbrev pub row_palettes : List ℕ
+row_palettes = [
+  0, 1, 2, 3, 4, 0, 1, 5, 6, 2, 7, 0,
+  8, 0, 9, 10, 11, 7, 0, 12, 13, 0, 1, 14,
+  2, 15, 16, 17, 18, 19, 0, 16, 20, 21, 0, 11,
+  13, 22, 1, 23, 24, 11, 1, 7, 25, 0, 14, 0,
+  0, 2, 1, 4, 18, 8, 0, 8, 1, 26, 27, 28,
+  2, 29, 30, 7, 31, 13, 2, 32, 16, 2, 13, 33,
+  34, 35, 12, 36, 0, 29, 37, 11, 32, 38, 0, 2,
+  13, 39, 40, 0, 0, 24, 0, 41, 40, 40, 42, 43,
+  0, 6, 19, 12, 40, 4, 14, 44, 0, 1, 35, 28 ]
+
+abbrev pub row_extra : List ℕ
+row_extra = [
+  4294963536, 264, 4294966960, 4294966884, 1856, 152, 4294966600, 4294964928, 4294965696, 4294964752, 4294966520, 4294967204,
+  1104, 4294967256, 4294963744, 4294963664, 880, 1164, 4294967160, 772, 4294966376, 4294966968, 4294967272, 4294964064,
+  4294965616, 4294964680, 4294964848, 4294964048, 4294963280, 4294966024, 4294966560, 4294966576, 4294966200, 1116, 4294966920, 4294966616,
+  4294964624, 4294966760, 216, 4294966760, 4294965256, 4294965224, 504, 1212, 4294967240, 4294967208, 4294966392, 4294967252,
+  8, 336, 4294966984, 4294966248, 4294966564, 1200, 56, 600, 552, 4294966288, 4294965704, 4294967008,
+  4294965808, 4294966968, 4294964384, 4294967048, 4294963744, 4294964672, 4294965088, 4294966520, 4294964608, 4294965904, 4294965632, 4294966528,
+  248, 4294966888, 728, 4294966644, 4294967016, 4294965480, 4294965360, 592, 1400, 4294965924, 4294966964, 4294967104,
+  4294965920, 4294966776, 1020, 104, 4294967012, 528, 4294967064, 4294965352, 4294966760, 4294964696, 1340, 4294967208,
+  4294967112, 4294964544, 168, 4294967088, 4294966712, 4294965672, 4294966676, 1856, 200, 4294966744, 4294966792, 4294965712 ]
+
+abbrev pub row_lcd : List ℕ
+row_lcd = [
+  0, 4294966880, 4294966976, 4294966784, 4294966624, 0, 4294966880, 4294966912, 4294966624, 4294966976, 4294966848, 0,
+  4294966784, 0, 4294966592, 4294966656, 4294966656, 4294966848, 0, 4294967008, 4294966848, 0, 4294966880, 4294966528,
+  4294966976, 4294966496, 4294966880, 4294966752, 4294966560, 4294966592, 0, 1024, 4294966720, 4294967040, 0, 4294966656,
+  4294966848, 4294966752, 4294966880, 1208, 4294966400, 4294966656, 4294966880, 4294966848, 4294966752, 0, 4294966528, 0,
+  0, 4294966976, 4294966880, 4294966624, 4294966560, 4294966784, 0, 4294966784, 4294966880, 4294967264, 4294966944, 4294966592,
+  4294966976, 4294966432, 4294966656, 4294966848, 4294966400, 4294966848, 4294966976, 4294966560, 4294966880, 4294966976, 4294966848, 4294966784,
+  4294966816, 4294966976, 4294967008, 4294966976, 0, 4294966432, 0, 4294966656, 4294966560, 4294966400, 0, 4294966976,
+  4294966848, 4294966816, 4294966464, 0, 0, 4294966400, 0, 4294966688, 4294966464, 4294966464, 4294967072, 4294966816,
+  0, 4294966624, 4294966592, 4294967008, 4294966464, 4294966624, 4294966528, 0, 0, 4294966880, 4294966976, 4294966592 ]
+
+-- ---- The path of a header (init.rt) ----
+
+pub record GbBootChoice : Type 0 where
+  pub extra_t : ℕ
+  pub chime_t : ℕ
+  pub lcd_dots : ℕ
+  pub title_b : ℕ
+  pub bg : List ℕ
+  pub obj0 : List ℕ
+  pub obj1 : List ℕ
+
+abbrev pub licensee_t : ℕ → ℕ → ℕ → ℕ
+licensee_t old new0 new1 =
+    cond (eqb old 1) 4360
+        (cond (not (eqb old 51)) 0
+            (cond (not (eqb new0 48)) 4294967292 (cond (not (eqb new1 49)) 32 4392)))
+
+-- The scan of the table from row `i`, with `any` the last row for any letter seen so far:
+-- `n` rows are left.
+abbrev pub row_scan : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+row_scan zero i any sum letter = any
+row_scan (suc n) i any sum letter =
+    cond (eqb (byte_at row_sum i) sum && eqb (byte_at row_letter i) letter)
+        i
+        (row_scan n (i + 1)
+            (cond (eqb (byte_at row_sum i) sum && eqb (byte_at row_letter i) 256) i any)
+            sum letter)
+
+abbrev pub title_row : ℕ → ℕ → ℕ
+title_row sum letter = row_scan 108 0 108 sum letter
+
+abbrev pub four_from : ℕ → List ℕ
+four_from n =
+    [(byte_at palettes n), (byte_at palettes (n + 1)), (byte_at palettes (n + 2)), (byte_at palettes (n + 3))]
+
+abbrev pub palette : ℕ → ℕ → List ℕ
+palette s part = four_from ((s % 45) * 12 + (part % 3) * 4)
+
+-- A column of a row; 0 past the table (a header without a row).
+abbrev pub of_row : List ℕ → ℕ → ℕ
+of_row column row = cond (ltb row 108) (byte_at column row) 0
+
+abbrev pub choice_of : ℕ → ℕ → ℕ → ℕ → Bool → Bool → ℕ → GbBootChoice
+choice_of old new0 new1 row cgb dmg_cart title_b =
+    record {
+        extra_t =
+            (((cond cgb (licensee_t old new0 new1) 0 + cond dmg_cart 2012 0) % 4294967296)
+                + of_row row_extra row) % 4294967296;
+        chime_t = cond dmg_cart ((2004 + of_row row_lcd row) % 4294967296) 0;
+        lcd_dots =
+            (((cond cgb 65828 70164 + 70224 + cond dmg_cart 2012 0) % 4294967296)
+                + of_row row_lcd row) % 4294967296;
+        title_b = title_b;
+        bg = palette (of_row row_palettes row) 0;
+        obj0 = palette (of_row row_palettes row) 1;
+        obj1 = palette (of_row row_palettes row) 2;
+    }
+
+abbrev pub nintendo : ℕ → ℕ → ℕ → Bool
+nintendo old new0 new1 = eqb old 1 || (eqb old 51 && eqb new0 48 && eqb new1 49)
+
+abbrev pub boot_choice : ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Bool → GbBootChoice
+boot_choice sum letter old new0 new1 cgb dmg_cart =
+    choice_of old new0 new1
+        (cond (dmg_cart && nintendo old new0 new1) (title_row sum letter) 108)
+        cgb dmg_cart
+        (cond (dmg_cart && nintendo old new0 new1) sum 0)
+
+-- ---- Memories ----
+
+-- `n` bytes `f 0`, `f 1`, .. written into `l` from `at`.
+abbrev pub put_from : List ℕ → ℕ → (ℕ → ℕ) → ℕ → List ℕ
+put_from l at f zero = l
+put_from l at f (suc n) = set (put_from l at f n) (at + n) (f n)
+
+-- The first `n` bytes of WRAM bank 2 cleared, those that exist.
+abbrev pub zero_bank2 : List ℕ → ℕ → List ℕ
+zero_bank2 l zero = l
+zero_bank2 l (suc n) =
+    cond (ltb (8192 + n) (length (zero_bank2 l n)))
+        (set (zero_bank2 l n) (8192 + n) 0)
+        (zero_bank2 l n)
+
+abbrev pub logo_title_b : ℕ → Bool
+logo_title_b t = eqb t 67 || eqb t 88
+
+-- ---- apply_io ----
+
+abbrev pub apply_io_regs : {P A : Type 0} → GbCore P A → List ℕ → P → List ℕ → GbCore P A
+apply_io_regs g io ppu hram =
+    record g {
+        joypad = record g.joypad { select = bit_and (byte_at io 0) 48 };
+        serial = record g.serial { sb = byte_at io 1; sc = bit_and (byte_at io 2) 131 };
+        timer = record g.timer {
+            tima = byte_at io 5; tma = byte_at io 6; tac = bit_and (byte_at io 7) 7;
+        };
+        iflag = bit_and (byte_at io 15) 31;
+        speed_armed = g.config.cgb && not (eqb (bit_and (byte_at io 77) 1) 0);
+        rp = bit_and (byte_at io 86) 193;
+        key0 = byte_at io 76;
+        svbk = bit_and (byte_at io 112) 7;
+        ff72 = byte_at io 114;
+        ff73 = byte_at io 115;
+        ff74 = byte_at io 116;
+        ff75 = bit_and (byte_at io 117) 112;
+        hram = hram;
+        ie = byte_at io 255;
+        dma = record g.dma { reg = byte_at io 70 };
+        ppu = ppu;
+    }
+
+abbrev pub io_hram : List ℕ → List ℕ → ℕ → List ℕ
+io_hram hram io n = put_from hram 0 (λ i. byte_at io (128 + i)) n
+
+abbrev pub apply_io : {P A : Type 0} → GbCore P A → List ℕ → P → GbCore P A
+apply_io g io ppu = apply_io_regs g io ppu (io_hram g.hram io 127)
+
+-- ---- post_boot ----
+
+-- The sum of the first `n` title bytes $0134.., modulo 256.
+abbrev pub title_sum : CartCore → ℕ → ℕ
+title_sum c zero = 0
+title_sum c (suc n) = (title_sum c n + header_byte c (308 + n)) % 256
+
+abbrev pub logo_tail : ℕ → ℕ → List ℕ
+logo_tail b8 b9 =
+    [ 113, 2, 77, 1, 0, 255, 13, 0, b8, b9, 249, 0 ]
+
+abbrev pub cgb_stack : List ℕ
+cgb_stack =
+    [ 113, 2, 77, 1, 193, 255, 13, 0, 211, 5, 249, 0 ]
+
+-- What is left of the CGB boot ROM's stack, at $FFF2.
+abbrev pub stack_tail : Bool → Bool → List ℕ
+stack_tail dmg_cart logo =
+    cond (not dmg_cart) cgb_stack (cond logo (logo_tail 3 6) (logo_tail 245 5))
+
+abbrev pub logo_hram : List ℕ → CartCore → ℕ → List ℕ
+logo_hram hram c n = put_from hram 0 (λ i. header_byte c (260 + i)) n
+
+abbrev pub stack_hram : List ℕ → List ℕ → ℕ → List ℕ
+stack_hram hram tail n = put_from hram 114 (λ i. byte_at tail i) n
+
+abbrev pub dmg_hram : List ℕ → List ℕ
+dmg_hram hram = set (set (set (set hram 122 57) 123 1) 124 46) 125 0
+
+abbrev pub boot_hram : Bool → Bool → Bool → CartCore → List ℕ → List ℕ
+boot_hram cgb dmg_cart logo c hram =
+    cond cgb
+        (stack_hram (logo_hram hram c 48) (stack_tail dmg_cart logo) 12)
+        (dmg_hram hram)
+
+abbrev pub boot_cpu : GbRegsCore → Core
+boot_cpu r =
+    record (with_regs r.a r.f r.b r.c r.d r.e r.h r.l r.sp r.pc r.ime) { gambatte_halt = true }
+
+-- A CGB boot ROM takes its DMG-cartridge path when bit 7 of the CGB flag is clear.
+abbrev pub dmg_cartridge : {P A : Type 0} → GbCore P A → Bool
+dmg_cartridge g = g.config.cgb && eqb (bit_and (header_byte g.cart 323) 128) 0
+
+abbrev pub mode_byte : {P A : Type 0} → GbCore P A → Bool → ℕ
+mode_byte g dmg_cart =
+    cond g.config.cgb (cond dmg_cart 4 (header_byte g.cart 323)) g.key0
+
+abbrev pub compat_mode : Bool → ℕ → Bool
+compat_mode cgb key0 = cgb && not (eqb (bit_and key0 4) 0)
+
+abbrev pub header_choice : {P A : Type 0} → GbCore P A → GbBootChoice
+header_choice g =
+    boot_choice (title_sum g.cart 16) (header_byte g.cart 311) (header_byte g.cart 331)
+        (header_byte g.cart 324) (header_byte g.cart 325) g.config.cgb (dmg_cartridge g)
+
+-- `boot_start`: the mode byte, the CPU and the system counter.
+abbrev pub started : {P A : Type 0} → GbCore P A → Bool → GbBootChoice → GbCore P A
+started g dmg_cart choice =
+    record g {
+        key0 = mode_byte g dmg_cart;
+        cpu =
+            boot_cpu
+                (post_boot_regs g.config.cgb false dmg_cart (header_byte g.cart 333) choice.title_b);
+        boot_mapped = false;
+        cgb_mode = g.config.cgb && not (compat_mode g.config.cgb (mode_byte g dmg_cart));
+        timer = record g.timer {
+            counter = (cond g.config.cgb 7840 43980 + choice.extra_t % 65536) % 65536;
+        };
+    }
+
+abbrev pub boot_wram : Bool → List ℕ → List ℕ
+boot_wram cgb wram = cond cgb (zero_bank2 wram 4096) wram
+
+-- `boot_fill`, outside the PPU.
+abbrev pub filled : {P A : Type 0} → GbCore P A → Bool → GbBootChoice → P → GbCore P A
+filled g dmg_cart choice ppu =
+    record g {
+        wram = boot_wram g.config.cgb g.wram;
+        hram =
+            boot_hram g.config.cgb dmg_cart (logo_title_b choice.title_b) g.cart g.hram;
+        ppu = ppu;
+    }
+
+-- `boot_finish`: the latches.
+abbrev pub finished : {P A : Type 0} → GbCore P A → Bool → P → A → GbCore P A
+finished g dmg_cart ppu apu =
+    record g {
+        ppu = ppu;
+        apu = apu;
+        iflag = 1;
+        hdma = cond g.config.cgb (record g.hdma { src = 54320; dst = 39376 }) g.hdma;
+        joypad = cond dmg_cart (record g.joypad { select = 48 }) g.joypad;
+        speed_armed = false;
+        svbk = cond g.config.cgb 0 g.svbk;
+    }
+
+abbrev pub post_boot : {P A : Type 0} → GbCore P A → P → A → GbCore P A
+post_boot g ppu apu =
+    finished
+        (filled (started g (dmg_cartridge g) (header_choice g)) (dmg_cartridge g)
+            (header_choice g) ppu)
+        (dmg_cartridge g) ppu apu

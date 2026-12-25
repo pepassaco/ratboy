@@ -27,3 +27,33 @@ pub use Rattle.cpu.specs.Regs as regs
 pub use Rattle.cpu.specs.Step as step
 pub mod QuickBehind
 pub use Rattle.quick.specs.QuickBehind as behind
+pub use Rattle.cart.specs.CartAbs as cartabs
+pub use Rattle.ppu.specs.PpuIrqs as ppuirqs
+pub mod QuickLib
+pub use Rattle.quick.specs.QuickLib as lib
+pub use Rattle.ppu.specs.PpuAbs as ppuabs
+pub mod QuickLibStep
+pub use Rattle.quick.specs.QuickLibStep as libstep
+pub use Rattle.gb.specs.GbConsole as console
+pub use Rattle.gb.specs.GbConsoleAbs as consoleabs
+pub use Rattle.gb.specs.GbDma as dma
+pub use Rattle.gb.specs.GbDmaAbs as dmaabs
+pub use Rattle.gb.specs.GbHdma as hdma
+pub use Rattle.gb.specs.GbHdmaAbs as hdmaabs
+pub use Rattle.ppu.specs.PpuPort as ppuport
+pub use Rattle.ppu.specs.PpuLcd as lcd
+pub use Rattle.cart.specs.CartBoard as cart
+pub mod QuickBlockRun
+pub use Rattle.quick.specs.QuickBlockRun as blkrun
+pub mod QuickMachine
+pub use Rattle.quick.specs.QuickMachine as quickm
+pub use Rattle.gb.specs.GbMachineAbs as machineabs
+pub use Rattle.gb.specs.GbDmaMachine as dmamachine
+pub mod QuickStep
+pub use Rattle.quick.specs.QuickStep as qstep
+pub mod QuickAbs
+pub use Rattle.quick.specs.QuickAbs as qabs
+pub mod QuickSync
+pub use Rattle.quick.specs.QuickSync as quicksync
+pub use Rattle.apu.specs.ApuAbs as apuabs
+pub use Rattle.apu.specs.ApuRun as apurun

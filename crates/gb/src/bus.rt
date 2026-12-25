@@ -20,7 +20,17 @@ pub fn is_ppu_register(addr: u16) -> bool
 
 /// A CPU read in this M-cycle. During an OAM DMA byte, $FE00-$FEFF read $FF and the source's
 /// conflict area sees the DMA (dma.rt).
-pub fn cpu_read(gb: &mut Gb, addr: u16) -> u8 {
+#[total]
+pub fn cpu_read(gb: &mut Gb, addr: u16) -> u8
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.busmachine.cpu_read specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) addr
+    }
+    ensures answer {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            result ≡ specs.busmachine.cpu_read_result specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old) addr
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+{
     if gb.dma.busy() {
         if addr >= 0xFE00 && addr < 0xFF00 {
             return 0xFF;
@@ -33,7 +43,15 @@ pub fn cpu_read(gb: &mut Gb, addr: u16) -> u8 {
 }
 
 /// A CPU write in this M-cycle (OAM DMA as in `cpu_read`).
-pub fn cpu_write(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
+#[total]
+pub fn cpu_write(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.machineabs.gb gb.new ≡ specs.busmachine.cpu_write specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old) addr v
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     if gb.dma.busy() {
         if addr >= 0xFE00 && addr < 0xFF00 {
             return;
@@ -46,15 +64,18 @@ pub fn cpu_write(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
     write_plain(gb, addr, v, out);
 }
 
+/// Whether a read of `addr` below $8000 is the boot ROM's: $0000-$00FF, and on a CGB's longer
+/// image $0200 up to its end.
 #[total]
-fn boot_read(gb: &Gb, addr: u16) -> Option<u8> {
+fn boot_hit(gb: &Gb, addr: u16) -> bool
+    ensures { result ≡ (gb.now.boot_mapped && specs.busmachine.boot_mapped_at (specs.machineabs.gb gb.now) addr) }
+{
     if !gb.boot_mapped {
-        return None;
+        return false;
     }
     let a = addr as usize;
     let len = gb.boot.len();
-    let mapped = if len > 0x100 { a < 0x100 || (a >= 0x200 && a < len) } else { a < len };
-    if mapped { Some(gb.boot[a]) } else { None }
+    if len > 0x100 { a < 0x100 || (a >= 0x200 && a < len) } else { a < len }
 }
 
 /// The WRAM offset of $C000-$DFFF (after removing the echo).
@@ -86,7 +107,17 @@ fn ppu_owned(addr: u16) -> bool
 }
 
 /// A read with no DMA conflict. PPU reads may have side effects (r717's LCD catches up).
-pub fn read_plain(gb: &mut Gb, addr: u16) -> u8 {
+#[total]
+pub fn read_plain(gb: &mut Gb, addr: u16) -> u8
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.busmachine.read_plain specs.machineabs.timing (specs.machineabs.gb gb.old) addr
+    }
+    ensures answer {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            result ≡ specs.busmachine.read_plain_result specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old) addr
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+{
     if compat_hidden(gb, addr) {
         return 0xFF;
     }
@@ -110,7 +141,12 @@ fn compat_hidden(gb: &Gb, addr: u16) -> bool
 }
 
 /// What the address holds now, with no DMA conflict and no side effect at all.
-pub fn peek_plain(gb: &Gb, addr: u16) -> u8 {
+pub fn peek_plain(gb: &Gb, addr: u16) -> u8
+    ensures answer {
+        specs.cartabs.hardware gb.now.cart.mbc →
+            result ≡ specs.busmachine.peek_plain specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.now) addr
+    }
+{
     if compat_hidden(gb, addr) {
         return 0xFF;
     }
@@ -122,16 +158,16 @@ pub fn peek_plain(gb: &Gb, addr: u16) -> u8 {
 
 /// `v[i]`, or 0 past the end (the callers' indices are in range).
 #[total]
-fn byte(v: &[u8], i: usize) -> u8
-    ensures { i < length v.now → result ≡ specs.console.byte_at v.now i }
+pub(crate) fn byte(v: &[u8], i: usize) -> u8
+    ensures { result ≡ specs.console.byte_at v.now i }
 {
     if i < v.len() { v[i] } else { 0 }
 }
 
 /// Stores `x` at `v[i]`, if there is such a byte.
 #[total]
-fn set_byte(v: &mut [u8], i: usize, x: u8)
-    ensures { i < length v.old → v.new ≡ specs.console.put_at v.old i x }
+pub(crate) fn set_byte(v: &mut [u8], i: usize, x: u8)
+    ensures { v.new ≡ specs.console.put_at v.old i x }
 {
     if i < v.len() {
         v[i] = x;
@@ -145,11 +181,16 @@ pub fn read_other(gb: &Gb, addr: u16) -> u8
         0xC000 ≤ addr → addr < 0xFE00 → result ≡ specs.console.byte_at gb.now.wram
             (specs.console.wram_index addr gb.now.cgb_mode gb.now.svbk (length gb.now.wram))
     }
+    ensures machine {
+        specs.cartabs.hardware gb.now.cart.mbc →
+            result ≡ specs.busmachine.read_other specs.machineabs.apu_ops (specs.machineabs.gb gb.now) addr
+    }
 {
     if addr < 0x8000 {
-        match boot_read(gb, addr) {
-            Some(v) => v,
-            None => gb.cart.read(addr),
+        if boot_hit(gb, addr) {
+            byte(&gb.boot, addr as usize)
+        } else {
+            gb.cart.read(addr)
         }
     } else if addr < 0xC000 {
         gb.cart.read(addr)
@@ -171,7 +212,11 @@ pub fn read_other(gb: &Gb, addr: u16) -> u8
 /// SameBoy memory.c (`addr &= ~0x18` for CGB 0-C) agrees. Pan Docs "Memory Map", "FEA0-FEFF
 /// range". (The $FF while blocked is applied by `read_plain`.)
 #[total]
-fn read_unusable(gb: &Gb, addr: u16) -> u8 {
+fn read_unusable(gb: &Gb, addr: u16) -> u8
+    ensures machine {
+        result ≡ specs.busmachine.read_unusable (specs.machineabs.gb gb.now) addr
+    }
+{
     match gb.config.model {
         Model::Dmg => 0x00,
         Model::Cgb => {
@@ -194,10 +239,15 @@ fn unusable_index(addr: u16) -> usize
     (addr & 0xFFE7).saturating_sub(0xFEA0) as usize
 }
 
+#[total]
 fn write_unusable(gb: &mut Gb, addr: u16, v: u8)
     ensures frame { gb.new ≡ record gb.old { ppu = gb.new.ppu; fea0 = gb.new.fea0 } }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.busmachine.write_unusable specs.machineabs.timing (specs.machineabs.gb gb.old) addr v
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
-    if gb.config.model == Model::Cgb && gb.config.revision() < 5 && !gb.ppu.oam_write_blocked() {
+    if gb.config.is_cgb() && gb.config.revision() < 5 && !gb.ppu.oam_write_blocked() {
         set_byte(&mut gb.fea0, unusable_index(addr), v);
     }
 }
@@ -212,6 +262,9 @@ fn read_high(gb: &Gb, addr: u16) -> u8
     ensures registers {
         (addr < 0xFF10 → 0xFF00 ≤ addr → result ≡ specs.console.read_io (specs.consoleabs.io gb.now addr) addr)
         × (0xFF40 ≤ addr → addr < 0xFF80 → result ≡ specs.console.read_io (specs.consoleabs.io gb.now addr) addr)
+    }
+    ensures machine {
+        result ≡ specs.busmachine.read_high specs.machineabs.apu_ops (specs.machineabs.gb gb.now) addr
     }
 {
     if addr >= 0xFF80 && addr < 0xFFFF {
@@ -280,6 +333,7 @@ fn read_upper(gb: &Gb, addr: u16) -> u8
 }
 
 /// A write with no DMA conflict.
+#[total]
 pub fn write_plain(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
     ensures wram {
         0xC000 ≤ addr → addr < 0xFE00 → gb.new ≡ record gb.old {
@@ -295,6 +349,12 @@ pub fn write_plain(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
     ensures vram { 0x8000 ≤ addr → addr < 0xA000 → gb.new ≡ record gb.old { ppu = gb.new.ppu } }
     ensures oam { 0xFE00 ≤ addr → addr < 0xFEA0 → gb.new ≡ record gb.old { ppu = gb.new.ppu } }
     ensures sound { 0xFF10 ≤ addr → addr < 0xFF40 → gb.new ≡ record gb.old { apu = gb.new.apu } }
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.machineabs.gb gb.new ≡ specs.busmachine.write_plain specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old) addr v
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures video { out.new.want_video ≡ out.old.want_video }
 {
     if addr < 0x8000 {
         gb.cart.write(addr, v);
@@ -325,7 +385,15 @@ pub fn write_plain(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
     }
 }
 
-fn write_io(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
+#[total]
+fn write_io(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.busmachine.write_io specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old) addr v
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     match addr {
         0xFF00 => joypad::write(gb, v),
         0xFF01 => gb.serial.sb = v,
@@ -367,6 +435,10 @@ fn write_latch(gb: &mut Gb, addr: u16, v: u8)
             ff75 = specs.console.latched_ff75 (specs.dmaabs.cgb gb.old.config.model) gb.old.ff75 addr v;
         }
     }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.busmachine.write_latch (specs.machineabs.gb gb.old) addr v
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
     let cgb_hw = gb.config.is_cgb();
     match addr {
@@ -415,6 +487,7 @@ fn write_latch(gb: &mut Gb, addr: u16, v: u8)
 }
 
 /// A write to the timer's registers, IF or IE ($FF04-$FF07, $FF0F, $FFFF).
+#[total]
 fn write_irq_register(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
     ensures {
         (specs.abs.timer gb.new.timer
@@ -427,6 +500,11 @@ fn write_irq_register(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
         × (addr ≡ 0xFF0F → gb.new.iflag ≡ specs.irq.write_if_value v)
         × (gb.new.ie ≡ specs.irq.written_ie gb.old.ie addr v)
     }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.busmachine.write_irq_register specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old) addr v
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures video { out.new.want_video ≡ out.old.want_video }
 {
     match addr {
         0xFF04 => write_div(gb),
@@ -474,6 +552,7 @@ fn if_read(iflag: u8) -> u8
 /// store): requests due within the next 1 (2 at double speed) T-cycles are flagged first and then
 /// overwritten. Gambatte m2int_m0irq/*_ifw_* pin the LCD part; the serial and timer parts use
 /// `ack_irq`'s mapping of r717's offsets (UNPINNED).
+#[total]
 fn write_if(gb: &mut Gb, v: u8, out: &mut Output)
     ensures {
         (specs.abs.timer gb.new.timer
@@ -484,6 +563,11 @@ fn write_if(gb: &mut Gb, v: u8, out: &mut Output)
         × (gb.new.iflag ≡ specs.irq.write_if_value v)
         × (gb.new.ie ≡ gb.old.ie) × (gb.new.ppu_irq_hold ≡ 0)
     }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.busmachine.write_if specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) v
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures video { out.new.want_video ≡ out.old.want_video }
 {
     let ahead: u32 = if gb.double_speed { 2 } else { 1 };
     crate::clock::latch_serial(gb, ahead);
@@ -509,6 +593,11 @@ fn write_div(gb: &mut Gb)
             ≡ specs.irq.written_if gb.old.iflag (specs.abs.timer gb.old.timer) 0xFF04 0)
         × (gb.new.ie ≡ gb.old.ie)
     }
+    ensures machine {
+        specs.machineabs.gb gb.new
+            ≡ specs.busmachine.div_written specs.machineabs.apu_ops (specs.machineabs.gb gb.old)
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
     let apu_mask = crate::timer::apu_bit(gb.double_speed);
     let edges = gb.timer.write_div(apu_mask, 0);
@@ -522,6 +611,7 @@ fn write_div(gb: &mut Gb)
 /// $FF50 unmaps the boot ROM (r717: any value; GSE and hardware: bit 0). On a CGB, KEY0 bit 2
 /// as the boot ROM left it latches DMG compatibility mode then (docs/semantics-power.md; Pan
 /// Docs "CGB Registers", KEY0).
+#[total]
 fn write_ff50(gb: &mut Gb, v: u8)
     ensures { gb.new.boot_mapped ≡ specs.console.ff50_boot gb.old.boot_mapped v }
     ensures idle { specs.console.ff50_acts gb.old.boot_mapped v ≡ false → gb.new ≡ gb.old }
@@ -537,6 +627,10 @@ fn write_ff50(gb: &mut Gb, v: u8)
                     (specs.console.ff50_compat (specs.dmaabs.cgb gb.old.config.model) gb.old.key0) }
     }
     ensures { gb.new.cgb_mode ≡ specs.console.ff50_mode gb.old.boot_mapped v (specs.dmaabs.cgb gb.old.config.model) gb.old.key0 gb.old.cgb_mode }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.busmachine.write_ff50 specs.machineabs.port (specs.machineabs.gb gb.old) v
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
     if !gb.boot_mapped {
         return;

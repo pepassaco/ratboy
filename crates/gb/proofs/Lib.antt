@@ -2,4 +2,11 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+pub mod Boot
+pub mod Bus
+pub mod Indep
+pub mod Machine
+pub mod MCycle
+pub mod Top
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

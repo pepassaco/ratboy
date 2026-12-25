@@ -138,7 +138,14 @@ pub fn in_conflict_area(src: DmaSrc, cgb: bool, addr: u16) -> bool
 
 /// The DMA's step of an M-cycle, just before the CPU's access.
 #[total]
-pub fn begin(gb: &mut Gb) {
+pub fn begin(gb: &mut Gb)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.machineabs.gb gb.new ≡ specs.dmamachine.dma_begin specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old)
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures stall { gb.new.stall ≡ gb.old.stall }
+{
     let halted = crate::clock::held(gb);
     // Steps stop from the second halted M-cycle on (r717 `Memory::halt` updates OAM DMA up to
     // the M-cycle after the HALT), and the wake-up's own M-cycle still counts as halted time (r717
@@ -152,7 +159,14 @@ pub fn begin(gb: &mut Gb) {
 }
 
 #[total]
-fn step(gb: &mut Gb) {
+fn step(gb: &mut Gb)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.machineabs.gb gb.new ≡ specs.dmamachine.dma_step specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old)
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures stall { gb.new.stall ≡ gb.old.stall }
+{
     if gb.dma.advance() {
         gb.ppu.set_oam_dma(true);
     }
@@ -168,7 +182,12 @@ fn step(gb: &mut Gb) {
 /// An OAM DMA step taken during an HDMA transfer: the byte on the bus is the HDMA's, and it lands
 /// at OAM[source & $FF] (r717 `Memory::dma`). Not while halted.
 #[total]
-pub fn step_during_hdma(gb: &mut Gb, src: u16, v: u8) {
+pub fn step_during_hdma(gb: &mut Gb, src: u16, v: u8)
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.dmamachine.step_during_hdma specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) src v
+    }
+{
     if !gb.dma.running || crate::clock::held(gb) {
         return;
     }
@@ -212,14 +231,21 @@ pub fn oam_at_boundary(gb: &Gb) -> [u8; 160] {
 /// RTC mapping), WRAM bank 0 for $C0-$CF and $E0-$EF, the switchable bank for $D0-$DF and
 /// $F0-$FF; $FF for an invalid source.
 #[total]
-fn source_byte(gb: &Gb, i: u8) -> u8 {
+fn source_byte(gb: &Gb, i: u8) -> u8
+    ensures machine {
+        specs.cartabs.hardware gb.now.cart.mbc →
+            result ≡ specs.dmamachine.source_byte specs.machineabs.port (specs.machineabs.gb gb.now) i
+    }
+{
     let addr = ((gb.dma.reg as u16) << 8) | (i as u16);
     match gb.dma.src {
         DmaSrc::Rom => gb.cart.read(addr),
         DmaSrc::Sram => gb.cart.read(addr),
         DmaSrc::Vram => {
             let bank = if gb.ppu.vram_bank != 0 && gb.ppu.vram.len() > 0x2000 { 0x2000 } else { 0 };
-            gb.ppu.vram[bank + ((addr & 0x1FFF) as usize)]
+            // `vram_byte`'s contract says nothing past the end, so the $FF there is stated here.
+            let at = bank + ((addr & 0x1FFF) as usize);
+            if at < gb.ppu.vram.len() { gb.ppu.vram_byte(at) } else { 0xFF }
         }
         DmaSrc::Wram => gb.wram[crate::bus::wram_index(gb, 0xC000 | (addr & 0x1FFF))],
         DmaSrc::Invalid => 0xFF,
@@ -235,6 +261,10 @@ pub fn write(gb: &mut Gb, v: u8)
             ≡ specs.dma.write (specs.dmaabs.dma gb.old.dma) v (specs.dmaabs.cgb gb.old.config.model)
     }
     ensures { gb.new ≡ record gb.old { dma = gb.new.dma } }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.busmachine.dma_written (specs.machineabs.gb gb.old) v
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
     gb.dma.reg = v;
     gb.dma.running = true;
@@ -247,6 +277,7 @@ pub fn write(gb: &mut Gb, v: u8)
 #[total]
 fn cgb_conflict_wram(gb: &Gb, addr: u16) -> usize
     ensures fits { result < length gb.now.wram }
+    ensures machine { result ≡ specs.busmachine.conflict_wram (specs.machineabs.gb gb.now) addr }
 {
     let page: u16 = if (gb.dma.reg >> 4) & 1 != 0 { 0xD000 } else { 0xC000 };
     crate::bus::wram_index(gb, page | (addr & 0x0FFF))
@@ -256,6 +287,13 @@ fn cgb_conflict_wram(gb: &Gb, addr: u16) -> usize
 #[total]
 pub fn conflict_read(gb: &mut Gb, addr: u16) -> u8
     requires busy { specs.dma.busy (specs.dmaabs.dma gb.old.dma) ≡ true }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.busmachine.conflict_read specs.machineabs.port (specs.machineabs.gb gb.old) addr
+    }
+    ensures answer {
+        result ≡ specs.busmachine.conflict_read_result specs.machineabs.port (specs.machineabs.gb gb.old) addr
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
     let cgb = gb.config.is_cgb();
     let pos = gb.dma.pos as usize;
@@ -273,6 +311,10 @@ pub fn conflict_read(gb: &mut Gb, addr: u16) -> u8
 #[total]
 pub fn conflict_write(gb: &mut Gb, addr: u16, v: u8)
     requires busy { specs.dma.busy (specs.dmaabs.dma gb.old.dma) ≡ true }
+    ensures machine {
+        specs.machineabs.gb gb.new ≡ specs.busmachine.conflict_write specs.machineabs.port (specs.machineabs.gb gb.old) addr v
+    }
+    ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
 {
     let cgb = gb.config.is_cgb();
     let pos = gb.dma.pos as usize;

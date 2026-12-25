@@ -1,0 +1,147 @@
+-- The whole console as one record, for the formal link of `Gb::cycle` (crates/gb/src/lib.rt,
+-- clock.rt). SPDX-License-Identifier: GPL-2.0-only.
+--
+-- The PPU and the APU are type parameters, as in the Lean model (`Ratboy.Gb.Gb P A`): the
+-- console's specifications see them only through the operations in `GbPpuPort` and `GbApuOps`,
+-- so one specification serves every implementation of the chips. `GbMachineAbs` instantiates them
+-- with the chips' own specifications (`PpuState`, `ApuCore`); the Lean model with its own types.
+-- The CPU and the cartridge are their specification records. Output (the picture, the sound
+-- samples, the serial bytes) is never read back and is not here.
+
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool
+from std.List use List
+from Rattle.cpu.specs.State use Core
+from Rattle.cart.specs.CartState use CartCore
+from Rattle.gb.specs.GbTimer use TimerCore
+from Rattle.gb.specs.GbDma use GbDmaCore
+from Rattle.gb.specs.GbHdma use GbHdmaCore
+from Rattle.gb.specs.GbConsole use GbJoypadCore, GbSerialCore
+
+-- lib.rt `PowerOn`: the model (true for CGB) and the system counter at power-on.
+pub record GbConfig : Type 0 where
+  pub cgb : Bool
+  pub counter : ℕ
+
+-- init.rt `InitData`: the power-on memory contents.
+pub record GbInit : Type 0 where
+  pub wram : List ℕ
+  pub vram : List ℕ
+  pub fe00 : List ℕ
+  pub io : List ℕ
+  pub bg_pal : List ℕ
+  pub obj_pal : List ℕ
+
+-- lib.rt `Counters`: host-facing, never read by the machine.
+pub record GbCounters : Type 0 where
+  pub ticks : ℕ
+  pub cycles : ℕ
+  pub frames : ℕ
+  pub vblanks : ℕ
+  pub instructions : ℕ
+  pub resets : ℕ
+
+-- The PPU operations the console uses whose `crates/ppu` contracts exist (lib.rt, PpuPort.antt).
+-- A method that changes the PPU and answers is two fields, the new state and the answer.
+pub record GbPpuPort (P : Type 0) : Type 0 where
+  pub cc : P → ℕ
+  pub irq_cc : P → ℕ
+  pub irq_lines : P → P
+  pub irq_lines_result : P → ℕ
+  pub take_hdma : P → P
+  pub take_hdma_result : P → Bool
+  pub vblank_started : P → Bool
+  pub lcd_on : P → Bool
+  pub hdma_enabled : P → Bool
+  pub dma_write : P → ℕ → ℕ → P
+  pub set_compat : P → Bool → P
+  pub set_halted : P → Bool → P
+  pub set_stopped : P → Bool → P
+  pub set_hdma_in_progress : P → Bool → P
+  pub disable_hdma : P → P
+  pub load_palettes : P → List ℕ → List ℕ → P
+  pub load_extra_oam : P → List ℕ → P
+  pub render : P → Bool
+  pub vram : P → List ℕ
+  pub set_vram : P → List ℕ → P
+  pub vram_bank : P → ℕ
+  pub oam : P → List ℕ
+  pub set_oam : P → List ℕ → P
+  -- Fills the picture with one colour (`blit`). The picture is output: in Rattle it is the host's
+  -- `Video`, not the PPU, and this is the identity; a model that keeps the picture in its PPU state
+  -- paints it.
+  pub paint : P → ℕ → P
+
+-- The PPU operations that run its timing core (contracts in progress: the PPU link).
+pub record GbPpuCore (P : Type 0) : Type 0 where
+  pub dot : P → P
+  pub sync_ahead : P → ℕ → P
+  pub read : P → ℕ → P
+  pub read_result : P → ℕ → ℕ
+  pub peek : P → ℕ → ℕ
+  pub write : P → ℕ → ℕ → P
+  pub oam_bug : P → ℕ → ℕ → P
+  pub hdma_period : P → P
+  pub hdma_period_result : P → Bool
+  pub enable_hdma : P → P
+  pub set_oam_dma : P → Bool → P
+  pub set_double_speed : P → Bool → P
+  pub set_render : P → Bool → P
+  pub oam_read_blocked : P → P
+  pub oam_read_blocked_result : P → Bool
+  pub oam_write_blocked : P → P
+  pub oam_write_blocked_result : P → Bool
+
+-- The APU operations the console uses (crates/apu lib.rt, ApuGsr.antt).
+pub record GbApuOps (A : Type 0) : Type 0 where
+  pub tick : A → A
+  pub read : A → ℕ → ℕ
+  pub write : A → ℕ → ℕ → A
+  pub div_reset : A → A
+  pub set_double_speed : A → Bool → A
+  pub pcm12 : A → ℕ
+  pub pcm34 : A → ℕ
+
+-- lib.rt `Gb`, field for field.
+pub record GbCore (P A : Type 0) : Type 0 where
+  pub config : GbConfig
+  pub init : GbInit
+  pub boot : List ℕ
+  pub counters : GbCounters
+  pub cpu : Core
+  pub ppu : P
+  pub apu : A
+  pub cart : CartCore
+  pub wram : List ℕ
+  pub hram : List ℕ
+  pub fea0 : List ℕ
+  pub ie : ℕ
+  pub iflag : ℕ
+  pub timer : TimerCore
+  pub dma : GbDmaCore
+  pub hdma : GbHdmaCore
+  pub serial : GbSerialCore
+  pub joypad : GbJoypadCore
+  pub svbk : ℕ
+  pub key0 : ℕ
+  pub double_speed : Bool
+  pub speed_armed : Bool
+  pub switch_pause : ℕ
+  pub counter_reset_due : Bool
+  pub stop_mode : Bool
+  pub stall : ℕ
+  pub boot_mapped : Bool
+  pub cgb_mode : Bool
+  pub ff72 : ℕ
+  pub ff73 : ℕ
+  pub ff74 : ℕ
+  pub ff75 : ℕ
+  pub rp : ℕ
+  pub powered : Bool
+  pub tick_phase : ℕ
+  pub lcd_off_dots : ℕ
+  pub ppu_irq_hold : ℕ
+  pub ppu_irq_due : ℕ
+  pub blank_lcd : Bool
+  pub irq_time : ℕ
+  pub halt_cycles : ℕ

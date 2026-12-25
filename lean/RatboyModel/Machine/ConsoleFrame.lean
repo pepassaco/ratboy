@@ -11,7 +11,7 @@ Here it is instantiated: from any state of the PPU's invariant with the LCD on, 
 contain exactly one start of VBlank (VBlank is raised at frame position 144 × 456 − 2, as r717 and
 the hardware do). `QuietInv` (no mode-0 STAT event and no HDMA scheduled) needs no hypothesis;
 `Inv` carries lean-ppu's `GoodDot` (the mode-0/HDMA predictions land after the event being run),
-which lean-ppu is still discharging. The post-boot PPU is in `QuietInv`. -/
+which lean-ppu is still discharging. -/
 
 namespace Ratboy.Machine
 
@@ -28,13 +28,5 @@ theorem unit_vblank_once (u : Ratboy.Ppu.Unit) (hi : FrameLaw.Inv u)
     (h : DmaPpu.lcd_on u = true) (hc : FrameLaw.clock u + 140448 ≤ 9223372036854775808) :
     vblanks FRAME u = 1 :=
   vblank_once_upTo frameLawUpTo u hi h hc
-
-/-- From the state the boot leaves the PPU in, the first 70224 dots contain exactly one start of
-VBlank. -/
-theorem post_boot_vblank_once (cgb compat : Bool) (ly : UInt8) (dot : UInt16)
-    (hly : ly.toNat < 154) (hdot : dot.toNat < 456) (v : Video) :
-    vblanks FRAME (⟨Ppu.post_boot cgb compat ly dot, v⟩ : Ratboy.Ppu.Unit) = 1 := by
-  obtain ⟨q, l, c⟩ := post_boot_quiet cgb compat ly dot hly hdot v
-  exact unit_vblank_once_quiet _ q l (by rw [c]; decide)
 
 end Ratboy.Machine

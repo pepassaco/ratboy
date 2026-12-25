@@ -15,7 +15,7 @@
 #![dialect(Rust)]
 
 use cpu::{Access, Cpu, Phase};
-use gb::{bus, Gb};
+use gb::{bus, Counters, Gb};
 
 use crate::Quick;
 
@@ -60,17 +60,30 @@ fn add_write(p: &mut Plan, a: u16, v: u8)
 /// value in place of the abort.
 #[inline(always)]
 #[total]
-fn byte(s: &[u8], i: usize) -> u8 {
+pub(crate) fn byte(s: &[u8], i: usize) -> u8
+    ensures { result ≡ specs.blk.byte_at s.now i }
+{
     if i < s.len() { s[i] } else { 0 }
 }
 
 /// `s[i] = v`, likewise.
 #[inline(always)]
 #[total]
-fn put(s: &mut [u8], i: usize, v: u8) {
+pub(crate) fn put(s: &mut [u8], i: usize, v: u8)
+    ensures { s.new ≡ specs.blk.put_at s.old i v }
+{
     if i < s.len() {
         s[i] = v;
     }
+}
+
+/// `byte` for the write addresses.
+#[inline(always)]
+#[total]
+fn word(s: &[u16], i: usize) -> u16
+    ensures { result ≡ specs.blk.byte_at s.now i }
+{
+    if i < s.len() { s[i] } else { 0 }
 }
 
 /// A plain read (no side effect anywhere), or None.
@@ -167,7 +180,7 @@ fn wr(m: &mut Mem, a: u16, v: u8)
         let i = if off < 0x1000 { off } else { m.wram_hi.wrapping_add(off - 0x1000) };
         put(m.wram, i, v);
     } else {
-        put(m.hram, (a - 0xFF80) as usize, v);
+        put(m.hram, a.saturating_sub(0xFF80) as usize, v);
     }
 }
 
@@ -398,9 +411,185 @@ fn sp_offset(c: &mut Cpu, e: u8) -> u16
     c.sp.wrapping_add(signed(e))
 }
 
+/// What stays the same over a run of instructions.
+struct Ctx {
+    mt: u64,
+    limit: u64,
+    room: u64,
+    pending: u8,
+    single: bool,
+    dmg: bool,
+    vram_until: u64,
+}
+
+/// What a run of instructions adds up.
+struct Sums {
+    ticks: u64,
+    cycles: u64,
+    count: u64,
+}
+
+/// Applies an accepted instruction's writes.
+#[inline(always)]
+#[total]
+fn commit(m: &mut Mem, p: &Plan)
+    ensures {
+        (specs.blkabs.mem m.new ≡ specs.blkrun.apply_writes (specs.blkabs.plan p.now).count (specs.blkabs.plan p.now) (specs.blkabs.mem m.old))
+        × (m.new.wram.new ≡ m.old.wram.new)
+        × (m.new.hram.new ≡ m.old.hram.new)
+        × (m.new.vram.new ≡ m.old.vram.new)
+    }
+{
+    let mut i: usize = 0;
+    while i < (p.count as usize) {
+        wr(m, word(&p.wa, i), byte(&p.wv, i));
+        i = i + 1;
+    }
+}
+
+/// `exec` near `limit`, where the instruction's length decides whether it runs: it runs on a
+/// copy of the CPU. False, with the CPU untouched, if it is refused.
+#[inline(always)]
+#[total]
+fn try_near(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8, ticks: u64, mt: u64, limit: u64) -> bool
+    ensures {
+        (result ≡ specs.blkrun.near_ok limit ticks mt (specs.blkexec.exec (specs.blk.mrd (specs.blkabs.mem m.now)) (specs.cpuabs.core c.old) (specs.blkabs.plan p.old) op))
+        × (specs.cpuabs.core c.new ≡ specs.blkrun.near_cpu (specs.blkrun.near_ok limit ticks mt (specs.blkexec.exec (specs.blk.mrd (specs.blkabs.mem m.now)) (specs.cpuabs.core c.old) (specs.blkabs.plan p.old) op)) (specs.cpuabs.core c.old) (specs.blkexec.exec (specs.blk.mrd (specs.blkabs.mem m.now)) (specs.cpuabs.core c.old) (specs.blkabs.plan p.old) op))
+        × (specs.blkabs.plan p.new ≡ (specs.blkexec.exec (specs.blk.mrd (specs.blkabs.mem m.now)) (specs.cpuabs.core c.old) (specs.blkabs.plan p.old) op).plan)
+    }
+{
+    let mut d = *c;
+    if !exec(m, &mut d, p, op) || ticks.saturating_add(p.n.saturating_sub(1).saturating_mul(mt)) >= limit {
+        return false;
+    }
+    *c = d;
+    true
+}
+
+/// `exec` in place. Until an instruction is known to be plain, the handlers change nothing but
+/// these latches (`pc` by operand reads, `z`, `w`, `cb_opcode`, and `exec`'s `opcode` and IME),
+/// so only they are kept to put back. No struct is copied.
+#[inline(always)]
+#[total]
+fn try_far(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool
+    ensures {
+        (result ≡ (specs.blkexec.exec (specs.blk.mrd (specs.blkabs.mem m.now)) (specs.cpuabs.core c.old) (specs.blkabs.plan p.old) op).ok)
+        × (specs.cpuabs.core c.new ≡ specs.blkrun.far_cpu (specs.cpuabs.core c.old) (specs.blkexec.exec (specs.blk.mrd (specs.blkabs.mem m.now)) (specs.cpuabs.core c.old) (specs.blkabs.plan p.old) op))
+        × (specs.blkabs.plan p.new ≡ (specs.blkexec.exec (specs.blk.mrd (specs.blkabs.mem m.now)) (specs.cpuabs.core c.old) (specs.blkabs.plan p.old) op).plan)
+    }
+{
+    let (pc0, op0, z0, w0, cb0) = (c.pc, c.opcode, c.z, c.w, c.cb_opcode);
+    let (ime0, sched0) = (c.ime, c.ime_scheduled);
+    if !exec(m, c, p, op) {
+        c.pc = pc0;
+        c.opcode = op0;
+        c.z = z0;
+        c.w = w0;
+        c.cb_opcode = cb0;
+        c.ime = ime0;
+        c.ime_scheduled = sched0;
+        return false;
+    }
+    true
+}
+
+/// One instruction of `run`. Returns whether to go on.
+#[inline(always)]
+#[total]
+fn turn(x: &Ctx, m: &mut Mem, c: &mut Cpu, s: &mut Sums) -> bool
+    ensures {
+        (record { state = specs.blkabs.state c.new m.new s.new; more = result }
+            ≡ specs.blkrun.turn (specs.blkabs.ctx x.now) (specs.blkabs.state c.old m.old s.old))
+        × (m.new.wram.new ≡ m.old.wram.new)
+        × (m.new.hram.new ≡ m.old.hram.new)
+        × (m.new.vram.new ≡ m.old.vram.new)
+    }
+{
+    if (c.ime && x.pending != 0) || s.ticks >= x.limit || s.cycles.wrapping_add(6) > x.room {
+        return false;
+    }
+    if x.dmg && may_hit_oam(c) {
+        return false;
+    }
+    let op = match mrd(m, c.pc) {
+        Some(v) => v,
+        None => return false,
+    };
+    let last = s.ticks.wrapping_add(x.mt.wrapping_mul(5));
+    let mut p = plan(0, last < x.vram_until);
+    let ok = if last >= x.limit {
+        try_near(m, c, &mut p, op, s.ticks, x.mt, x.limit)
+    } else {
+        try_far(m, c, &mut p, op)
+    };
+    if !ok {
+        return false;
+    }
+    commit(m, &p);
+    s.ticks = s.ticks.wrapping_add(p.n.wrapping_mul(x.mt));
+    s.cycles = s.cycles.wrapping_add(p.n);
+    s.count = s.count.wrapping_add(1);
+    !x.single
+}
+
+/// `turn` until it says to stop, at most `n` times.
+#[inline(always)]
+#[total]
+fn drive(x: &Ctx, m: &mut Mem, c: &mut Cpu, s: &mut Sums, n: u32)
+    ensures ran {
+        specs.blkabs.state c.new m.new s.new
+            ≡ specs.blkrun.run_loop n (specs.blkabs.ctx x.now) (specs.blkabs.state c.old m.old s.old)
+    }
+    ensures wram { m.new.wram.new ≡ m.old.wram.new }
+    ensures hram { m.new.hram.new ≡ m.old.hram.new }
+    ensures vram { m.new.vram.new ≡ m.old.vram.new }
+{
+    let mut fuel: u32 = n;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        if !turn(x, m, c, s) {
+            break;
+        }
+    }
+}
+
+/// The end of a run that ran something: `regs::finish` and the console's counts.
+#[inline(always)]
+#[total]
+fn finalize(c: &mut Cpu, k: &mut Counters, s: &Sums)
+    ensures cpu { specs.cpuabs.core c.new ≡ specs.blkrun.left_of s.now.count (specs.cpuabs.core c.old) }
+    ensures counters {
+        k.new ≡ record k.old {
+            ticks = specs.blkrun.pick s.now.count s.now.ticks k.old.ticks;
+            cycles = specs.blkrun.added_to s.now.count k.old.cycles s.now.cycles;
+            instructions = specs.blkrun.added_to s.now.count k.old.instructions s.now.count;
+        }
+    }
+{
+    if s.count > 0 {
+        c.next = Access::Read(c.pc);
+        c.idu_addr = Some(c.pc);
+        c.phase = Phase::Fetch;
+        c.step = 0;
+        k.cycles = k.cycles.wrapping_add(s.cycles);
+        k.instructions = k.instructions.wrapping_add(s.count);
+        k.ticks = s.ticks;
+    }
+}
+
+/// Whether `run` starts at all: at a fetch, with no HALT bug pending.
+#[inline(always)]
+#[total]
+fn at_fetch(c: &Cpu) -> bool
+    ensures { result ≡ not c.now.halt_bug && specs.blkabs.fetching c.now.phase }
+{
+    !c.halt_bug && matches!(c.phase, Phase::Fetch)
+}
+
 /// Runs one instruction from its fetch if it is plain and its last M-cycle starts before
 /// `limit`; returns its M-cycles (0: nothing was done). `mt` is the M-cycle length in ticks;
 /// `pending` is IE & IF.
+#[total]
 pub fn step(q: &Quick, gb: &mut Gb, mt: u64, limit: u64, pending: u8) -> u64 {
     run(q, gb, mt, limit, 6, pending, true)
 }
@@ -409,8 +598,66 @@ pub fn step(q: &Quick, gb: &mut Gb, mt: u64, limit: u64, pending: u8) -> u64 {
 /// counters kept local, until one is not plain, its last M-cycle would start at or after
 /// `limit`, more than `room` M-cycles would run, or an interrupt would be dispatched; `single`:
 /// one at most. `mt` is the M-cycle length in ticks. Returns the M-cycles run.
-pub fn run(q: &Quick, gb: &mut Gb, mt: u64, limit: u64, room: u64, pending: u8, single: bool) -> u64 {
-    if gb.cpu.phase != Phase::Fetch || gb.cpu.halt_bug {
+#[total]
+pub fn run(q: &Quick, gb: &mut Gb, mt: u64, limit: u64, room: u64, pending: u8, single: bool) -> u64
+    ensures cycles {
+        result ≡ (specs.blkrun.entered (specs.blkabs.enters gb.old)
+                (specs.blkabs.run_ctx q.now gb.old mt limit room pending single)
+                (specs.blkabs.run_st q.now gb.old)).cycles
+    }
+    ensures cpu {
+        specs.cpuabs.core gb.new.cpu
+            ≡ specs.blkrun.left_of (specs.blkrun.entered (specs.blkabs.enters gb.old)
+                (specs.blkabs.run_ctx q.now gb.old mt limit room pending single)
+                (specs.blkabs.run_st q.now gb.old)).count (specs.blkrun.entered (specs.blkabs.enters gb.old)
+                (specs.blkabs.run_ctx q.now gb.old mt limit room pending single)
+                (specs.blkabs.run_st q.now gb.old)).cpu
+    }
+    ensures wram {
+        gb.new.wram ≡ (specs.blkrun.entered (specs.blkabs.enters gb.old)
+                (specs.blkabs.run_ctx q.now gb.old mt limit room pending single)
+                (specs.blkabs.run_st q.now gb.old)).mem.wram
+    }
+    ensures hram {
+        gb.new.hram ≡ (specs.blkrun.entered (specs.blkabs.enters gb.old)
+                (specs.blkabs.run_ctx q.now gb.old mt limit room pending single)
+                (specs.blkabs.run_st q.now gb.old)).mem.hram
+    }
+    ensures vram {
+        gb.new.ppu.vram ≡ (specs.blkrun.entered (specs.blkabs.enters gb.old)
+                (specs.blkabs.run_ctx q.now gb.old mt limit room pending single)
+                (specs.blkabs.run_st q.now gb.old)).mem.vram
+    }
+    ensures counters {
+        gb.new.counters ≡ record gb.old.counters {
+            ticks = specs.blkrun.pick (specs.blkrun.entered (specs.blkabs.enters gb.old)
+                (specs.blkabs.run_ctx q.now gb.old mt limit room pending single)
+                (specs.blkabs.run_st q.now gb.old)).count
+                (specs.blkrun.entered (specs.blkabs.enters gb.old)
+                (specs.blkabs.run_ctx q.now gb.old mt limit room pending single)
+                (specs.blkabs.run_st q.now gb.old)).ticks gb.old.counters.ticks;
+            cycles = specs.blkrun.added_to (specs.blkrun.entered (specs.blkabs.enters gb.old)
+                (specs.blkabs.run_ctx q.now gb.old mt limit room pending single)
+                (specs.blkabs.run_st q.now gb.old)).count
+                gb.old.counters.cycles (specs.blkrun.entered (specs.blkabs.enters gb.old)
+                (specs.blkabs.run_ctx q.now gb.old mt limit room pending single)
+                (specs.blkabs.run_st q.now gb.old)).cycles;
+            instructions = specs.blkrun.added_to (specs.blkrun.entered (specs.blkabs.enters gb.old)
+                (specs.blkabs.run_ctx q.now gb.old mt limit room pending single)
+                (specs.blkabs.run_st q.now gb.old)).count
+                gb.old.counters.instructions (specs.blkrun.entered (specs.blkabs.enters gb.old)
+                (specs.blkabs.run_ctx q.now gb.old mt limit room pending single)
+                (specs.blkabs.run_st q.now gb.old)).count;
+        }
+    }
+    ensures frame {
+        gb.new ≡ record gb.old {
+            cpu = gb.new.cpu; wram = gb.new.wram; hram = gb.new.hram;
+            ppu = record gb.old.ppu { vram = gb.new.ppu.vram }; counters = gb.new.counters;
+        }
+    }
+{
+    if !at_fetch(&gb.cpu) {
         return 0;
     }
     let start = gb.counters.ticks;
@@ -432,72 +679,12 @@ pub fn run(q: &Quick, gb: &mut Gb, mt: u64, limit: u64, room: u64, pending: u8, 
         vram_base,
         ie: gb.ie,
     };
-    // Tick counts stay far below 2^64 and the loop is bounded, so its own sums cannot wrap.
-    let near = mt.wrapping_mul(5);
-    let mut ticks = start;
-    let mut cycles: u64 = 0;
-    let mut count: u64 = 0;
-    let mut guard: u32 = 0;
-    while guard < 100_000 {
-        guard = guard.wrapping_add(1);
-        if (c.ime && pending != 0) || ticks >= limit || cycles.wrapping_add(6) > room {
-            break;
-        }
-        if dmg && may_hit_oam(c) {
-            break;
-        }
-        let op = match mrd(&m, c.pc) {
-            Some(v) => v,
-            None => break,
-        };
-        let last = ticks.wrapping_add(near);
-        let mut p = plan(0, last < vram_until);
-        if last >= limit {
-            // Near `limit` the instruction's length decides whether it runs: it runs on a copy.
-            let mut d = *c;
-            if !exec(&m, &mut d, &mut p, op) || ticks + (p.n - 1) * mt >= limit {
-                break;
-            }
-            *c = d;
-        } else {
-            // Until an instruction is known to be plain, the handlers change nothing but these
-            // latches (`pc` by operand reads, `z`, `w`, `cb_opcode`, and `exec`'s `opcode` and
-            // IME), so only they are kept to put back. No struct is copied.
-            let (pc0, op0, z0, w0, cb0) = (c.pc, c.opcode, c.z, c.w, c.cb_opcode);
-            let (ime0, sched0) = (c.ime, c.ime_scheduled);
-            if !exec(&m, c, &mut p, op) {
-                c.pc = pc0;
-                c.opcode = op0;
-                c.z = z0;
-                c.w = w0;
-                c.cb_opcode = cb0;
-                c.ime = ime0;
-                c.ime_scheduled = sched0;
-                break;
-            }
-        }
-        let mut i: usize = 0;
-        while i < (p.count as usize) {
-            wr(&mut m, p.wa[i], p.wv[i]);
-            i = i + 1;
-        }
-        ticks = ticks.wrapping_add(p.n.wrapping_mul(mt));
-        cycles = cycles.wrapping_add(p.n);
-        count = count.wrapping_add(1);
-        if single {
-            break;
-        }
-    }
-    if count > 0 {
-        c.next = Access::Read(c.pc);
-        c.idu_addr = Some(c.pc);
-        c.phase = Phase::Fetch;
-        c.step = 0;
-        gb.counters.cycles = gb.counters.cycles.wrapping_add(cycles);
-        gb.counters.instructions = gb.counters.instructions.wrapping_add(count);
-        gb.counters.ticks = ticks;
-    }
-    cycles
+    let x = Ctx { mt, limit, room, pending, single, dmg, vram_until };
+    let mut s = Sums { ticks: start, cycles: 0, count: 0 };
+    // The loop is bounded, so tick counts stay far below 2^64.
+    drive(&x, &mut m, c, &mut s, 100_000);
+    finalize(c, &mut gb.counters, &s);
+    s.cycles
 }
 
 /// One instruction from its opcode (already fetched): IME's delay, PC past the opcode, then the
@@ -528,9 +715,14 @@ fn exec(m: &Mem, c: &mut Cpu, p: &mut Plan, op: u8) -> bool
 /// Whether this instruction might put an address in $FE00-$FEFF on the increment/decrement unit
 /// (DMG OAM corruption bug): PC or a register pair is there or next to it.
 #[inline(always)]
-fn may_hit_oam(c: &Cpu) -> bool {
-    let near = crate::near_oam;
-    near(c.pc) || near(c.sp) || near(pair(c.b, c.c)) || near(pair(c.d, c.e)) || near(pair(c.h, c.l))
+#[total]
+fn may_hit_oam(c: &Cpu) -> bool
+    ensures {
+        result ≡ specs.blkrun.may_hit_oam (specs.cpuabs.core c.now)
+    }
+{
+    let (bc, de, hl) = (pair(c.b, c.c), pair(c.d, c.e), pair(c.h, c.l));
+    crate::near_oam(c.pc) || crate::near_oam(c.sp) || crate::near_oam(bc) || crate::near_oam(de) || crate::near_oam(hl)
 }
 
 /// Reads the immediate byte at PC and advances PC.

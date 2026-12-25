@@ -23,7 +23,18 @@ pub struct St<'a> {
 }
 
 impl<'a> St<'a> {
-    fn get(&mut self) -> u8 {
+    #[total]
+    fn get(&mut self) -> u8
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures out_kept { self.new.out ≡ self.old.out }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            (result ≡ specs.palette.at self.old.inp.now self.old.at)
+            × (record { at = self.new.at; ok = self.new.ok }
+                ≡ specs.state.rd_step self.old.inp.now (record { at = self.old.at; ok = self.old.ok }))
+        }
+    {
         if self.at >= self.inp.len() {
             self.ok = false;
             return 0;
@@ -33,7 +44,20 @@ impl<'a> St<'a> {
         v
     }
 
-    pub fn u8(&mut self, v: &mut u8) {
+    #[total]
+    pub fn u8(&mut self, v: &mut u8)
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.new.out ≡ self.old.out ++ [ v.old ] }
+        ensures kept { self.old.reading ≡ false → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true →
+            (v.new ≡ specs.palette.at self.old.inp.now self.old.at)
+            × (record { at = self.new.at; ok = self.new.ok }
+                ≡ specs.state.rd_step self.old.inp.now (record { at = self.old.at; ok = self.old.ok }))
+        }
+    {
         if self.reading {
             *v = self.get();
         } else {
@@ -41,7 +65,18 @@ impl<'a> St<'a> {
         }
     }
 
-    pub fn b(&mut self, v: &mut bool) {
+    #[total]
+    pub fn b(&mut self, v: &mut bool)
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.new.out ≡ specs.state.b_onto self.old.out v.old }
+        ensures kept { self.old.reading ≡ false → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true →
+            (v.new ≡ specs.state.rd_bool self.old.inp.now (record { at = self.old.at; ok = self.old.ok })) × ((record { at = self.new.at; ok = self.new.ok }) ≡ specs.state.rd_bool_end self.old.inp.now (record { at = self.old.at; ok = self.old.ok }))
+        }
+    {
         let mut x: u8 = if *v { 1 } else { 0 };
         self.u8(&mut x);
         if self.reading {
@@ -52,7 +87,19 @@ impl<'a> St<'a> {
         }
     }
 
-    pub fn u64n(&mut self, v: &mut u64, n: u32) {
+    #[total]
+    pub fn u64n(&mut self, v: &mut u64, n: u32)
+        requires width { n ≤ 8 }
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.new.out ≡ specs.state.le_onto self.old.out n v.old }
+        ensures kept { self.old.reading ≡ false → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true →
+            (v.new ≡ specs.state.rd_le self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) n) × ((record { at = self.new.at; ok = self.new.ok }) ≡ specs.state.rd_skip self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) n)
+        }
+    {
         if self.reading {
             let mut x: u64 = 0;
             let mut i: u32 = 0;
@@ -70,23 +117,67 @@ impl<'a> St<'a> {
         }
     }
 
-    pub fn u16(&mut self, v: &mut u16) {
+    #[total]
+    pub fn u16(&mut self, v: &mut u16)
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.new.out ≡ specs.state.le_onto self.old.out 2 v.old }
+        ensures kept { self.old.reading ≡ false → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true →
+            (v.new ≡ specs.state.rd_le self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 2 % 65536) × ((record { at = self.new.at; ok = self.new.ok }) ≡ specs.state.rd_skip self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 2)
+        }
+    {
         let mut x = *v as u64;
         self.u64n(&mut x, 2);
         *v = x as u16;
     }
 
-    pub fn u32(&mut self, v: &mut u32) {
+    #[total]
+    pub fn u32(&mut self, v: &mut u32)
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.new.out ≡ specs.state.le_onto self.old.out 4 v.old }
+        ensures kept { self.old.reading ≡ false → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true →
+            (v.new ≡ specs.state.rd_le self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 4 % 4294967296) × ((record { at = self.new.at; ok = self.new.ok }) ≡ specs.state.rd_skip self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 4)
+        }
+    {
         let mut x = *v as u64;
         self.u64n(&mut x, 4);
         *v = x as u32;
     }
 
-    pub fn u64(&mut self, v: &mut u64) {
+    #[total]
+    pub fn u64(&mut self, v: &mut u64)
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.new.out ≡ specs.state.le_onto self.old.out 8 v.old }
+        ensures kept { self.old.reading ≡ false → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true →
+            (v.new ≡ specs.state.rd_le self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 8) × ((record { at = self.new.at; ok = self.new.ok }) ≡ specs.state.rd_skip self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 8)
+        }
+    {
         self.u64n(v, 8);
     }
 
-    pub fn i64(&mut self, v: &mut i64) {
+    #[total]
+    pub fn i64(&mut self, v: &mut i64)
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.new.out ≡ specs.state.i64_onto self.old.out v.old }
+        ensures kept { self.old.reading ≡ false → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true →
+            (v.new ≡ specs.state.rd_i64 (specs.state.rd_le self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 8)) × ((record { at = self.new.at; ok = self.new.ok }) ≡ specs.state.rd_skip self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 8)
+        }
+    {
         let mut x = *v as u64;
         self.u64n(&mut x, 8);
         *v = x as i64;
@@ -94,7 +185,20 @@ impl<'a> St<'a> {
 
     /// An absolute time. In a key: a marker byte (0 disabled, 1 zero, 2 relative) and the offset
     /// from `base`.
-    pub fn time(&mut self, v: &mut u64) {
+    #[total]
+    pub fn time(&mut self, v: &mut u64)
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.old.key ≡ false → self.new.out ≡ specs.state.le_onto self.old.out 8 v.old }
+        ensures kept { self.old.reading ≡ false → self.old.key ≡ false → v.new ≡ v.old }
+        ensures keys { self.old.reading ≡ false → self.old.key ≡ true → self.new.out ≡ specs.state.time_onto self.old.out v.old self.old.base }
+        ensures kept_key { self.old.reading ≡ false → self.old.key ≡ true → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true → self.old.key ≡ false →
+            (v.new ≡ specs.state.rd_le self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 8) × ((record { at = self.new.at; ok = self.new.ok }) ≡ specs.state.rd_skip self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 8)
+        }
+    {
         if !self.key {
             self.u64(v);
             return;
@@ -110,7 +214,18 @@ impl<'a> St<'a> {
         }
     }
 
-    pub fn bytes(&mut self, v: &mut [u8]) {
+    #[total]
+    pub fn bytes(&mut self, v: &mut [u8])
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.new.out ≡ specs.state.bytes_onto self.old.out v.old (length v.old) }
+        ensures kept { self.old.reading ≡ false → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true →
+            (v.new ≡ specs.state.rd_seg self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) (length v.old)) × ((record { at = self.new.at; ok = self.new.ok }) ≡ specs.state.rd_skip self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) (length v.old))
+        }
+    {
         let mut i: usize = 0;
         while i < v.len() {
             self.u8(&mut v[i]);
@@ -118,7 +233,18 @@ impl<'a> St<'a> {
         }
     }
 
-    pub fn bools(&mut self, v: &mut [bool]) {
+    #[total]
+    pub fn bools(&mut self, v: &mut [bool])
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.new.out ≡ specs.state.bools_onto self.old.out v.old (length v.old) }
+        ensures kept { self.old.reading ≡ false → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true →
+            (v.new ≡ specs.state.rd_bools self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) (length v.old)) × ((record { at = self.new.at; ok = self.new.ok }) ≡ specs.state.rd_bools_end self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) (length v.old))
+        }
+    {
         let mut i: usize = 0;
         while i < v.len() {
             self.b(&mut v[i]);
@@ -126,7 +252,18 @@ impl<'a> St<'a> {
         }
     }
 
-    pub fn u16s(&mut self, v: &mut [u16]) {
+    #[total]
+    pub fn u16s(&mut self, v: &mut [u16])
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.new.out ≡ specs.state.words_onto self.old.out 2 v.old (length v.old) }
+        ensures kept { self.old.reading ≡ false → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true →
+            (v.new ≡ specs.state.rd_words self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 2 (length v.old)) × ((record { at = self.new.at; ok = self.new.ok }) ≡ specs.state.rd_words_end self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 2 (length v.old))
+        }
+    {
         let mut i: usize = 0;
         while i < v.len() {
             self.u16(&mut v[i]);
@@ -134,7 +271,18 @@ impl<'a> St<'a> {
         }
     }
 
-    pub fn u32s(&mut self, v: &mut [u32]) {
+    #[total]
+    pub fn u32s(&mut self, v: &mut [u32])
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.new.out ≡ specs.state.words_onto self.old.out 4 v.old (length v.old) }
+        ensures kept { self.old.reading ≡ false → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true →
+            (v.new ≡ specs.state.rd_words self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 4 (length v.old)) × ((record { at = self.new.at; ok = self.new.ok }) ≡ specs.state.rd_words_end self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 4 (length v.old))
+        }
+    {
         let mut i: usize = 0;
         while i < v.len() {
             self.u32(&mut v[i]);
@@ -142,7 +290,39 @@ impl<'a> St<'a> {
         }
     }
 
-    pub fn times(&mut self, v: &mut [u64]) {
+    #[total]
+    pub fn u64s(&mut self, v: &mut [u64])
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.new.out ≡ specs.state.words_onto self.old.out 8 v.old (length v.old) }
+        ensures kept { self.old.reading ≡ false → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true →
+            (v.new ≡ specs.state.rd_words self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 8 (length v.old)) × ((record { at = self.new.at; ok = self.new.ok }) ≡ specs.state.rd_words_end self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 8 (length v.old))
+        }
+    {
+        let mut i: usize = 0;
+        while i < v.len() {
+            self.u64(&mut v[i]);
+            i = i + 1;
+        }
+    }
+
+    #[total]
+    pub fn times(&mut self, v: &mut [u64])
+        ensures mode { self.new.reading ≡ self.old.reading × self.new.key ≡ self.old.key }
+        ensures based { self.new.base ≡ self.old.base }
+        ensures saves { self.old.reading ≡ false → self.old.key ≡ false → self.new.out ≡ specs.state.words_onto self.old.out 8 v.old (length v.old) }
+        ensures kept { self.old.reading ≡ false → self.old.key ≡ false → v.new ≡ v.old }
+        ensures keys { self.old.reading ≡ false → self.old.key ≡ true → self.new.out ≡ specs.state.times_key_onto self.old.out v.old self.old.base (length v.old) }
+        ensures kept_key { self.old.reading ≡ false → self.old.key ≡ true → v.new ≡ v.old }
+        ensures input { self.new.inp.now ≡ self.old.inp.now }
+        ensures loads {
+            self.old.reading ≡ true → self.old.key ≡ false →
+            (v.new ≡ specs.state.rd_words self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 8 (length v.old)) × ((record { at = self.new.at; ok = self.new.ok }) ≡ specs.state.rd_words_end self.old.inp.now (record { at = self.old.at; ok = self.old.ok }) 8 (length v.old))
+        }
+    {
         let mut i: usize = 0;
         while i < v.len() {
             self.time(&mut v[i]);
@@ -151,7 +331,10 @@ impl<'a> St<'a> {
     }
 }
 
-pub fn chip_code(c: Chip) -> u8 {
+#[total]
+pub fn chip_code(c: Chip) -> u8
+    ensures { result ≡ specs.state.chip_code (specs.ppu_abs.chip c) }
+{
     match c {
         Chip::DmgB => 0,
         Chip::CgbC => 1,
@@ -160,7 +343,10 @@ pub fn chip_code(c: Chip) -> u8 {
     }
 }
 
-pub fn chip_of(v: u8) -> Option<Chip> {
+#[total]
+pub fn chip_of(v: u8) -> Option<Chip>
+    ensures { specs.ppu_abs.chip_opt result ≡ specs.state.chip_of v }
+{
     match v {
         0 => Some(Chip::DmgB),
         1 => Some(Chip::CgbC),
@@ -177,19 +363,136 @@ const PSTATES: [PState; 23] = [
     PState::Win0, PState::Win1, PState::Win2, PState::Win3, PState::Win4, PState::Win5,
 ];
 
-fn pstate_code(s: PState) -> u8 {
+#[total]
+fn pstate_code(s: PState) -> u8
+    ensures { result ≡ specs.state.pstate_code (specs.ppu_abs.pstate s) }
+{
+    match s {
+        PState::M2Ly0 => 0,
+        PState::M2LyNon0F0 => 1,
+        PState::M2LyNon0F1 => 2,
+        PState::M3StartF0 => 3,
+        PState::M3StartF1 => 4,
+        PState::Tile0 => 5,
+        PState::Tile1 => 6,
+        PState::Tile2 => 7,
+        PState::Tile3 => 8,
+        PState::Tile4 => 9,
+        PState::Tile5 => 10,
+        PState::Load0 => 11,
+        PState::Load1 => 12,
+        PState::Load2 => 13,
+        PState::Load3 => 14,
+        PState::Load4 => 15,
+        PState::Load5 => 16,
+        PState::Win0 => 17,
+        PState::Win1 => 18,
+        PState::Win2 => 19,
+        PState::Win3 => 20,
+        PState::Win4 => 21,
+        PState::Win5 => 22,
+    }
+}
+
+/// Whether a loaded PPU keeps the values the code indexes and subtracts with in range: the LY
+/// counter, the pixel pipeline's position, and the sprite mapper's counts and OAM positions.
+#[total]
+pub fn in_bounds(p: &Ppu) -> bool
+    ensures { result ≡ specs.state.in_bounds (specs.ppu_abs.core p.now) (specs.ppu_abs.fifo p.now.fifo) }
+{
+    if (p.ly as u64) >= crate::LINES_PER_FRAME || p.fifo.line >= 154 || p.fifo.dot >= 456 {
+        return false;
+    }
     let mut i: usize = 0;
-    while i < 23 {
-        if PSTATES[i] == s {
-            return i as u8;
+    while i < 144 {
+        if p.sprite_num[i] & 0x7F > 10 {
+            return false;
         }
         i = i + 1;
     }
-    0
+    let mut j: usize = 0;
+    while j < 1440 {
+        if p.sprite_map[j] > 78 {
+            return false;
+        }
+        j = j + 1;
+    }
+    true
 }
 
-/// Walks every field of the PPU.
-pub fn visit(p: &mut Ppu, s: &mut St) {
+/// How far a loaded time may be from the clock: a few frames (events are at most two ahead).
+/// The point is that a catch-up after loading does bounded work.
+const TIME_SLACK: u64 = 524288;
+
+/// `t` at most `TIME_SLACK` behind or ahead of `cc`.
+#[total]
+fn close(t: u64, cc: u64) -> bool
+    ensures { result ≡ specs.state.close t cc }
+{
+    t.wrapping_sub(cc).wrapping_add(TIME_SLACK) <= 2 * TIME_SLACK
+}
+
+#[total]
+fn close_or_off(t: u64, cc: u64) -> bool
+    ensures { result ≡ specs.state.close_or_off t cc }
+{
+    t == crate::DISABLED || close(t, cc)
+}
+
+/// Not far ahead of the clock: disabled, past, or at most `TIME_SLACK` ahead.
+#[total]
+fn not_ahead(t: u64, cc: u64) -> bool
+    ensures { result ≡ specs.state.not_ahead t cc }
+{
+    t == crate::DISABLED || t <= cc || t - cc <= TIME_SLACK
+}
+
+/// The LY counter's event is at its time, within a line of the clock.
+#[total]
+fn ly_close(ev_ly: u64, ly_time: u64, cc: u64) -> bool
+    ensures { result ≡ specs.state.ly_close ev_ly ly_time cc }
+{
+    ev_ly == ly_time && ly_time.wrapping_sub(cc).wrapping_add(1024) <= 2048
+}
+
+/// Whether a loaded PPU's times fit its clock: the pipeline clock while it renders, and with the
+/// LCD on the renderer's clock, the LY counter and the events.
+#[total]
+pub fn times_ok(p: &Ppu) -> bool
+    ensures { result ≡ specs.state.times_ok (specs.ppu_abs.core p.now) p.now.render p.now.fifo.cc }
+{
+    let cc = p.cc;
+    if cc >= 4611686018427387904 || p.off_cycles > 2 * crate::FRAME_CYCLES {
+        return false;
+    }
+    if p.render && !close(p.fifo.cc, cc) {
+        return false;
+    }
+    if p.lcdc & 0x80 == 0 {
+        return true;
+    }
+    close(p.now, cc) && ly_close(p.ev_ly, p.ly_time, cc) && close_or_off(p.ev_next, cc)
+        && close_or_off(p.ev[0], cc) && close_or_off(p.ev[1], cc) && close_or_off(p.ev[2], cc)
+        && close_or_off(p.ev[3], cc) && close_or_off(p.ev[4], cc) && close_or_off(p.ev[5], cc)
+        && close_or_off(p.ev[6], cc) && close_or_off(p.ev[7], cc) && not_ahead(p.next_m0_time, cc)
+        && not_ahead(p.lyc_time, cc) && not_ahead(p.irq_time, cc)
+}
+
+/// The first fields: the model, the switches and the clock.
+#[total]
+fn visit_head(p: &mut Ppu, s: &mut St)
+    ensures mode { s.new.reading ≡ s.old.reading × s.new.key ≡ s.old.key }
+    ensures based { s.new.base ≡ s.old.base }
+    ensures saves { s.old.reading ≡ false → s.old.key ≡ false → s.new.out ≡ specs.state.head_onto s.old.out (specs.ppu_abs.ppu p.old) }
+    ensures kept { s.old.reading ≡ false → p.new ≡ p.old }
+    ensures keys { s.old.reading ≡ false → s.old.key ≡ true → s.new.out ≡ specs.state.head_key_onto s.old.out (specs.ppu_abs.ppu p.old) }
+    ensures input { s.new.inp.now ≡ s.old.inp.now }
+    ensures loads {
+        s.old.reading ≡ true → s.old.key ≡ false →
+        (specs.ppu_abs.ppu p.new ≡ specs.state.head_get s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.ppu p.old))
+        × ((record { at = s.new.at; ok = s.new.ok }) ≡ specs.state.head_end s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.ppu p.old))
+    }
+{
     let mut chip = chip_code(p.chip);
     s.u8(&mut chip);
     if s.reading {
@@ -208,29 +511,74 @@ pub fn visit(p: &mut Ppu, s: &mut St) {
         s.u64(&mut p.cc);
     }
     s.u8(&mut p.accessed_oam_row);
-    memories(p, s);
-    registers(p, s);
-    lcd(p, s);
-    render_state(p, s);
-    sprite_state(p, s);
+}
+
+/// The interrupt line, the edges and the cycles with the LCD off.
+#[total]
+fn visit_flags(p: &mut Ppu, s: &mut St)
+    ensures mode { s.new.reading ≡ s.old.reading × s.new.key ≡ s.old.key }
+    ensures based { s.new.base ≡ s.old.base }
+    ensures saves { s.old.reading ≡ false → s.old.key ≡ false → s.new.out ≡ specs.state.flags_onto s.old.out (specs.ppu_abs.core p.old) }
+    ensures kept { s.old.reading ≡ false → p.new ≡ p.old }
+    ensures keys { s.old.reading ≡ false → s.old.key ≡ true → s.new.out ≡ specs.state.flags_key_onto s.old.out (specs.ppu_abs.core p.old) s.old.base }
+    ensures input { s.new.inp.now ≡ s.old.inp.now }
+    ensures loads {
+        s.old.reading ≡ true → s.old.key ≡ false →
+        (specs.ppu_abs.core p.new ≡ specs.state.flags_get s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.core p.old))
+        × ((record { at = s.new.at; ok = s.new.ok }) ≡ specs.state.flags_end s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.core p.old))
+        × (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo)
+    }
+{
     s.u8(&mut p.irq);
     s.time(&mut p.irq_time);
     s.b(&mut p.hdma_request);
     s.b(&mut p.hblank_edge);
     s.b(&mut p.vblank_edge);
     s.u64(&mut p.off_cycles);
+}
+
+/// Walks every field of the PPU.
+#[total]
+pub fn visit(p: &mut Ppu, s: &mut St)
+    ensures mode { s.new.reading ≡ s.old.reading × s.new.key ≡ s.old.key }
+    ensures saves { s.old.reading ≡ false → s.old.key ≡ false → s.new.out ≡ specs.state.ppu_onto s.old.out (specs.ppu_abs.ppu p.old) }
+    ensures kept { s.old.reading ≡ false → s.old.key ≡ false → p.new ≡ p.old }
+    ensures keys { s.old.reading ≡ false → s.old.key ≡ true → s.new.out ≡ specs.state.key_onto s.old.out (specs.ppu_abs.ppu p.old) s.old.base }
+    ensures input { s.new.inp.now ≡ s.old.inp.now }
+    ensures loads {
+        s.old.reading ≡ true → s.old.key ≡ false →
+        (specs.ppu_abs.ppu p.new ≡ specs.state.ppu_get s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.ppu p.old))
+        × ((record { at = s.new.at; ok = s.new.ok }) ≡ specs.state.ppu_end s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.ppu p.old))
+    }
+{
+    visit_head(p, s);
+    memories(p, s);
+    registers(p, s);
+    lcd(p, s);
+    render_state(p, s);
+    sprite_state(p, s);
+    visit_flags(p, s);
     if !s.key {
-        let mut i: usize = 0;
-        while i < 32 {
-            s.u64(&mut p.pend_px[i]);
-            i = i + 1;
-        }
+        s.u64s(&mut p.pend_px);
         s.u8(&mut p.pend_n);
         visit_fifo(&mut p.fifo, s);
     }
 }
 
-fn memories(p: &mut Ppu, s: &mut St) {
+#[total]
+fn memories(p: &mut Ppu, s: &mut St)
+    ensures mode { s.new.reading ≡ s.old.reading × s.new.key ≡ s.old.key }
+    ensures based { s.new.base ≡ s.old.base }
+    ensures saves { s.old.reading ≡ false → s.new.out ≡ specs.state.memories_onto s.old.out (specs.ppu_abs.core p.old) }
+    ensures kept { s.old.reading ≡ false → p.new ≡ p.old }
+    ensures input { s.new.inp.now ≡ s.old.inp.now }
+    ensures loads {
+        s.old.reading ≡ true → s.old.key ≡ false →
+        (specs.ppu_abs.core p.new ≡ specs.state.memories_get s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.core p.old))
+        × ((record { at = s.new.at; ok = s.new.ok }) ≡ specs.state.memories_end s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.core p.old))
+        × (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo)
+    }
+{
     let mut n = p.vram.len() as u32;
     s.u32(&mut n);
     if s.reading {
@@ -250,7 +598,20 @@ fn memories(p: &mut Ppu, s: &mut St) {
     s.u16s(&mut p.sp_palette);
 }
 
-fn registers(p: &mut Ppu, s: &mut St) {
+#[total]
+fn registers(p: &mut Ppu, s: &mut St)
+    ensures mode { s.new.reading ≡ s.old.reading × s.new.key ≡ s.old.key }
+    ensures based { s.new.base ≡ s.old.base }
+    ensures saves { s.old.reading ≡ false → s.new.out ≡ specs.state.registers_onto s.old.out (specs.ppu_abs.core p.old) }
+    ensures kept { s.old.reading ≡ false → p.new ≡ p.old }
+    ensures input { s.new.inp.now ≡ s.old.inp.now }
+    ensures loads {
+        s.old.reading ≡ true → s.old.key ≡ false →
+        (specs.ppu_abs.core p.new ≡ specs.state.registers_get s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.core p.old))
+        × ((record { at = s.new.at; ok = s.new.ok }) ≡ specs.state.registers_end s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.core p.old))
+        × (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo)
+    }
+{
     s.u8(&mut p.io_lcdc);
     s.u8(&mut p.io_stat);
     s.u8(&mut p.io_scy);
@@ -269,7 +630,22 @@ fn registers(p: &mut Ppu, s: &mut St) {
     s.u8(&mut p.vram_bank);
 }
 
-fn lcd(p: &mut Ppu, s: &mut St) {
+#[total]
+fn lcd(p: &mut Ppu, s: &mut St)
+    ensures mode { s.new.reading ≡ s.old.reading × s.new.key ≡ s.old.key }
+    ensures based { s.new.base ≡ s.old.base }
+    ensures saves { s.old.reading ≡ false → s.old.key ≡ false → s.new.out ≡ specs.state.lcd_onto s.old.out (specs.ppu_abs.core p.old) }
+    ensures kept { s.old.reading ≡ false → s.old.key ≡ false → p.new ≡ p.old }
+    ensures keys { s.old.reading ≡ false → s.old.key ≡ true → s.new.out ≡ specs.state.lcd_key_onto s.old.out (specs.ppu_abs.core p.old) s.old.base }
+    ensures kept_key { s.old.reading ≡ false → s.old.key ≡ true → p.new ≡ p.old }
+    ensures input { s.new.inp.now ≡ s.old.inp.now }
+    ensures loads {
+        s.old.reading ≡ true → s.old.key ≡ false →
+        (specs.ppu_abs.core p.new ≡ specs.state.lcd_get s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.core p.old))
+        × ((record { at = s.new.at; ok = s.new.ok }) ≡ specs.state.lcd_end s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.core p.old))
+        × (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo)
+    }
+{
     s.u8(&mut p.stat_reg);
     s.times(&mut p.ev);
     s.time(&mut p.ev_ly);
@@ -287,7 +663,22 @@ fn lcd(p: &mut Ppu, s: &mut St) {
     s.b(&mut p.ds);
 }
 
-fn render_state(p: &mut Ppu, s: &mut St) {
+#[total]
+fn render_state(p: &mut Ppu, s: &mut St)
+    ensures mode { s.new.reading ≡ s.old.reading × s.new.key ≡ s.old.key }
+    ensures based { s.new.base ≡ s.old.base }
+    ensures saves { s.old.reading ≡ false → s.old.key ≡ false → s.new.out ≡ specs.state.render_onto s.old.out (specs.ppu_abs.core p.old) }
+    ensures kept { s.old.reading ≡ false → s.old.key ≡ false → p.new ≡ p.old }
+    ensures keys { s.old.reading ≡ false → s.old.key ≡ true → s.new.out ≡ specs.state.render_key_onto s.old.out (specs.ppu_abs.core p.old) s.old.base }
+    ensures kept_key { s.old.reading ≡ false → s.old.key ≡ true → p.new ≡ p.old }
+    ensures input { s.new.inp.now ≡ s.old.inp.now }
+    ensures loads {
+        s.old.reading ≡ true → s.old.key ≡ false →
+        (specs.ppu_abs.core p.new ≡ specs.state.render_get s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.core p.old))
+        × ((record { at = s.new.at; ok = s.new.ok }) ≡ specs.state.render_end s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.core p.old))
+        × (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo)
+    }
+{
     let mut st = pstate_code(p.state);
     s.u8(&mut st);
     if s.reading {
@@ -320,7 +711,22 @@ fn render_state(p: &mut Ppu, s: &mut St) {
     s.b(&mut p.we_master);
 }
 
-fn sprite_state(p: &mut Ppu, s: &mut St) {
+#[total]
+fn sprite_state(p: &mut Ppu, s: &mut St)
+    ensures mode { s.new.reading ≡ s.old.reading × s.new.key ≡ s.old.key }
+    ensures based { s.new.base ≡ s.old.base }
+    ensures saves { s.old.reading ≡ false → s.old.key ≡ false → s.new.out ≡ specs.state.sprites_onto s.old.out (specs.ppu_abs.core p.old) }
+    ensures kept { s.old.reading ≡ false → s.old.key ≡ false → p.new ≡ p.old }
+    ensures keys { s.old.reading ≡ false → s.old.key ≡ true → s.new.out ≡ specs.state.sprites_key_onto s.old.out (specs.ppu_abs.core p.old) s.old.base }
+    ensures kept_key { s.old.reading ≡ false → s.old.key ≡ true → p.new ≡ p.old }
+    ensures input { s.new.inp.now ≡ s.old.inp.now }
+    ensures loads {
+        s.old.reading ≡ true → s.old.key ≡ false →
+        (specs.ppu_abs.core p.new ≡ specs.state.sprites_get s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.core p.old))
+        × ((record { at = s.new.at; ok = s.new.ok }) ≡ specs.state.sprites_end s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.core p.old))
+        × (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo)
+    }
+{
     s.bytes(&mut p.sp_x);
     s.bytes(&mut p.sp_oampos);
     s.bytes(&mut p.sp_line);
@@ -339,7 +745,18 @@ fn sprite_state(p: &mut Ppu, s: &mut St) {
 }
 
 /// The pixel pipeline (saved, not part of the key).
-fn visit_fifo(f: &mut Fifo, s: &mut St) {
+#[total]
+fn visit_fifo(f: &mut Fifo, s: &mut St)
+    ensures mode { s.new.reading ≡ s.old.reading × s.new.key ≡ s.old.key }
+    ensures saves { s.old.reading ≡ false → s.new.out ≡ specs.state.fifo_onto s.old.out (specs.ppu_abs.fifo f.old) }
+    ensures kept { s.old.reading ≡ false → f.new ≡ f.old }
+    ensures input { s.new.inp.now ≡ s.old.inp.now }
+    ensures loads {
+        s.old.reading ≡ true → s.old.key ≡ false →
+        (specs.ppu_abs.fifo f.new ≡ specs.state.fifo_get s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.fifo f.old))
+        × ((record { at = s.new.at; ok = s.new.ok }) ≡ specs.state.fifo_end s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.fifo f.old))
+    }
+{
     s.u64(&mut f.cc);
     s.u8(&mut f.line);
     s.u16(&mut f.dot);
@@ -352,11 +769,7 @@ fn visit_fifo(f: &mut Fifo, s: &mut St) {
     s.u8(&mut f.obp1);
     s.u8(&mut f.wy);
     s.u8(&mut f.wx);
-    let mut i: usize = 0;
-    while i < 16 {
-        s.u64(&mut f.q_due[i]);
-        i = i + 1;
-    }
+    s.u64s(&mut f.q_due);
     s.bytes(&mut f.q_kind);
     s.bytes(&mut f.q_val);
     s.u8(&mut f.q_n);
@@ -373,7 +786,18 @@ fn visit_fifo(f: &mut Fifo, s: &mut St) {
     fifo_pipeline(f, s);
 }
 
-fn fifo_window_objects(f: &mut Fifo, s: &mut St) {
+#[total]
+fn fifo_window_objects(f: &mut Fifo, s: &mut St)
+    ensures mode { s.new.reading ≡ s.old.reading × s.new.key ≡ s.old.key }
+    ensures saves { s.old.reading ≡ false → s.new.out ≡ specs.state.window_onto s.old.out (specs.ppu_abs.fifo f.old) }
+    ensures kept { s.old.reading ≡ false → f.new ≡ f.old }
+    ensures input { s.new.inp.now ≡ s.old.inp.now }
+    ensures loads {
+        s.old.reading ≡ true → s.old.key ≡ false →
+        (specs.ppu_abs.fifo f.new ≡ specs.state.window_get s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.fifo f.old))
+        × ((record { at = s.new.at; ok = s.new.ok }) ≡ specs.state.window_end s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.fifo f.old))
+    }
+{
     s.b(&mut f.wy_triggered);
     s.b(&mut f.wx_triggered);
     s.u8(&mut f.window_y);
@@ -399,7 +823,18 @@ fn fifo_window_objects(f: &mut Fifo, s: &mut St) {
     s.b(&mut f.object_fetch_aborted);
 }
 
-fn fifo_pipeline(f: &mut Fifo, s: &mut St) {
+#[total]
+fn fifo_pipeline(f: &mut Fifo, s: &mut St)
+    ensures mode { s.new.reading ≡ s.old.reading × s.new.key ≡ s.old.key }
+    ensures saves { s.old.reading ≡ false → s.new.out ≡ specs.state.pipeline_onto s.old.out (specs.ppu_abs.fifo f.old) }
+    ensures kept { s.old.reading ≡ false → f.new ≡ f.old }
+    ensures input { s.new.inp.now ≡ s.old.inp.now }
+    ensures loads {
+        s.old.reading ≡ true → s.old.key ≡ false →
+        (specs.ppu_abs.fifo f.new ≡ specs.state.pipeline_get s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.fifo f.old))
+        × ((record { at = s.new.at; ok = s.new.ok }) ≡ specs.state.pipeline_end s.old.inp.now (record { at = s.old.at; ok = s.old.ok }) (specs.ppu_abs.fifo f.old))
+    }
+{
     s.u8(&mut f.fetcher_state);
     s.u16(&mut f.tile_index_addr);
     s.u16(&mut f.tile_data_addr);

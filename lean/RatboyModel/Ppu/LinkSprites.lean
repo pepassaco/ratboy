@@ -77,6 +77,138 @@ theorem bool_set! (a : Array Bool) (i : Nat) (v : Bool) :
     (a.set! i v).toList = a.toList.set i v := by
   rw [Array.set!_eq_setIfInBounds, Array.toList_setIfInBounds]
 
+/-! ## Specification equations
+
+Unfolding the exported definitions with their equation lemmas makes the kernel recurse too deeply,
+so their generated matchers are rewritten with `delta`. -/
+
+theorem match_vars {C : Sort u} (a : PpuState.PpuCore) (t : Nat) (f : PpuState.PpuCore → Nat → C) :
+    PpuSprites.schedule.match_1 (fun _ _ => C) a t f = f a t := rfl
+
+theorem match_cond {C : Sort u} (c : Bool) (x y : Unit → C) :
+    PpuSprites.to_pos_cycles.match_1 (fun _ => C) c x y = cond c (x ()) (y ()) := by
+  cases c <;> rfl
+
+theorem map_run_succ (n i : Nat) (q : PpuState.PpuCore) :
+    PpuSprites.map_run (n + 1) i q
+      = PpuSprites.map_run n (i + 1) (PpuSprites.map_entry q i) := by
+  delta PpuSprites.map_run
+  exact rfl
+
+theorem reader_update_spec (q : PpuState.PpuCore) (t : Nat) :
+    PpuSprites.reader_update q t
+      = cond (Nat.ble t q.oam_lu) q
+          { cond (Nat.beq q.oam_last_change 255) q (PpuSprites.reader_copy q t) with
+            oam_lu := t } := by
+  delta PpuSprites.reader_update
+  dsimp only [match_vars]
+  rw [match_cond, match_cond]
+
+theorem elapsed_of_spec (ds : Bool) (n : Nat) :
+    PpuSprites.elapsed_of ds n = cond ds (n / 2) n := by
+  delta PpuSprites.elapsed_of
+  dsimp only
+  cases ds <;> rfl
+
+theorem scan_distance_spec (el cclc lulc pos : Nat) :
+    PpuSprites.scan_distance el cclc lulc pos
+      = cond (Nat.blt el 456)
+          (PpuSprites.w32 (PpuSprites.sub32 (PpuSprites.min_u32 cclc 80) pos
+            + cond (Nat.blt cclc lulc) 80 0)) 80 := by
+  have h : PpuSprites.scan_distance el cclc lulc pos
+      = PpuSprites.to_pos_cycles.match_1 (fun _ => Nat) (Nat.blt el 456)
+          (fun _ => PpuSprites.w32 (PpuSprites.sub32 (PpuSprites.min_u32 cclc 80) pos
+            + PpuSprites.to_pos_cycles.match_1 (fun _ => Nat) (Nat.blt cclc lulc)
+                (fun _ => (80 : Nat)) fun _ => (0 : Nat)))
+          fun _ => (80 : Nat) := by
+    delta PpuSprites.scan_distance
+    exact rfl
+  rw [h, match_cond, match_cond]
+
+theorem scan_target_spec (lc pos : Nat) :
+    PpuSprites.scan_target lc pos
+      = PpuSprites.w32 (PpuSprites.sub32 lc pos + cond (Nat.ble lc pos) 80 0) := by
+  have h : PpuSprites.scan_target lc pos
+      = PpuSprites.w32 (PpuSprites.sub32 lc pos
+          + PpuSprites.to_pos_cycles.match_1 (fun _ => Nat) (Nat.ble lc pos)
+              (fun _ => (80 : Nat)) fun _ => (0 : Nat)) := by
+    delta PpuSprites.scan_target
+    exact rfl
+  rw [h, match_cond]
+
+theorem copy_hit_spec (q : PpuState.PpuCore) (pos d tg : Nat) :
+    PpuSprites.copy_hit q pos d tg
+      = PpuSprites.copy_scanned (cond (Nat.ble tg d) { q with oam_last_change := 255 } q) pos
+          (cond (Nat.ble tg d) tg d) := by
+  have h : PpuSprites.copy_hit q pos d tg
+      = PpuSprites.copy_scanned
+          (PpuSprites.to_pos_cycles.match_1 (fun _ => PpuState.PpuCore) (Nat.ble tg d)
+            (fun _ => { q with oam_last_change := 255 }) fun _ => q) pos
+          (PpuSprites.to_pos_cycles.match_1 (fun _ => Nat) (Nat.ble tg d)
+            (fun _ => tg) fun _ => d) := by
+    delta PpuSprites.copy_hit
+    exact rfl
+  rw [h, match_cond, match_cond]
+
+theorem entry_height_spec (large : Bool) :
+    PpuSprites.entry_height large = cond large 16 8 := by
+  cases large <;> rfl
+
+theorem entry_bottom_spec (y h : Nat) :
+    PpuSprites.entry_bottom y h = PpuSprites.w32 (PpuSprites.sub32 y 17 + h) := by
+  delta PpuSprites.entry_bottom
+  exact rfl
+
+theorem map_from_spec (q : PpuState.PpuCore) (i height bottom : Nat) :
+    PpuSprites.map_from q i height bottom
+      = cond (Nat.blt bottom (143 + height))
+          (PpuSprites.map_lines (PpuSprites.min_u32 bottom 143 + 1 - (bottom + 1 - height)) i
+            (bottom + 1 - height) q) q := by
+  have h : PpuSprites.map_from q i height bottom
+      = PpuSprites.to_pos_cycles.match_1 (fun _ => PpuState.PpuCore)
+          (Nat.blt bottom (143 + height))
+          (fun _ => PpuSprites.map_lines
+            (PpuSprites.min_u32 bottom 143 + 1 - (bottom + 1 - height)) i (bottom + 1 - height) q)
+          fun _ => q := by
+    delta PpuSprites.map_from
+    exact rfl
+  rw [h, match_cond]
+
+theorem next_due_spec (last t : Nat) :
+    PpuSprites.next_due last t = cond (Nat.beq last 255) 18446744073709551615 t := by
+  have h : PpuSprites.next_due last t
+      = PpuSprites.to_pos_cycles.match_1 (fun _ => Nat) (Nat.beq last 255)
+          (fun _ => (18446744073709551615 : Nat)) fun _ => t := by
+    delta PpuSprites.next_due
+    exact rfl
+  rw [h, match_cond]
+
+theorem reader_copy_spec (q : PpuState.PpuCore) (t : Nat) :
+    PpuSprites.reader_copy q t
+      = PpuSprites.copy_hit q (PpuSprites.min_u32 (PpuSprites.to_pos_cycles q q.oam_lu) 80)
+          (PpuSprites.scan_distance (PpuSprites.elapsed_of q.ds (t - q.oam_lu))
+            (PpuSprites.to_pos_cycles q t) (PpuSprites.to_pos_cycles q q.oam_lu)
+            (PpuSprites.min_u32 (PpuSprites.to_pos_cycles q q.oam_lu) 80))
+          (PpuSprites.scan_target q.oam_last_change
+            (PpuSprites.min_u32 (PpuSprites.to_pos_cycles q q.oam_lu) 80)) := by
+  delta PpuSprites.reader_copy
+  exact rfl
+
+theorem map_entry_spec (q : PpuState.PpuCore) (i : Nat) :
+    PpuSprites.map_entry q i
+      = PpuSprites.map_from q i (PpuSprites.entry_height (PpuSprites.at_b q.oam_lsbuf i))
+          (PpuSprites.entry_bottom (PpuPalette.at q.oam_buf (2 * i))
+            (PpuSprites.entry_height (PpuSprites.at_b q.oam_lsbuf i))) := by
+  delta PpuSprites.map_entry
+  exact rfl
+
+theorem do_event_result_spec (q : PpuState.PpuCore) (t : Nat) :
+    PpuSprites.do_event_result q t
+      = PpuSprites.next_due (PpuSprites.do_event q t).oam_last_change
+          (PpuLycnt.w64 (t + PpuLycnt.line_time (PpuSprites.do_event q t))) := by
+  delta PpuSprites.do_event_result
+  exact rfl
+
 /-! ## `schedule`, `to_pos_cycles`, `min_u32`, `oam_src` -/
 
 theorem schedule_link (p : Core) (cc : UInt64) :
@@ -225,6 +357,48 @@ theorem u32_ite_le (a b : UInt32) (x y : UInt32) :
   · rw [if_pos h, decide_eq_true h]
   · rw [if_neg h, decide_eq_false h]
 
+theorem scan_distance_link (el : UInt64) (cclc lulc : UInt32) :
+    PpuSprites.scan_distance el.toNat cclc.toNat lulc.toNat (Sprites.min_u32 lulc 80).toNat
+      = (if el < 456 then
+          Sprites.min_u32 cclc 80 - Sprites.min_u32 lulc 80 + (if cclc < lulc then 80 else 0)
+        else (80 : UInt32)).toNat := by
+  have hm : PpuSprites.min_u32 cclc.toNat 80 = (Sprites.min_u32 cclc 80).toNat :=
+    (min_u32_link cclc 80).symm
+  rw [scan_distance_spec, hm, ← show decide (el < 456) = Nat.blt el.toNat 456 from u64_blt el 456,
+    ← show decide (cclc < lulc) = Nat.blt cclc.toNat lulc.toNat from u32_blt cclc lulc]
+  generalize Sprites.min_u32 cclc 80 = m
+  generalize Sprites.min_u32 lulc 80 = pos
+  by_cases c1 : el < 456
+  · rw [if_pos c1, decide_eq_true c1, cond_true, ← u32_sub]
+    by_cases c2 : cclc < lulc
+    · rw [if_pos c2, decide_eq_true c2, cond_true]
+      exact (u32_add (m - pos) 80).symm
+    · rw [if_neg c2, decide_eq_false c2, cond_false]
+      exact (u32_add (m - pos) 0).symm
+  · rw [if_neg c1, decide_eq_false c1, cond_false]
+    rfl
+
+theorem scan_target_link (lc pos : UInt32) :
+    PpuSprites.scan_target lc.toNat pos.toNat
+      = (lc - pos + (if lc ≤ pos then 80 else 0)).toNat := by
+  rw [scan_target_spec, ← show decide (lc ≤ pos) = Nat.ble lc.toNat pos.toNat from u32_ble lc pos,
+    ← u32_sub]
+  by_cases c : lc ≤ pos
+  · rw [if_pos c, decide_eq_true c, cond_true]
+    exact (u32_add (lc - pos) 80).symm
+  · rw [if_neg c, decide_eq_false c, cond_false]
+    exact (u32_add (lc - pos) 0).symm
+
+theorem copy_hit_link (p : Core) (pos d tg : UInt32) :
+    absCore (Sprites.copy_scanned (if tg ≤ d then { p with oam_last_change := 0xFF } else p) pos
+        (if tg ≤ d then tg else d))
+      = PpuSprites.copy_hit (absCore p) pos.toNat d.toNat tg.toNat := by
+  rw [copy_hit_spec, show Nat.ble tg.toNat d.toNat = decide (tg ≤ d) from (u32_ble _ _).symm]
+  by_cases hc : tg ≤ d
+  · rw [if_pos hc, if_pos hc, decide_eq_true hc, cond_true, cond_true, copy_scanned_link]
+    rfl
+  · rw [if_neg hc, if_neg hc, decide_eq_false hc, cond_false, cond_false, copy_scanned_link]
+
 theorem reader_copy_link (p : Core) (cc : UInt64) (h : ¬ cc ≤ p.oam_lu) :
     absCore (reader_copy p cc) = PpuSprites.reader_copy (absCore p) cc.toNat := by
   have hlt : p.oam_lu.toNat ≤ cc.toNat := by
@@ -232,68 +406,22 @@ theorem reader_copy_link (p : Core) (cc : UInt64) (h : ¬ cc ≤ p.oam_lu) :
     omega
   have hs : (cc - p.oam_lu).toNat = cc.toNat - p.oam_lu.toNat :=
     UInt64.toNat_sub_of_le cc p.oam_lu (UInt64.le_iff_toNat_le.mpr hlt)
-  unfold reader_copy
-  rw [PpuSprites.reader_copy, show (absCore p).oam_lu = p.oam_lu.toNat from rfl,
-    show (absCore p).ds = p.ds from rfl,
-    show (absCore p).oam_last_change = p.oam_last_change.toUInt32.toNat from
-      (UInt8.toNat_toUInt32 _).symm]
-  dsimp only
-  rw [← to_pos_cycles_link, ← to_pos_cycles_link]
-  have el : (if p.ds then (cc - p.oam_lu) >>> 1 else cc - p.oam_lu).toNat
-      = cond p.ds ((cc.toNat - p.oam_lu.toNat) / 2) (cc.toNat - p.oam_lu.toNat) := by
+  have el : PpuSprites.elapsed_of p.ds (cc.toNat - p.oam_lu.toNat)
+      = (if p.ds then (cc - p.oam_lu) >>> 1 else cc - p.oam_lu).toNat := by
+    rw [elapsed_of_spec]
     cases p.ds
-    · exact hs
+    · exact hs.symm
     · simp only [if_true, cond_true, UInt64.toNat_shiftRight, hs, UInt64.reduceToNat,
         Nat.shiftRight_eq_div_pow]
-  generalize (if p.ds then (cc - p.oam_lu) >>> 1 else cc - p.oam_lu) = el' at el ⊢
-  generalize Sprites.to_pos_cycles p p.oam_lu = lulc
-  generalize Sprites.to_pos_cycles p cc = cclc
-  have hp : PpuSprites.min_u32 lulc.toNat 80 = (Sprites.min_u32 lulc 80).toNat :=
-    (min_u32_link lulc 80).symm
-  have hm : PpuSprites.min_u32 cclc.toNat 80 = (Sprites.min_u32 cclc 80).toNat :=
-    (min_u32_link cclc 80).symm
-  rw [hp, hm]
-  generalize Sprites.min_u32 lulc 80 = pos
-  generalize Sprites.min_u32 cclc 80 = m
-  generalize p.oam_last_change.toUInt32 = lc
-  have eel : (match p.ds with
-        | true => (cc.toNat - p.oam_lu.toNat) / 2
-        | false => cc.toNat - p.oam_lu.toNat) = el'.toNat := by
-    rw [el]; cases p.ds <;> rfl
-  rw [show ∀ (f : Nat → PpuState.PpuCore), f (match p.ds with
-        | true => (cc.toNat - p.oam_lu.toNat) / 2
-        | false => cc.toNat - p.oam_lu.toNat) = f el'.toNat from fun f => congrArg f eel]
-  have h456 : Nat.blt el'.toNat 456 = decide (el' < 456) := (u64_blt el' 456).symm
-  have hcw : Nat.blt cclc.toNat lulc.toNat = decide (cclc < lulc) := (u32_blt _ _).symm
-  have hlw : Nat.ble lc.toNat pos.toNat = decide (lc ≤ pos) := (u32_ble _ _).symm
-  have a80 : ∀ x : UInt32, PpuSprites.w32 (x.toNat + 80) = (x + 80).toNat :=
-    fun x => (u32_add x 80).symm
-  have a0 : ∀ x : UInt32, PpuSprites.w32 (x.toNat + 0) = (x + 0).toNat :=
-    fun x => (u32_add x 0).symm
-  have sb : ∀ x y : UInt32, PpuSprites.sub32 x.toNat y.toNat = (x - y).toNat :=
-    fun x y => (u32_sub x y).symm
-  have hit : ∀ tg dist : UInt32,
-      absCore (Sprites.copy_scanned
-        (if tg ≤ dist then { p with oam_last_change := 0xFF } else p) pos
-        (if tg ≤ dist then tg else dist))
-      = PpuSprites.copy_scanned
-          (match Nat.ble tg.toNat dist.toNat with
-            | true => { absCore p with oam_last_change := 255 }
-            | false => absCore p) pos.toNat
-          (match Nat.ble tg.toNat dist.toNat with
-            | true => tg.toNat
-            | false => dist.toNat) := by
-    intro tg dist
-    rw [show Nat.ble tg.toNat dist.toNat = decide (tg ≤ dist) from (u32_ble _ _).symm]
-    by_cases hc : tg ≤ dist
-    · simp only [hc, decide_true, if_true]
-      rw [copy_scanned_link]; rfl
-    · simp only [hc, decide_false, Bool.false_eq_true, if_false]
-      rw [copy_scanned_link]
-  rw [h456, hcw, hlw]
-  by_cases c1 : el' < 456 <;> by_cases c2 : cclc < lulc <;> by_cases c3 : lc ≤ pos <;>
-    simp only [c1, c2, c3, decide_true, decide_false, Bool.false_eq_true, if_true, if_false] <;>
-    dsimp only <;> simp only [sb, a80, a0] <;> exact hit _ _
+  have elu : (absCore p).oam_lu = p.oam_lu.toNat := rfl
+  have eds : (absCore p).ds = p.ds := rfl
+  have elc : (absCore p).oam_last_change = p.oam_last_change.toUInt32.toNat :=
+    (UInt8.toNat_toUInt32 _).symm
+  have hp : ∀ x : UInt32, PpuSprites.min_u32 x.toNat 80 = (Sprites.min_u32 x 80).toNat :=
+    fun x => (min_u32_link x 80).symm
+  rw [reader_copy_spec, elu, eds, elc, el, ← to_pos_cycles_link, ← to_pos_cycles_link, hp,
+    scan_distance_link, scan_target_link, ← copy_hit_link]
+  rfl
 
 theorem absCore_oam_lu (q : Core) (x : UInt64) :
     absCore { q with oam_lu := x } = { absCore q with oam_lu := x.toNat } := rfl
@@ -303,22 +431,30 @@ theorem absCore_oam_dma (q : Core) (x : Bool) :
 
 theorem reader_update_link (p : Core) (cc : UInt64) :
     absCore (Sprites.reader_update p cc) = PpuSprites.reader_update (absCore p) cc.toNat := by
-  rw [reader_update_eq]
-  unfold PpuSprites.reader_update
-  dsimp only
-  have e1 : (absCore p).oam_lu = p.oam_lu.toNat := rfl
-  have e3 : (absCore p).oam_last_change = p.oam_last_change.toNat := rfl
-  rw [e1, e3, ← u64_ble]
-  by_cases h : cc ≤ p.oam_lu
-  · rw [if_pos h, decide_eq_true h]
-  · rw [if_neg h, decide_eq_false h]
-    have hb : (p.oam_last_change != 0xFF) = !Nat.beq p.oam_last_change.toNat 255 := by
-      unfold bne; rw [u8_beq]; rfl
-    rw [hb, absCore_oam_lu]
-    cases Nat.beq p.oam_last_change.toNat 255
-    · simp only [Bool.not_false, if_true]
-      rw [reader_copy_link p cc h]
-    · simp only [Bool.not_true, Bool.false_eq_true, if_false]
+  -- The copy is made a variable first: a projection of it must never be unfolded.
+  have key : ∀ (r : PpuState.PpuCore) (m : Core), (¬ cc ≤ p.oam_lu → absCore m = r) →
+      absCore (if cc ≤ p.oam_lu then p
+        else { (if p.oam_last_change != 0xFF then m else p) with oam_lu := cc })
+      = cond (Nat.ble cc.toNat (absCore p).oam_lu) (absCore p)
+          { cond (Nat.beq (absCore p).oam_last_change 255) (absCore p) r with
+            oam_lu := cc.toNat } := by
+    intro r m hcopy
+    have e1 : (absCore p).oam_lu = p.oam_lu.toNat := rfl
+    have e3 : (absCore p).oam_last_change = p.oam_last_change.toNat := rfl
+    rw [e1, e3, ← u64_ble]
+    by_cases h : cc ≤ p.oam_lu
+    · rw [if_pos h, decide_eq_true h, cond_true]
+    · rw [if_neg h, decide_eq_false h, cond_false]
+      have hb : (p.oam_last_change != 0xFF) = !Nat.beq p.oam_last_change.toNat 255 := by
+        unfold bne; rw [u8_beq]; rfl
+      rw [hb]
+      cases Nat.beq p.oam_last_change.toNat 255
+      · simp only [Bool.not_false, if_true, cond_false]
+        rw [absCore_oam_lu, hcopy h]
+      · simp only [Bool.not_true, Bool.false_eq_true, if_false, cond_true]
+        exact absCore_oam_lu _ _
+  rw [reader_update_eq, reader_update_spec]
+  exact key (PpuSprites.reader_copy (absCore p) cc.toNat) (reader_copy p cc) (reader_copy_link p cc)
 
 theorem change_link (p : Core) (cc : UInt64) :
     absCore (Sprites.change p cc) = PpuSprites.change (absCore p) cc.toNat := by
@@ -402,7 +538,7 @@ theorem map_push_step (p : Core) (i ly : Nat) :
 theorem map_lines_link : ∀ (fuel i ly end_ : Nat) (p : Core), ly < end_ → end_ - ly ≤ fuel →
     absCore (Sprites.map_lines fuel i ly end_ p)
       = PpuSprites.map_lines (end_ - ly) i ly (absCore p)
-  | 0, _, ly, end_, _, h, hf => by omega
+  | 0, _, ly, end_, _, h, hf => (show False by omega).elim
   | fuel + 1, i, ly, end_, p, h, hf => by
     have es : end_ - ly = (end_ - (ly + 1)) + 1 := by omega
     rw [es]
@@ -428,8 +564,8 @@ theorem top_line (h : UInt32) (hh : h = 8 ∨ h = 16) (bottom : UInt32) (hb : bo
        if top > 0 then top.toUInt64.toNat else 0) = n + 1 - k.toNat := by
     intro n hn k hk
     rcases hk with rfl | rfl
-    · revert n; decide
-    · revert n; decide
+    · revert n; decide +kernel
+    · revert n; decide +kernel
   have hn : bottom.toNat < 159 := by
     have := UInt32.lt_iff_toNat_lt.mp hb
     rcases hh with rfl | rfl
@@ -454,10 +590,9 @@ theorem map_entry_step (p : Core) (i : Nat) :
   have e1 : (absCore p).oam_lsbuf = p.oam_lsbuf.toList := rfl
   have e2 : PpuPalette.at (absCore p).oam_buf (2 * i) = (p.oam_buf.get! (2 * i)).toNat :=
     at_bytes _ _
-  unfold PpuSprites.map_entry
+  rw [map_entry_spec, map_from_spec, entry_bottom_spec, entry_height_spec, e1, at_bool, e2]
   dsimp only
-  rw [e1, at_bool, e2]
-  have eh : (match p.oam_lsbuf[i]! with | true => 16 | false => 8)
+  have eh : cond p.oam_lsbuf[i]! 16 8
       = (if p.oam_lsbuf[i]! then (16 : UInt32) else 8).toNat := by
     cases p.oam_lsbuf[i]! <;> rfl
   have hh : (if p.oam_lsbuf[i]! then (16 : UInt32) else 8) = 8
@@ -465,7 +600,6 @@ theorem map_entry_step (p : Core) (i : Nat) :
     cases p.oam_lsbuf[i]!
     · exact Or.inl rfl
     · exact Or.inr rfl
-  dsimp only
   rw [eh]
   generalize (if p.oam_lsbuf[i]! then (16 : UInt32) else 8) = h at hh ⊢
   have eb : ((p.oam_buf.get! (2 * i)).toUInt32 - 17 + h).toNat
@@ -478,7 +612,7 @@ theorem map_entry_step (p : Core) (i : Nat) :
   rw [hsum] at hc
   rw [← hc]
   by_cases hb : bottom < 143 + h
-  · rw [if_pos hb, decide_eq_true hb]
+  · rw [if_pos hb, decide_eq_true hb, cond_true]
     have ht := top_line h hh bottom hb
     dsimp only at ht ⊢
     rw [ht]
@@ -508,14 +642,13 @@ theorem map_entry_step (p : Core) (i : Nat) :
       omega
     rw [hend, hmin]
     exact map_lines_link 200 i _ _ p (by omega) (by omega)
-  · rw [if_neg hb, decide_eq_false hb]
+  · rw [if_neg hb, decide_eq_false hb, cond_false]
 
 theorem map_entries_link : ∀ (n i : Nat) (p : Core), i + n ≤ 40 →
     absCore (Sprites.map_entries n i p) = PpuSprites.map_run n i (absCore p)
   | 0, _, _, _ => rfl
   | n + 1, i, p, h => by
-    show _ = PpuSprites.map_run n (i + 1) (PpuSprites.map_entry (absCore p) i)
-    rw [← map_entry_step]
+    rw [map_run_succ, ← map_entry_step]
     unfold Sprites.map_entries
     rw [if_pos (show i < 40 by omega)]
     exact map_entries_link n (i + 1) _ (by omega)
@@ -527,9 +660,9 @@ theorem map_sprites_link (p : Core) :
     have h := bytes_replicate 144 0x80
     simp only [absCore, h]
     rfl
-  unfold Sprites.map_sprites PpuSprites.map_sprites
-  dsimp only
-  rw [← e, ← map_entries_link 40 0 _ (by omega)]
+  simp only [Sprites.map_sprites]
+  rw [PpuSprites.map_sprites, ← e, ← map_entries_link 40 0 _ (by omega)]
+  generalize Sprites.map_entries 40 0 { p with sprite_num := Ratboy.Ppu.bytes 144 0x80 } = q
   rfl
 
 /-! ## `ensure_sorted`, `num_sprites` -/
@@ -540,7 +673,7 @@ theorem sort_shift_link (ly : Nat) (e ex : UInt8) : ∀ (fuel b : Nat) (p : Core
         sprite_map := (Sprites.sort_shift ly ex fuel b p).1.sprite_map.set!
           (ly * 10 + (Sprites.sort_shift ly ex fuel b p).2) e }
       = PpuSprites.sort_shift ly e.toNat ex.toNat b (absCore p)
-  | 0, b, _, h => by omega
+  | 0, b, _, h => (show False by omega).elim
   | fuel + 1, 0, p, _ => by
     have hs : Sprites.sort_shift ly ex (fuel + 1) 0 p = (p, 0) := by
       simp [Sprites.sort_shift]
@@ -562,20 +695,12 @@ theorem sort_shift_link (ly : Nat) (e ex : UInt8) : ∀ (fuel b : Nat) (p : Core
         intro c
         rw [Nat.blt_eq.mpr (UInt8.lt_iff_toNat_lt.mp c)] at hh; exact Bool.noConfusion hh
       · exact decide_eq_true (UInt8.lt_iff_toNat_lt.mpr (Nat.blt_eq.mp hh))
-    show _ = (match Nat.blt ex.toNat
-          (PpuPalette.at (absCore p).oam_buf
-            (PpuPalette.at (absCore p).sprite_map (ly * 10 + b) + 1)) with
-        | true => PpuSprites.sort_shift ly e.toNat ex.toNat b
-            { absCore p with sprite_map := (absCore p).sprite_map.set (ly * 10 + (b + 1))
-                (PpuPalette.at (absCore p).sprite_map (ly * 10 + b)) }
-        | false => { absCore p with
-            sprite_map := (absCore p).sprite_map.set (ly * 10 + (b + 1)) e.toNat })
+    rw [PpuSprites.sort_shift]
     rw [hm, hx, ← hc]
     by_cases hlt : ex < p.oam_buf.get! ((p.sprite_map.get! (ly * 10 + b)).toNat + 1)
     · have hs : Sprites.sort_shift ly ex (fuel + 1) (b + 1) p
           = Sprites.sort_shift ly ex fuel b
-              { p with sprite_map :=
-                  p.sprite_map.set! (ly * 10 + (b + 1)) (p.sprite_map.get! (ly * 10 + b)) } := by
+              { p with sprite_map := p.sprite_map.set! (ly * 10 + (b + 1)) (p.sprite_map.get! (ly * 10 + b)) } := by
         rw [Sprites.sort_shift]
         simp only [hi, hlt, Nat.add_sub_cancel, decide_true, Bool.and_true,
           show b + 1 > 0 by omega, if_true]
@@ -611,7 +736,6 @@ theorem sort_loop_link (ly n : Nat) : ∀ (fuel a : Nat) (p : Core), n - a ≤ f
       unfold PpuSprites.sort_down
       dsimp only
       rw [h1]
-      dsimp only
       rw [h2]
     · have z : n - a = 0 := by omega
       rw [if_neg ha, z]; rfl
@@ -627,7 +751,8 @@ theorem ensure_sorted_link (p : Core) (ly : Nat) :
     cases h : Nat.ble 144 ly
     · exact decide_eq_false fun c => by rw [Nat.ble_eq.mpr c] at h; exact Bool.noConfusion h
     · exact decide_eq_true (Nat.le_of_ble_eq_true h)
-  unfold Sprites.ensure_sorted PpuSprites.ensure_sorted
+  unfold Sprites.ensure_sorted
+  rw [PpuSprites.ensure_sorted]
   dsimp only
   rw [hv, u8_and_eq_zero, h144]
   show absCore (if (Nat.ble 144 ly || Nat.beq (Nat.land (p.sprite_num.get! ly).toNat 128) 0) = true
@@ -636,10 +761,8 @@ theorem ensure_sorted_link (p : Core) (ly : Nat) :
   · simp only [Bool.false_eq_true, if_false]
     have hw : (p.sprite_num.get! ly &&& 0x7F).toNat
         = Nat.land (p.sprite_num.get! ly).toNat 127 := by rw [UInt8.toNat_and]; rfl
-    have hq : absCore { p with sprite_num :=
-          p.sprite_num.set! ly (p.sprite_num.get! ly &&& 0x7F) }
-        = { absCore p with sprite_num :=
-              (absCore p).sprite_num.set ly (Nat.land (p.sprite_num.get! ly).toNat 127) } := by
+    have hq : absCore { p with sprite_num := p.sprite_num.set! ly (p.sprite_num.get! ly &&& 0x7F) }
+        = { absCore p with sprite_num := (absCore p).sprite_num.set ly (Nat.land (p.sprite_num.get! ly).toNat 127) } := by
       simp only [absCore, bytes_set!, hw]
     rw [← hq]
     have hg : PpuPalette.at
@@ -655,6 +778,7 @@ theorem ensure_sorted_link (p : Core) (ly : Nat) :
           rw [← at_bytes, at_eq, listGetElem?_eq, List.getElem?_eq_none (by omega)]
           rfl
         simp [hl, h0, PpuPalette.byte]
+        rfl
     rw [sort_loop_link ly _ _ 1 _ (by omega), hr]
   · simp only [if_true]
 
@@ -684,18 +808,23 @@ theorem do_event_link (p : Core) (t : UInt64) :
 
 theorem do_event_result_link (p : Core) (t : UInt64) :
     (Sprites.do_event p t).2.toNat = PpuSprites.do_event_result (absCore p) t.toNat := by
-  unfold PpuSprites.do_event_result
-  dsimp only
-  rw [← do_event_link]
-  unfold Sprites.do_event
-  dsimp only
-  generalize Sprites.map_sprites (Sprites.reader_update p t) = q
+  have h2 : (Sprites.do_event p t).2
+      = if (Sprites.do_event p t).1.oam_last_change != 0xFF
+        then t + Lycnt.line_time (Sprites.do_event p t).1 else DISABLED := by
+    simp only [Sprites.do_event]
+  rw [do_event_result_spec, next_due_spec, ← do_event_link, h2]
+
+  generalize (Sprites.do_event p t).1 = q
+  have hw : (t + Lycnt.line_time q).toNat
+      = PpuLycnt.w64 (t.toNat + PpuLycnt.line_time (absCore q)) := by
+    rw [w64_add, line_time_link]
+  generalize PpuLycnt.w64 (t.toNat + PpuLycnt.line_time (absCore q)) = W at hw ⊢
   have hb : (q.oam_last_change != 0xFF) = !Nat.beq (absCore q).oam_last_change 255 := by
     unfold bne; rw [u8_beq]; rfl
   rw [hb]
   cases Nat.beq (absCore q).oam_last_change 255
   · simp only [Bool.not_false, if_true]
-    rw [w64_add, line_time_link]
+    exact hw
   · simp only [Bool.not_true, Bool.false_eq_true, if_false]
     rfl
 

@@ -2,4 +2,488 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+pub mod Indep
+
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- `block::byte` and `block::put` out of range: the list reads as nothing and stores nothing.
+from RattleGenerated.Prelude use inl, inr
+from native.List use length, get_elem?-eq-none, set_of_length-le
+from std.Path use subst
+from Prim.Native.Nat use ◌≤◌
+from Rattle.quick.crate.needs use block-byte-returns-goal, block-put-returns-goal
+from Rattle.quick.crate.needs use block-word-returns-goal
+from std.Bool use Bool, true, false, not
+from std.Path use ◌≡◌, ap, sym, subst
+from Rattle.quick.crate.needs use block-run-returns-then-not-at_fetch-clause-cycles-goal, block-run-returns-then-not-at_fetch-clause-cpu-goal, block-run-returns-then-not-at_fetch-clause-wram-goal, block-run-returns-then-not-at_fetch-clause-hram-goal, block-run-returns-then-not-at_fetch-clause-vram-goal, block-run-returns-then-not-at_fetch-clause-counters-goal
+from Rattle.quick.crate.needs use block-run-returns-clause-cycles-goal, block-run-returns-clause-cpu-goal, block-run-returns-clause-wram-goal, block-run-returns-clause-hram-goal, block-run-returns-clause-vram-goal, block-run-returns-clause-counters-goal
+from Rattle.quick.crate.needs use block-run-invariant_of-gb-goal
+from Rattle.quick.specs.QuickBlockAbs use enters, run_ctx, run_st, state
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use List
+
+from Rattle.gb.types use Gb, Counters
+from Rattle.cpu.specs.Abs use core
+from Rattle.cpu.specs.State use Core
+from Rattle.quick.specs.QuickBlockRun use entered, left_of, pick, added_to, run_loop, RunCtx, RunSt
+from Rattle.quick.crate.needs use behind-ppu_dots-loop-left-preserved-goal
+from Rattle.quick.crate.needs use behind-ppu_dots-returns-goal
+from Rattle.quick.crate.needs use behind-sync-returns-clause-machine-goal, behind-sync-returns-clause-quick-goal
+from Rattle.quick.types use Quick
+from Rattle.gb.specs.GbAbs use timer
+from Rattle.gb.types use Gb
+from Rattle.gb.specs.GbTimer use TimerCore
+from Rattle.gb.specs.GbConsole use GbSerialCore
+from Rattle.quick.specs.QuickTimer use run
+from Rattle.quick.specs.QuickBehind use serial_run
+from Rattle.quick.specs.QuickSync use timer_sync, serial_sync, counters_sync, sync_gb, phased, behind_len, dots_done, behind_dots, before_dots, owed
+from Prim.Native.Nat use bit_or, bit_and, ◌/◌, ◌%◌, ◌+◌, ◌^◌
+from Rattle.gb.specs.GbMachineAbs use gb as mgb, port, timing, blank_video
+from Rattle.gb.specs.GbMachine use GbCore
+from Rattle.ppu.specs.PpuState use PpuState
+from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.quick.specs.QuickSync use ppu_dots, chunk, stepped, skipped, after_dot
+from Rattle.ppu.specs.PpuAbs use ppu
+from Rattle.ppu.specs.PpuVideoAbs use video as abs_video
+from Rattle.ppu.specs.PpuVideo use PpuVideo
+from Rattle.ppu.specs.PpuPortLcd use dot_core, dot_fifo
+from std.Path use sym
+from Rattle.quick.crate.proofs.Indep use dot_fifo_same
+from Prim.Native.Nat use ℕ, suc, zero, ◌-◌
+from native.Bool use eqb
+from std.Bool use cond
+
+pub block-byte-returns {𝓁} : block-byte-returns-goal {𝓁}
+block-byte-returns known =
+  elim known.if-i-len.branch [
+    inl way ↦ grind (way.element-s.is, way.value-is)
+  | inr way ↦ grind (get_elem?-eq-none known.args.s.now (subst (λ n. n ≤ known.args.i) known.len.ensures.value way.if-i-len.is), way.value-is)
+  ]
+
+pub block-word-returns {𝓁} : block-word-returns-goal {𝓁}
+block-word-returns known =
+  elim known.if-i-len.branch [
+    inl way ↦ grind (way.element-s.is, way.value-is)
+  | inr way ↦ grind (get_elem?-eq-none known.args.s.now (subst (λ n. n ≤ known.args.i) known.len.ensures.value way.if-i-len.is), way.value-is)
+  ]
+
+pub block-put-returns {𝓁} : block-put-returns-goal {𝓁}
+block-put-returns known =
+  elim known.if-i-len.branch [
+    inl way ↦ grind (way.s-is, known.end-s)
+  | inr way ↦ grind (set_of_length-le known.args.s.old known.args.i known.args.v (subst (λ n. n ≤ known.args.i) known.len.ensures.value way.if-i-len.is), way.s-is, known.end-s)
+  ]
+
+-- `block::run`: the console unchanged unless it starts at a fetch, the loop's state otherwise.
+pub run-skip : (b : Bool) → (x : RunCtx) → (s : RunSt) → (b ≡ false) → entered b x s ≡ s
+run-skip b x s p = ap (λ c. entered c x s) p
+
+pub run-go : (b : Bool) → (x : RunCtx) → (s : RunSt) → {y : RunCtx} → {u t : RunSt} →
+  (t ≡ run_loop 100000 y u) → (b ≡ true) → (x ≡ y) → (s ≡ u) → entered b x s ≡ t
+run-go b x s {y} {u} pt pb px ps =
+  subst (λ (v : RunSt). entered b x s ≡ v) (sym pt)
+    (subst (λ (v : RunSt). entered b x s ≡ v) (ap (λ (z : RunSt). run_loop 100000 y z) ps)
+      (subst (λ (v : RunSt). entered b x s ≡ v) (ap (λ (z : RunCtx). run_loop 100000 z s) px)
+        (ap (λ (c : Bool). entered c x s) pb)))
+
+
+pub block-run-returns-then-not-at_fetch-clause-cycles {𝓁} : block-run-returns-then-not-at_fetch-clause-cycles-goal {𝓁}
+block-run-returns-then-not-at_fetch-clause-cycles known =
+  sym (ap (λ (r : RunSt). r.cycles) (run-skip (enters known.args.gb.old) (run_ctx known.args.q.now known.args.gb.old known.args.mt known.args.limit known.args.room known.args.pending known.args.single) (run_st known.args.q.now known.args.gb.old) (grind only (known.at_fetch.ensures.value, known.if-not-at_fetch.is))))
+
+pub block-run-returns-then-not-at_fetch-clause-cpu {𝓁} : block-run-returns-then-not-at_fetch-clause-cpu-goal {𝓁}
+block-run-returns-then-not-at_fetch-clause-cpu known =
+  subst (λ (v : Core). (λ (g : Gb). core g.cpu) known.args.gb.new ≡ v) (sym (ap (λ (r : RunSt). left_of r.count r.cpu) (run-skip (enters known.args.gb.old) (run_ctx known.args.q.now known.args.gb.old known.args.mt known.args.limit known.args.room known.args.pending known.args.single) (run_st known.args.q.now known.args.gb.old) (grind only (known.at_fetch.ensures.value, known.if-not-at_fetch.is))))) (ap (λ (g : Gb). core g.cpu) known.end-gb)
+
+pub block-run-returns-then-not-at_fetch-clause-wram {𝓁} : block-run-returns-then-not-at_fetch-clause-wram-goal {𝓁}
+block-run-returns-then-not-at_fetch-clause-wram known =
+  subst (λ (v : List ℕ). (λ (g : Gb). g.wram) known.args.gb.new ≡ v) (sym (ap (λ (r : RunSt). r.mem.wram) (run-skip (enters known.args.gb.old) (run_ctx known.args.q.now known.args.gb.old known.args.mt known.args.limit known.args.room known.args.pending known.args.single) (run_st known.args.q.now known.args.gb.old) (grind only (known.at_fetch.ensures.value, known.if-not-at_fetch.is))))) (ap (λ (g : Gb). g.wram) known.end-gb)
+
+pub block-run-returns-then-not-at_fetch-clause-hram {𝓁} : block-run-returns-then-not-at_fetch-clause-hram-goal {𝓁}
+block-run-returns-then-not-at_fetch-clause-hram known =
+  subst (λ (v : List ℕ). (λ (g : Gb). g.hram) known.args.gb.new ≡ v) (sym (ap (λ (r : RunSt). r.mem.hram) (run-skip (enters known.args.gb.old) (run_ctx known.args.q.now known.args.gb.old known.args.mt known.args.limit known.args.room known.args.pending known.args.single) (run_st known.args.q.now known.args.gb.old) (grind only (known.at_fetch.ensures.value, known.if-not-at_fetch.is))))) (ap (λ (g : Gb). g.hram) known.end-gb)
+
+pub block-run-returns-then-not-at_fetch-clause-vram {𝓁} : block-run-returns-then-not-at_fetch-clause-vram-goal {𝓁}
+block-run-returns-then-not-at_fetch-clause-vram known =
+  subst (λ (v : List ℕ). (λ (g : Gb). g.ppu.vram) known.args.gb.new ≡ v) (sym (ap (λ (r : RunSt). r.mem.vram) (run-skip (enters known.args.gb.old) (run_ctx known.args.q.now known.args.gb.old known.args.mt known.args.limit known.args.room known.args.pending known.args.single) (run_st known.args.q.now known.args.gb.old) (grind only (known.at_fetch.ensures.value, known.if-not-at_fetch.is))))) (ap (λ (g : Gb). g.ppu.vram) known.end-gb)
+
+pub block-run-returns-then-not-at_fetch-clause-counters {𝓁} : block-run-returns-then-not-at_fetch-clause-counters-goal {𝓁}
+block-run-returns-then-not-at_fetch-clause-counters known =
+  subst (λ (v : Counters). (λ (g : Gb). g.counters) known.args.gb.new ≡ v) (sym (ap (λ (r : RunSt). record known.args.gb.old.counters { ticks = pick r.count r.ticks known.args.gb.old.counters.ticks; cycles = added_to r.count known.args.gb.old.counters.cycles r.cycles; instructions = added_to r.count known.args.gb.old.counters.instructions r.count; }) (run-skip (enters known.args.gb.old) (run_ctx known.args.q.now known.args.gb.old known.args.mt known.args.limit known.args.room known.args.pending known.args.single) (run_st known.args.q.now known.args.gb.old) (grind only (known.at_fetch.ensures.value, known.if-not-at_fetch.is))))) (ap (λ (g : Gb). g.counters) known.end-gb)
+
+pub block-run-returns-clause-cycles {𝓁} : block-run-returns-clause-cycles-goal {𝓁}
+block-run-returns-clause-cycles known =
+  sym (ap (λ (r : RunSt). r.cycles) (run-go (enters known.args.gb.old) (run_ctx known.args.q.now known.args.gb.old known.args.mt known.args.limit known.args.room known.args.pending known.args.single) (run_st known.args.q.now known.args.gb.old) {y = record { mt = known.args.mt; limit = known.args.limit; room = known.args.room; pending = known.args.pending; single = known.args.single; dmg = known.dmg.result; vram_until = known.vram_until-vram_until.result; }} {u = record { cpu = core known.args.gb.old.cpu; mem = record { rom = known.deref.result.now; rom_lo = known.args.q.now.rom_lo; rom_hi = known.args.q.now.rom_hi; boot = known.if-boot.value.now; boot_split = known.boot_split.result; wram = known.deref_mut.result.old; wram_hi = known.args.q.now.wram_hi; hram = known.args.gb.old.hram; vram = known.deref_mut-2.result.old; vram_base = known.vram_index-vram_base.result; ie = known.args.gb.old.ie; }; ticks = known.args.gb.old.counters.ticks; cycles = 0; count = 0; }} {t = state known.borrow-drive-3.new known.borrow-drive.new known.borrow-drive-2.new} known.drive.ensures.ran (subst (λ (v : Bool). v ≡ true) known.at_fetch.ensures.value known.if-not-at_fetch.is) (grind only (known.dmg.is, known.is_cgb.ensures.value, known.vram_until-vram_until.ensures.value)) (elim known.if-boot.branch [
+      inl way ↦ grind only (known.deref-rom.ensures.value, known.deref.ensures.value, known.len.ensures.value, known.deref-boot.ensures.value, known.boot_split.is, known.deref_mut.ensures.before, known.deref_mut-2.ensures.before, known.vram_index-vram_base.ensures.value, way.if-boot.is, way.value-is, way.deref-boot-then-boot.ensures.value, way.deref-then-boot.ensures.value)
+    | inr way ↦ grind only (known.deref-rom.ensures.value, known.deref.ensures.value, known.len.ensures.value, known.deref-boot.ensures.value, known.boot_split.is, known.deref_mut.ensures.before, known.deref_mut-2.ensures.before, known.vram_index-vram_base.ensures.value, way.if-boot.is, way.value-is)
+    ])))
+
+pub block-run-returns-clause-cpu {𝓁} : block-run-returns-clause-cpu-goal {𝓁}
+block-run-returns-clause-cpu known =
+  subst (λ (v : Core). (λ (g : Gb). core g.cpu) known.args.gb.new ≡ v) (sym (ap (λ (r : RunSt). left_of r.count r.cpu) (run-go (enters known.args.gb.old) (run_ctx known.args.q.now known.args.gb.old known.args.mt known.args.limit known.args.room known.args.pending known.args.single) (run_st known.args.q.now known.args.gb.old) {y = record { mt = known.args.mt; limit = known.args.limit; room = known.args.room; pending = known.args.pending; single = known.args.single; dmg = known.dmg.result; vram_until = known.vram_until-vram_until.result; }} {u = record { cpu = core known.args.gb.old.cpu; mem = record { rom = known.deref.result.now; rom_lo = known.args.q.now.rom_lo; rom_hi = known.args.q.now.rom_hi; boot = known.if-boot.value.now; boot_split = known.boot_split.result; wram = known.deref_mut.result.old; wram_hi = known.args.q.now.wram_hi; hram = known.args.gb.old.hram; vram = known.deref_mut-2.result.old; vram_base = known.vram_index-vram_base.result; ie = known.args.gb.old.ie; }; ticks = known.args.gb.old.counters.ticks; cycles = 0; count = 0; }} {t = state known.borrow-drive-3.new known.borrow-drive.new known.borrow-drive-2.new} known.drive.ensures.ran (subst (λ (v : Bool). v ≡ true) known.at_fetch.ensures.value known.if-not-at_fetch.is) (grind only (known.dmg.is, known.is_cgb.ensures.value, known.vram_until-vram_until.ensures.value)) (elim known.if-boot.branch [
+      inl way ↦ grind only (known.deref-rom.ensures.value, known.deref.ensures.value, known.len.ensures.value, known.deref-boot.ensures.value, known.boot_split.is, known.deref_mut.ensures.before, known.deref_mut-2.ensures.before, known.vram_index-vram_base.ensures.value, way.if-boot.is, way.value-is, way.deref-boot-then-boot.ensures.value, way.deref-then-boot.ensures.value)
+    | inr way ↦ grind only (known.deref-rom.ensures.value, known.deref.ensures.value, known.len.ensures.value, known.deref-boot.ensures.value, known.boot_split.is, known.deref_mut.ensures.before, known.deref_mut-2.ensures.before, known.vram_index-vram_base.ensures.value, way.if-boot.is, way.value-is)
+    ]))))
+    (subst (λ (v : Core). (λ (g : Gb). core g.cpu) known.args.gb.new ≡ v) known.finalize.ensures.cpu (ap (λ (g : Gb). core g.cpu) known.end-gb))
+
+pub block-run-returns-clause-wram {𝓁} : block-run-returns-clause-wram-goal {𝓁}
+block-run-returns-clause-wram known =
+  subst (λ (v : List ℕ). (λ (g : Gb). g.wram) known.args.gb.new ≡ v) (sym (ap (λ (r : RunSt). r.mem.wram) (run-go (enters known.args.gb.old) (run_ctx known.args.q.now known.args.gb.old known.args.mt known.args.limit known.args.room known.args.pending known.args.single) (run_st known.args.q.now known.args.gb.old) {y = record { mt = known.args.mt; limit = known.args.limit; room = known.args.room; pending = known.args.pending; single = known.args.single; dmg = known.dmg.result; vram_until = known.vram_until-vram_until.result; }} {u = record { cpu = core known.args.gb.old.cpu; mem = record { rom = known.deref.result.now; rom_lo = known.args.q.now.rom_lo; rom_hi = known.args.q.now.rom_hi; boot = known.if-boot.value.now; boot_split = known.boot_split.result; wram = known.deref_mut.result.old; wram_hi = known.args.q.now.wram_hi; hram = known.args.gb.old.hram; vram = known.deref_mut-2.result.old; vram_base = known.vram_index-vram_base.result; ie = known.args.gb.old.ie; }; ticks = known.args.gb.old.counters.ticks; cycles = 0; count = 0; }} {t = state known.borrow-drive-3.new known.borrow-drive.new known.borrow-drive-2.new} known.drive.ensures.ran (subst (λ (v : Bool). v ≡ true) known.at_fetch.ensures.value known.if-not-at_fetch.is) (grind only (known.dmg.is, known.is_cgb.ensures.value, known.vram_until-vram_until.ensures.value)) (elim known.if-boot.branch [
+      inl way ↦ grind only (known.deref-rom.ensures.value, known.deref.ensures.value, known.len.ensures.value, known.deref-boot.ensures.value, known.boot_split.is, known.deref_mut.ensures.before, known.deref_mut-2.ensures.before, known.vram_index-vram_base.ensures.value, way.if-boot.is, way.value-is, way.deref-boot-then-boot.ensures.value, way.deref-then-boot.ensures.value)
+    | inr way ↦ grind only (known.deref-rom.ensures.value, known.deref.ensures.value, known.len.ensures.value, known.deref-boot.ensures.value, known.boot_split.is, known.deref_mut.ensures.before, known.deref_mut-2.ensures.before, known.vram_index-vram_base.ensures.value, way.if-boot.is, way.value-is)
+    ]))))
+    (grind only (ap (λ (g : Gb). g.wram) known.end-gb, known.deref_mut.ensures.after, known.drive.ensures.wram, known.end-m))
+
+pub block-run-returns-clause-hram {𝓁} : block-run-returns-clause-hram-goal {𝓁}
+block-run-returns-clause-hram known =
+  subst (λ (v : List ℕ). (λ (g : Gb). g.hram) known.args.gb.new ≡ v) (sym (ap (λ (r : RunSt). r.mem.hram) (run-go (enters known.args.gb.old) (run_ctx known.args.q.now known.args.gb.old known.args.mt known.args.limit known.args.room known.args.pending known.args.single) (run_st known.args.q.now known.args.gb.old) {y = record { mt = known.args.mt; limit = known.args.limit; room = known.args.room; pending = known.args.pending; single = known.args.single; dmg = known.dmg.result; vram_until = known.vram_until-vram_until.result; }} {u = record { cpu = core known.args.gb.old.cpu; mem = record { rom = known.deref.result.now; rom_lo = known.args.q.now.rom_lo; rom_hi = known.args.q.now.rom_hi; boot = known.if-boot.value.now; boot_split = known.boot_split.result; wram = known.deref_mut.result.old; wram_hi = known.args.q.now.wram_hi; hram = known.args.gb.old.hram; vram = known.deref_mut-2.result.old; vram_base = known.vram_index-vram_base.result; ie = known.args.gb.old.ie; }; ticks = known.args.gb.old.counters.ticks; cycles = 0; count = 0; }} {t = state known.borrow-drive-3.new known.borrow-drive.new known.borrow-drive-2.new} known.drive.ensures.ran (subst (λ (v : Bool). v ≡ true) known.at_fetch.ensures.value known.if-not-at_fetch.is) (grind only (known.dmg.is, known.is_cgb.ensures.value, known.vram_until-vram_until.ensures.value)) (elim known.if-boot.branch [
+      inl way ↦ grind only (known.deref-rom.ensures.value, known.deref.ensures.value, known.len.ensures.value, known.deref-boot.ensures.value, known.boot_split.is, known.deref_mut.ensures.before, known.deref_mut-2.ensures.before, known.vram_index-vram_base.ensures.value, way.if-boot.is, way.value-is, way.deref-boot-then-boot.ensures.value, way.deref-then-boot.ensures.value)
+    | inr way ↦ grind only (known.deref-rom.ensures.value, known.deref.ensures.value, known.len.ensures.value, known.deref-boot.ensures.value, known.boot_split.is, known.deref_mut.ensures.before, known.deref_mut-2.ensures.before, known.vram_index-vram_base.ensures.value, way.if-boot.is, way.value-is)
+    ]))))
+    (grind only (ap (λ (g : Gb). g.hram) known.end-gb, known.drive.ensures.hram, known.end-m))
+
+pub block-run-returns-clause-vram {𝓁} : block-run-returns-clause-vram-goal {𝓁}
+block-run-returns-clause-vram known =
+  subst (λ (v : List ℕ). (λ (g : Gb). g.ppu.vram) known.args.gb.new ≡ v) (sym (ap (λ (r : RunSt). r.mem.vram) (run-go (enters known.args.gb.old) (run_ctx known.args.q.now known.args.gb.old known.args.mt known.args.limit known.args.room known.args.pending known.args.single) (run_st known.args.q.now known.args.gb.old) {y = record { mt = known.args.mt; limit = known.args.limit; room = known.args.room; pending = known.args.pending; single = known.args.single; dmg = known.dmg.result; vram_until = known.vram_until-vram_until.result; }} {u = record { cpu = core known.args.gb.old.cpu; mem = record { rom = known.deref.result.now; rom_lo = known.args.q.now.rom_lo; rom_hi = known.args.q.now.rom_hi; boot = known.if-boot.value.now; boot_split = known.boot_split.result; wram = known.deref_mut.result.old; wram_hi = known.args.q.now.wram_hi; hram = known.args.gb.old.hram; vram = known.deref_mut-2.result.old; vram_base = known.vram_index-vram_base.result; ie = known.args.gb.old.ie; }; ticks = known.args.gb.old.counters.ticks; cycles = 0; count = 0; }} {t = state known.borrow-drive-3.new known.borrow-drive.new known.borrow-drive-2.new} known.drive.ensures.ran (subst (λ (v : Bool). v ≡ true) known.at_fetch.ensures.value known.if-not-at_fetch.is) (grind only (known.dmg.is, known.is_cgb.ensures.value, known.vram_until-vram_until.ensures.value)) (elim known.if-boot.branch [
+      inl way ↦ grind only (known.deref-rom.ensures.value, known.deref.ensures.value, known.len.ensures.value, known.deref-boot.ensures.value, known.boot_split.is, known.deref_mut.ensures.before, known.deref_mut-2.ensures.before, known.vram_index-vram_base.ensures.value, way.if-boot.is, way.value-is, way.deref-boot-then-boot.ensures.value, way.deref-then-boot.ensures.value)
+    | inr way ↦ grind only (known.deref-rom.ensures.value, known.deref.ensures.value, known.len.ensures.value, known.deref-boot.ensures.value, known.boot_split.is, known.deref_mut.ensures.before, known.deref_mut-2.ensures.before, known.vram_index-vram_base.ensures.value, way.if-boot.is, way.value-is)
+    ]))))
+    (grind only (ap (λ (g : Gb). g.ppu.vram) known.end-gb, known.deref_mut-2.ensures.after, known.drive.ensures.vram, known.end-m))
+
+pub block-run-returns-clause-counters {𝓁} : block-run-returns-clause-counters-goal {𝓁}
+block-run-returns-clause-counters known =
+  subst (λ (v : Counters). (λ (g : Gb). g.counters) known.args.gb.new ≡ v) (sym (ap (λ (r : RunSt). record known.args.gb.old.counters { ticks = pick r.count r.ticks known.args.gb.old.counters.ticks; cycles = added_to r.count known.args.gb.old.counters.cycles r.cycles; instructions = added_to r.count known.args.gb.old.counters.instructions r.count; }) (run-go (enters known.args.gb.old) (run_ctx known.args.q.now known.args.gb.old known.args.mt known.args.limit known.args.room known.args.pending known.args.single) (run_st known.args.q.now known.args.gb.old) {y = record { mt = known.args.mt; limit = known.args.limit; room = known.args.room; pending = known.args.pending; single = known.args.single; dmg = known.dmg.result; vram_until = known.vram_until-vram_until.result; }} {u = record { cpu = core known.args.gb.old.cpu; mem = record { rom = known.deref.result.now; rom_lo = known.args.q.now.rom_lo; rom_hi = known.args.q.now.rom_hi; boot = known.if-boot.value.now; boot_split = known.boot_split.result; wram = known.deref_mut.result.old; wram_hi = known.args.q.now.wram_hi; hram = known.args.gb.old.hram; vram = known.deref_mut-2.result.old; vram_base = known.vram_index-vram_base.result; ie = known.args.gb.old.ie; }; ticks = known.args.gb.old.counters.ticks; cycles = 0; count = 0; }} {t = state known.borrow-drive-3.new known.borrow-drive.new known.borrow-drive-2.new} known.drive.ensures.ran (subst (λ (v : Bool). v ≡ true) known.at_fetch.ensures.value known.if-not-at_fetch.is) (grind only (known.dmg.is, known.is_cgb.ensures.value, known.vram_until-vram_until.ensures.value)) (elim known.if-boot.branch [
+      inl way ↦ grind only (known.deref-rom.ensures.value, known.deref.ensures.value, known.len.ensures.value, known.deref-boot.ensures.value, known.boot_split.is, known.deref_mut.ensures.before, known.deref_mut-2.ensures.before, known.vram_index-vram_base.ensures.value, way.if-boot.is, way.value-is, way.deref-boot-then-boot.ensures.value, way.deref-then-boot.ensures.value)
+    | inr way ↦ grind only (known.deref-rom.ensures.value, known.deref.ensures.value, known.len.ensures.value, known.deref-boot.ensures.value, known.boot_split.is, known.deref_mut.ensures.before, known.deref_mut-2.ensures.before, known.vram_index-vram_base.ensures.value, way.if-boot.is, way.value-is)
+    ]))))
+    (subst (λ (v : Counters). (λ (g : Gb). g.counters) known.args.gb.new ≡ v) known.finalize.ensures.counters (ap (λ (g : Gb). g.counters) known.end-gb))
+
+-- `block::run` writes WRAM in place; its length, which `Gb`'s invariant needs, stays.
+pub block-run-invariant_of-gb {𝓁} : block-run-invariant_of-gb-goal {𝓁}
+block-run-invariant_of-gb known =
+  grind (known.ranges.gb-invariant, known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.deref_mut.range-last_length, known.drive.ensures.wram, known.end-m)
+
+-- ---- `ppu_dots`: one pass of the loop is one unfolding of the specification. ----
+
+pub dots_none : (f : ℕ) → (want : Bool) → (g : GbCore PpuState ApuCore) → ppu_dots f port timing want 0 g ≡ g
+dots_none zero want g = λ i. g
+dots_none (suc f) want g = λ i. g
+
+pub dots_unroll : (f left k : ℕ) → (want : Bool) → (g : GbCore PpuState ApuCore) → eqb left 0 ≡ false
+    → left ≤ f → k ≡ chunk want g left → 1 ≤ k
+    → (f2 : ℕ) × ((left - k ≤ f2)
+        × (ppu_dots f port timing want left g ≡ ppu_dots f2 port timing want (left - k) (stepped port timing k g)))
+dots_unroll zero left k want g ne le ck pos = absurd (grind only (ne, le))
+dots_unroll (suc f) left k want g ne le ck pos =
+  (f, (grind only (le, pos),
+    subst (λ x. ppu_dots (suc f) port timing want left g
+        ≡ ppu_dots f port timing want (left - x) (stepped port timing x g)) (sym ck)
+      (subst (λ z. cond z g (ppu_dots f port timing want (left - chunk want g left) (stepped port timing (chunk want g left) g))
+          ≡ ppu_dots f port timing want (left - chunk want g left) (stepped port timing (chunk want g left) g))
+        (sym ne) (λ i. ppu_dots f port timing want (left - chunk want g left) (stepped port timing (chunk want g left) g)))))
+
+pub dotted : (s n : PpuState) → (v : PpuVideo) → n.core ≡ dot_core s.core
+    → n.fifo ≡ dot_fifo s.core s.render s.fifo v → n.render ≡ s.render → n ≡ timing.dot s
+dotted s n v h k l =
+  let m = subst (λ x. n.fifo ≡ x) (dot_fifo_same s.core s.render s.fifo v blank_video) k in
+  subst (λ x. n ≡ record (timing.dot s) { core = x }) h
+    (subst (λ x. n ≡ record (timing.dot s) { core = n.core; render = x }) l
+      (subst (λ x. n ≡ record (timing.dot s) { core = n.core; render = n.render; fifo = x }) m (λ i. n)))
+
+pub skip_ppu : (p : PpuState) → (a b c d : ℕ) → a ≡ c → b ≡ d
+    → record p { core = record p.core { cc = a; off_cycles = b } }
+        ≡ record p { core = record p.core { cc = c; off_cycles = d } }
+skip_ppu p a b c d h k = λ i. record p { core = record p.core { cc = h i; off_cycles = k i } }
+
+pub behind-ppu_dots-loop-left-preserved {𝓁} : behind-ppu_dots-loop-left-preserved-goal {𝓁}
+behind-ppu_dots-loop-left-preserved known =
+  let g = mgb known.loop-left.gb in
+  let want = known.args.out.old.want_video in
+  let left = known.loop-left.left in
+  let k = known.after-if-want.k in
+  let kc : k ≡ chunk want g left =
+    elim known.after-if-want.branch [
+      inl way ↦ grind only (way.if-want.is, way.if-lcdc-ne0.is, way.if-k-gt24.is, way.k-is, known.if-k-left.branch, known.dots_to_event-k.ensures.value)
+    | inr way ↦ grind only (way.not-then-want.branch, way.k-is, known.if-k-left.branch, known.dots_to_event-k.ensures.value)
+    ] in
+  let w1 = known.wrapping_add-cc.result in
+  let w2 = known.if-lcdc-eq0.gb-ppu-off_cycles in
+  let sk = skipped g.ppu.core (k - 1) in
+  let e1 : w1 ≡ sk.cc =
+    elim known.if-ds.branch [
+      inl way ↦ grind only (way.if-ds.is, way.step-is, known.wrapping_mul-skip.ensures.value, known.wrapping_add-cc.ensures.value, known.sub.passed)
+    | inr way ↦ grind only (way.if-ds.is, way.step-is, known.wrapping_mul-skip.ensures.value, known.wrapping_add-cc.ensures.value, known.sub.passed)
+    ] in
+  let e2 : w2 ≡ sk.off_cycles =
+    elim known.if-lcdc-eq0.branch [
+      inl way ↦ grind only (way.if-lcdc-eq0.is, way.gb-ppu-off_cycles-is, way.wrapping_add-off_cycles.ensures.value, known.wrapping_mul-skip.ensures.value, known.if-ds.branch, known.sub.passed)
+    | inr way ↦ grind only (way.if-lcdc-eq0.is, way.gb-ppu-off_cycles-is)
+    ] in
+  let s1 : PpuState = record g.ppu { core = record g.ppu.core { cc = w1; off_cycles = w2 } } in
+  let n1 = ppu known.borrow-dot-2.new in
+  let d1 : n1 ≡ timing.dot s1 =
+    dotted s1 n1 (abs_video known.loop-left.out.video) known.dot.ensures.value
+      known.dot.ensures.unnamed-2 known.dot.ensures.unnamed-4 in
+  let d2 : n1 ≡ timing.dot (record g.ppu { core = sk }) =
+    subst (λ x. n1 ≡ timing.dot x) (skip_ppu g.ppu w1 w2 sk.cc sk.off_cycles e1 e2) d1 in
+  let st = subst (λ x. mgb known.borrow-after_dot-2.new ≡ after_dot port (record g { ppu = x })) d2
+      known.after_dot.ensures.value in
+  let g2 = mgb known.borrow-after_dot-2.new in
+  let (ln, cart, wv, (f, (le, eq))) = known.loop-left.invariant in
+  let ne : eqb left 0 ≡ false = grind only (known.loop-left-test.is) in
+  let (f2, (le2, u)) = dots_unroll f left k want g ne le kc known.sub.passed in
+  let step_eq : ppu_dots f2 port timing want (left - k) g2
+      ≡ ppu_dots known.args.n port timing want known.args.n (mgb known.args.gb.old) =
+    subst (λ x. ppu_dots f2 port timing want (left - k) x
+        ≡ ppu_dots known.args.n port timing want known.args.n (mgb known.args.gb.old)) (sym st)
+      (subst (λ y. y ≡ ppu_dots known.args.n port timing want known.args.n (mgb known.args.gb.old)) u eq) in
+  (grind only (ln), subst (λ x. x ≡ known.args.gb.old.cart) (sym known.after_dot.ensures.unnamed-2) cart,
+    subst (λ x. x ≡ known.args.out.old.want_video) (sym known.after_dot.ensures.unnamed-3) wv,
+    (f2, (le2, step_eq)))
+
+-- ---- `ppu_dots` returns, and `sync`. ----
+
+pub behind-ppu_dots-returns {𝓁} : behind-ppu_dots-returns-goal {𝓁}
+behind-ppu_dots-returns known =
+  let want = known.args.out.old.want_video in
+  let g = mgb known.loop-left.gb in
+  let left = known.loop-left.left in
+  let (ln, cart, wv, (f, (le, eq))) = known.loop-left.invariant in
+  let z : left ≡ 0 = grind only (known.loop-left-test.is) in
+  let e0 : ppu_dots f port timing want left g ≡ g =
+    subst (λ x. ppu_dots f port timing want x g ≡ g) (sym z) (dots_none f want g) in
+  subst (λ x. mgb x ≡ ppu_dots known.args.n port timing want known.args.n (mgb known.args.gb.old))
+    (sym known.end-gb)
+    (subst (λ y. y ≡ ppu_dots known.args.n port timing want known.args.n (mgb known.args.gb.old)) e0 eq)
+
+pub timer_step : (g : GbCore PpuState ApuCore) → (nt : ℕ) → (t : TimerCore) → (f : ℕ)
+    → t ≡ (run g.timer nt).timer → f ≡ cond (run g.timer nt).irq (bit_or g.iflag 4) g.iflag
+    → record g { timer = t; iflag = f } ≡ timer_sync nt g
+timer_step g nt t f h k = λ i. record g { timer = h i; iflag = k i }
+
+pub serial_step : (g : GbCore PpuState ApuCore) → (nt : ℕ) → (s : GbSerialCore) → (f : ℕ)
+    → s ≡ (serial_run nt g.serial g.iflag).serial → f ≡ (serial_run nt g.serial g.iflag).iflag
+    → record g { serial = s; iflag = f } ≡ serial_sync nt g
+serial_step g nt s f h k = λ i. record g { serial = h i; iflag = k i }
+
+pub stop_counters : (g : GbCore PpuState ApuCore) → (nt : ℕ) → g.stop_mode ≡ true → g ≡ counters_sync nt g
+stop_counters g nt h = subst (λ s. g ≡ cond s g (serial_sync nt (timer_sync nt g))) (sym h) (λ i. g)
+
+pub run_counters : (g x : GbCore PpuState ApuCore) → (nt : ℕ) → g.stop_mode ≡ false
+    → x ≡ serial_sync nt (timer_sync nt g) → x ≡ counters_sync nt g
+run_counters g x nt h k = subst (λ s. x ≡ cond s g (serial_sync nt (timer_sync nt g))) (sym h) k
+
+pub sync_moved : (g x : GbCore PpuState ApuCore) → (want : Bool) → (synced : ℕ)
+    → eqb g.counters.ticks synced ≡ false
+    → x ≡ phased g.tick_phase (behind_len g.counters.ticks synced) (dots_done port timing want synced g)
+    → x ≡ sync_gb port timing want synced g
+sync_moved g x want synced h k =
+  subst (λ s. x ≡ cond s g (phased g.tick_phase (behind_len g.counters.ticks synced) (dots_done port timing want synced g)))
+    (sym h) k
+
+pub behind-sync-returns-clause-machine {𝓁} : behind-sync-returns-clause-machine-goal {𝓁}
+behind-sync-returns-clause-machine known =
+  let want = known.args.out.old.want_video in
+  let old = known.args.gb.old in
+  let synced = known.args.q.old.synced in
+  let now = old.counters.ticks in
+  let (cq, cg, cc) = known.cart_sync.ensures.value in
+  let c1 = known.borrow-cart_sync.new in
+  let cs = known.borrow-cart_sync-2.new in
+  let g0 = record (mgb old) { cart = (mgb c1).cart } in
+  let len = behind_len now synced in
+  let nt = len / cond old.double_speed 1 2 in
+  let at0 : mgb c1 ≡ g0 = ap (λ (x : Gb). mgb x) cg in
+  let syn : cs.synced ≡ synced = ap (λ (x : Quick). x.synced) cq in
+  let ds : c1.double_speed ≡ old.double_speed = ap (λ (x : Gb). x.double_speed) cg in
+  let tp : c1.tick_phase ≡ old.tick_phase = ap (λ (x : Gb). x.tick_phase) cg in
+  let lq : known.wrapping_sub-len.result ≡ len =
+    grind only (known.wrapping_sub-len.ensures.value, syn) in
+  let ntq : known.div2-nt.result ≡ nt =
+    elim known.if-double_speed.branch [
+      inl way ↦ grind only (way.if-double_speed.is, way.tpt-is, known.div2-nt.ensures.value, lq, ds)
+    | inr way ↦ grind only (way.if-double_speed.is, way.tpt-is, known.div2-nt.ensures.value, lq, ds)
+    ] in
+  let ifg = known.if-not-stop_mode.gb in
+  let both : (mgb ifg ≡ counters_sync nt g0) × (ifg.cart ≡ c1.cart) =
+    elim known.if-not-stop_mode.branch [
+      inl way ↦
+        let (r1, r2) = way.run.ensures.value in
+        let (s1, s2, s3) = way.serial.ensures.value in
+        let x = way.if-run.gb-iflag in
+        let t = timer way.borrow-run.new in
+        let teq : t ≡ (run (mgb c1).timer nt).timer =
+          subst (λ n. t ≡ (run (mgb c1).timer n).timer) ntq r1 in
+        let irq : way.run.result ≡ (run (mgb c1).timer nt).irq =
+          subst (λ n. way.run.result ≡ (run (mgb c1).timer n).irq) ntq r2 in
+        let xeq : x ≡ cond (run (mgb c1).timer nt).irq (bit_or (mgb c1).iflag 4) (mgb c1).iflag =
+          elim way.if-run.branch [
+            inl w ↦ grind only (w.if-run.is, w.gb-iflag-is, irq)
+          | inr w ↦ grind only (w.if-run.is, w.gb-iflag-is, irq)
+          ] in
+        let m1 : record (mgb c1) { timer = t; iflag = x } ≡ timer_sync nt (mgb c1) =
+          timer_step (mgb c1) nt t x teq xeq in
+        let sn = way.borrow-serial.new in
+        let s2n = subst (λ n. (mgb sn).serial ≡ (serial_run n (mgb c1).serial x).serial) ntq s2 in
+        let s3n = subst (λ n. sn.iflag ≡ (serial_run n (mgb c1).serial x).iflag) ntq s3 in
+        let h = timer_sync nt (mgb c1) in
+        let xh : h.iflag ≡ x = sym (ap (λ (y : GbCore PpuState ApuCore). y.iflag) m1) in
+        let m2 : record h { serial = (mgb sn).serial; iflag = sn.iflag } ≡ serial_sync nt h =
+          serial_step h nt (mgb sn).serial sn.iflag
+            (subst (λ i. (mgb sn).serial ≡ (serial_run nt (mgb c1).serial i).serial) (sym xh) s2n)
+            (subst (λ i. sn.iflag ≡ (serial_run nt (mgb c1).serial i).iflag) (sym xh) s3n) in
+        let m3 : mgb sn ≡ serial_sync nt h =
+          subst (λ y. mgb sn ≡ y) m2
+            (subst (λ y. mgb sn ≡ record y { serial = (mgb sn).serial; iflag = sn.iflag }) m1
+              (ap (λ (y : Gb). mgb y) s1)) in
+        let m4 : mgb sn ≡ counters_sync nt (mgb c1) =
+          run_counters (mgb c1) (mgb sn) nt (grind only (way.if-not-stop_mode.is, cg)) m3 in
+        (subst (λ y. mgb y ≡ counters_sync nt g0) (sym way.gb-is)
+          (subst (λ y. mgb sn ≡ counters_sync nt y) at0 m4),
+         subst (λ y. y.cart ≡ c1.cart) (sym way.gb-is) (ap (λ (y : Gb). y.cart) s1))
+    | inr way ↦
+        (subst (λ y. mgb y ≡ counters_sync nt g0) (sym way.gb-is)
+          (subst (λ y. mgb c1 ≡ counters_sync nt y) at0
+            (stop_counters (mgb c1) nt way.if-not-stop_mode.is)),
+         ap (λ (y : Gb). y.cart) way.gb-is)
+    ] in
+  let (before, cif) = both in
+  let dots = behind_dots synced g0 in
+  let dq : known.hits-dots.result ≡ dots =
+    grind only (known.hits-dots.ensures.value, lq, known.p.is, tp) in
+  let pn = known.borrow-ppu_dots-2.new in
+  let d1 : mgb pn ≡ ppu_dots known.hits-dots.result port timing want known.hits-dots.result (mgb ifg) =
+    known.ppu_dots.ensures.value in
+  let d2 : mgb pn ≡ ppu_dots dots port timing want dots (mgb ifg) =
+    subst (λ n. mgb pn ≡ ppu_dots n port timing want n (mgb ifg)) dq d1 in
+  let dd : mgb pn ≡ dots_done port timing want synced g0 =
+    subst (λ y. mgb pn ≡ ppu_dots dots port timing want dots y) before d2 in
+  let cf : pn.cart ≡ c1.cart =
+    subst (λ y. pn.cart ≡ y) cif known.ppu_dots.ensures.unnamed-2 in
+  let cn : known.args.gb.new.cart ≡ c1.cart =
+    subst (λ y. y ≡ c1.cart) (sym (ap (λ (y : Gb). y.cart) known.end-gb)) cf in
+  let ne : eqb now synced ≡ false = grind only (known.if-now-synced.is) in
+  let gn : record (mgb old) { cart = (mgb known.args.gb.new).cart } ≡ g0 =
+    ap (λ (y : Gb). record (mgb old) { cart = (mgb y).cart }) (λ i. record known.args.gb.new { cart = cn i }) in
+  let wa : known.wrapping_add.result ≡ (old.tick_phase + len) % 18446744073709551616 =
+    grind only (known.wrapping_add.ensures.value, known.p.is, tp, lq) in
+  let ph : known.args.gb.new.tick_phase ≡ ((old.tick_phase + len) % 18446744073709551616) % 256 =
+    subst (λ w. known.args.gb.new.tick_phase ≡ w % 256) wa (ap (λ (y : Gb). y.tick_phase) known.end-gb) in
+  let a = ap (λ (y : Gb). mgb y) known.end-gb in
+  let b = ap (λ (y : Gb). record (mgb pn) { tick_phase = y.tick_phase }) known.end-gb in
+  let gbn : mgb known.args.gb.new ≡ record (mgb pn) { tick_phase = known.args.gb.new.tick_phase } =
+    subst (λ y. mgb known.args.gb.new ≡ y) (sym b) a in
+  let done : mgb known.args.gb.new ≡ phased g0.tick_phase len (dots_done port timing want synced g0) =
+    subst (λ y. mgb known.args.gb.new ≡ record y { tick_phase = ((old.tick_phase + len) % 18446744073709551616) % 256 }) dd
+      (subst (λ t. mgb known.args.gb.new ≡ record (mgb pn) { tick_phase = t }) ph gbn) in
+  subst (λ y. mgb known.args.gb.new ≡ sync_gb port timing want synced y) (sym gn)
+    (sync_moved g0 (mgb known.args.gb.new) want synced ne done)
+
+pub behind-sync-returns-clause-quick {𝓁} : behind-sync-returns-clause-quick-goal {𝓁}
+behind-sync-returns-clause-quick known =
+  let want = known.args.out.old.want_video in
+  let old = known.args.gb.old in
+  let synced = known.args.q.old.synced in
+  let now = old.counters.ticks in
+  let (cq, cg, cc) = known.cart_sync.ensures.value in
+  let c1 = known.borrow-cart_sync.new in
+  let cs = known.borrow-cart_sync-2.new in
+  let g0 = record (mgb old) { cart = (mgb c1).cart } in
+  let len = behind_len now synced in
+  let nt = len / cond old.double_speed 1 2 in
+  let at0 : mgb c1 ≡ g0 = ap (λ (x : Gb). mgb x) cg in
+  let syn : cs.synced ≡ synced = ap (λ (x : Quick). x.synced) cq in
+  let ds : c1.double_speed ≡ old.double_speed = ap (λ (x : Gb). x.double_speed) cg in
+  let tp : c1.tick_phase ≡ old.tick_phase = ap (λ (x : Gb). x.tick_phase) cg in
+  let lq : known.wrapping_sub-len.result ≡ len =
+    grind only (known.wrapping_sub-len.ensures.value, syn) in
+  let ntq : known.div2-nt.result ≡ nt =
+    elim known.if-double_speed.branch [
+      inl way ↦ grind only (way.if-double_speed.is, way.tpt-is, known.div2-nt.ensures.value, lq, ds)
+    | inr way ↦ grind only (way.if-double_speed.is, way.tpt-is, known.div2-nt.ensures.value, lq, ds)
+    ] in
+  let ifg = known.if-not-stop_mode.gb in
+  let both : (mgb ifg ≡ counters_sync nt g0) × (ifg.cart ≡ c1.cart) =
+    elim known.if-not-stop_mode.branch [
+      inl way ↦
+        let (r1, r2) = way.run.ensures.value in
+        let (s1, s2, s3) = way.serial.ensures.value in
+        let x = way.if-run.gb-iflag in
+        let t = timer way.borrow-run.new in
+        let teq : t ≡ (run (mgb c1).timer nt).timer =
+          subst (λ n. t ≡ (run (mgb c1).timer n).timer) ntq r1 in
+        let irq : way.run.result ≡ (run (mgb c1).timer nt).irq =
+          subst (λ n. way.run.result ≡ (run (mgb c1).timer n).irq) ntq r2 in
+        let xeq : x ≡ cond (run (mgb c1).timer nt).irq (bit_or (mgb c1).iflag 4) (mgb c1).iflag =
+          elim way.if-run.branch [
+            inl w ↦ grind only (w.if-run.is, w.gb-iflag-is, irq)
+          | inr w ↦ grind only (w.if-run.is, w.gb-iflag-is, irq)
+          ] in
+        let m1 : record (mgb c1) { timer = t; iflag = x } ≡ timer_sync nt (mgb c1) =
+          timer_step (mgb c1) nt t x teq xeq in
+        let sn = way.borrow-serial.new in
+        let s2n = subst (λ n. (mgb sn).serial ≡ (serial_run n (mgb c1).serial x).serial) ntq s2 in
+        let s3n = subst (λ n. sn.iflag ≡ (serial_run n (mgb c1).serial x).iflag) ntq s3 in
+        let h = timer_sync nt (mgb c1) in
+        let xh : h.iflag ≡ x = sym (ap (λ (y : GbCore PpuState ApuCore). y.iflag) m1) in
+        let m2 : record h { serial = (mgb sn).serial; iflag = sn.iflag } ≡ serial_sync nt h =
+          serial_step h nt (mgb sn).serial sn.iflag
+            (subst (λ i. (mgb sn).serial ≡ (serial_run nt (mgb c1).serial i).serial) (sym xh) s2n)
+            (subst (λ i. sn.iflag ≡ (serial_run nt (mgb c1).serial i).iflag) (sym xh) s3n) in
+        let m3 : mgb sn ≡ serial_sync nt h =
+          subst (λ y. mgb sn ≡ y) m2
+            (subst (λ y. mgb sn ≡ record y { serial = (mgb sn).serial; iflag = sn.iflag }) m1
+              (ap (λ (y : Gb). mgb y) s1)) in
+        let m4 : mgb sn ≡ counters_sync nt (mgb c1) =
+          run_counters (mgb c1) (mgb sn) nt (grind only (way.if-not-stop_mode.is, cg)) m3 in
+        (subst (λ y. mgb y ≡ counters_sync nt g0) (sym way.gb-is)
+          (subst (λ y. mgb sn ≡ counters_sync nt y) at0 m4),
+         subst (λ y. y.cart ≡ c1.cart) (sym way.gb-is) (ap (λ (y : Gb). y.cart) s1))
+    | inr way ↦
+        (subst (λ y. mgb y ≡ counters_sync nt g0) (sym way.gb-is)
+          (subst (λ y. mgb c1 ≡ counters_sync nt y) at0
+            (stop_counters (mgb c1) nt way.if-not-stop_mode.is)),
+         ap (λ (y : Gb). y.cart) way.gb-is)
+    ] in
+  let (before, cif) = both in
+  let dots = behind_dots synced g0 in
+  let dq : known.hits-dots.result ≡ dots =
+    grind only (known.hits-dots.ensures.value, lq, known.p.is, tp) in
+  let pn = known.borrow-ppu_dots-2.new in
+  let d1 : mgb pn ≡ ppu_dots known.hits-dots.result port timing want known.hits-dots.result (mgb ifg) =
+    known.ppu_dots.ensures.value in
+  let d2 : mgb pn ≡ ppu_dots dots port timing want dots (mgb ifg) =
+    subst (λ n. mgb pn ≡ ppu_dots n port timing want n (mgb ifg)) dq d1 in
+  let dd : mgb pn ≡ dots_done port timing want synced g0 =
+    subst (λ y. mgb pn ≡ ppu_dots dots port timing want dots y) before d2 in
+  let cf : pn.cart ≡ c1.cart =
+    subst (λ y. pn.cart ≡ y) cif known.ppu_dots.ensures.unnamed-2 in
+  let cn : known.args.gb.new.cart ≡ c1.cart =
+    subst (λ y. y ≡ c1.cart) (sym (ap (λ (y : Gb). y.cart) known.end-gb)) cf in
+  let ne : eqb now synced ≡ false = grind only (known.if-now-synced.is) in
+  let gn : record (mgb old) { cart = (mgb known.args.gb.new).cart } ≡ g0 =
+    ap (λ (y : Gb). record (mgb old) { cart = (mgb y).cart }) (λ i. record known.args.gb.new { cart = cn i }) in
+  let q0 = known.args.q.old in
+  let apu = known.if-not-stop_mode-2.q-apu_owed in
+  let done = dots_done port timing want synced g0 in
+  let stop : pn.stop_mode ≡ done.stop_mode = ap (λ (y : GbCore PpuState ApuCore). y.stop_mode) dd in
+  let kept : cs.apu_owed ≡ q0.apu_owed = ap (λ (x : Quick). x.apu_owed) cq in
+  let aq : apu ≡ owed done.stop_mode q0.apu_owed dots =
+    elim known.if-not-stop_mode-2.branch [
+      inl way ↦ grind only (way.if-not-stop_mode-2.is, way.q-apu_owed-is, way.wrapping_add-apu_owed.ensures.value, stop, kept, dq)
+    | inr way ↦ grind only (way.if-not-stop_mode-2.is, way.q-apu_owed-is, stop, kept)
+    ] in
+  let e1 : known.args.q.new ≡ record (record q0 { cart_at = now }) { synced = now; apu_owed = apu } =
+    subst (λ y. known.args.q.new ≡ record y { synced = now; apu_owed = apu }) cq known.end-q in
+  let goal_apu = cond (eqb now synced) q0.apu_owed (owed done.stop_mode q0.apu_owed dots) in
+  let aq2 : apu ≡ goal_apu =
+    subst (λ c. apu ≡ cond c q0.apu_owed (owed done.stop_mode q0.apu_owed dots)) (sym ne) aq in
+  let ca : now ≡ cond (eqb now synced) q0.cart_at now =
+    subst (λ c. now ≡ cond c q0.cart_at now) (sym ne) (λ i. now) in
+  let e2 : known.args.q.new ≡ record q0 { synced = now; cart_at = cond (eqb now synced) q0.cart_at now; apu_owed = goal_apu } =
+    subst (λ a. known.args.q.new ≡ record q0 { synced = now; cart_at = cond (eqb now synced) q0.cart_at now; apu_owed = a }) aq2
+      (subst (λ c. known.args.q.new ≡ record q0 { synced = now; cart_at = c; apu_owed = apu }) ca e1) in
+  subst (λ y. known.args.q.new ≡ record q0 { synced = now; cart_at = cond (eqb now synced) q0.cart_at now;
+      apu_owed = cond (eqb now synced) q0.apu_owed
+        (owed (dots_done port timing want synced y).stop_mode q0.apu_owed (behind_dots synced (mgb old))) })
+    (sym gn) e2

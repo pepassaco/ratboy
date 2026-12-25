@@ -13,42 +13,76 @@ use crate::render::{self, WIN_DRAW_START, WIN_DRAW_STARTED, XPOS_END};
 use crate::sprites;
 use crate::{PState, Ppu};
 
+/// The most calls one prediction may chain through the functions below, which call each other
+/// (only in tail position). It is never reached: after `next_line` the new line starts at x = 0,
+/// short of the target (callers ask for 166 or 167), so there is at most one `next_line`; and a
+/// window start clears `WIN_DRAW_START`, so the tile loop enters the window at most once before
+/// and once after it. The longest chain is about a dozen calls.
+const FUEL: usize = 64;
+
 /// `PPU::predictedNextXposTime(xpos)`.
-pub fn predicted_next_xpos_time(p: &mut Ppu, xpos: u32) -> u64 {
+#[total]
+pub fn predicted_next_xpos_time(p: &mut Ppu, xpos: u32) -> u64
+    requires target { xpos ≤ 1000 }
+    ensures { (specs.ppu_abs.core p.new, result) ≡ specs.predict.predicted_next_xpos_time (specs.ppu_abs.core p.old) xpos }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let cycles = (p.cycles.wrapping_neg()) as u32;
     let c = from_state(p, xpos as i32, cycles);
     p.now.wrapping_add(render::shl_ds(p, c as u64))
 }
 
-fn win_en(p: &Ppu) -> bool {
+#[total]
+fn win_en(p: &Ppu) -> bool
+    ensures { result ≡ specs.render.win_en (specs.ppu_abs.core p.now) }
+{
     p.lcdc & 0x20 != 0
 }
 
-fn obj_en(p: &Ppu) -> bool {
+#[total]
+fn obj_en(p: &Ppu) -> bool
+    ensures { result ≡ specs.render.obj_en (specs.ppu_abs.core p.now) }
+{
     p.lcdc & 0x02 != 0
 }
 
-fn min_i32(a: i32, b: i32) -> i32 {
+#[total]
+fn min_i32(a: i32, b: i32) -> i32
+    ensures { result ≡ specs.predict.min_i32 a b }
+{
     if a < b { a } else { b }
 }
 
+/// The line a mode-3 start belongs to: the next one if it is about to begin.
+#[total]
+fn m3_ly(p: &Ppu) -> u8
+    ensures { result ≡ specs.predict.m3_ly (specs.ppu_abs.core p.now) }
+{
+    let near: u8 = if p.ly_time.wrapping_sub(p.now) < 16 { 1 } else { 0 };
+    p.ly.wrapping_add(near)
+}
+
 /// The current state's `predictCyclesUntilXpos_f`.
-fn from_state(p: &mut Ppu, tx: i32, c: u32) -> u32 {
+#[total]
+fn from_state(p: &mut Ppu, tx: i32, c: u32) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    ensures { (specs.ppu_abs.core p.new, result) ≡ specs.predict.from_state (specs.ppu_abs.core p.old) tx c }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let wds = p.win_draw_state;
     let wm = p.we_master;
     match p.state {
-        PState::M2Ly0 => m2_ly0(p, wds, tx, c),
-        PState::M2LyNon0F0 => m2_lynon0_f0(p, wds, tx, c),
-        PState::M2LyNon0F1 => m2_lynon0_f1(p, wm, wds, tx, c),
+        PState::M2Ly0 => m2_ly0(p, wds, tx, c, FUEL),
+        PState::M2LyNon0F0 => m2_lynon0_f0(p, wds, tx, c, FUEL),
+        PState::M2LyNon0F1 => m2_lynon0_f1(p, wm, wds, tx, c, FUEL),
         PState::M3StartF0 => {
-            let near: u8 = if p.ly_time.wrapping_sub(p.now) < 16 { 1 } else { 0 };
-            let ly = p.ly.wrapping_add(near);
-            m3_start_f0(p, ly, wm, wds, tx, c)
+            let ly = m3_ly(p);
+            m3_start_f0(p, ly, wm, wds, tx, c, FUEL)
         }
         PState::M3StartF1 => {
             let x = p.xpos as u32;
             let ly = p.ly;
-            m3_start_f1(p, x, ly, wm, wds, tx, c)
+            m3_start_f1(p, x, ly, wm, wds, tx, c, FUEL)
         }
         PState::Tile0 => {
             let endx = min_i32(XPOS_END as i32, (p.xpos as i32) + 8);
@@ -93,7 +127,14 @@ pub struct Pos {
     pub fno: i32,
 }
 
-fn tile_cur(p: &mut Ppu, endx: i32, fno: i32, tx: i32, c: u32) -> u32 {
+#[total]
+fn tile_cur(p: &mut Ppu, endx: i32, fno: i32, tx: i32, c: u32) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    requires fno_ok { specs.predict_abs.fno_ok fno ≡ true }
+    requires end_ok { specs.predict_abs.x_ok endx ≡ true }
+    ensures { (specs.ppu_abs.core p.new, result) ≡ specs.predict.tile_cur (specs.ppu_abs.core p.old) endx fno tx c }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let pos = Pos {
         xpos: p.xpos as i32,
         endx,
@@ -103,10 +144,17 @@ fn tile_cur(p: &mut Ppu, endx: i32, fno: i32, tx: i32, c: u32) -> u32 {
         wds: p.win_draw_state,
         fno,
     };
-    tile(p, pos, tx, c)
+    tile(p, pos, tx, c, FUEL)
 }
 
-fn win_cur(p: &mut Ppu, endx: i32, fno: i32, tx: i32, c: u32) -> u32 {
+#[total]
+fn win_cur(p: &mut Ppu, endx: i32, fno: i32, tx: i32, c: u32) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    requires fno_ok { specs.predict_abs.fno_ok fno ≡ true }
+    requires end_ok { specs.predict_abs.x_ok endx ≡ true }
+    ensures { (specs.ppu_abs.core p.new, result) ≡ specs.predict.win_cur (specs.ppu_abs.core p.old) endx fno tx c }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let pos = Pos {
         xpos: p.xpos as i32,
         endx,
@@ -116,11 +164,17 @@ fn win_cur(p: &mut Ppu, endx: i32, fno: i32, tx: i32, c: u32) -> u32 {
         wds: p.win_draw_state,
         fno,
     };
-    win(p, pos, tx, c)
+    win(p, pos, tx, c, FUEL)
 }
 
 /// `LoadSprites::predictCyclesUntilXpos_fn`.
-fn load(p: &mut Ppu, fno: i32, tx: i32, c: u32) -> u32 {
+#[total]
+fn load(p: &mut Ppu, fno: i32, tx: i32, c: u32) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    requires fno_ok { specs.predict_abs.fno_ok fno ≡ true }
+    ensures { (specs.ppu_abs.core p.new, result) ≡ specs.predict.load (specs.ppu_abs.core p.old) fno tx c }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let mut cycles = c;
     let mut next = p.next_sprite as usize;
     if obj_en(p) || p.cgb {
@@ -136,11 +190,19 @@ fn load(p: &mut Ppu, fno: i32, tx: i32, c: u32) -> u32 {
         wds: p.win_draw_state,
         fno: 5,
     };
-    tile(p, pos, tx, cycles)
+    tile(p, pos, tx, cycles, FUEL)
 }
 
 /// `predictCyclesUntilXposNextLine`.
-fn next_line(p: &mut Ppu, wds_in: u8, tx: i32) -> u32 {
+#[total]
+fn next_line(p: &mut Ppu, wds_in: u8, tx: i32, fuel: usize) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    ensures { (specs.ppu_abs.core p.new, result) ≡ specs.predict.predict_run fuel (specs.ppu_abs.core p.old) (specs.predict.CallNextLine wds_in tx) }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
+    if fuel == 0 {
+        return 0;
+    }
     let mut wds = wds_in;
     let wy_hit = p.we_master || (p.wy2 == p.ly && win_en(p));
     if p.wx == 166 && !p.cgb && (p.xpos as u32) < 167 && wy_hit {
@@ -149,20 +211,29 @@ fn next_line(p: &mut Ppu, wds_in: u8, tx: i32) -> u32 {
     let d = render::next_m2_time(p).wrapping_sub(p.now);
     let cycles = (if p.ds { d >> 1 } else { d }) as u32;
     if (p.ly as u64) == crate::VRES - 1 {
-        m2_ly0(p, wds, tx, cycles)
+        m2_ly0(p, wds, tx, cycles, fuel - 1)
     } else {
-        m2_lynon0_f0(p, wds, tx, cycles)
+        m2_lynon0_f0(p, wds, tx, cycles, fuel - 1)
     }
 }
 
 /// `Tile::addSpriteCycles`: 6 cycles per sprite, 11 - d for the first sprite on a tile at
 /// distance d < 5 from the tile's start.
-fn add_sprite_cycles(p: &Ppu, ly: usize, start: usize, end: usize, max_spx: u32, first_tile_x: u32, prev_tile: u32, acc: &mut u32) -> usize {
+#[total]
+fn add_sprite_cycles(p: &Ppu, ly: usize, start: usize, end: usize, max_spx: u32, first_tile_x: u32, prev_tile: u32, acc: &mut u32) -> usize
+    requires line { ly ≤ 255 }
+    requires count { end ≤ 127 }
+    ensures {
+        (result, acc.new)
+            ≡ specs.predict.add_sprite_cycles (specs.ppu_abs.core p.now) ly start end max_spx
+                first_tile_x prev_tile acc.old
+    }
+{
     let mut k = start;
     let mut prev = prev_tile;
     let mut sum: i32 = 0;
     while k < end {
-        let spx = p.oam_buf[(p.sprite_map[ly * 10 + k] as usize) + 1] as u32;
+        let spx = sprites::buf_at(p, (sprites::map_at(p, ly * 10 + k) as usize) + 1) as u32;
         if spx > max_spx {
             break;
         }
@@ -182,26 +253,81 @@ fn add_sprite_cycles(p: &Ppu, ly: usize, start: usize, end: usize, max_spx: u32,
 }
 
 /// `Tile::predictCyclesUntilXpos_fn`.
-fn tile(p: &mut Ppu, pos_in: Pos, tx: i32, c: u32) -> u32 {
-    let mut pos = pos_in;
-    if pos.wds & WIN_DRAW_START != 0 {
-        let mut wds = pos.wds;
-        let start = render::win_start_req(p, pos.xpos as u32, &mut wds);
-        pos.wds = wds;
-        if start {
-            pos.fno = 0;
-            return win(p, pos, tx, c);
-        }
+#[total]
+fn tile(p: &mut Ppu, pos_in: Pos, tx: i32, c: u32, fuel: usize) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    requires pos_ok { specs.predict_abs.pos_ok pos_in ≡ true }
+    ensures { (specs.ppu_abs.core p.new, result) ≡ specs.predict.predict_run fuel (specs.ppu_abs.core p.old) (specs.predict.CallTile (specs.predict_abs.at_pos pos_in) tx c) }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
+    if fuel == 0 {
+        return c;
+    }
+    let opened = tile_open(p, pos_in);
+    let mut pos = opened.0;
+    if opened.1 {
+        pos.fno = 0;
+        return win(p, pos, tx, c, fuel - 1);
     }
     if pos.xpos > tx {
-        return next_line(p, pos.wds, tx);
+        return next_line(p, pos.wds, tx, fuel - 1);
     }
-    let mut nwx: i32 = 0xFF;
-    let mut cycles = c.wrapping_add((tx - pos.xpos) as u32);
+    let base = c.wrapping_add((tx - pos.xpos) as u32);
+    let hit = tile_window(p, pos, tx);
+    tile_hit(p, pos, hit, tx, base)
+}
+
+/// The window-start check: the position with its new window state, and whether the window starts.
+#[total]
+fn tile_open(p: &Ppu, pos_in: Pos) -> (Pos, bool)
+    ensures {
+        specs.predict_abs.at_pos result.0
+            ≡ (specs.predict.tile_open (specs.ppu_abs.core p.now) (specs.predict_abs.at_pos pos_in)).0
+    }
+    ensures {
+        result.1
+            ≡ (specs.predict.tile_open (specs.ppu_abs.core p.now) (specs.predict_abs.at_pos pos_in)).1
+    }
+{
+    let mut pos = pos_in;
+    let mut start = false;
+    if pos.wds & WIN_DRAW_START != 0 {
+        let mut wds = pos.wds;
+        start = render::win_start_req(p, pos.xpos as u32, &mut wds);
+        pos.wds = wds;
+    }
+    (pos, start)
+}
+
+/// Whether the window starts between the position and the target.
+#[total]
+fn tile_window(p: &Ppu, pos: Pos, tx: i32) -> bool
+    ensures {
+        result
+            ≡ specs.predict.tile_window (specs.ppu_abs.core p.now) (specs.predict_abs.at_pos pos) tx
+    }
+{
     let wx_rel = (p.wx as u32).wrapping_sub(pos.xpos as u32);
     let tx_rel = (tx as u32).wrapping_sub(pos.xpos as u32);
     let wy_hit = pos.we_master || p.wy2 == pos.ly;
-    if wx_rel < tx_rel && win_en(p) && wy_hit && pos.wds & WIN_DRAW_STARTED == 0 && (p.cgb || p.wx != 166) {
+    wx_rel < tx_rel && win_en(p) && wy_hit && pos.wds & WIN_DRAW_STARTED == 0 && (p.cgb || p.wx != 166)
+}
+
+/// `tile` once it is known whether the window will start on the way, with the cycles to the target.
+#[total]
+fn tile_hit(p: &mut Ppu, pos: Pos, hit: bool, tx: i32, base: u32) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    requires pos_ok { specs.predict_abs.pos_ok pos ≡ true }
+    ensures {
+        specs.predict.StepStop (specs.ppu_abs.core p.new) result
+            ≡ specs.predict.tile_hit (specs.ppu_abs.core p.old) (specs.predict_abs.at_pos pos) hit tx
+                base
+    }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
+    let mut nwx: i32 = 0xFF;
+    let mut cycles = base;
+    if hit {
         nwx = p.wx as i32;
         cycles = cycles.wrapping_add(6);
         // WX = 0 with SCX & 7 != 0: one more (render::wx0_extra).
@@ -216,7 +342,17 @@ fn tile(p: &mut Ppu, pos_in: Pos, tx: i32, c: u32) -> u32 {
 }
 
 /// The sprite part of `Tile::predictCyclesUntilXpos_fn`.
-fn tile_sprites(p: &mut Ppu, pos: Pos, nwx: i32, tx: i32, c: u32) -> u32 {
+#[total]
+fn tile_sprites(p: &mut Ppu, pos: Pos, nwx: i32, tx: i32, c: u32) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    requires pos_ok { specs.predict_abs.pos_ok pos ≡ true }
+    requires wx_ok { specs.predict_abs.x_ok nwx ≡ true }
+    ensures {
+        (specs.ppu_abs.core p.new, result)
+            ≡ specs.predict.tile_sprites_result (specs.ppu_abs.core p.old)
+                (specs.predict_abs.at_pos pos) nwx tx c }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let ly = pos.ly as usize;
     sprites::ensure_sorted(p, ly);
     let end = sprites::num_sprites(p, ly);
@@ -225,7 +361,7 @@ fn tile_sprites(p: &mut Ppu, pos: Pos, nwx: i32, tx: i32, c: u32) -> u32 {
     if k >= end {
         return cycles;
     }
-    let spx = p.oam_buf[(p.sprite_map[ly * 10 + k] as usize) + 1] as i32;
+    let spx = sprites::buf_at(p, (sprites::map_at(p, ly * 10 + k) as usize) + 1) as i32;
     let mut first_tile_x = (pos.endx as u32) % 8;
     let mut prev_tile = (pos.xpos as u32).wrapping_sub(first_tile_x) & !7u32;
     let d = pos.fno + spx - pos.xpos;
@@ -242,37 +378,70 @@ fn tile_sprites(p: &mut Ppu, pos: Pos, nwx: i32, tx: i32, c: u32) -> u32 {
     cycles
 }
 
+/// Part of `win`: with the window disabled on CGB mid-fetch, the next x and the cycles it takes.
+#[total]
+fn win_open(p: &Ppu, pos: Pos, tx: i32, cinc: i32) -> (i32, i32)
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    requires pos_ok { specs.predict_abs.pos_ok pos ≡ true }
+    requires inc_ok { specs.predict_abs.x_ok cinc ≡ true }
+    ensures {
+        result ≡ specs.predict.win_open (specs.ppu_abs.core p.now) (specs.predict_abs.at_pos pos) tx
+            cinc
+    }
+{
+    if !win_en(p) && p.cgb {
+        let xinc = min_i32(cinc, min_i32(pos.endx, tx + 1) - pos.xpos);
+        let live_spx = p.sp_x[if pos.next_sprite < 11 { pos.next_sprite } else { 10 }] as i32;
+        if (obj_en(p) || p.cgb) && live_spx < pos.xpos + xinc {
+            return (live_spx, cinc);
+        }
+        return (pos.xpos + xinc, xinc);
+    }
+    (pos.xpos, cinc)
+}
+
 /// `StartWindowDraw::predictCyclesUntilXpos_fn`.
-fn win(p: &mut Ppu, pos_in: Pos, tx: i32, c: u32) -> u32 {
+#[total]
+fn win(p: &mut Ppu, pos_in: Pos, tx: i32, c: u32, fuel: usize) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    requires pos_ok { specs.predict_abs.pos_ok pos_in ≡ true }
+    ensures { (specs.ppu_abs.core p.new, result) ≡ specs.predict.predict_run fuel (specs.ppu_abs.core p.old) (specs.predict.CallWin (specs.predict_abs.at_pos pos_in) tx c) }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
+    if fuel == 0 {
+        return c;
+    }
+    let left = fuel - 1;
     let mut pos = pos_in;
     if pos.xpos > tx {
-        return next_line(p, pos.wds, tx);
+        return next_line(p, pos.wds, tx, left);
     }
     let mut cinc: i32 = 6 - pos.fno;
     if pos.fno == 0 {
         cinc = cinc + (render::wx0_extra(p, pos.xpos, pos.wds) as i32);
     }
-    if !win_en(p) && p.cgb {
-        let xinc = min_i32(cinc, min_i32(pos.endx, tx + 1) - pos.xpos);
-        let live_spx = p.sp_x[if pos.next_sprite < 11 { pos.next_sprite } else { 10 }] as i32;
-        if (obj_en(p) || p.cgb) && live_spx < pos.xpos + xinc {
-            pos.xpos = live_spx;
-        } else {
-            cinc = xinc;
-            pos.xpos = pos.xpos + xinc;
-        }
-    }
+    let moved = win_open(p, pos, tx, cinc);
+    pos.xpos = moved.0;
+    cinc = moved.1;
     let cycles = c.wrapping_add(cinc as u32);
     if pos.xpos <= tx {
         pos.endx = min_i32(XPOS_END as i32, pos.xpos + 8);
         pos.fno = 0;
-        return tile(p, pos, tx, cycles);
+        return tile(p, pos, tx, cycles, left);
     }
     cycles.wrapping_sub(1)
 }
 
 /// `M3Start::predictCyclesUntilXpos_f1`.
-fn m3_start_f1(p: &mut Ppu, xpos: u32, ly: u8, wm: bool, wds: u8, tx: i32, c: u32) -> u32 {
+#[total]
+fn m3_start_f1(p: &mut Ppu, xpos: u32, ly: u8, wm: bool, wds: u8, tx: i32, c: u32, fuel: usize) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    ensures { (specs.ppu_abs.core p.new, result) ≡ specs.predict.predict_run fuel (specs.ppu_abs.core p.old) (specs.predict.CallF1 xpos ly wm wds tx c) }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
+    if fuel == 0 {
+        return c;
+    }
     let scx = p.scx as u32;
     let a = scx.wrapping_sub(xpos) % 8;
     let b = 80u32.wrapping_sub(xpos);
@@ -282,7 +451,7 @@ fn m3_start_f1(p: &mut Ppu, xpos: u32, ly: u8, wm: bool, wds: u8, tx: i32, c: u3
     let lyu = ly as usize;
     sprites::ensure_sorted(p, lyu);
     let first: u32 = if sprites::num_sprites(p, lyu) > 0 {
-        p.oam_buf[(p.sprite_map[lyu * 10] as usize) + 1] as u32
+        sprites::buf_at(p, (sprites::map_at(p, lyu * 10) as usize) + 1) as u32
     } else {
         0xFF
     };
@@ -298,33 +467,65 @@ fn m3_start_f1(p: &mut Ppu, xpos: u32, ly: u8, wm: bool, wds: u8, tx: i32, c: u3
         wds,
         fno,
     };
-    tile(p, pos, tx, cycles)
+    tile(p, pos, tx, cycles, fuel - 1)
 }
 
 /// `M3Start::predictCyclesUntilXpos_f0`.
-fn m3_start_f0(p: &mut Ppu, ly: u8, wm: bool, wds_in: u8, tx: i32, c: u32) -> u32 {
+#[total]
+fn m3_start_f0(p: &mut Ppu, ly: u8, wm: bool, wds_in: u8, tx: i32, c: u32, fuel: usize) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    ensures { (specs.ppu_abs.core p.new, result) ≡ specs.predict.predict_run fuel (specs.ppu_abs.core p.old) (specs.predict.CallF0 ly wm wds_in tx c) }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
+    if fuel == 0 {
+        return c;
+    }
     let wds = if wds_in & WIN_DRAW_START != 0 && win_en(p) { WIN_DRAW_STARTED } else { 0 };
-    m3_start_f1(p, 0, ly, wm, wds, tx, c)
+    m3_start_f1(p, 0, ly, wm, wds, tx, c, fuel - 1)
 }
 
 /// `M2_Ly0::predictCyclesUntilXpos_f0`.
-fn m2_ly0(p: &mut Ppu, wds: u8, tx: i32, c: u32) -> u32 {
+#[total]
+fn m2_ly0(p: &mut Ppu, wds: u8, tx: i32, c: u32, fuel: usize) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    ensures { (specs.ppu_abs.core p.new, result) ≡ specs.predict.predict_run fuel (specs.ppu_abs.core p.old) (specs.predict.CallLy0 wds tx c) }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
+    if fuel == 0 {
+        return c;
+    }
     let wm = win_en(p) && p.wy == 0;
     let wait = (render::m3_start_line_cycle(p) - render::we_master_check_ly0(p)) as u32;
-    m3_start_f0(p, 0, wm, wds, tx, c.wrapping_add(wait))
+    m3_start_f0(p, 0, wm, wds, tx, c.wrapping_add(wait), fuel - 1)
 }
 
 /// `M2_LyNon0::predictCyclesUntilXpos_f1`.
-fn m2_lynon0_f1(p: &mut Ppu, wm_in: bool, wds: u8, tx: i32, c: u32) -> u32 {
+#[total]
+fn m2_lynon0_f1(p: &mut Ppu, wm_in: bool, wds: u8, tx: i32, c: u32, fuel: usize) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    ensures { (specs.ppu_abs.core p.new, result) ≡ specs.predict.predict_run fuel (specs.ppu_abs.core p.old) (specs.predict.CallN0f1 wm_in wds tx c) }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
+    if fuel == 0 {
+        return c;
+    }
     let ly = p.ly.wrapping_add(1);
     let wm = wm_in || (win_en(p) && ly == p.wy);
     let wait = (456 - render::WE_MASTER_AFTER + render::m3_start_line_cycle(p)) as u32;
-    m3_start_f0(p, ly, wm, wds, tx, c.wrapping_add(wait))
+    m3_start_f0(p, ly, wm, wds, tx, c.wrapping_add(wait), fuel - 1)
 }
 
 /// `M2_LyNon0::predictCyclesUntilXpos_f0`.
-fn m2_lynon0_f0(p: &mut Ppu, wds: u8, tx: i32, c: u32) -> u32 {
+#[total]
+fn m2_lynon0_f0(p: &mut Ppu, wds: u8, tx: i32, c: u32, fuel: usize) -> u32
+    requires tx_ok { specs.predict_abs.x_ok tx ≡ true }
+    ensures { (specs.ppu_abs.core p.new, result) ≡ specs.predict.predict_run fuel (specs.ppu_abs.core p.old) (specs.predict.CallN0f0 wds tx c) }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
+    if fuel == 0 {
+        return c;
+    }
     let wm = p.we_master || (win_en(p) && p.ly == p.wy);
     let wait = (render::WE_MASTER_AFTER - render::WE_MASTER_PRIOR) as u32;
-    m2_lynon0_f1(p, wm, wds, tx, c.wrapping_add(wait))
+    m2_lynon0_f1(p, wm, wds, tx, c.wrapping_add(wait), fuel - 1)
 }

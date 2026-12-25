@@ -1,0 +1,216 @@
+-- Formal specification of `Gsr::run` (crates/apu/src/gsr/run.rt, derived from Gambatte-Speedrun
+-- r717 libgambatte/src/sound): quiet stretches in one go, a tick otherwise. It mirrors the code,
+-- wrapping included; that it equals `n` ticks is proved on the Lean side
+-- (lean/RatboyModel/Apu/RunTheorems.lean). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleIntegers.Integer use modulo, pos, ℤ, eqb_ℤ, ltb_ℤ, ◌-ℤ◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.apu.specs.ApuState use ApuCore, ApuNoise, ApuSquare
+from Rattle.apu.specs.ApuUnits use apu_off, apu_wrap32
+from Rattle.apu.specs.ApuSquare use apu_noise_prescale, apu_noise_shift, apu_square_advance, apu_wave_period
+from Rattle.apu.specs.ApuGsr use apu_reg, apu_shifted, apu_tick
+
+-- An `i32` as a `u64` (sign-extended).
+abbrev pub apu_u64 : ℤ → ℕ
+apu_u64 cd = modulo cd 18446744073709551616
+
+-- Steps until a countdown's event: the step that brings it to 0 or below.
+abbrev pub apu_until : ℤ → ℕ
+apu_until cd =
+    cond (eqb_ℤ cd apu_off) 4294967295 (cond (ltb_ℤ cd (pos 1)) 1 (apu_u64 cd))
+
+abbrev pub apu_lower : ℕ → ℤ → ℕ
+apu_lower first cd = cond (ltb (apu_until cd) first) (apu_until cd) first
+
+-- A countdown the closed form does not cover.
+abbrev pub apu_stuck : ℤ → Bool
+apu_stuck cd = not (eqb_ℤ cd apu_off) && ltb_ℤ cd (pos 1)
+
+abbrev pub apu_rare_first : ApuCore → ℕ
+apu_rare_first g =
+    apu_lower
+        (apu_lower
+            (apu_lower
+                (apu_lower
+                    (apu_lower
+                        (apu_lower
+                            (apu_lower (apu_until g.ch1.env.cd) g.ch1.length.cd)
+                            g.sweep.cd)
+                        g.ch2.env.cd)
+                    g.ch2.length.cd)
+                g.ch3.length.cd)
+            g.ch4.env.cd)
+        g.ch4.length.cd
+
+abbrev pub apu_quiet_cap : ℕ → ℕ → ℕ
+apu_quiet_cap quiet most = cond (ltb quiet most) quiet most
+
+abbrev pub apu_quiet_steps : ApuCore → ℕ → ℕ
+apu_quiet_steps g most =
+    cond (apu_stuck g.ch1.cd || apu_stuck g.ch2.cd) 0
+        (cond (apu_stuck g.ch3.cd || ltb_ℤ g.ch4.cd (pos 1)) 0
+            (apu_quiet_cap (apu_rare_first g - 1) most))
+
+-- A generator counting down from `cd` and reloading `period`, over `k` steps: the number of
+-- events, the new countdown, and whether the last step had one.
+abbrev pub apu_divisor : ℤ → ℕ
+apu_divisor period = cond (eqb_ℤ period (pos 0)) 1 (apu_u64 period)
+
+abbrev pub apu_events_count : ℤ → ℤ → ℕ → ℕ
+apu_events_count cd period k =
+    cond (ltb k (apu_u64 cd)) 0
+        (((k - apu_u64 cd) / apu_divisor period + 1) % 18446744073709551616)
+
+abbrev pub apu_events_rest : ℤ → ℤ → ℕ → ℕ
+apu_events_rest cd period k =
+    ((apu_u64 cd + (apu_events_count cd period k * apu_divisor period) % 18446744073709551616)
+            % 18446744073709551616
+        + (18446744073709551616 - k)) % 18446744073709551616
+
+abbrev pub apu_events_cd : ℤ → ℤ → ℕ → ℤ
+apu_events_cd cd period k =
+    cond (ltb k (apu_u64 cd))
+        (apu_wrap32 (pos (apu_u64 cd - k)))
+        (apu_wrap32 (pos (apu_events_rest cd period k)))
+
+abbrev pub apu_events_last : ℤ → ℤ → ℕ → Bool
+apu_events_last cd period k =
+    cond (ltb k (apu_u64 cd)) false (eqb ((k - apu_u64 cd) % apu_divisor period) 0)
+
+-- All but the last position change only move `pos`; `apu_square_advance` does the last.
+abbrev pub apu_skip_pos : ℕ → ℕ → ℕ
+apu_skip_pos at count =
+    bit_and (((at + count) % 18446744073709551616 + 18446744073709551615) % 18446744073709551616) 7
+
+abbrev pub apu_skip_moved : ApuSquare → ℕ → ApuSquare
+apu_skip_moved s count =
+    record (apu_square_advance (record s { pos = apu_skip_pos s.pos count })) { reloaded = true }
+
+abbrev pub apu_skip_counted : ApuSquare → ApuSquare → ℕ → ApuSquare
+apu_skip_counted s moved count = cond (eqb count 0) moved (apu_skip_moved moved count)
+
+abbrev pub apu_skip_duty : ApuSquare → ℕ → ApuSquare
+apu_skip_duty s k =
+    cond (eqb_ℤ s.cd apu_off) s
+        (apu_skip_counted s
+            (record s { cd = apu_events_cd s.cd (pos s.period) k })
+            (apu_events_count s.cd (pos s.period) k))
+
+abbrev pub apu_wave_pos : ℕ → ℕ → ℕ
+apu_wave_pos at count = bit_and ((at + count) % 18446744073709551616) 31
+
+abbrev pub apu_skip_wave_moved : ApuCore → ℕ → ℤ → Bool → ApuCore
+apu_skip_wave_moved g count cd last =
+    cond (eqb count 0)
+        (record g { ch3 = record g.ch3 { cd = cd; just_read = last } })
+        (record g {
+            ch3 = record g.ch3 {
+                cd = cd; just_read = last; pos = apu_wave_pos g.ch3.pos count;
+                buf = apu_reg g (32 + apu_wave_pos g.ch3.pos count / 2);
+            };
+        })
+
+abbrev pub apu_skip_wave : ApuCore → ℕ → ApuCore
+apu_skip_wave g k =
+    cond (eqb_ℤ g.ch3.cd apu_off)
+        (record g { ch3 = record g.ch3 { just_read = false } })
+        (apu_skip_wave_moved g
+            (apu_events_count g.ch3.cd (apu_wave_period g.ch3) k)
+            (apu_events_cd g.ch3.cd (apu_wave_period g.ch3) k)
+            (apu_events_last g.ch3.cd (apu_wave_period g.ch3) k))
+
+abbrev pub apu_shifts : ℕ → ApuNoise → ApuNoise
+apu_shifts zero n = n
+apu_shifts (suc m) n = apu_shifts m (apu_noise_shift n)
+
+-- Bit `shift` rises each time the counter passes 2^shift modulo 2^(shift + 1).
+abbrev pub apu_rises : ℕ → ℕ → ℕ → ℕ → ℕ
+apu_rises old count half span =
+    ((((old + half) % 18446744073709551616 + count) % 18446744073709551616) / span
+        + (18446744073709551616 - ((old + half) % 18446744073709551616) / span))
+        % 18446744073709551616
+
+-- A span is never 0; the code checks it all the same.
+abbrev pub apu_skip_span : ApuNoise → ℕ → ℕ → ℕ → ℕ → ApuNoise
+apu_skip_span n old count half span =
+    cond (eqb span 0) n (apu_shifts (apu_rises old count half span) n)
+
+abbrev pub apu_skip_half : ApuNoise → ℕ → ℕ → ℕ → ApuNoise
+apu_skip_half n old count half =
+    apu_skip_span n old count half ((half * 2) % 18446744073709551616)
+
+abbrev pub apu_skip_shifts : ApuNoise → ℕ → ℕ → ApuNoise
+apu_skip_shifts n old count =
+    cond (ltb (n.nr3 / 16) 14 && (n.master || n.live))
+        (apu_skip_half n old count ((2 ^ bit_and (n.nr3 / 16) 15) % 18446744073709551616))
+        n
+
+abbrev pub apu_skip_counter : ApuNoise → ℕ → ℤ → ApuNoise
+apu_skip_counter n count cd =
+    cond (eqb count 0)
+        (record n { cd = cd })
+        (apu_skip_shifts
+            (record n {
+                cd = cd;
+                counter =
+                    (bit_and ((bit_and n.counter 16383 + count) % 18446744073709551616) 16383) % 65536;
+            })
+            (bit_and n.counter 16383) count)
+
+abbrev pub apu_skip_noise : ApuNoise → ℕ → ApuNoise
+apu_skip_noise n k =
+    apu_skip_counter n
+        (apu_events_count n.cd (apu_noise_prescale n.nr3) k)
+        (apu_events_cd n.cd (apu_noise_prescale n.nr3) k)
+
+-- A pulse channel's envelope and length countdowns moved by `by`.
+abbrev pub apu_shift_square : ApuSquare → ℤ → ApuSquare
+apu_shift_square s by = record s {
+    env = record s.env { cd = apu_shifted s.env.cd by };
+    length = record s.length { cd = apu_shifted s.length.cd by };
+}
+
+-- The sequencer and the rare countdowns `k` steps on.
+abbrev pub apu_skip_units : ApuCore → ℕ → ℤ → ApuCore
+apu_skip_units g k by = record g {
+    clk = (bit_and ((g.clk + k) % 18446744073709551616) 32767) % 65536;
+    ch1 = apu_shift_square (apu_skip_duty g.ch1 k) by;
+    sweep = record g.sweep { cd = apu_shifted g.sweep.cd by };
+    ch2 = apu_shift_square (apu_skip_duty g.ch2 k) by;
+    ch3 = record g.ch3 { length = record g.ch3.length { cd = apu_shifted g.ch3.length.cd by } };
+    ch4 = record g.ch4 {
+        env = record g.ch4.env { cd = apu_shifted g.ch4.env.cd by };
+        length = record g.ch4.length { cd = apu_shifted g.ch4.length.cd by };
+    };
+}
+
+abbrev pub apu_skip_noisy : ApuCore → ℕ → ApuCore
+apu_skip_noisy g k = record g { ch4 = apu_skip_noise g.ch4 k }
+
+-- `k` as the `i32` the countdowns are moved by.
+abbrev pub apu_by : ℕ → ℤ
+apu_by k = apu_wrap32 (pos (bit_and k 2147483647))
+
+-- `k` steps without a rare event.
+abbrev pub apu_skip_quiet : ApuCore → ℕ → ApuCore
+apu_skip_quiet g k =
+    apu_skip_noisy (apu_skip_wave (apu_skip_units g k (apu_by k)) k) k
+
+-- The steps a round may skip: none unless a whole step (two dots) starts here.
+abbrev pub apu_batch : ApuCore → ℕ → ℕ
+apu_batch g left =
+    cond (leb 4 left && g.dot_phase && eqb g.skip 0) (apu_quiet_steps g (left / 2)) 0
+
+-- The loop: `done` dots of the current stretch are already applied.
+abbrev pub apu_run_go : ℕ → ℕ → ApuCore → ApuCore
+apu_run_go zero done g = g
+apu_run_go (suc n) (suc done) g = apu_run_go n done g
+apu_run_go (suc n) zero g =
+    cond (eqb (apu_batch g (suc n)) 0)
+        (apu_run_go n 0 (apu_tick g))
+        (apu_run_go n (2 * apu_batch g (suc n) - 1) (apu_skip_quiet g (apu_batch g (suc n))))
+
+abbrev pub apu_run : ℕ → ApuCore → ApuCore
+apu_run dots g = apu_run_go dots 0 g

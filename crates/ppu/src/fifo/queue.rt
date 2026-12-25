@@ -56,54 +56,98 @@ pub const K_LCDC_CGB_OBJ: u8 = 21;
 pub const K_SCX_HI: u8 = 20;
 
 /// A CPU write to a PPU register at the clock (the access point): queues its effects.
-pub fn cpu_write(p: &mut Ppu, addr: u16, v: u8) {
+#[total]
+pub fn cpu_write(p: &mut Ppu, addr: u16, v: u8)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.cpu_write (specs.ppu_abs.core p.old) p.old.render (specs.ppu_abs.fifo p.old.fifo) addr v } }
+{
     let a = p.cc;
     let dmg = !p.cgb;
     let ds = p.ds;
     match addr {
-        0xFF40 => {
-            if dmg {
-                push(p, a.saturating_sub(2), K_LCDC_DMG1, v);
-                push(p, a.saturating_sub(1), K_LCDC_DMG2, v);
-            } else if !ds {
-                push(p, a, K_TSG_START, v);
-                push(p, a, K_LCDC_CGB, v);
-                push(p, a + 1, K_LCDC_CGB_OBJ, v);
-                push(p, a + 1, K_TSG_END, 0);
-            } else {
-                push(p, a.saturating_sub(2), K_LCDC_CGBDS1, v);
-                push(p, a, K_LCDC_CGBDS2, v);
-            }
-        }
+        0xFF40 => write_lcdc(p, v),
         0xFF42 => {
             let at = if dmg || ds { a.saturating_sub(2) } else { a };
             push(p, at, K_SCY, v);
         }
-        0xFF43 => {
-            let at = if dmg { a.saturating_sub(1) } else if ds { a.saturating_sub(2) } else { a };
-            if dmg {
-                push(p, a.saturating_sub(2), K_SCX_HI, v);
-            }
-            push(p, at, K_SCX, v);
-        }
+        0xFF43 => write_scx(p, v),
         0xFF47 => palette(p, a, K_BGP, v),
         0xFF48 => palette(p, a, K_OBP0, v),
         0xFF49 => palette(p, a, K_OBP1, v),
         0xFF4A => push(p, a, K_WY, v),
-        0xFF4B => {
-            if dmg {
-                push(p, a, K_WX_DMG, v);
-                push(p, a + 1, K_WX_DMG_END, 0);
-            } else if !ds {
-                push(p, a + 1, K_WX, v);
-            } else {
-                push(p, a, K_WX, v);
-            }
-        }
+        0xFF4B => write_wx(p, v),
         _ => {}
     }
 }
 
+/// LCDC (0xFF40) of `cpu_write`.
+#[total]
+fn write_lcdc(p: &mut Ppu, v: u8)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.write_lcdc (specs.ppu_abs.core p.old) p.old.render (specs.ppu_abs.fifo p.old.fifo) v } }
+{
+    let a = p.cc;
+    if !p.cgb {
+        push(p, a.saturating_sub(2), K_LCDC_DMG1, v);
+        push(p, a.saturating_sub(1), K_LCDC_DMG2, v);
+    } else if !p.ds {
+        write_lcdc_now(p, v);
+        write_lcdc_next(p, v);
+    } else {
+        push(p, a.saturating_sub(2), K_LCDC_CGBDS1, v);
+        push(p, a, K_LCDC_CGBDS2, v);
+    }
+}
+
+/// CGB normal speed, at the access point.
+#[total]
+fn write_lcdc_now(p: &mut Ppu, v: u8)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.write_lcdc_now (specs.ppu_abs.core p.old) p.old.render (specs.ppu_abs.fifo p.old.fifo) v } }
+{
+    let a = p.cc;
+    push(p, a, K_TSG_START, v);
+    push(p, a, K_LCDC_CGB, v);
+}
+
+/// CGB normal speed, one T-cycle after the access point.
+#[total]
+fn write_lcdc_next(p: &mut Ppu, v: u8)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.write_lcdc_next (specs.ppu_abs.core p.old) p.old.render (specs.ppu_abs.fifo p.old.fifo) v } }
+{
+    let a = p.cc;
+    push(p, a.wrapping_add(1), K_LCDC_CGB_OBJ, v);
+    push(p, a.wrapping_add(1), K_TSG_END, 0);
+}
+
+/// SCX (0xFF43) of `cpu_write`.
+#[total]
+fn write_scx(p: &mut Ppu, v: u8)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.write_scx (specs.ppu_abs.core p.old) p.old.render (specs.ppu_abs.fifo p.old.fifo) v } }
+{
+    let a = p.cc;
+    let dmg = !p.cgb;
+    let at = if dmg { a.saturating_sub(1) } else if p.ds { a.saturating_sub(2) } else { a };
+    if dmg {
+        push(p, a.saturating_sub(2), K_SCX_HI, v);
+    }
+    push(p, at, K_SCX, v);
+}
+
+/// WX (0xFF4B) of `cpu_write`.
+#[total]
+fn write_wx(p: &mut Ppu, v: u8)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.write_wx (specs.ppu_abs.core p.old) p.old.render (specs.ppu_abs.fifo p.old.fifo) v } }
+{
+    let a = p.cc;
+    if !p.cgb {
+        push(p, a, K_WX_DMG, v);
+        push(p, a.wrapping_add(1), K_WX_DMG_END, 0);
+    } else if !p.ds {
+        push(p, a.wrapping_add(1), K_WX, v);
+    } else {
+        push(p, a, K_WX, v);
+    }
+}
+
+#[total]
 fn palette(p: &mut Ppu, a: u64, set: u8, v: u8)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.palette (specs.ppu_abs.core p.old) p.old.render (specs.ppu_abs.fifo p.old.fifo) a set v } }
 {
@@ -118,6 +162,7 @@ fn palette(p: &mut Ppu, a: u64, set: u8, v: u8)
 
 /// Queues one effect, in due-time order (stable). With rendering off, or a full queue, effects
 /// are applied at once (the oldest first).
+#[total]
 fn push(p: &mut Ppu, due: u64, kind: u8, v: u8)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.q_push (specs.ppu_abs.core p.old) p.old.render (specs.ppu_abs.fifo p.old.fifo) due kind v } }
 {
@@ -129,6 +174,11 @@ fn push(p: &mut Ppu, due: u64, kind: u8, v: u8)
         pop_front(p);
     }
     let n = p.fifo.q_n as usize;
+    if n > QUEUE {
+        // Only in a forged state: every slot the insertion would touch is past the queue's end.
+        p.fifo.q_n = (n + 1) as u8;
+        return;
+    }
     let mut i = n;
     while i > 0 && p.fifo.q_due[i - 1] > due {
         p.fifo.q_due[i] = p.fifo.q_due[i - 1];
@@ -143,6 +193,7 @@ fn push(p: &mut Ppu, due: u64, kind: u8, v: u8)
 }
 
 /// Applies the oldest queued effect.
+#[total]
 fn pop_front(p: &mut Ppu)
     ensures value { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.pop_front (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) } }
     ensures count { p.new.fifo.q_n ≡ p.old.fifo.q_n - 1 }
@@ -155,9 +206,15 @@ fn pop_front(p: &mut Ppu)
     let v = p.fifo.q_val[0];
     let mut i: usize = 1;
     while i < n {
-        p.fifo.q_due[i - 1] = p.fifo.q_due[i];
-        p.fifo.q_kind[i - 1] = p.fifo.q_kind[i];
-        p.fifo.q_val[i - 1] = p.fifo.q_val[i];
+        if i < QUEUE {
+            p.fifo.q_due[i - 1] = p.fifo.q_due[i];
+            p.fifo.q_kind[i - 1] = p.fifo.q_kind[i];
+            p.fifo.q_val[i - 1] = p.fifo.q_val[i];
+        } else if i == QUEUE {
+            p.fifo.q_due[i - 1] = 0;
+            p.fifo.q_kind[i - 1] = 0;
+            p.fifo.q_val[i - 1] = 0;
+        }
         i = i + 1;
     }
     p.fifo.q_n = (n - 1) as u8;
@@ -165,13 +222,17 @@ fn pop_front(p: &mut Ppu)
 }
 
 /// Applies every effect due at or before `t` (the start of the dot about to run).
-pub fn apply_due(p: &mut Ppu, t: u64) {
+#[total]
+pub fn apply_due(p: &mut Ppu, t: u64)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.apply_due (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) t } }
+{
     while p.fifo.q_n != 0 && p.fifo.q_due[0] <= t {
         pop_front(p);
     }
 }
 
 /// Applies everything queued.
+#[total]
 pub fn apply_all(p: &mut Ppu)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.apply_all (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) } }
 {
@@ -180,6 +241,7 @@ pub fn apply_all(p: &mut Ppu)
     }
 }
 
+#[total]
 fn apply(p: &mut Ppu, kind: u8, v: u8)
     ensures value { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.apply (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) kind v } }
     ensures count { p.new.fifo.q_n ≡ p.old.fifo.q_n }
@@ -211,6 +273,7 @@ fn apply(p: &mut Ppu, kind: u8, v: u8)
 
 /// The LCDC steps (SameBoy `GB_CONFLICT_DMG_LCDC`, `GB_CONFLICT_LCDC_CGB`,
 /// `GB_CONFLICT_LCDC_CGB_DOUBLE`).
+#[total]
 fn apply_lcdc_kind(p: &mut Ppu, kind: u8, v: u8)
     ensures value { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.apply_lcdc_kind (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) kind v } }
     ensures count { p.new.fifo.q_n ≡ p.old.fifo.q_n }
@@ -266,6 +329,7 @@ fn apply_lcdc_kind(p: &mut Ppu, kind: u8, v: u8)
 
 /// LCDC as the pipeline sees it changes (SameBoy `GB_write_memory` case `GB_IO_LCDC`): turning
 /// the LCD on starts the first line; on DMG, clearing OBJ_EN during an object fetch aborts it.
+#[total]
 fn set_lcdc(p: &mut Ppu, v: u8)
     ensures value { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.set_lcdc (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) v } }
     ensures count { p.new.fifo.q_n ≡ p.old.fifo.q_n }
@@ -299,6 +363,7 @@ fn set_lcdc(p: &mut Ppu, v: u8)
 
 /// The LCD is turned on: line 0 has no OAM scan (so no objects), the window starts over.
 /// SameBoy `GB_display_run` state 0.
+#[total]
 fn lcd_on(p: &mut Ppu)
     ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.lcd_on (specs.ppu_abs.fifo p.old.fifo) } }
 {

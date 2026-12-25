@@ -761,8 +761,13 @@ theorem get_reads (p q : Ppu) (h : WellFormed p) : Reads (get q) (encPpu p) p :=
 
 /-! ## The round trip -/
 
-/-- Loading what `save_state` wrote, into any PPU, gives back the saved one and consumes it all. -/
-theorem load_save (p q : Ppu) (h : WellFormed p) :
+/-- Loading what `save_state` wrote, into any PPU, gives back the saved one and consumes it all
+(`load_state` refuses a state with `r717_pixels` set, more than 32 queued pixels or a value
+`in_bounds` refuses; the console makes none of these). -/
+theorem load_save (p q : Ppu) (h : WellFormed p) (hr : p.r717_pixels = false)
+    (hp : p.pend_n ≤ 32)
+    (hb : Ppu.in_bounds p = true)
+    (ht : Ppu.times_ok p = true) :
     Ppu.load_state q (Ppu.save_state p .empty) 0
       = some (p, (Ppu.save_state p .empty).size) := by
   have e : Ppu.save_state p .empty = ⟨(encPpu p).toArray⟩ := by
@@ -772,13 +777,40 @@ theorem load_save (p q : Ppu) (h : WellFormed p) :
   rw [e]
   unfold Ppu.load_state
   rw [this]
-  simp [ByteArray.size]
+  have hn : ¬ p.pend_n > 32 := UInt8.not_lt.mpr hp
+  simp [ByteArray.size, hr, hn, hb, ht]
 
 /-- The result of loading a saved state does not depend on the PPU it is loaded into. -/
-theorem load_save_independent (p q q' : Ppu) (h : WellFormed p) :
+theorem load_save_independent (p q q' : Ppu) (h : WellFormed p) (hr : p.r717_pixels = false)
+    (hp : p.pend_n ≤ 32)
+    (hb : Ppu.in_bounds p = true)
+    (ht : Ppu.times_ok p = true) :
     Ppu.load_state q (Ppu.save_state p .empty) 0
       = Ppu.load_state q' (Ppu.save_state p .empty) 0 := by
-  rw [load_save p q h, load_save p q' h]
+  rw [load_save p q h hr hp hb ht, load_save p q' h hr hp hb ht]
+
+/-- A state `load_state` accepts has `r717_pixels` off, at most 32 queued pixels and passes
+`in_bounds`. -/
+theorem load_accepts (p : Ppu) (bytes : ByteArray) (at_ : Nat) (q : Ppu) (n : Nat)
+    (h : Ppu.load_state p bytes at_ = some (q, n)) : q.r717_pixels = false ∧ q.pend_n ≤ 32 ∧ Ppu.in_bounds q = true
+      ∧ Ppu.times_ok q = true := by
+  unfold Ppu.load_state at h
+  split at h
+  · rename_i q' n' _
+    split at h
+    · cases h
+    · rename_i hc
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      simp only [Bool.or_eq_true, not_or, decide_eq_true_eq, Bool.not_eq_true'] at hc
+      rw [← h.1]
+      exact ⟨Bool.eq_false_iff.mpr hc.1.1.1, UInt8.not_lt.mp hc.1.1.2, by simpa using hc.1.2,
+        by simpa using hc.2⟩
+  · cases h
+
+/-- A state `load_state` accepts has `r717_pixels` off. -/
+theorem load_r717 (p : Ppu) (bytes : ByteArray) (at_ : Nat) (q : Ppu) (n : Nat)
+    (h : Ppu.load_state p bytes at_ = some (q, n)) : q.r717_pixels = false :=
+  (load_accepts p bytes at_ q n h).1
 
 /-! ### A fresh PPU is well formed -/
 

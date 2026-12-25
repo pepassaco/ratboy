@@ -65,22 +65,34 @@ copy_run (suc left) pos p = copy_run left (copy_pos pos) (copy_one p pos)
 abbrev pub copy_scanned : PpuCore → ℕ → ℕ → PpuCore
 copy_scanned p start distance = copy_run distance start p
 
+-- The helpers below only name intermediate values: the Lean link theorems rewrite with their
+-- equations instead of unfolding a body that holds a 32-bit wrap.
+abbrev pub elapsed_of : Bool → ℕ → ℕ
+elapsed_of ds n = cond ds (n / 2) n
+
+abbrev pub scan_distance : ℕ → ℕ → ℕ → ℕ → ℕ
+scan_distance elapsed cclc lulc pos =
+    cond (ltb elapsed 456)
+        (w32 (sub32 (min_u32 cclc 80) pos + cond (ltb cclc lulc) 80 0))
+        80
+
+abbrev pub scan_target : ℕ → ℕ → ℕ
+scan_target lc pos = w32 (sub32 lc pos + cond (leb lc pos) 80 0)
+
+abbrev pub copy_hit : PpuCore → ℕ → ℕ → ℕ → PpuCore
+copy_hit p pos distance target =
+    let hit = leb target distance in
+    let q = cond hit (record p { oam_last_change = 255 }) p in
+    copy_scanned q pos (cond hit target distance)
+
 -- The copy when OAM changed since the last update.
 abbrev pub reader_copy : PpuCore → ℕ → PpuCore
 reader_copy p t =
     let lulc = to_pos_cycles p p.oam_lu in
     let pos = min_u32 lulc 80 in
-    let elapsed0 = t - p.oam_lu in
-    let elapsed = cond p.ds (elapsed0 / 2) elapsed0 in
+    let elapsed = elapsed_of p.ds (t - p.oam_lu) in
     let cclc = to_pos_cycles p t in
-    let distance = cond (ltb elapsed 456)
-            (w32 (sub32 (min_u32 cclc 80) pos + cond (ltb cclc lulc) 80 0))
-            80 in
-    let lc = p.oam_last_change in
-    let target = w32 (sub32 lc pos + cond (leb lc pos) 80 0) in
-    let hit = leb target distance in
-    let q = cond hit (record p { oam_last_change = 255 }) p in
-    copy_scanned q pos (cond hit target distance)
+    copy_hit p pos (scan_distance elapsed cclc lulc pos) (scan_target p.oam_last_change pos)
 
 abbrev pub reader_update : PpuCore → ℕ → PpuCore
 reader_update p t =
@@ -105,6 +117,10 @@ enable_display p t =
 abbrev pub inactive_after_enable : PpuCore → ℕ → Bool
 inactive_after_enable p t = ltb t p.oam_lu
 
+-- One byte of the line lists (dropped past them).
+abbrev pub map_set : PpuCore → ℕ → ℕ → PpuCore
+map_set p i v = record p { sprite_map = set p.sprite_map i v }
+
 -- Entry `i` added to line `ly`'s list, if it has room.
 abbrev pub map_push : PpuCore → ℕ → ℕ → PpuCore
 map_push p i ly =
@@ -119,13 +135,22 @@ abbrev pub map_lines : ℕ → ℕ → ℕ → PpuCore → PpuCore
 map_lines zero i ly p = p
 map_lines (suc n) i ly p = map_lines n i (ly + 1) (map_push p i ly)
 
-abbrev pub map_entry : PpuCore → ℕ → PpuCore
-map_entry p i =
-    let height = cond (at_b p.oam_lsbuf i) 16 8 in
-    let bottom = w32 (sub32 (at p.oam_buf (2 * i)) 17 + height) in
+abbrev pub entry_height : Bool → ℕ
+entry_height large = cond large 16 8
+
+abbrev pub entry_bottom : ℕ → ℕ → ℕ
+entry_bottom y height = w32 (sub32 y 17 + height)
+
+abbrev pub map_from : PpuCore → ℕ → ℕ → ℕ → PpuCore
+map_from p i height bottom =
     cond (ltb bottom (143 + height))
         (map_lines (min_u32 bottom 143 + 1 - (bottom + 1 - height)) i (bottom + 1 - height) p)
         p
+
+abbrev pub map_entry : PpuCore → ℕ → PpuCore
+map_entry p i =
+    map_from p i (entry_height (at_b p.oam_lsbuf i))
+        (entry_bottom (at p.oam_buf (2 * i)) (entry_height (at_b p.oam_lsbuf i)))
 
 abbrev pub map_run : ℕ → ℕ → PpuCore → PpuCore
 map_run zero i p = p
@@ -165,8 +190,11 @@ num_sprites p ly = cond (leb 144 ly) 0 (bit_and (at p.sprite_num ly) 127)
 abbrev pub do_event : PpuCore → ℕ → PpuCore
 do_event p t = map_sprites (reader_update p t)
 
+abbrev pub next_due : ℕ → ℕ → ℕ
+next_due last t = cond (eqb last 255) 18446744073709551615 t
+
 -- The next due time `do_event` returns.
 abbrev pub do_event_result : PpuCore → ℕ → ℕ
 do_event_result p t =
     let q = do_event p t in
-    cond (eqb q.oam_last_change 255) 18446744073709551615 (w64 (t + line_time q))
+    next_due q.oam_last_change (w64 (t + line_time q))

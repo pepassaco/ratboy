@@ -30,6 +30,8 @@ class LibPpu (P : Type) extends Behind.QuickPpu P where
   ly_value : P → UInt64 → UInt8
   /-- `lcd::vram_index(p, a)`. -/
   vram_index : P → UInt16 → Nat
+  /-- When the renderer next wakes (`specs.lib.wake`): 0 when it has budget left. -/
+  wake : P → UInt64
 
 /-- Where a run stops (lib.rt `Stop`). -/
 structure Stop where

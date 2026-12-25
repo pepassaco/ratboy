@@ -9,10 +9,15 @@ namespace Ratboy.Ppu
 attribute [local irreducible] Render.update Lcd.mem_event Lcd.update_loop Lcd.update Ppu.flush
 set_option maxHeartbeats 400000
 
-/-- No OAM DMA, HBlank DMA off. -/
-structure NoDma (p : Core) : Prop where
-  oam_dma : p.oam_dma = false
+/-- The OAM DMA flag is `ob`, HBlank DMA off. -/
+structure NoDmaB (ob : Bool) (p : Core) : Prop where
+  oam_dma : p.oam_dma = ob
   hdma : p.evAt EV_HDMA = DISABLED
+
+/-- No OAM DMA, HBlank DMA off. -/
+abbrev NoDma := NoDmaB false
+
+variable {ob : Bool}
 
 theorem le_disabled (x : UInt64) : x ≤ DISABLED := by
   have h : DISABLED.toNat = 2 ^ 64 - 1 := by unfold DISABLED; rfl
@@ -68,30 +73,30 @@ theorem evAt_set_ev (p : Core) (i j : Nat) (v : UInt64) (h : i ≠ j) :
   unfold Lcd.set_ev Core.evAt
   simp only [Array.getD_eq_getD_getElem?, Array.set!_eq_setIfInBounds, Array.getElem?_setIfInBounds_ne h]
 
-/-- `NoDma` only reads `oam_dma` and `ev`. -/
-theorem NoDma.of_view {p q : Core} (h : NoDma p) (hv : q.lcdView = p.lcdView) : NoDma q := by
+/-- `NoDmaB ob` only reads `oam_dma` and `ev`. -/
+theorem NoDmaB.of_view {p q : Core} (h : NoDmaB ob p) (hv : q.lcdView = p.lcdView) : NoDmaB ob q := by
   have h1 : q.oam_dma = p.oam_dma := congrArg LcdView.oam_dma hv
   have h2 : q.ev = p.ev := congrArg LcdView.ev hv
   exact ⟨h1.trans h.oam_dma, by unfold Core.evAt; rw [h2]; exact h.hdma⟩
 
-theorem NoDma.set_ev {p : Core} (h : NoDma p) (i : Nat) (v : UInt64) (hi : i ≠ 5) : NoDma (Lcd.set_ev p i v) :=
+theorem NoDmaB.set_ev {p : Core} (h : NoDmaB ob p) (i : Nat) (v : UInt64) (hi : i ≠ 5) : NoDmaB ob (Lcd.set_ev p i v) :=
   ⟨h.oam_dma, (evAt_set_ev p i 5 v hi).trans h.hdma⟩
 
-theorem NoDma.flag_irq {p : Core} (h : NoDma p) (b : UInt8) (t : UInt64) : NoDma (Lcd.flag_irq p b t) :=
+theorem NoDmaB.flag_irq {p : Core} (h : NoDmaB ob p) (b : UInt8) (t : UInt64) : NoDmaB ob (Lcd.flag_irq p b t) :=
   ⟨h.oam_dma, h.hdma⟩
 
-theorem NoDma.ite {c : Prop} [Decidable c] {a b : Core} (ha : NoDma a) (hb : NoDma b) :
-    NoDma (if c then a else b) := by split <;> assumption
+theorem NoDmaB.ite {c : Prop} [Decidable c] {a b : Core} (ha : NoDmaB ob a) (hb : NoDmaB ob b) :
+    NoDmaB ob (if c then a else b) := by split <;> assumption
 
-theorem NoDma.predict {p : Core} (h : NoDma p) (x : UInt32) :
-    NoDma (Predict.predicted_next_xpos_time p x).1 :=
+theorem NoDmaB.predict {p : Core} (h : NoDmaB ob p) (x : UInt32) :
+    NoDmaB ob (Predict.predicted_next_xpos_time p x).1 :=
   h.of_view (Predict.predicted_next_xpos_time_lcdView p x)
 
-theorem NoDma.mode3 {p : Core} (h : NoDma p) : NoDma (Lcd.mode3_cycles_change p) := by
+theorem NoDmaB.mode3 {p : Core} (h : NoDmaB ob p) : NoDmaB ob (Lcd.mode3_cycles_change p) := by
   unfold Lcd.mode3_cycles_change
   dsimp only
-  have h0 : NoDma { p with next_m0_time := 0 } := ⟨h.oam_dma, h.hdma⟩
-  have key : ∀ q : Core, NoDma q → NoDma (if (q.evAt EV_HDMA != DISABLED && q.evAt EV_HDMA > q.last_m0_time) = true then
+  have h0 : NoDmaB ob { p with next_m0_time := 0 } := ⟨h.oam_dma, h.hdma⟩
+  have key : ∀ q : Core, NoDmaB ob q → NoDmaB ob (if (q.evAt EV_HDMA != DISABLED && q.evAt EV_HDMA > q.last_m0_time) = true then
       Lcd.set_ev { (Predict.predicted_next_xpos_time q 167).1 with
         next_m0_time := (Predict.predicted_next_xpos_time q 167).2 } EV_HDMA
         (Predict.predicted_next_xpos_time q 167).2
@@ -101,40 +106,40 @@ theorem NoDma.mode3 {p : Core} (h : NoDma p) : NoDma (Lcd.mode3_cycles_change p)
       rw [h1.hdma]; simp
     simp only [e, Bool.false_eq_true, if_false]
     exact h1
-  exact key _ (NoDma.ite ((h0.predict 166).set_ev _ _ (by decide)) h0)
+  exact key _ (NoDmaB.ite ((h0.predict 166).set_ev _ _ (by decide)) h0)
 
-theorem NoDma.mem_event {p : Core} (h : NoDma p) (idx : Nat) (t : UInt64) (hi : idx ≠ 5) :
-    NoDma (Lcd.mem_event p idx t) := by
+theorem NoDmaB.mem_event {p : Core} (h : NoDmaB ob p) (idx : Nat) (t : UInt64) (hi : idx ≠ 5) :
+    NoDmaB ob (Lcd.mem_event p idx t) := by
   unfold Lcd.mem_event
   split
-  · have h1 : NoDma (Irqs.ms_do_m1 p p.stat_reg).1 := ⟨h.oam_dma, h.hdma⟩
+  · have h1 : NoDmaB ob (Irqs.ms_do_m1 p p.stat_reg).1 := ⟨h.oam_dma, h.hdma⟩
     have h2 := ((h1.flag_irq (if (Irqs.ms_do_m1 p p.stat_reg).2 then 3 else 1) t).set_ev EV_M1IRQ
       (t + Render.shl_ds (Lcd.flag_irq (Irqs.ms_do_m1 p p.stat_reg).1
         (if (Irqs.ms_do_m1 p p.stat_reg).2 then 3 else 1) t) FRAME_CYCLES) (by decide))
     exact ⟨h2.oam_dma, h2.hdma⟩
-  · have h1 : NoDma (Irqs.lyc_do_event p).1 := ⟨h.oam_dma, h.hdma⟩
-    exact (NoDma.ite (h1.flag_irq 2 t) h1).set_ev _ _ (by decide)
-  · have h1 : NoDma (Sprites.do_event p t).1 := h.of_view (Sprites.do_event_lcdView p t)
+  · have h1 : NoDmaB ob (Irqs.lyc_do_event p).1 := ⟨h.oam_dma, h.hdma⟩
+    exact (NoDmaB.ite (h1.flag_irq 2 t) h1).set_ev _ _ (by decide)
+  · have h1 : NoDmaB ob (Sprites.do_event p t).1 := h.of_view (Sprites.do_event_lcdView p t)
     exact (h1.set_ev _ _ (by decide)).mode3
   · exact absurd rfl hi
   · unfold Lcd.mode2_irq_event
     dsimp only
-    refine NoDma.set_ev ?_ _ _ (by decide)
-    refine NoDma.ite (NoDma.flag_irq ?_ _ _) ?_ <;> exact ⟨h.oam_dma, h.hdma⟩
+    refine NoDmaB.set_ev ?_ _ _ (by decide)
+    refine NoDmaB.ite (NoDmaB.flag_irq ?_ _ _) ?_ <;> exact ⟨h.oam_dma, h.hdma⟩
   · dsimp only
-    have h1 : NoDma (Irqs.ms_do_m0 p p.ly p.stat_reg p.lyc_src).1 := ⟨h.oam_dma, h.hdma⟩
-    have h2 : NoDma (if (Irqs.ms_do_m0 p p.ly p.stat_reg p.lyc_src).2 = true then
+    have h1 : NoDmaB ob (Irqs.ms_do_m0 p p.ly p.stat_reg p.lyc_src).1 := ⟨h.oam_dma, h.hdma⟩
+    have h2 : NoDmaB ob (if (Irqs.ms_do_m0 p p.ly p.stat_reg p.lyc_src).2 = true then
         Lcd.flag_irq (Irqs.ms_do_m0 p p.ly p.stat_reg p.lyc_src).1 2 t
-      else (Irqs.ms_do_m0 p p.ly p.stat_reg p.lyc_src).1) := NoDma.ite (h1.flag_irq 2 t) h1
-    exact NoDma.ite ((h2.predict 166).set_ev _ _ (by decide)) (h2.set_ev _ _ (by decide))
+      else (Irqs.ms_do_m0 p p.ly p.stat_reg p.lyc_src).1) := NoDmaB.ite (h1.flag_irq 2 t) h1
+    exact NoDmaB.ite ((h2.predict 166).set_ev _ _ (by decide)) (h2.set_ev _ _ (by decide))
   · exact (h.flag_irq 2 0).set_ev _ _ (by decide)
   · dsimp only
-    refine NoDma.set_ev (NoDma.mode3 ?_) _ _ (by decide)
+    refine NoDmaB.set_ev (NoDmaB.mode3 ?_) _ _ (by decide)
     exact ⟨h.oam_dma, h.hdma⟩
 
-theorem update_loop_halt (hb : Bool) (cc : UInt64) (fuel : Nat) (p : Core) (h : NoDma p) :
+theorem update_loop_halt (hb : Bool) (cc : UInt64) (fuel : Nat) (p : Core) (h : NoDmaB ob p) :
     Lcd.update_loop fuel (setH hb p) cc = setH hb (Lcd.update_loop fuel p cc) ∧
-      NoDma (Lcd.update_loop fuel p cc) := by
+      NoDmaB ob (Lcd.update_loop fuel p cc) := by
   induction fuel generalizing p with
   | zero => simp only [Lcd.update_loop]; exact ⟨trivial, h⟩
   | succ fuel ih =>
@@ -142,13 +147,13 @@ theorem update_loop_halt (hb : Bool) (cc : UInt64) (fuel : Nat) (p : Core) (h : 
     simp only [Lcd.next_mem_event_halt, setH.ev_ly]
     have hi := next_mem_event_ne_hdma p h.hdma
     generalize Lcd.next_mem_event p = me at hi ⊢
-    have hr : ∀ t, NoDma (Render.update p t) := fun t => h.of_view (Render.update_lcdView p t)
+    have hr : ∀ t, NoDmaB ob (Render.update p t) := fun t => h.of_view (Render.update_lcdView p t)
     by_cases h1 : p.ev_ly ≤ me.1
     · simp only [h1, if_true, decide_true]
       split
       · exact ⟨rfl, h⟩
       · simp only [Render.update_halt, Lycnt.ly_event_halt, setH.ly_time]
-        have hq : NoDma { Lycnt.ly_event (Render.update p p.ev_ly) with
+        have hq : NoDmaB ob { Lycnt.ly_event (Render.update p p.ev_ly) with
             ev_ly := (Lycnt.ly_event (Render.update p p.ev_ly)).ly_time } :=
           ⟨(hr p.ev_ly).oam_dma, (hr p.ev_ly).hdma⟩
         exact ih _ hq
@@ -158,8 +163,8 @@ theorem update_loop_halt (hb : Bool) (cc : UInt64) (fuel : Nat) (p : Core) (h : 
       · rw [Render.update_halt, Lcd.mem_event_halt _ _ _ _ hi]
         exact ih _ ((hr me.1).mem_event me.2 me.1 hi)
 
-theorem update_halt (hb : Bool) (cc : UInt64) (p : Core) (h : NoDma p) :
-    Lcd.update (setH hb p) cc = setH hb (Lcd.update p cc) ∧ NoDma (Lcd.update p cc) := by
+theorem update_halt (hb : Bool) (cc : UInt64) (p : Core) (h : NoDmaB ob p) :
+    Lcd.update (setH hb p) cc = setH hb (Lcd.update p cc) ∧ NoDmaB ob (Lcd.update p cc) := by
   obtain ⟨e, n⟩ := update_loop_halt hb cc 10000 p h
   unfold Lcd.update
   simp only [setH.lcdc]
@@ -168,8 +173,8 @@ theorem update_halt (hb : Bool) (cc : UInt64) (p : Core) (h : NoDma p) :
   · rw [e, Render.update_halt]
     exact ⟨rfl, n.of_view (Render.update_lcdView _ cc)⟩
 
-theorem NoDma.refresh {p : Core} (h : NoDma p) : NoDma (Ppu.refresh_ev_next p) := by
-  have key : ∀ x, NoDma { p with ev_next := x } := by
+theorem NoDmaB.refresh {p : Core} (h : NoDmaB ob p) : NoDmaB ob (Ppu.refresh_ev_next p) := by
+  have key : ∀ x, NoDmaB ob { p with ev_next := x } := by
     intro x
     refine ⟨h.oam_dma, ?_⟩
     show Core.evAt p EV_HDMA = DISABLED
@@ -197,21 +202,21 @@ theorem flush_setH (hb : Bool) (p : Core) (v : Video) :
   have h := Ppu.flush_halt p v hb
   exact h
 
-theorem dot_core_tail (hb : Bool) (q : Core) (v : Video) (hq : NoDma q) :
+theorem dot_core_tail (hb : Bool) (q : Core) (v : Video) (hq : NoDmaB ob q) :
     Ppu.flush (if (setH hb q).cc < (setH hb q).ev_next then Render.update (setH hb q) (setH hb q).cc
           else Ppu.refresh_ev_next (Lcd.update (setH hb q) (setH hb q).cc)) v =
         (setH hb (Ppu.flush (if q.cc < q.ev_next then Render.update q q.cc
           else Ppu.refresh_ev_next (Lcd.update q q.cc)) v).1,
          (Ppu.flush (if q.cc < q.ev_next then Render.update q q.cc
           else Ppu.refresh_ev_next (Lcd.update q q.cc)) v).2) ∧
-      NoDma (Ppu.flush (if q.cc < q.ev_next then Render.update q q.cc
+      NoDmaB ob (Ppu.flush (if q.cc < q.ev_next then Render.update q q.cc
           else Ppu.refresh_ev_next (Lcd.update q q.cc)) v).1 := by
     simp only [setH.cc, setH.ev_next]
     have key : (if q.cc < q.ev_next then Render.update (setH hb q) q.cc
           else Ppu.refresh_ev_next (Lcd.update (setH hb q) q.cc)) =
         setH hb (if q.cc < q.ev_next then Render.update q q.cc
           else Ppu.refresh_ev_next (Lcd.update q q.cc)) ∧
-        NoDma (if q.cc < q.ev_next then Render.update q q.cc
+        NoDmaB ob (if q.cc < q.ev_next then Render.update q q.cc
           else Ppu.refresh_ev_next (Lcd.update q q.cc)) := by
       split
       · exact ⟨Render.update_halt _ _ _, hq.of_view (Render.update_lcdView _ _)⟩
@@ -221,9 +226,9 @@ theorem dot_core_tail (hb : Bool) (q : Core) (v : Video) (hq : NoDma q) :
     rw [key.1, flush_setH]
     exact ⟨rfl, key.2.of_view (flush_view _ v)⟩
 
-theorem dot_core_halt (hb : Bool) (p : Core) (v : Video) (h : NoDma p) :
+theorem dot_core_halt (hb : Bool) (p : Core) (v : Video) (h : NoDmaB ob p) :
     Ppu.dot_core (setH hb p) v = (setH hb (Ppu.dot_core p v).1, (Ppu.dot_core p v).2) ∧
-      NoDma (Ppu.dot_core p v).1 := by
+      NoDmaB ob (Ppu.dot_core p v).1 := by
   unfold Ppu.dot_core
   dsimp only
   simp only [setH.ds, setH.cc, setH.lcdc, setH.off_cycles]

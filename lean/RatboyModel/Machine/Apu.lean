@@ -26,7 +26,7 @@ def wave_of (b : ByteArray) : Vector UInt8 16 := Vector.ofFn fun i => b.get! i.v
 instance : ApuPort Ratboy.Apu.Apu where
   power_on config wave := Ratboy.Apu.Apu.with_model (apu_model config) (wave_of wave)
   post_boot := Ratboy.Apu.Apu.post_boot
-  boot_handover := Ratboy.Apu.Apu.boot_handover
+  boot_handover_after := Ratboy.Apu.Apu.boot_handover_after
   read := Ratboy.Apu.Apu.read
   write := Ratboy.Apu.Apu.write
   pcm12 := Ratboy.Apu.Apu.pcm12

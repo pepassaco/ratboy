@@ -6,6 +6,9 @@ from Rattle.apu.types use
     gsr-units-Envelope as Envelope, gsr-units-Length as Length, gsr-square-Square as Square,
     gsr-wave-Wave as Wave, gsr-noise-Noise as Noise, gsr-sweep-Sweep as Sweep, gsr-Gsr as Gsr, Apu, ApuModel, Levels
 from std.Bool use Bool, false, true
+from Prim.Native.Nat use ℕ
+from std.Option use Option, none, some
+from Rattle.apu.specs.ApuFlat use ApuRd
 from Rattle.apu.specs.ApuState use ApuCore, ApuEnvelope, ApuLength, ApuLevels, ApuNoise, ApuSquare, ApuSweep, ApuWave
 
 abbrev pub env : Envelope → ApuEnvelope
@@ -54,3 +57,14 @@ is_cgb ApuModel.CgbB = true
 is_cgb ApuModel.CgbC = true
 is_cgb ApuModel.CgbD = true
 is_cgb ApuModel.CgbE = true
+
+-- A reader's answer and the offset after it, as `specs/ApuFlat.antt` gives them (the offset after a
+-- failed read is not specified: the reader is dropped).
+abbrev pub seen : {A : Type 0} → Option A → ℕ → Option (ApuRd A)
+seen none at = none
+seen (some v) at = some (record { val = v; at = at })
+
+-- The same for a reader that stores into its argument and answers `()`.
+abbrev pub into : {A : Type 0} → {B : Type 0} → Option B → A → ℕ → Option (ApuRd A)
+into none v at = none
+into (some _) v at = some (record { val = v; at = at })

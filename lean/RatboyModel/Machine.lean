@@ -78,15 +78,18 @@ def hard_reset (gb : Gb P A) : Gb P A := Ratboy.Gb.hard_reset gb
 /-- `Gb::run_instruction`'s stop: the CPU is about to fetch an opcode. -/
 def at_fetch (gb : Gb P A) : Bool := Cpu.at_fetch gb.cpu
 
-/-- `Gb::run_frame` with at most `fuel` M-cycles: `cycle` while `counters.frames` still equals
-`frame` (the value it had when the frame began). -/
+/-- The loop of `Gb::run_frame`: `cycle` while `counters.frames` still equals `frame` (the value
+it had when the frame began), at most `fuel` times. -/
 def run_frame_from (input : Input) (frame : UInt64) : Nat → Gb P A → Gb P A
   | 0, gb => gb
   | fuel + 1, gb =>
     if gb.counters.frames == frame then run_frame_from input frame fuel (cycle gb input).1 else gb
 
-/-- `Gb::run_frame`, bounded by `fuel` M-cycles. -/
-def run_frame (input : Input) (fuel : Nat) (gb : Gb P A) : Gb P A :=
-  run_frame_from input gb.counters.frames fuel gb
+/-- `gb::RUN_FRAME_MAX_CYCLES`. -/
+def RUN_FRAME_MAX_CYCLES : Nat := 2 ^ 24
+
+/-- `Gb::run_frame`. -/
+def run_frame (input : Input) (gb : Gb P A) : Gb P A :=
+  run_frame_from input gb.counters.frames RUN_FRAME_MAX_CYCLES gb
 
 end Ratboy.Machine

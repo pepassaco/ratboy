@@ -168,10 +168,9 @@ class PostBoot(Probe):
         got = self.run_image(image, ["--model", "dmg", "--frames", "4"], [WRAM])[1]
         self.assertEqual(got, [0xB0])
 
-    # GAP: crates/gb/src/power.rt post_boot_regs sets F = $B0 whatever the header. PD "Power Up
+    # crates/gb/src/power.rt post_boot_regs sets F = $B0 whatever the header. PD "Power Up
     # Sequence", CPU registers: "If the header checksum is $00, then the carry and half-carry
     # flags are clear".
-    @unittest.expectedFailure
     def test_dmg_flags_with_header_checksum_zero(self):
         source = "ld sp,$d000\n push af\n pop bc\n ld a,c\n ld ($c000),a"
         image = rom(source + DONE)
@@ -181,19 +180,17 @@ class PostBoot(Probe):
         got = self.run_image(image, ["--model", "dmg", "--frames", "4"], [WRAM])[1]
         self.assertEqual(got, [0x80])
 
-    # GAP: crates/gb/src/power.rt post_boot_regs gives B = $00 for every DMG cartridge on a CGB.
+    # crates/gb/src/power.rt post_boot_regs gives B = $00 for every DMG cartridge on a CGB.
     # PD "Power Up Sequence": with the old licensee code $01, B is the sum of the 16 title bytes.
-    @unittest.expectedFailure
     def test_compatibility_b_is_the_title_sum_for_licensee_01(self):
         image = patched(rom("ld a,b\n ld ($c000),a" + DONE, title=b"RATBOY"), 0x14B, b"\x01")
         got = self.run_image(image, ["--model", "cgb", "--frames", "4"], [WRAM])[1]
         self.assertEqual(got, [sum(image[0x134:0x144]) & 0xFF])
 
-    # GAP: crates/gb/src/power.rt post_boot leaves VRAM at the power-on fill. PD "Power Up
+    # crates/gb/src/power.rt post_boot leaves VRAM at the power-on fill. PD "Power Up
     # Sequence": the boot ROM unpacks the header logo ($0104-$0133) into VRAM tiles (each nibble
     # doubled into a byte, each row written twice, low bit plane only; checked against a run of
     # the DMG boot ROM).
-    @unittest.expectedFailure
     def test_header_logo_is_in_vram(self):
         source = """
 vblank: ldh a,($44)
@@ -215,21 +212,18 @@ copy: ld a,(hl+)
                              [WRAM + i for i in range(8)])[1]
         self.assertEqual(got, [0x0F, 0, 0x0F, 0, 0xF0, 0, 0xF0, 0])
 
-    # GAP: the built-in power-on data leaves $FF46 = $FF. PD "Power Up Sequence", hardware
+    # the built-in power-on data leaves $FF46 = $FF. PD "Power Up Sequence", hardware
     # registers: DMA = $00 on CGB (a run of the CGB boot ROM with r717's data agrees).
-    @unittest.expectedFailure
     def test_cgb_dma_register_reads_00(self):
         self.assertEqual(self.probe("ldh a,($46)\n ld ($c000),a", 1, "cgb", cgb=0x80), [0x00])
 
-    # GAP: crates/gb/src/power.rt post_boot leaves both P1 select lines low in compatibility
+    # crates/gb/src/power.rt post_boot leaves both P1 select lines low in compatibility
     # mode. mooneye misc/boot_hwio-C: $FF00 = $FF (that ROM passes ratboy only with a boot ROM).
-    @unittest.expectedFailure
     def test_compatibility_joyp_reads_ff(self):
         self.assertEqual(self.probe("ldh a,($00)\n ld ($c000),a", 1, "cgb"), [0xFF])
 
-    # GAP: crates/gb/src/power.rt post_boot sets SC bit 0 on every CGB. mooneye misc/boot_hwio-C
+    # crates/gb/src/power.rt post_boot sets SC bit 0 on every CGB. mooneye misc/boot_hwio-C
     # and PD (CGB in DMG mode): SC = $7E.
-    @unittest.expectedFailure
     def test_compatibility_sc_reads_7e(self):
         self.assertEqual(self.probe("ldh a,($02)\n ld ($c000),a", 1, "cgb"), [0x7E])
 
@@ -281,8 +275,7 @@ class CompatibilityPalette(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         return re.search(r"frame-hash: (\w+)", res.stdout)[1]
 
-    # GAP: crates/gb/src/power.rt post_boot always writes palette ID 0.
-    @unittest.expectedFailure
+    # crates/gb/src/power.rt post_boot always writes palette ID 0.
     def test_palette_follows_the_title_sum(self):
         need_ratboy(self)
         boot = os.path.join(os.environ.get("RATBOY_GAMES", "/games"), "cgb_boot.bin")

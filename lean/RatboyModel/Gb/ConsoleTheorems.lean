@@ -340,17 +340,60 @@ theorem boot_stays_unmapped (hf : h.Frame) (gb : Gb P A) (v : UInt8) (hv : v &&&
 
 /-! ## Hard reset -/
 
+/-- What the steps of `post_boot` leave alone. -/
+def kept (gb : Gb P A) : Cart × Bool × ByteArray × InitData × PowerOn :=
+  (gb.cart, gb.powered, gb.boot, gb.init, gb.config)
+
+theorem kept_start (gb : Gb P A) (d : Bool) (c : BootChoice) : kept (boot_start gb d c) = kept gb := by
+  unfold boot_start kept
+  cases gb.config.is_cgb <;> rfl
+
+theorem kept_clear (gb : Gb P A) (b : Bool) : kept (if b then boot_clear gb else gb) = kept gb := by
+  cases b <;> rfl
+
+theorem kept_memory (gb : Gb P A) (d : Bool) (t : UInt8) : kept (boot_memory gb d t) = kept gb := rfl
+
+theorem kept_ppu (gb : Gb P A) (c : BootChoice) (d : Bool) : kept (boot_ppu gb c d) = kept gb := rfl
+
+theorem kept_finish (gb : Gb P A) (d : Bool) (c : BootChoice) : kept (boot_finish gb d c) = kept gb := by
+  unfold boot_finish kept
+  cases gb.config.is_cgb <;> cases d <;> rfl
+
+/-- `post_boot` leaves the cartridge, the power latch and the files alone. -/
+theorem post_boot_keeps (gb : Gb P A) : kept (post_boot gb) = kept gb :=
+  (kept_finish _ _ _).trans ((kept_ppu _ _ _).trans ((kept_memory _ _ _).trans
+    ((kept_clear _ _).trans (kept_start _ _ _))))
+
+theorem post_boot_cart (gb : Gb P A) : (post_boot gb).cart = gb.cart :=
+  congrArg (·.1) (post_boot_keeps gb)
+
+theorem post_boot_powered (gb : Gb P A) : (post_boot gb).powered = gb.powered :=
+  congrArg (·.2.1) (post_boot_keeps gb)
+
+theorem post_boot_boot (gb : Gb P A) : (post_boot gb).boot = gb.boot :=
+  congrArg (·.2.2.1) (post_boot_keeps gb)
+
+theorem post_boot_init (gb : Gb P A) : (post_boot gb).init = gb.init :=
+  congrArg (·.2.2.2.1) (post_boot_keeps gb)
+
+theorem post_boot_config (gb : Gb P A) : (post_boot gb).config = gb.config :=
+  congrArg (·.2.2.2.2) (post_boot_keeps gb)
+
 theorem fresh_cart (c : Cart) (boot : ByteArray) (init : InitData) (cfg : PowerOn) (n : Counters) :
     (fresh c boot init cfg n : Gb P A).cart = c := by
   unfold fresh
   dsimp only
-  split <;> rfl
+  split
+  · exact post_boot_cart _
+  · rfl
 
 theorem fresh_powered (c : Cart) (boot : ByteArray) (init : InitData) (cfg : PowerOn)
     (n : Counters) : (fresh c boot init cfg n : Gb P A).powered = true := by
   unfold fresh
   dsimp only
-  split <;> rfl
+  split
+  · exact post_boot_powered _
+  · rfl
 
 /-- **A hard reset is a cartridge power cycle and a fresh console.** Besides the cartridge, the
 ROM images, the power-on data and the configuration, only the tick phase, `blank_lcd` (which

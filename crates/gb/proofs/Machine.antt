@@ -1,0 +1,257 @@
+-- The goals of the console's `ensures machine` contracts that need a step by hand.
+-- SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod Machine ⦃this_target : ThisTarget⦄ where
+
+from Rattle.gb.crate.needs use clock-dot-returns-clause-machine-goal, clock-tick-returns-clause-machine-goal
+from Rattle.gb.crate.needs use clock-run_t-loop-i-preserved-goal, clock-t_cycle-loop-i-init-goal, clock-t_cycle-loop-i-preserved-goal
+from Prim.Native.Nat use suc
+from Rattle.gb.specs.GbClock use counter_t, ticks_n, run_t, t_cycle, tick
+from std.Path use ◌≡◌, subst, sym
+from RattleGenerated.Prelude use refl, true, false
+from std.Bool use Bool, cond
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.gb.specs.GbMachine use GbCore
+from Rattle.ppu.specs.PpuState use PpuState
+from Rattle.cart.specs.CartState use CartCore
+from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.apu.specs.ApuAbs use apu
+from Rattle.cart.specs.CartAbs use cart, hardware
+from Rattle.cart.specs.CartBoard use cart_tick
+from native.Bool use eqb
+from Prim.Native.Nat use bit_and, ◌%◌
+from RattleGenerated.Prelude use inl, inr
+from Rattle.ppu.specs.PpuAbs use ppu, core, fifo
+from Rattle.ppu.specs.PpuVideoAbs use video as abs_video
+from Rattle.gb.specs.GbMachineAbs use timing, blank_video, gb, port, apu_ops
+from Rattle.gb.specs.GbClock use
+    take_ppu_irqs, frame_dot, apu_dot, blit, count_frame, ticked, dot_on_even, crystal, dot, count_vblank, frame_counted, vblank_counted, wrap64
+from Rattle.gb.crate.proofs.Indep use dot_fifo_same
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- ---- Small steps over the specification's console. ----
+
+pub ppu_parts : (a b : PpuState) → a.core ≡ b.core → a.render ≡ b.render → a.fifo ≡ b.fifo → a ≡ b
+ppu_parts a b h k l =
+  subst (λ x. a ≡ record b { core = x }) h
+    (subst (λ x. a ≡ record b { core = a.core; render = x }) k
+      (subst (λ x. a ≡ record b { core = a.core; render = a.render; fifo = x }) l refl))
+
+pub apu_run : (g : GbCore PpuState ApuCore) → (a : ApuCore) → g.stop_mode ≡ false
+    → a ≡ apu_ops.tick g.apu → record g { apu = a } ≡ apu_dot apu_ops g
+apu_run g a h k =
+  subst (λ s. record g { apu = a } ≡ cond s g (record g { apu = apu_ops.tick g.apu })) (sym h)
+    (subst (λ x. record g { apu = a } ≡ record g { apu = x }) k refl)
+
+pub apu_stopped : (g : GbCore PpuState ApuCore) → g.stop_mode ≡ true → g ≡ apu_dot apu_ops g
+apu_stopped g h = subst (λ s. g ≡ cond s g (record g { apu = apu_ops.tick g.apu })) (sym h) refl
+
+pub frame_skip : (g : GbCore PpuState ApuCore) → port.vblank_started g.ppu ≡ false → g ≡ frame_dot port g
+frame_skip g h = subst (λ s. g ≡ cond s (count_frame port g) g) (sym h) refl
+
+pub frame_run : (g x : GbCore PpuState ApuCore) → port.vblank_started g.ppu ≡ true
+    → x ≡ count_frame port g → x ≡ frame_dot port g
+frame_run g x h k = subst (λ s. x ≡ cond s (count_frame port g) g) (sym h) k
+
+pub counted_vblank : (b : GbCore PpuState ApuCore) → (f v : ℕ) → port.lcd_on b.ppu ≡ true
+    → f ≡ wrap64 (b.counters.frames + 1) → v ≡ wrap64 (b.counters.vblanks + 1)
+    → record b { counters = record b.counters { frames = f; vblanks = v } }
+        ≡ count_vblank port (frame_counted b)
+counted_vblank b f v h k l =
+  subst (λ s. record b { counters = record b.counters { frames = f; vblanks = v } }
+      ≡ cond s (vblank_counted (frame_counted b)) (frame_counted b)) (sym h)
+    (subst (λ x. record b { counters = record b.counters { frames = f; vblanks = v } }
+          ≡ record b { counters = record b.counters { frames = x; vblanks = wrap64 (b.counters.vblanks + 1) } }) k
+      (subst (λ x. record b { counters = record b.counters { frames = f; vblanks = v } }
+          ≡ record b { counters = record b.counters { frames = f; vblanks = x } }) l refl))
+
+pub counted_frame : (b : GbCore PpuState ApuCore) → (f v : ℕ) → port.lcd_on b.ppu ≡ false
+    → f ≡ wrap64 (b.counters.frames + 1) → v ≡ b.counters.vblanks
+    → record b { counters = record b.counters { frames = f; vblanks = v } }
+        ≡ count_vblank port (frame_counted b)
+counted_frame b f v h k l =
+  subst (λ s. record b { counters = record b.counters { frames = f; vblanks = v } }
+      ≡ cond s (vblank_counted (frame_counted b)) (frame_counted b)) (sym h)
+    (subst (λ x. record b { counters = record b.counters { frames = f; vblanks = v } }
+          ≡ record b { counters = record b.counters { frames = x; vblanks = b.counters.vblanks } }) k
+      (subst (λ x. record b { counters = record b.counters { frames = f; vblanks = v } }
+          ≡ record b { counters = record b.counters { frames = f; vblanks = x } }) l refl))
+
+pub clock-dot-returns-clause-machine {𝓁} : clock-dot-returns-clause-machine-goal {𝓁}
+clock-dot-returns-clause-machine known =
+  let g0 = gb known.args.gb.old in
+  let old = known.args.gb.old.ppu in
+  let new = known.borrow-dot-2.new in
+  let fifo_eq : fifo new.fifo ≡ (timing.dot (ppu old)).fifo =
+    subst (λ x. fifo new.fifo ≡ x)
+      (dot_fifo_same (core old) old.render (fifo old.fifo) (abs_video known.args.out.old.video) blank_video)
+      known.dot.ensures.unnamed-2 in
+  let stepped : ppu new ≡ timing.dot (ppu old) =
+    ppu_parts (ppu new) (timing.dot (ppu old)) known.dot.ensures.value known.dot.ensures.unnamed-4 fifo_eq in
+  let t = gb known.borrow-take_ppu_irqs.new in
+  let took : t ≡ take_ppu_irqs port (record g0 { ppu = timing.dot g0.ppu }) =
+    subst (λ p. t ≡ take_ppu_irqs port (record g0 { ppu = p })) stepped
+      known.take_ppu_irqs.ensures.machine in
+  let m = gb known.if-vblank_started.gb in
+  let framed : m ≡ frame_dot port t =
+    elim known.if-vblank_started.branch [
+      inl way ↦
+        let b = gb way.borrow-blit-then-vblank_started.new in
+        let blitted : b ≡ blit port t = way.blit.ensures.machine in
+        let on : port.vblank_started t.ppu ≡ true =
+          grind only (known.vblank_started.ensures.value, way.if-vblank_started.is) in
+        let f : way.wrapping_add-frames.result ≡ wrap64 (b.counters.frames + 1) =
+          grind (way.wrapping_add-frames.ensures.value) in
+        let counted : m ≡ count_vblank port (frame_counted b) =
+          elim way.if-lcd_on.branch [
+            inl l ↦
+              let lcd : port.lcd_on b.ppu ≡ true = grind only (way.lcd_on.ensures.value, l.if-lcd_on.is) in
+              let v : way.if-lcd_on.gb-counters-vblanks ≡ wrap64 (b.counters.vblanks + 1) =
+                grind (l.gb-counters-vblanks-is, l.wrapping_add-vblanks.ensures.value) in
+              subst (λ x. gb x ≡ count_vblank port (frame_counted b)) (sym way.gb-is)
+                (counted_vblank b _ _ lcd f v)
+          | inr l ↦
+              let lcd : port.lcd_on b.ppu ≡ false = grind only (way.lcd_on.ensures.value, l.if-lcd_on.is) in
+              let v : way.if-lcd_on.gb-counters-vblanks ≡ b.counters.vblanks =
+                l.gb-counters-vblanks-is in
+              subst (λ x. gb x ≡ count_vblank port (frame_counted b)) (sym way.gb-is)
+                (counted_frame b _ _ lcd f v)
+          ] in
+        frame_run t m on
+          (subst (λ x. m ≡ count_vblank port (frame_counted x)) blitted counted)
+    | inr way ↦
+        let off : port.vblank_started t.ppu ≡ false =
+          grind only (known.vblank_started.ensures.value, way.if-vblank_started.is) in
+        subst (λ x. gb x ≡ frame_dot port t) (sym way.gb-is) (frame_skip t off)
+    ] in
+  let n = gb known.args.gb.new in
+  let sounded : n ≡ apu_dot apu_ops m =
+    elim known.if-not-stop_mode.branch [
+      inl way ↦
+        let a : apu known.if-not-stop_mode.gb-apu ≡ apu_ops.tick m.apu =
+          subst (λ x. apu x ≡ apu_ops.tick m.apu) (sym way.gb-apu-is) way.tick.ensures.value in
+        subst (λ x. gb x ≡ apu_dot apu_ops m) (sym known.end-gb)
+          (apu_run m (apu known.if-not-stop_mode.gb-apu) way.if-not-stop_mode.is a)
+    | inr way ↦
+        subst (λ x. gb x ≡ apu_dot apu_ops m) (sym known.end-gb)
+          (subst (λ a. gb (record known.if-vblank_started.gb { apu = a }) ≡ apu_dot apu_ops m)
+            (sym way.gb-apu-is) (apu_stopped m way.if-not-stop_mode.is))
+    ] in
+  subst (λ x. n ≡ apu_dot apu_ops (frame_dot port x)) took
+    (subst (λ x. n ≡ apu_dot apu_ops x) framed sounded)
+
+-- ---- One tick. ----
+
+pub ticked_eq : (g : GbCore PpuState ApuCore) → (p t : ℕ) → p ≡ (g.tick_phase + 1) % 256
+    → t ≡ wrap64 (g.counters.ticks + 1)
+    → record g { tick_phase = p; counters = record g.counters { ticks = t } } ≡ ticked g
+ticked_eq g p t h k =
+  subst (λ x. record g { tick_phase = p; counters = record g.counters { ticks = t } }
+      ≡ record g { tick_phase = x; counters = record g.counters { ticks = wrap64 (g.counters.ticks + 1) } }) h
+    (subst (λ x. record g { tick_phase = p; counters = record g.counters { ticks = t } }
+        ≡ record g { tick_phase = p; counters = record g.counters { ticks = x } }) k refl)
+
+pub even_dot : (g x : GbCore PpuState ApuCore) → eqb (bit_and g.tick_phase 1) 0 ≡ true
+    → x ≡ dot port timing apu_ops g → x ≡ dot_on_even port timing apu_ops g
+even_dot g x h k = subst (λ s. x ≡ cond s (dot port timing apu_ops g) g) (sym h) k
+
+pub odd_dot : (g x : GbCore PpuState ApuCore) → eqb (bit_and g.tick_phase 1) 0 ≡ false
+    → x ≡ g → x ≡ dot_on_even port timing apu_ops g
+odd_dot g x h k = subst (λ s. x ≡ cond s (dot port timing apu_ops g) g) (sym h) k
+
+pub crystal_on : (g : GbCore PpuState ApuCore) → (c : CartCore) → eqb g.tick_phase 0 ≡ true
+    → c ≡ cart_tick g.cart → record g { cart = c } ≡ crystal g
+crystal_on g c h k =
+  subst (λ s. record g { cart = c } ≡ cond s (record g { cart = cart_tick g.cart }) g) (sym h)
+    (subst (λ x. record g { cart = c } ≡ record g { cart = x }) k refl)
+
+pub crystal_skip : (g : GbCore PpuState ApuCore) → eqb g.tick_phase 0 ≡ false → g ≡ crystal g
+crystal_skip g h = subst (λ s. g ≡ cond s (record g { cart = cart_tick g.cart }) g) (sym h) refl
+
+pub clock-tick-returns-clause-machine {𝓁} : clock-tick-returns-clause-machine-goal {𝓁}
+clock-tick-returns-clause-machine known = λ hw.
+  let g0 = gb known.args.gb.old in
+  let y = known.if-tick_phase-eq0.gb in
+  let t = ticked g0 in
+  let p = known.wrapping_add-tick_phase.result in
+  let mid : (gb y ≡ dot_on_even port timing apu_ops t) × (y.cart ≡ known.args.gb.old.cart) =
+    elim known.if-tick_phase-eq0.branch [
+      inl way ↦
+        let before : GbCore PpuState ApuCore =
+          record g0 { tick_phase = p; counters = record g0.counters { ticks = known.wrapping_add-ticks.result } } in
+        let eq : before ≡ t =
+          ticked_eq g0 p known.wrapping_add-ticks.result
+            (grind (known.wrapping_add-tick_phase.ensures.value))
+            (grind (known.wrapping_add-ticks.ensures.value)) in
+        let ran : gb way.borrow-dot-then-tick_phase-eq0.new ≡ dot port timing apu_ops t =
+          subst (λ x. gb way.borrow-dot-then-tick_phase-eq0.new ≡ dot port timing apu_ops x) eq
+            way.dot.ensures.machine in
+        let even : eqb (bit_and t.tick_phase 1) 0 ≡ true =
+          grind (way.if-tick_phase-eq0.is, known.wrapping_add-tick_phase.ensures.value) in
+        ( subst (λ x. gb x ≡ dot_on_even port timing apu_ops t) (sym way.gb-is) (even_dot t _ even ran)
+        , grind only (way.gb-is, way.dot.ensures.value) )
+    | inr way ↦
+        let before : GbCore PpuState ApuCore =
+          record g0 { tick_phase = p; counters = record g0.counters { ticks = known.wrapping_add-ticks.result } } in
+        let eq : before ≡ t =
+          ticked_eq g0 p known.wrapping_add-ticks.result
+            (grind (known.wrapping_add-tick_phase.ensures.value))
+            (grind (known.wrapping_add-ticks.ensures.value)) in
+        let odd : eqb (bit_and t.tick_phase 1) 0 ≡ false =
+          grind (way.if-tick_phase-eq0.is, known.wrapping_add-tick_phase.ensures.value) in
+        ( subst (λ x. gb x ≡ dot_on_even port timing apu_ops t) (sym way.gb-is)
+            (odd_dot t before odd eq)
+        , grind only (way.gb-is) )
+    ] in
+  let d = dot_on_even port timing apu_ops t in
+  let done : (gb known.args.gb.new ≡ crystal (gb y)) × hardware known.args.gb.new.cart.mbc =
+    elim known.if-tick_phase-eq0-2.branch [
+      inl way ↦
+        let had : hardware y.cart.mbc = subst (λ c. hardware c.mbc) (sym mid.1) hw in
+        let ran = way.tick.ensures.value had in
+        let zero : eqb (gb y).tick_phase 0 ≡ true = grind (way.if-tick_phase-eq0-2.is) in
+        ( subst (λ x. gb x ≡ crystal (gb y)) (sym known.end-gb)
+            (subst (λ c. gb (record y { cart = c }) ≡ crystal (gb y)) (sym way.gb-cart-is)
+              (crystal_on (gb y) (cart way.borrow-tick.new) zero ran.0))
+        , grind only (known.end-gb, way.gb-cart-is, ran.1) )
+    | inr way ↦
+        let zero : eqb (gb y).tick_phase 0 ≡ false = grind (way.if-tick_phase-eq0-2.is) in
+        ( subst (λ x. gb x ≡ crystal (gb y)) (sym known.end-gb)
+            (subst (λ c. gb (record y { cart = c }) ≡ crystal (gb y)) (sym way.gb-cart-is)
+              (crystal_skip (gb y) zero))
+        , grind only (known.end-gb, way.gb-cart-is, mid.1, hw) )
+    ] in
+  ( subst (λ x. gb known.args.gb.new ≡ crystal x) mid.0 done.0 , done.1 )
+
+-- ---- The loops of `run_t` and `t_cycle`: one more step of the specification each time. ----
+
+pub clock-run_t-loop-i-preserved {𝓁} : clock-run_t-loop-i-preserved-goal {𝓁}
+clock-run_t-loop-i-preserved known =
+  ( (λ hw.
+    let h = known.loop-i.invariant.0 hw in
+    let s = known.t_cycle.ensures.machine h.1 in
+    let idx : (known.loop-i.i + 1) % 256 ≡ suc known.loop-i.i = grind (known.loop-i-test.is) in
+    ( subst (λ k. gb known.borrow-t_cycle-2.new ≡ run_t k port timing apu_ops (gb known.args.gb.old))
+        (sym idx) (subst (λ x. gb known.borrow-t_cycle-2.new ≡ t_cycle port timing apu_ops x) h.0 s.0)
+    , s.1 ))
+  , grind only (known.t_cycle.ensures.video, known.loop-i.invariant.1) )
+
+pub clock-t_cycle-loop-i-init {𝓁} : clock-t_cycle-loop-i-init-goal {𝓁}
+clock-t_cycle-loop-i-init known =
+  ( (λ hw.
+    let m = known.counter_t.ensures.machine in
+    ( m , subst (λ c. hardware c.mbc) (sym known.counter_t.ensures.kept) hw ))
+  , known.counter_t.ensures.video )
+
+pub clock-t_cycle-loop-i-preserved {𝓁} : clock-t_cycle-loop-i-preserved-goal {𝓁}
+clock-t_cycle-loop-i-preserved known =
+  ( (λ hw.
+    let h = known.loop-i.invariant.0 hw in
+    let s = known.tick.ensures.machine h.1 in
+    let idx : (known.loop-i.i + 1) % 256 ≡ suc known.loop-i.i = grind (known.loop-i-test.is) in
+    ( subst (λ k. gb known.borrow-tick-2.new
+            ≡ ticks_n k port timing apu_ops (counter_t (gb known.args.gb.old)))
+        (sym idx) (subst (λ x. gb known.borrow-tick-2.new ≡ tick port timing apu_ops x) h.0 s.0)
+    , s.1 ))
+  , grind only (known.tick.ensures.video, known.loop-i.invariant.1) )

@@ -1,0 +1,234 @@
+-- The M-cycle the quick loop runs through the console's own body with the rest behind
+-- (crates/quick/src/lib.rt `behind_cycle`, derived from Gambatte-Speedrun r717
+-- libgambatte/src/memory.cpp). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from native.Bool use leb
+from Rattle.cpu.specs.Step use is_fetch
+from Rattle.gb.specs.GbBusMachine use peek_plain
+from Rattle.apu.specs.ApuRun use apu_run
+from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.cart.specs.CartBoard use rom_offset
+from Rattle.cpu.specs.State use ARead, AIdle, AWrite, Access
+from Rattle.gb.specs.GbClock use held_g, m_cycle_tail
+from Rattle.gb.specs.GbConsole use wram_index
+from Rattle.gb.specs.GbCycle use body_after, body_runs, m_cycle_hdma, rendered
+from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPort
+from Rattle.ppu.specs.PpuState use PpuState
+from Rattle.quick.specs.QuickBehind use cart_periods, cart_ticks, next_event_for
+from Rattle.quick.specs.QuickLibStep use m_ticks, touches_apu, wrap64
+from Rattle.quick.specs.QuickSync use behind_dots, dots_done, owed, sync_gb
+from native.List use length
+
+-- All of lib.rt `Quick` but the statistics.
+pub record QAll : Type 0 where
+  pub synced : ℕ
+  pub cart_at : ℕ
+  pub apu_owed : ℕ
+  pub next_event : ℕ
+  pub rom_lo : ℕ
+  pub rom_hi : ℕ
+  pub wram_hi : ℕ
+  pub boot : Bool
+  pub if_until : ℕ
+  pub if_valid : Bool
+
+pub record Held : Type 0 where
+  pub q : QAll
+  pub gb : GbCore PpuState ApuCore
+
+abbrev pub both : QAll → GbCore PpuState ApuCore → Held
+both q g = record { q = q; gb = g; }
+
+-- The cartridge crystal as `sync` leaves it.
+abbrev pub cart_of : QAll → GbCore PpuState ApuCore → GbCore PpuState ApuCore
+cart_of q g =
+    cond (eqb g.counters.ticks q.synced) g
+        (record g {
+            cart = cart_ticks (cart_periods g.tick_phase q.synced q.cart_at g.counters.ticks) g.cart;
+        })
+
+abbrev pub owing : GbPpuPort PpuState → GbPpuCore PpuState → Bool → QAll → GbCore PpuState ApuCore → ℕ
+owing port core want q g =
+    owed (dots_done port core want q.synced (cart_of q g)).stop_mode q.apu_owed
+        (behind_dots q.synced g)
+
+abbrev pub synced_q : GbPpuPort PpuState → GbPpuCore PpuState → Bool → QAll
+    → GbCore PpuState ApuCore → QAll
+synced_q port core want q g =
+    record q {
+        synced = g.counters.ticks;
+        cart_at = cond (eqb g.counters.ticks q.synced) q.cart_at g.counters.ticks;
+        apu_owed = cond (eqb g.counters.ticks q.synced) q.apu_owed (owing port core want q g);
+    }
+
+-- behind.rt `sync`.
+abbrev pub synced_all : GbPpuPort PpuState → GbPpuCore PpuState → Bool → Held → Held
+synced_all port core want h =
+    both (synced_q port core want h.q h.gb) (sync_gb port core want h.q.synced (cart_of h.q h.gb))
+
+-- behind.rt `cart_sync`.
+abbrev pub cart_synced : Held → Held
+cart_synced h =
+    both (record h.q { cart_at = h.gb.counters.ticks })
+        (record h.gb {
+            cart = cart_ticks
+                (cart_periods h.gb.tick_phase h.q.synced h.q.cart_at h.gb.counters.ticks) h.gb.cart;
+        })
+
+-- behind.rt `apu_flush`.
+abbrev pub flushed_apu : QAll → GbCore PpuState ApuCore → ApuCore
+flushed_apu q g = cond (ltb 0 q.apu_owed) (apu_run q.apu_owed g.apu) g.apu
+
+abbrev pub flushed : Held → Held
+flushed h =
+    both (record h.q { apu_owed = 0 }) (record h.gb { apu = flushed_apu h.q h.gb })
+
+abbrev pub flushed_if : Bool → Held → Held
+flushed_if touches h = cond touches (flushed h) h
+
+abbrev pub next_for : QAll → GbCore PpuState ApuCore → ℕ
+next_for q g =
+    next_event_for
+        record {
+            ppu = g.ppu.core; hold = g.ppu_irq_hold; due = g.ppu_irq_due; timer = g.timer;
+            serial = g.serial; double_speed = g.double_speed; synced = q.synced;
+            phase = g.tick_phase;
+        } g.ie
+
+abbrev pub remapped_all : QAll → GbCore PpuState ApuCore → QAll
+remapped_all q g =
+    record q {
+        boot = g.boot_mapped;
+        rom_lo = rom_offset g.cart 0;
+        rom_hi = rom_offset g.cart 16384;
+        wram_hi = wram_index 53248 g.cgb_mode g.svbk (length g.wram);
+    }
+
+-- lib.rt `resynced`.
+abbrev pub resynced_q : QAll → GbCore PpuState ApuCore → QAll
+resynced_q q g =
+    remapped_all
+        (record q {
+            if_valid = false; synced = g.counters.ticks; cart_at = g.counters.ticks; apu_owed = 0;
+            next_event = next_for (record q { synced = g.counters.ticks }) g;
+        }) g
+
+abbrev pub writes : Access → Bool
+writes (AWrite a v) = true
+writes (ARead a) = false
+writes AIdle = false
+
+-- A write may switch banks.
+abbrev pub wrote_bank : GbCore PpuState ApuCore → Bool
+wrote_bank g = writes g.cpu.next && eqb g.stall 0
+
+abbrev pub told_held : GbPpuPort PpuState → Held → Held
+told_held port h =
+    both h.q (record h.gb { ppu = port.set_halted h.gb.ppu (held_g h.gb) })
+
+abbrev pub ticked_m : GbCore PpuState ApuCore → GbCore PpuState ApuCore
+ticked_m g =
+    record g {
+        counters = record g.counters { ticks = wrap64 (g.counters.ticks + m_ticks g.double_speed) };
+    }
+
+abbrev pub same_held : Bool → Bool → Bool
+same_held a b = cond a b (not b)
+
+-- The dots of an M-cycle that changed whether the CPU is held run before its tail.
+abbrev pub caught_up : GbPpuPort PpuState → GbPpuCore PpuState → Bool → Bool → Held → Held
+caught_up port core want was h =
+    cond (same_held (held_g h.gb) was) h (synced_all port core want h)
+
+abbrev pub banked : Bool → QAll → GbCore PpuState ApuCore → QAll
+banked wrote q g = cond wrote (remapped_all q g) q
+
+abbrev pub finished : GbPpuPort PpuState → Bool → Held → Held
+finished port wrote h =
+    both
+        (banked wrote (record h.q { next_event = next_for h.q (m_cycle_tail port h.gb) })
+            (m_cycle_tail port h.gb))
+        (m_cycle_tail port h.gb)
+
+abbrev pub served : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → Held → Held
+served port core apu h =
+    both
+        (resynced_q (flushed h).q
+            (m_cycle_tail port (m_cycle_hdma port core apu (flushed h).gb)))
+        (m_cycle_tail port (m_cycle_hdma port core apu (flushed h).gb))
+
+abbrev pub after_body : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → Bool → Bool
+    → Bool → Bool → Held → Held
+after_body port core apu want was wrote ran h =
+    cond ran
+        (finished port wrote (caught_up port core want was (both h.q (ticked_m h.gb))))
+        (served port core apu h)
+
+abbrev pub bodied : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → Bool → Held → Held
+bodied port core apu want h =
+    after_body port core apu want (held_g h.gb) (wrote_bank h.gb)
+        (body_runs port core (rendered port core (told_held port h).gb want))
+        (both h.q (body_after port core apu (rendered port core (told_held port h).gb want)))
+
+abbrev pub unvalid : QAll → QAll
+unvalid q = record q { if_valid = false }
+
+abbrev pub caught : GbPpuPort PpuState → GbPpuCore PpuState → Bool → QAll
+    → GbCore PpuState ApuCore → Held
+caught port core want q g =
+    cart_synced (synced_all port core want (both (unvalid q) g))
+
+abbrev pub touches : GbCore PpuState ApuCore → Bool
+touches g = touches_apu g.cpu.next g.cpu.opcode g.cpu.phase g.switch_pause
+
+abbrev pub behind_cycle : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → Bool
+    → QAll → GbCore PpuState ApuCore → Held
+behind_cycle port core apu want q g =
+    bodied port core apu want
+        (flushed_if (touches (caught port core want q g).gb) (caught port core want q g))
+
+-- lib.rt `at_stop_pc`: at an instruction boundary whose PC or opcode the stop names.
+abbrev pub at_boundary : GbCore PpuState ApuCore → Bool
+at_boundary g = g.powered && is_fetch g.cpu.phase && eqb g.stall 0 && not g.hdma.copying
+
+abbrev pub at_stop_pc : GbPpuCore PpuState → GbApuOps ApuCore → GbCore PpuState ApuCore → ℕ → ℕ
+    → Bool
+at_stop_pc core apu g stop_pc opcode =
+    cond (not (at_boundary g)) false
+        (eqb g.cpu.pc stop_pc || (leb opcode 255 && eqb (peek_plain core apu g g.cpu.pc) opcode))
+
+-- lib.rt `Stop`.
+pub record QStop : Type 0 where
+  pub ticks : ℕ
+  pub cycles : ℕ
+  pub on_frame : Bool
+  pub on_serial : Bool
+  pub pc : ℕ
+  pub opcode : ℕ
+
+-- lib.rt `should_stop`: the length of the serial output, and the frames and length at the start.
+abbrev pub should_stop : GbPpuCore PpuState → GbApuOps ApuCore → GbCore PpuState ApuCore → ℕ
+    → QStop → ℕ → ℕ → Bool
+should_stop core apu g serial stop frame0 serial0 =
+    cond (leb stop.ticks g.counters.ticks || leb stop.cycles g.counters.cycles) true
+    (cond (stop.on_frame && not (eqb g.counters.frames frame0)) true
+    (cond (stop.on_serial && not (eqb serial serial0)) true
+    (cond (leb stop.pc 65535 || leb stop.opcode 255) (at_stop_pc core apu g stop.pc stop.opcode)
+        false)))
+
+-- lib.rt `catch_up`: the PPU side to now, and the next event recomputed.
+abbrev pub requeued : Held → Held
+requeued h = both (record h.q { next_event = next_for h.q h.gb }) h.gb
+
+abbrev pub catch_up : GbPpuPort PpuState → GbPpuCore PpuState → Bool → QAll
+    → GbCore PpuState ApuCore → Held
+catch_up port core want q g = requeued (synced_all port core want (both (unvalid q) g))
+
+-- lib.rt `settle`: everything to now, and the PPU told whether the CPU is held.
+abbrev pub settle : GbPpuPort PpuState → GbPpuCore PpuState → Bool → QAll
+    → GbCore PpuState ApuCore → Held
+settle port core want q g =
+    told_held port (flushed (cart_synced (synced_all port core want (both q g))))

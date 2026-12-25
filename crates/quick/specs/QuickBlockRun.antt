@@ -1,0 +1,135 @@
+-- The block executor's loop (block.rt `run`, `turn` and below): instructions one after the other
+-- until one is not plain or a limit is reached. SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option, none, some
+from Rattle.cpu.specs.State use ARead, Core, PFetch
+from Rattle.cpu.specs.Alu use pair
+from Rattle.quick.specs.QuickBlock use BMem, BPlan, BRes, byte_at, mrd, mwr, plan0, wadd
+from Rattle.quick.specs.QuickBlockExec use exec
+from Rattle.quick.specs.QuickLib use near_oam
+
+-- What stays the same over a run.
+pub record RunCtx : Type 0 where
+  pub mt : ℕ
+  pub limit : ℕ
+  pub room : ℕ
+  pub pending : ℕ
+  pub single : Bool
+  pub dmg : Bool
+  pub vram_until : ℕ
+
+pub record RunSt : Type 0 where
+  pub cpu : Core
+  pub mem : BMem
+  pub ticks : ℕ
+  pub cycles : ℕ
+  pub count : ℕ
+
+-- The first `n` writes of a plan.
+abbrev pub apply_writes : ℕ → BPlan → BMem → BMem
+apply_writes zero p m = m
+apply_writes (suc i) p m = mwr (apply_writes i p m) (byte_at p.wa i) (byte_at p.wv i)
+
+abbrev pub may_hit_oam : Core → Bool
+may_hit_oam c =
+    near_oam c.pc || near_oam c.sp || near_oam (pair c.b c.c) || near_oam (pair c.d c.e) ||
+    near_oam (pair c.h c.l)
+
+-- What `run` puts back after a refused instruction.
+abbrev pub restore : Core → Core → Core
+restore before after =
+    record after {
+        pc = before.pc; opcode = before.opcode; z = before.z; w = before.w;
+        cb_opcode = before.cb_opcode; ime = before.ime; ime_scheduled = before.ime_scheduled;
+    }
+
+-- `regs::finish`.
+abbrev pub finished : Core → Core
+finished c = record c { next = ARead c.pc; idu_addr = some c.pc; phase = PFetch; step = 0 }
+
+abbrev pub blocked : RunCtx → RunSt → Bool
+blocked x s =
+    (s.cpu.ime && not (eqb x.pending 0)) || leb x.limit s.ticks ||
+    ltb x.room (wadd s.cycles 6) || (x.dmg && may_hit_oam s.cpu)
+
+-- Near `limit`: refused if not plain or if its last M-cycle would start too late.
+abbrev pub near_ok : ℕ → ℕ → ℕ → BRes → Bool
+near_ok limit ticks mt r = not (not r.ok || leb limit (ticks + (r.plan.n - 1) * mt))
+
+abbrev pub near_cpu : Bool → Core → BRes → Core
+near_cpu ok c r = cond ok r.cpu c
+
+abbrev pub far_cpu : Core → BRes → Core
+far_cpu c r = cond r.ok r.cpu (restore c r.cpu)
+
+-- The state after an accepted instruction.
+abbrev pub committed : RunCtx → RunSt → Core → BPlan → RunSt
+committed x s c p =
+    record {
+        cpu = c;
+        mem = apply_writes p.count p s.mem;
+        ticks = wadd s.ticks ((p.n * x.mt) % 18446744073709551616);
+        cycles = wadd s.cycles p.n;
+        count = wadd s.count 1;
+    }
+
+-- The last M-cycle of the longest instruction, from the start.
+abbrev pub last_at : RunCtx → RunSt → ℕ
+last_at x s = wadd s.ticks ((x.mt * 5) % 18446744073709551616)
+
+abbrev pub tried : RunCtx → RunSt → ℕ → BRes
+tried x s op = exec (mrd s.mem) s.cpu (plan0 0 (ltb (last_at x s) x.vram_until)) op
+
+-- Whether the loop goes on, and with what.
+pub record Turn : Type 0 where
+  pub state : RunSt
+  pub more : Bool
+
+abbrev pub stopped : RunSt → Turn
+stopped s = record { state = s; more = false; }
+
+abbrev pub decided : RunCtx → RunSt → Bool → Core → BPlan → Turn
+decided x s ok c p =
+    cond ok
+        (record { state = committed x s c p; more = not x.single; })
+        (stopped (record s { cpu = c }))
+
+abbrev pub near_turn : RunCtx → RunSt → BRes → Turn
+near_turn x s r =
+    decided x s (near_ok x.limit s.ticks x.mt r)
+        (near_cpu (near_ok x.limit s.ticks x.mt r) s.cpu r) r.plan
+
+abbrev pub far_turn : RunCtx → RunSt → BRes → Turn
+far_turn x s r = decided x s r.ok (far_cpu s.cpu r) r.plan
+
+abbrev pub turn_op : RunCtx → RunSt → Option ℕ → Turn
+turn_op x s none = stopped s
+turn_op x s (some op) =
+    cond (leb x.limit (last_at x s))
+        (near_turn x s (tried x s op))
+        (far_turn x s (tried x s op))
+
+abbrev pub turn : RunCtx → RunSt → Turn
+turn x s = cond (blocked x s) (stopped s) (turn_op x s (mrd s.mem s.cpu.pc))
+
+-- At most `fuel` turns.
+abbrev pub run_loop : ℕ → RunCtx → RunSt → RunSt
+run_loop zero x s = s
+run_loop (suc fuel) x s =
+    cond (turn x s).more (run_loop fuel x (turn x s).state) (turn x s).state
+
+-- `run` itself: nothing unless the CPU is at a fetch with no HALT bug pending.
+abbrev pub entered : Bool → RunCtx → RunSt → RunSt
+entered ok x s = cond ok (run_loop 100000 x s) s
+
+abbrev pub left_of : ℕ → Core → Core
+left_of count c = cond (ltb 0 count) (finished c) c
+
+abbrev pub pick : ℕ → ℕ → ℕ → ℕ
+pick count a b = cond (ltb 0 count) a b
+
+abbrev pub added_to : ℕ → ℕ → ℕ → ℕ
+added_to count total n = cond (ltb 0 count) (wadd total n) total

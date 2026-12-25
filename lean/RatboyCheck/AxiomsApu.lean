@@ -2,6 +2,9 @@
 import RatboyModel.Apu.Theorems
 import RatboyModel.Apu.StateTheorems
 import RatboyModel.Apu.LinkWrite
+import RatboyModel.Apu.LinkRun
+import RatboyModel.Apu.LinkState
+import RatboyModel.Apu.Invariant
 /-! Axiom audit of the sound unit's theorems and links, printed by `lake build`. Only `propext` and
 `Quot.sound` may appear. -/
 
@@ -417,3 +420,41 @@ import RatboyModel.Apu.LinkWrite
 #print axioms Ratboy.Apu.apu_post_boot_eq
 #print axioms Ratboy.Apu.apu_power_on_eq
 #print axioms Ratboy.Apu.apu_with_model_eq
+#print axioms Ratboy.Apu.quiet_steps_eq
+#print axioms Ratboy.Apu.events_eq
+#print axioms Ratboy.Apu.square_skip_eq
+#print axioms Ratboy.Apu.wave_skip_eq
+#print axioms Ratboy.Apu.noise_skip_eq
+#print axioms Ratboy.Apu.skip_quiet_eq
+#print axioms Ratboy.Apu.run_eq
+#print axioms Ratboy.Apu.apu_run_eq
+#print axioms Ratboy.Apu.spec_run_eq_ticks
+#print axioms Ratboy.Apu.put8_eq
+#print axioms Ratboy.Apu.put16_eq
+#print axioms Ratboy.Apu.put32_eq
+#print axioms Ratboy.Apu.put_gsr_link
+#print axioms Ratboy.Apu.Apu.save_state_link
+#print axioms Ratboy.Apu.Apu.key_link
+#print axioms Ratboy.Apu.sim_u8
+#print axioms Ratboy.Apu.sim_u16
+#print axioms Ratboy.Apu.sim_i32
+#print axioms Ratboy.Apu.sim_b
+#print axioms Ratboy.Apu.sim_square
+#print axioms Ratboy.Apu.sim_wave
+#print axioms Ratboy.Apu.sim_noise
+#print axioms Ratboy.Apu.sim_regs
+#print axioms Ratboy.Apu.sim_gsr
+#print axioms Ratboy.Apu.Apu.load_state_link
+#print axioms Ratboy.Apu.Apu.run_eq_iter
+#print axioms Ratboy.Apu.Apu.WF_iter_tick
+#print axioms Ratboy.Apu.Apu.bulk
+#print axioms Ratboy.Apu.Apu.WF_power_on
+#print axioms Ratboy.Apu.Apu.WF_with_model
+#print axioms Ratboy.Apu.Apu.WF_post_boot
+#print axioms Ratboy.Apu.Apu.WF_boot_handover
+#print axioms Ratboy.Apu.Apu.WF_boot_handover_after
+#print axioms Ratboy.Apu.Apu.WF_tick
+#print axioms Ratboy.Apu.Apu.WF_run
+#print axioms Ratboy.Apu.Apu.WF_div_reset
+#print axioms Ratboy.Apu.Apu.WF_set_double_speed
+#print axioms Ratboy.Apu.Apu.WF_write

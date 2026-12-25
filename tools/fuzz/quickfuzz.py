@@ -34,7 +34,8 @@ FRAME = 140448
 IO_W = [0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x07, 0x0F, 0xFF, 0x0F, 0xFF, 0x40, 0x41, 0x41, 0x42,
         0x43, 0x44, 0x45, 0x45, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4F, 0x50, 0x51, 0x52,
         0x53, 0x54, 0x56, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x70, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77,
-        0x10, 0x11, 0x12, 0x13, 0x14, 0x16, 0x19, 0x1A, 0x1E, 0x21, 0x23, 0x24, 0x25, 0x26, 0x30]
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x16, 0x19, 0x1A, 0x1E, 0x21, 0x23, 0x24, 0x25, 0x26, 0x30,
+        0x15, 0x17, 0x18, 0x1B, 0x1C, 0x1D, 0x20, 0x22, 0x22, 0x31]
 IO_R = IO_W + [0x44, 0x44, 0x41, 0x0F, 0x0F, 0x04, 0x05, 0x55, 0x55, 0x76, 0x77, 0x03, 0x08, 0x46]
 
 
@@ -47,7 +48,8 @@ def hw(v):
 
 
 class Gen:
-    def __init__(self, seed):
+    def __init__(self, seed, focus=None):
+        self.focus = focus
         self.r = random.Random(seed)
         self.seed = seed
         self.n = 0
@@ -59,6 +61,8 @@ class Gen:
         self.ram_code = 0 if self.cart in (0, 6) else r.choice([2, 3])
         self.movie = r.random() < 0.2
         self.boot = r.random() < 0.04
+        if focus == "ds":
+            self.model, self.cgb_flag, self.boot, self.movie = "cgb", 0x80, False, False
 
     def label(self):
         self.n += 1
@@ -397,13 +401,79 @@ class Gen:
             out += ["ldh a,($26)", "call log", "ldh a,($76)", "call log"]
         return out
 
-    BLOCKS = [("sound", 5), ("io_write", 10), ("io_read", 7), ("delay", 7), ("halt", 12), ("speed", 6), ("stop", 2),
+    def b_apureg(self):
+        """Length counters and the noise channel: NRx1/NRx4 with length on, NR43 writes while it
+        plays, and NR52 and PCM12/34 read after delays."""
+        r = self.r
+        out = ["ld a,$80", "ldh ($26),a"]
+        for _ in range(r.randrange(2, 9)):
+            out += r.choice([
+                ["ld a,$f0", "ldh ($12),a", "ld a,%s" % h(r.choice([0x3F, 0x3E, r.randrange(256)])), "ldh ($11),a",
+                 "ld a,%s" % h(r.choice([0xC0, 0xC7, 0x40])), "ldh ($14),a"],
+                ["ld a,$f0", "ldh ($21),a", "ld a,%s" % h(r.choice([0x3F, 0x3E, r.randrange(64)])), "ldh ($20),a",
+                 "ld a,%s" % h(r.choice([0xC0, 0x80, 0x40])), "ldh ($23),a"],
+                ["ld a,%s" % h(r.randrange(256)), "ldh ($22),a"],
+                ["ld a,$80", "ldh ($1a),a", "ld a,%s" % h(r.choice([0xFF, 0xFE, r.randrange(256)])), "ldh ($1b),a",
+                 "ld a,%s" % h(r.choice([0xC7, 0x47])), "ldh ($1e),a"],
+                self.b_delay(), self.b_delay(),
+                ["ldh a,($26)", "call log"], ["ldh a,($77)", "call log"], ["ldh a,($76)", "call log"],
+                ["ldh a,($30)", "call log"], ["ldh a,($04)", "call log"], ["ldh ($04),a"], ["halt", "nop"],
+            ])
+        return out
+
+    def b_iocode(self):
+        """Code run from the I/O range, with a HALT there: NR51 holds the HALT and NR52 is the
+        opcode after it, or the code is in wave RAM. A wake-up then fetches from the sound unit
+        (on a DMG in the waking M-cycle itself)."""
+        r = self.r
+        back = self.label()
+        out = ["ld a,$80", "ldh ($26),a", "xor a", "ldh ($1a),a"]
+        nr51 = r.random() < 0.6
+        code = [0xC9] if nr51 else [0x76, r.choice([0x00, 0x3C, 0x04, 0xF0]), 0x44, 0xC9]
+        for i, b in enumerate(code):
+            out += ["ld a,%s" % h(b), "ldh (%s),a" % h(0x30 + i)]
+        if nr51:
+            out += ["ld a,$76", "ldh ($25),a"]
+        out += self.wake_setup()
+        out += ["ld a,$f0", "ldh ($12),a", "ld a,$3f", "ldh ($11),a",
+                "ld a,%s" % h(r.choice([0xC0, 0xC0, 0x80])), "ldh ($14),a"]
+        if r.random() < 0.7:
+            out += self.b_delay()
+        if not nr51 and r.random() < 0.1:
+            out += ["ld a,$80", "ldh ($1a),a", "ld a,$87", "ldh ($1e),a"]
+        out += [r.choice(["di", "di", "nop"]), "xor a", "ldh ($0f),a", "ld bc,%s" % back, "push bc", "push bc",
+                "jp %s" % ("$ff25" if nr51 else "$ff30"), back + ": ld sp,$c7f0", "call log"]
+        return out
+
+    BLOCKS = [("apureg", 5), ("iocode", 4), ("sound", 5), ("io_write", 10), ("io_read", 7), ("delay", 7), ("halt", 12), ("speed", 6), ("stop", 2),
               ("hdma", 9), ("dma", 10), ("mem", 6), ("cart", 4), ("timer", 6), ("serial", 3), ("lcd", 4),
               ("stack", 3), ("soup", 5), ("wait_ly", 6), ("wramcode", 2)]
 
+    def b_phase(self):
+        """Moves the PPU's phase against the CPU: reads at odd offsets, mid-line writes, LCD off
+        and on, STAT sources and speed switches."""
+        r = self.r
+        out = []
+        for _ in range(r.randrange(2, 8)):
+            out += r.choice([
+                ["nop"] * r.randrange(1, 6), ["ldh a,($41)", "call log"], ["ldh a,($44)", "call log"],
+                ["ldh a,($0f)", "call log"], ["ld a,%s" % h(r.randrange(256)), "ldh ($43),a"],
+                ["ld a,%s" % h(r.choice([0x08, 0x48, 0x28, 0x78, 0x00])), "ldh ($41),a"],
+                ["ldh a,($40)", "xor $80", "ldh ($40),a"], ["ldh a,($40)", "or $80", "ldh ($40),a"],
+                ["ldh a,($40)", "xor $22", "ldh ($40),a"], ["ld a,%d" % r.randrange(154), "ldh ($4a),a"],
+                ["ld a,%d" % r.randrange(168), "ldh ($4b),a"], ["ld a,%d" % r.randrange(154), "ldh ($45),a"],
+                ["ld a,$01", "ldh ($4d),a", "db $10,$00"], ["ld a,$80", "ldh ($55),a"],
+                ["ldh a,($55)", "call log"], ["xor a", "ldh ($0f),a", "ld a,$02", "ld ($ffff),a", "halt", "nop"],
+                ["ld a,($8000)", "call log"], ["ld a,($fe00)", "call log"], ["ldh a,($69)", "call log"]])
+        return out
+
+    DS_BLOCKS = [("phase", 30), ("wait_ly", 8), ("delay", 5), ("speed", 6), ("hdma", 6), ("halt", 4),
+                 ("lcd", 3), ("io_read", 3), ("dma", 1)]
+
     def block(self):
-        names = [n for n, _ in self.BLOCKS]
-        weights = [w for _, w in self.BLOCKS]
+        table = self.DS_BLOCKS if self.focus == "ds" else self.BLOCKS
+        names = [n for n, _ in table]
+        weights = [w for _, w in table]
         return getattr(self, "b_" + self.r.choices(names, weights)[0])()
 
     # --- HRAM routines (run with OAM DMA going) ------------------------------------------
@@ -454,8 +524,8 @@ def hram_bytes(parts):
 class Program:
     """A generated case: everything the ROM is built from, so blocks can be removed."""
 
-    def __init__(self, seed):
-        g = Gen(seed)
+    def __init__(self, seed, focus=None):
+        g = Gen(seed, focus)
         r = g.r
         self.seed, self.model, self.cgb_flag, self.cart = seed, g.model, g.cgb_flag, g.cart
         self.banks, self.ram_code, self.boot = g.banks, g.ram_code, g.boot
@@ -472,6 +542,8 @@ class Program:
         if r.random() < 0.5:
             self.init.append([r.choice(["ei", "di"])])
         self.main = [g.block() for _ in range(r.randrange(2, 16))]
+        if focus == "ds":
+            self.init.append(["ld a,$01", "ldh ($4d),a", "db $10,$00"])
         self.hram = []
         for i in range(3):
             self.hram.append(g.hram_routine(24))
@@ -564,7 +636,8 @@ class Program:
 
 
 class Runner:
-    def __init__(self, ratboy, games=None):
+    def __init__(self, ratboy, games=None, focus=None):
+        self.focus = focus
         self.ratboy = ratboy
         self.games = games
         self.logo = {}
@@ -615,7 +688,11 @@ class Runner:
         """The variants (run arguments) under which the two engines differ, with both outputs."""
         if variants is None:
             variants = []
-            for t in p.lengths:
+            lengths = p.lengths
+            if self.focus == "ds":
+                rs = random.Random(p.seed + 1)
+                lengths = [int(rs.uniform(0.02, 30) * FRAME) for _ in range(5)]
+            for t in lengths:
                 base = ["--ticks", str(t), "--state-hash", "--regs", "--serial-out"]
                 variants += [base, base + ["--hash"]]
             # A stop in the middle of an instruction, and a dump sampled at an odd period (which
@@ -706,7 +783,7 @@ def save(runner, p, variant, outputs, folder, minimised):
 
 
 def check_seed(runner, seed, out, shrink):
-    p = Program(seed)
+    p = Program(seed, runner.focus)
     try:
         bad = runner.compare(p)
     except Exception as e:  # a generator bug: report, do not stop the run
@@ -752,11 +829,12 @@ def main():
     a.add_argument("--out", default=None)
     a.add_argument("--no-minimise", action="store_true")
     a.add_argument("--show", type=int, help="print one seed's source and stop")
+    a.add_argument("--focus", choices=["ds"], help="ds: CGB double speed and the PPU's phase")
     o = a.parse_args()
     if o.show is not None:
-        print(Program(o.show).source())
+        print(Program(o.show, o.focus).source())
         return 0
-    failures = fuzz(Runner(o.ratboy, o.games), range(o.seed, o.seed + o.n), o.j, o.out, not o.no_minimise, True)
+    failures = fuzz(Runner(o.ratboy, o.games, o.focus), range(o.seed, o.seed + o.n), o.j, o.out, not o.no_minimise, True)
     print("quickfuzz: %d/%d programs identical" % (o.n - len(failures), o.n))
     return 1 if failures else 0
 

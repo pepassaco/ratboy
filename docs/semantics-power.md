@@ -23,8 +23,12 @@ no presets and no switches for these details.
   the first opcode fetch. Its hardware value is unmeasured.
 - **With a boot ROM** (`--boot FILE`), the real boot ROM runs from $0000 and does all the setup. It is
   never stored in the repository.
-- **Without a boot ROM**, the machine starts in the state a boot ROM leaves, as Pan Docs lists it for
-  the model.
+- **Without a boot ROM**, the machine starts in the state the boot ROM leaves at $0100 (Pan Docs,
+  "Power Up Sequence"), which depends on the header: the CPU registers, the system counter, the PPU's
+  and the sound unit's internal state, VRAM, OAM, HRAM and on a CGB the compatibility palettes are
+  compared with a run of the boot ROM (`tests/test_boot_state.py`).
+  Two parts are the boot ROM's own data and are left out: VRAM tile $19 ($8190-$819F) and, on a CGB,
+  WRAM bank 2 $D000-$DCFC (zero here). Use `--boot` for an exact handover.
 
 ## FF50 (boot ROM unmapping)
 

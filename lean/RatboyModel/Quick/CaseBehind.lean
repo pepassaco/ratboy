@@ -92,13 +92,18 @@ theorem serves_Sa (a : A) (g : Gb P A) : serves (Sa a g) = serves g := rfl
 /-- Not an I/O register ($FF00-$FF7F). -/
 def NotIo (x : UInt16) : Prop := ¬ (x ≥ 0xFF00 ∧ x < 0xFF80)
 
+theorem notio_hi {x : UInt16} (h : NotIo x) (hx : ¬ x < 0xFF00) : x ≥ 0xFF80 := by
+  rw [ge_iff_le, UInt16.le_iff_toNat_le]
+  show 65408 ≤ x.toNat
+  have a : ¬ x.toNat < 65280 := fun e => hx (UInt16.lt_iff_toNat_lt.mpr e)
+  refine Nat.le_of_not_lt (fun c => h ⟨?_, UInt16.lt_iff_toNat_lt.mpr c⟩)
+  rw [ge_iff_le, UInt16.le_iff_toNat_le]
+  show 65280 ≤ x.toNat
+  omega
+
 theorem read_high_Sa (a : A) (g : Gb P A) (x : UInt16) (h : NotIo x) (hx : ¬ x < 0xFF00) :
     read_high (Sa a g) x = read_high g x := by
-  have h80 : x ≥ 0xFF80 := by
-    unfold NotIo at h
-    simp only [ge_iff_le, UInt16.le_iff_toNat_le, UInt16.lt_iff_toNat_lt,
-      show (0xFF00 : UInt16).toNat = 65280 from rfl, show (0xFF80 : UInt16).toNat = 65408 from rfl] at h hx ⊢
-    omega
+  have h80 : x ≥ 0xFF80 := notio_hi h hx
   unfold read_high
   by_cases c1 : (decide (x ≥ 0xFF80) && decide (x < 0xFFFF)) = true
   · rw [if_pos c1, if_pos c1]; rfl
@@ -207,11 +212,9 @@ theorem cpu_write_Sa (a : A) (g : Gb P A) (x : UInt16) (v : UInt8) (out : Output
     have ne : x ≠ 0xFFFF := fun e => c8 (beq_iff_eq.mpr e)
     have ne' : x.toNat ≠ 65535 := fun e => ne (UInt16.toNat_inj.mp e)
     have := x.toNat_lt
-    unfold NotIo at h
     rw [Bool.and_eq_true, decide_eq_true_eq, decide_eq_true_eq]
-    simp only [ge_iff_le, UInt16.le_iff_toNat_le, UInt16.lt_iff_toNat_lt,
-      show (0xFF00 : UInt16).toNat = 65280 from rfl, show (0xFF80 : UInt16).toNat = 65408 from rfl,
-      show (0xFFFF : UInt16).toNat = 65535 from rfl] at h c6 ⊢
+    refine ⟨notio_hi h c6, ?_⟩
+    rw [UInt16.lt_iff_toNat_lt, show (0xFFFF : UInt16).toNat = 65535 from rfl]
     omega
   unfold cpu_write
   rw [show (Sa a g).dma = g.dma from rfl, show (Sa a g).config = g.config from rfl]
@@ -357,17 +360,18 @@ structure Calm (g : Gb P A) : Prop where
   op : g.cpu.opcode ≠ 0x10
   ph : g.cpu.phase ≠ .stopped
   pause : g.switch_pause = 0
+  hal : g.cpu.phase ≠ .halted
 
 theorem calm_of_touches {g : Gb P A} (h : touches_apu g = false) : Calm g := by
   unfold touches_apu at h
   dsimp only at h
   simp only [Bool.or_eq_false_iff] at h
-  obtain ⟨⟨⟨io, op⟩, ph⟩, sp⟩ := h
+  obtain ⟨⟨⟨⟨io, op⟩, hl⟩, ph⟩, sp⟩ := h
   have io' : ∀ x : UInt16, (decide (x ≥ 0xFF00) && decide (x < 0xFF80)) = false → NotIo x := by
     intro x e ⟨c1, c2⟩
     rw [decide_eq_true c1, decide_eq_true c2] at e
     cases e
-  refine ⟨?_, ?_, ?_, ?_⟩
+  refine { acc := ?_, op := ?_, ph := ?_, pause := ?_, hal := ?_ }
   · revert io
     cases g.cpu.next with
     | read x => exact io' x
@@ -378,6 +382,7 @@ theorem calm_of_touches {g : Gb P A} (h : touches_apu g = false) : Calm g := by
   · exact Decidable.byContradiction fun ne => by
       have : (g.switch_pause != 0) = true := bne_iff_ne.mpr ne
       rw [this] at sp; cases sp
+  · intro e; rw [e] at hl; exact absurd hl (by decide)
 
 /-! ## 2. Only STOP stops the CPU -/
 
@@ -568,5 +573,300 @@ theorem clock_ns (c : Cpu) (d : UInt8) (irq : Irq) (hop : c.opcode ≠ 0x10) (h 
   · exact h
 
 end Stops
+
+/-! ## 3. The body commutes with replacing the sound unit -/
+
+/-- The CPU and the speed-switch pause are the same. -/
+def CS (g g' : Gb P A) : Prop := g'.cpu = g.cpu ∧ g'.switch_pause = g.switch_pause
+
+theorem CS.trans {x y z : Gb P A} (a : CS x y) (b : CS y z) : CS x z :=
+  ⟨b.1.trans a.1, b.2.trans a.2⟩
+
+theorem cs_take (g : Gb P A) : CS g (take_ppu_irqs g) := by
+  unfold take_ppu_irqs; dsimp only; repeat' split
+  all_goals exact ⟨rfl, rfl⟩
+
+theorem cs_ack_irq (g : Gb P A) (m : UInt8) : CS g (ack_irq g m) := by
+  rw [ack_irq_eq]
+  have s : CS g (ack_serial g (cgbk g)) := by
+    unfold ack_serial; dsimp only; split <;> exact ⟨rfl, rfl⟩
+  have t : ∀ x : Gb P A, CS x (ack_timer x (cgbk g)) := by
+    intro x; unfold ack_timer; dsimp only; split <;> exact ⟨rfl, rfl⟩
+  have y : ∀ x : Gb P A, CS x (ackSync x) :=
+    fun x => (show CS x { x with ppu := PpuPort.sync_ahead x.ppu 2 } from ⟨rfl, rfl⟩).trans (cs_take _)
+  have z : ∀ x : Gb P A, CS x (ackTail m x) := by
+    intro x; unfold ackTail; dsimp only; split <;> exact ⟨rfl, rfl⟩
+  exact ((s.trans (t _)).trans (y _)).trans (z _)
+
+theorem cs_halt_check (g : Gb P A) : CS g (Ratboy.Gb.Hdma.halt_check g) := by
+  unfold Ratboy.Gb.Hdma.halt_check Ratboy.Gb.Hdma.enabled_in_period Ratboy.Gb.Hdma.hdma_period
+  dsimp only; repeat' split
+  all_goals exact ⟨rfl, rfl⟩
+
+theorem cs_cpu_irq (g : Gb P A) : CS g (cpu_irq g).1 := by
+  unfold cpu_irq
+  dsimp only
+  split
+  · exact (show CS g { g with hdma := { g.hdma with no_irq := false } } from ⟨rfl, rfl⟩).trans (cs_halt_check _)
+  · exact ⟨rfl, rfl⟩
+
+theorem complete_Sa (a : A) (g : Gb P A) (d : UInt8) (hop : g.cpu.opcode ≠ 0x10)
+    (hph : g.cpu.phase ≠ .stopped) (hsp : g.switch_pause = 0) :
+    complete_cpu (Sa a g) d = Sa a (complete_cpu g d) := by
+  unfold complete_cpu
+  rw [clock_cpu_Sa, ack_Sa]
+  have k : (clock_cpu g d).cpu.phase ≠ .stopped ∧ (clock_cpu g d).switch_pause = 0 := by
+    have c := cs_cpu_irq g
+    unfold clock_cpu
+    generalize cpu_irq g = r at c ⊢
+    obtain ⟨x, irq⟩ := r
+    dsimp only at c ⊢
+    have n : (Cpu.clock x.cpu d irq).phase ≠ .stopped := by
+      rw [c.1]; exact clock_ns _ d irq hop hph
+    unfold halt_prefetched
+    dsimp only
+    split
+    · exact ⟨n, c.2.trans hsp⟩
+    · exact ⟨n, c.2.trans hsp⟩
+  generalize clock_cpu g d = y at k ⊢
+  have k' : (acknowledge y).cpu.phase ≠ .stopped ∧ (acknowledge y).switch_pause = 0 := by
+    unfold acknowledge
+    have e : (Cpu.ack y.cpu).2.phase = y.cpu.phase := rfl
+    generalize Cpu.ack y.cpu = r at e ⊢
+    obtain ⟨m, c⟩ := r
+    dsimp only at e ⊢
+    cases m with
+    | none => exact ⟨by show c.phase ≠ _; rw [e]; exact k.1, k.2⟩
+    | some m =>
+      have h := cs_ack_irq ({ y with cpu := c }) m
+      exact ⟨by rw [h.1]; show c.phase ≠ _; rw [e]; exact k.1, h.2.trans k.2⟩
+  generalize acknowledge y = z at k' ⊢
+  obtain ⟨n, sp⟩ := k'
+  have np : (!(z.cpu.phase == .stopped)) = true := by
+    have : (z.cpu.phase == Cpu.Phase.stopped) = false := by
+      revert n; cases z.cpu.phase <;> intro n <;> first | rfl | exact absurd rfl n
+    rw [this]; rfl
+  have run : ∀ x : Gb P A, x.switch_pause = 0 → after_running x = { x with switch_pause := 0 } := by
+    intro x h
+    unfold after_running
+    rw [h, if_neg (by simp)]
+  unfold after_clock
+  rw [show (Sa a z).cpu = z.cpu from rfl, if_pos np, if_pos np, run z sp, run (Sa a z) sp]
+  rfl
+
+theorem cs_dma_begin (g : Gb P A) : CS g (Dma.«begin» g) := by
+  unfold Dma.«begin» Dma.step Dma.advance Dma.finish_dma
+  dsimp only; repeat' split
+  all_goals exact ⟨rfl, rfl⟩
+
+theorem cs_read (g : Gb P A) (x : UInt16) : CS g (cpu_read Ratboy.Gb.Hdma.hooks g x).1 := by
+  have cr : CS g (Dma.conflict_read g x).1 := by
+    unfold Dma.conflict_read Dma.set_oam_at; dsimp only; repeat' split
+    all_goals exact ⟨rfl, rfl⟩
+  have rp : CS g (read_plain g x).1 := by
+    unfold read_plain; dsimp only; repeat' split
+    all_goals exact ⟨rfl, rfl⟩
+  unfold cpu_read
+  split
+  · exact ⟨rfl, rfl⟩
+  split
+  · exact cr
+  · exact rp
+
+theorem cs_write (g : Gb P A) (x : UInt16) (v : UInt8) (out : Output) (h : NotIo x) :
+    CS g (cpu_write Ratboy.Gb.Hdma.hooks g x v out).1 := by
+  have cw : CS g (Dma.conflict_write g x v) := by
+    unfold Dma.conflict_write Dma.set_oam_at; dsimp only; repeat' split
+    all_goals exact ⟨rfl, rfl⟩
+  have wp : CS g (write_plain Ratboy.Gb.Hdma.hooks g x v out).1 := by
+    unfold write_plain
+    by_cases c1 : x < 0x8000
+    · rw [if_pos c1]; exact ⟨rfl, rfl⟩
+    rw [if_neg c1]
+    by_cases c2 : x < 0xA000
+    · rw [if_pos c2]; exact ⟨rfl, rfl⟩
+    rw [if_neg c2]
+    by_cases c3 : x < 0xC000
+    · rw [if_pos c3]; exact ⟨rfl, rfl⟩
+    rw [if_neg c3]
+    by_cases c4 : x < 0xFE00
+    · rw [if_pos c4]; exact ⟨rfl, rfl⟩
+    rw [if_neg c4]
+    by_cases c5 : x < 0xFEA0
+    · rw [if_pos c5]; exact ⟨rfl, rfl⟩
+    rw [if_neg c5]
+    by_cases c6 : x < 0xFF00
+    · rw [if_pos c6]
+      unfold write_unusable; dsimp only; repeat' split
+      all_goals exact ⟨rfl, rfl⟩
+    rw [if_neg c6]
+    by_cases c7 : (decide (x ≥ 0xFF80) && decide (x < 0xFFFF)) = true
+    · rw [if_pos c7]; exact ⟨rfl, rfl⟩
+    rw [if_neg c7]
+    by_cases c8 : (x == 0xFFFF) = true
+    · rw [if_pos c8]; exact ⟨rfl, rfl⟩
+    exfalso
+    apply c7
+    have ne : x ≠ 0xFFFF := fun e => c8 (beq_iff_eq.mpr e)
+    have ne' : x.toNat ≠ 65535 := fun e => ne (UInt16.toNat_inj.mp e)
+    have := x.toNat_lt
+    rw [Bool.and_eq_true, decide_eq_true_eq, decide_eq_true_eq]
+    refine ⟨notio_hi h c6, ?_⟩
+    rw [UInt16.lt_iff_toNat_lt, show (0xFFFF : UInt16).toNat = 65535 from rfl]
+    omega
+  unfold cpu_write
+  split
+  · exact ⟨rfl, rfl⟩
+  split
+  · exact cw
+  · exact wp
+
+theorem cs_access (g : Gb P A) (acc : Cpu.Access) (pre : Bool) (out : Output) (h : AccOk acc) :
+    CS g (Clock.access g acc pre out).1 := by
+  unfold Clock.access
+  cases acc with
+  | read x =>
+    dsimp only
+    split
+    · exact ⟨rfl, rfl⟩
+    · exact cs_read g x
+  | write x v => exact cs_write g x v out h
+  | idle => exact ⟨rfl, rfl⟩
+
+theorem cs_oam_bug (g : Gb P A) (acc : Cpu.Access) : CS g (oam_bug g acc) := by
+  unfold oam_bug oam_bug_access
+  cases acc <;> dsimp only <;> repeat' split
+  all_goals exact ⟨rfl, rfl⟩
+
+theorem cpu_access_Sa (a : A) (g : Gb P A) (out : Output) (h : Calm g) :
+    cpu_access (Sa a g) out = (Sa a (cpu_access g out).1, (cpu_access g out).2) := by
+  have cf : count_fetch (Sa a g) = Sa a (count_fetch g) := by
+    unfold count_fetch Sa; dsimp only; split <;> rfl
+  have cfs : CS g (count_fetch g) := by
+    unfold count_fetch; split <;> exact ⟨rfl, rfl⟩
+  have cs1 : CS g (Dma.«begin» (count_fetch g)) := cfs.trans (cs_dma_begin _)
+  unfold cpu_access
+  dsimp only
+  rw [show Cpu.pins (Sa a g).cpu = Cpu.pins g.cpu from rfl, cf, begin_Sa]
+  generalize Dma.«begin» (count_fetch g) = x at cs1 ⊢
+  rw [show (Sa a x).hdma = x.hdma from rfl, show (Sa a x).cpu = x.cpu from rfl]
+  generalize (x.hdma.prefetched && Cpu.at_fetch x.cpu) = pre
+  have tp : (if pre = true then take_prefetch (Sa a x) else Sa a x) =
+      Sa a (if pre = true then take_prefetch x else x) := by
+    cases pre <;> rfl
+  have cs2 : CS g (if pre = true then take_prefetch x else x) := by
+    cases pre
+    · exact cs1
+    · exact cs1.trans ⟨rfl, rfl⟩
+  rw [tp]
+  generalize (if pre = true then take_prefetch x else x) = y at cs2 ⊢
+  have acc : AccOk (Cpu.pins g.cpu) := h.acc
+  rw [access_Sa a y _ pre out acc]
+  have cs3 := cs2.trans (cs_access y (Cpu.pins g.cpu) pre out acc)
+  generalize Clock.access y (Cpu.pins g.cpu) pre out = r at cs3 ⊢
+  obtain ⟨z, d, o⟩ := r
+  dsimp only at cs3 ⊢
+  have ob : (if ((Sa a z).config.model == .Dmg) = true then oam_bug (Sa a z) (Cpu.pins g.cpu) else Sa a z) =
+      Sa a (if (z.config.model == .Dmg) = true then oam_bug z (Cpu.pins g.cpu) else z) := by
+    rw [show (Sa a z).config = z.config from rfl, oam_bug_Sa]
+    split <;> rfl
+  have cs4 : CS g (if (z.config.model == .Dmg) = true then oam_bug z (Cpu.pins g.cpu) else z) := by
+    split
+    · exact cs3.trans (cs_oam_bug _ _)
+    · exact cs3
+  rw [ob]
+  generalize (if (z.config.model == .Dmg) = true then oam_bug z (Cpu.pins g.cpu) else z) = w at cs4 ⊢
+  rw [complete_Sa a w d (by rw [cs4.1]; exact h.op) (by rw [cs4.1]; exact h.ph) (cs4.2.trans h.pause)]
+
+theorem early_shape (g : Gb P A) : ∃ (n : UInt32) (c : Cpu.Cpu),
+    dmg_early_wake g = { g with halt_cycles := n, cpu := c } ∧
+      (c = g.cpu ∨ (g.config.is_cgb = false ∧ g.cpu.phase = .halted ∧ ∃ irq, c = Cpu.clock g.cpu 0xFF irq)) := by
+  unfold dmg_early_wake
+  split
+  · exact ⟨0, g.cpu, rfl, Or.inl rfl⟩
+  rename_i hh
+  have hph : g.cpu.phase = .halted := by
+    revert hh; cases g.cpu.phase <;> intro hh <;> first | rfl | exact absurd rfl hh
+  dsimp only
+  generalize (if (g.halt_cycles == 0xFFFFFFFF) = true then g.halt_cycles else g.halt_cycles + 1) = n
+  split
+  · exact ⟨n, g.cpu, rfl, Or.inl rfl⟩
+  rename_i c
+  have cgb : g.config.is_cgb = false := by
+    cases e : g.config.is_cgb
+    · rfl
+    · exact absurd (by rw [e]; rfl) c
+  split
+  · exact ⟨n, _, rfl, Or.inr ⟨cgb, hph, _, rfl⟩⟩
+  · exact ⟨n, g.cpu, rfl, Or.inl rfl⟩
+
+/-- The early wake changes nothing of a calm console: a calm CPU is not halted (`touches_apu`
+counts a halted CPU), so `dmg_early_wake` only resets `halt_cycles`. -/
+theorem early_calm (g : Gb P A) (h : Calm g) : Calm (dmg_early_wake g) := by
+  obtain ⟨n, c, e, k⟩ := early_shape g
+  rw [e]
+  rcases k with k | ⟨_, hph, _, _⟩
+  · subst k
+    exact { acc := h.acc, op := h.op, ph := h.ph, pause := h.pause, hal := h.hal }
+  · exact absurd hph h.hal
+
+theorem prologue_calm (g : Gb P A) (h : Calm g) : Calm (prologue g) := by
+  have key : (prologue g).cpu = { g.cpu with joypad_held := g.joypad.lines_now != 0x0F } ∧
+      (prologue g).switch_pause = g.switch_pause ∧ (prologue g).config = g.config := by
+    have th : ∀ x : Gb P A, (Ratboy.Gb.Hdma.track_halt x).cpu = x.cpu ∧
+        (Ratboy.Gb.Hdma.track_halt x).switch_pause = x.switch_pause ∧
+        (Ratboy.Gb.Hdma.track_halt x).config = x.config := by
+      intro x
+      unfold Ratboy.Gb.Hdma.track_halt Ratboy.Gb.Hdma.poll Ratboy.Gb.Hdma.take_request
+        Ratboy.Gb.Hdma.halt_entry Ratboy.Gb.Hdma.halt_exit Ratboy.Gb.Hdma.hdma_period
+      dsimp only; repeat' split
+      all_goals exact ⟨rfl, rfl, rfl⟩
+    have sw : ∀ x : Gb P A, x.cpu.phase ≠ .stopped → (stop_wake x).cpu = x.cpu ∧
+        (stop_wake x).switch_pause = x.switch_pause ∧ (stop_wake x).config = x.config := by
+      intro x n
+      unfold stop_wake
+      split
+      · refine ⟨?_, rfl, rfl⟩
+        show Cpu.leave_stop x.cpu = x.cpu
+        unfold Cpu.leave_stop
+        rw [if_neg]
+        intro e; apply n; revert e; cases x.cpu.phase <;> intro e <;> first | rfl | cases e
+      · exact ⟨rfl, rfl, rfl⟩
+    unfold prologue
+    dsimp only
+    obtain ⟨a1, a2, a3⟩ := th (stop_wake (joypad_update
+      { g with counters := { g.counters with cycles := g.counters.cycles + 1 } }))
+    obtain ⟨b1, b2, b3⟩ := sw (joypad_update
+      { g with counters := { g.counters with cycles := g.counters.cycles + 1 } }) h.ph
+    exact ⟨a1.trans b1, a2.trans b2, a3.trans b3⟩
+  obtain ⟨k1, k2, k3⟩ := key
+  refine { acc := ?_, op := ?_, ph := ?_, pause := k2.trans h.pause, hal := ?_ }
+  · rw [k1]; exact h.acc
+  · rw [k1]; exact h.op
+  · rw [k1]; exact h.ph
+  · rw [k1]; exact h.hal
+
+/-- **The M-cycle body does not see the sound unit** when `touches_apu` is false: it computes the
+same console with whatever sound unit it was given, and the same output and `ran`. -/
+theorem body_Sa (a : A) (g : Gb P A) (out : Output) (ht : touches_apu g = false) :
+    m_cycle_body (Sa a g) out = (Sa a (m_cycle_body g out).1, (m_cycle_body g out).2) := by
+  have c := prologue_calm g (calm_of_touches ht)
+  unfold m_cycle_body
+  rw [prologue_Sa]
+  generalize prologue g = x at c
+  dsimp only
+  rw [show (Sa a x).hdma = x.hdma from rfl, show (Sa a x).stall = x.stall from rfl]
+  by_cases h1 : x.hdma.copying = true
+  · rw [if_pos h1, if_pos h1]
+  rw [if_neg h1, if_neg h1]
+  by_cases h2 : x.stall > 0
+  · rw [if_pos h2, if_pos h2, begin_Sa]; rfl
+  rw [if_neg h2, if_neg h2]
+  rw [early_Sa, serves_Sa]
+  have c' := early_calm x c
+  generalize dmg_early_wake x = y at c' ⊢
+  by_cases h3 : serves y = true
+  · rw [if_pos h3, if_pos h3]
+  rw [if_neg h3, if_neg h3, cpu_access_Sa a y out c']
 
 end Ratboy.Quick.CaseBehind

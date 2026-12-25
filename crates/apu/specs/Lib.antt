@@ -4,15 +4,19 @@
 -- `ApuAbs` names the compiler's types and is not exported).
 pub mod ApuAbs
 pub mod ApuChannels
+pub mod ApuFlat
 pub mod ApuGsr
 pub mod ApuIface
+pub mod ApuRun
 pub mod ApuSquare
 pub mod ApuState
 pub mod ApuUnits
 pub use Rattle.apu.specs.ApuAbs as abs
 pub use Rattle.apu.specs.ApuChannels as ch
+pub use Rattle.apu.specs.ApuFlat as flat
 pub use Rattle.apu.specs.ApuGsr as gsr
 pub use Rattle.apu.specs.ApuIface as io
+pub use Rattle.apu.specs.ApuRun as run
 pub use Rattle.apu.specs.ApuSquare as sq
 pub use Rattle.apu.specs.ApuUnits as unit
 

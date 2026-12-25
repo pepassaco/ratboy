@@ -56,13 +56,15 @@ def settle (chunk : Bool) (q : Quick) (gb : Gb P A) : Quick × Gb P A :=
   let (lag, gb) := apu_flush lag gb
   ({ q with lag := lag }, { gb with ppu := DmaPpu.set_halted gb.ppu (held gb) })
 
-/-- `touches_apu`. -/
+/-- `touches_apu`. A halted CPU counts: on DMG `dmg_early_wake` wakes it and reads at PC in the
+same M-cycle, and PC may be in the I/O range. -/
 def touches_apu (gb : Gb P A) : Bool :=
   let io := match gb.cpu.next with
     | .read a => decide (a ≥ 0xFF00) && decide (a < 0xFF80)
     | .write a _ => decide (a ≥ 0xFF00) && decide (a < 0xFF80)
     | .idle => false
-  io || gb.cpu.opcode == 0x10 || gb.cpu.phase == .stopped || gb.switch_pause != 0
+  io || gb.cpu.opcode == 0x10 || gb.cpu.phase == .halted || gb.cpu.phase == .stopped ||
+    gb.switch_pause != 0
 
 /-- `behind_cycle`: everything caught up to the access, the PPU told whether the CPU is held
 (a quick HALT leaves the flag as it was), `m_cycle_body`; if the M-cycle changed whether the CPU
@@ -118,11 +120,13 @@ def vram_until (q : Quick) (gb : Gb P A) : UInt64 :=
   let p := gb.ppu
   if LibPpu.render p then 0
   else if QuickPpu.lcdc p &&& 0x80 == 0 then 0xFFFFFFFFFFFFFFFF
-  else if (LibPpu.ly p).toUInt64 < VRES || LibPpu.ly_time p ≤ DmaPpu.cc p then 0
   else
-    let step : UInt64 := if QuickPpu.ds p then 2 else 1
-    let k := (LibPpu.ly_time p - DmaPpu.cc p + step - 1) / step
-    dot_tick q.lag.synced gb.tick_phase.toNat k
+    let h := if LibPpu.ly_time p ≤ LibPpu.wake p then LibPpu.ly_time p else LibPpu.wake p
+    if (LibPpu.ly p).toUInt64 < VRES || h ≤ DmaPpu.cc p then 0
+    else
+      let step : UInt64 := if QuickPpu.ds p then 2 else 1
+      let k := (h - DmaPpu.cc p + step - 1) / step
+      dot_tick q.lag.synced gb.tick_phase.toNat k
 
 /-- `if_exact`: whether IF is exact in every bit, and the cache. -/
 def if_exact (q : Quick) (gb : Gb P A) : Bool × Quick :=

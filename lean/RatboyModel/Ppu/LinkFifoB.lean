@@ -15,31 +15,31 @@ open RatboyModel RatboyModel.Prelude RatboyModel.Spec
 
 /-! ## Comparisons, bits and arrays -/
 
-private theorem beq8 (a b : UInt8) : (a == b) = Nat.beq a.toNat b.toNat := by
+theorem beq8 (a b : UInt8) : (a == b) = Nat.beq a.toNat b.toNat := by
   rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt8.toNat_inj]
 
-private theorem beq16 (a b : UInt16) : (a == b) = Nat.beq a.toNat b.toNat := by
+theorem beq16 (a b : UInt16) : (a == b) = Nat.beq a.toNat b.toNat := by
   rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt16.toNat_inj]
 
-private theorem blt8 (a b : UInt8) : decide (a < b) = Nat.blt a.toNat b.toNat := by
+theorem blt8 (a b : UInt8) : decide (a < b) = Nat.blt a.toNat b.toNat := by
   rw [Bool.eq_iff_iff, decide_eq_true_iff, Nat.blt_eq, UInt8.lt_iff_toNat_lt]
 
-private theorem ble8 (a b : UInt8) : decide (a ≤ b) = Nat.ble a.toNat b.toNat := by
+theorem ble8 (a b : UInt8) : decide (a ≤ b) = Nat.ble a.toNat b.toNat := by
   rw [Bool.eq_iff_iff, decide_eq_true_iff, Nat.ble_eq, UInt8.le_iff_toNat_le]
 
-private theorem blt16 (a b : UInt16) : decide (a < b) = Nat.blt a.toNat b.toNat := by
+theorem blt16 (a b : UInt16) : decide (a < b) = Nat.blt a.toNat b.toNat := by
   rw [Bool.eq_iff_iff, decide_eq_true_iff, Nat.blt_eq, UInt16.lt_iff_toNat_lt]
 
-private theorem ble16 (a b : UInt16) : decide (a ≤ b) = Nat.ble a.toNat b.toNat := by
+theorem ble16 (a b : UInt16) : decide (a ≤ b) = Nat.ble a.toNat b.toNat := by
   rw [Bool.eq_iff_iff, decide_eq_true_iff, Nat.ble_eq, UInt16.le_iff_toNat_le]
 
-private theorem and8 (a b : UInt8) : (a &&& b).toNat = Nat.land a.toNat b.toNat := by
+theorem and8 (a b : UInt8) : (a &&& b).toNat = Nat.land a.toNat b.toNat := by
   rw [UInt8.toNat_and]; rfl
 
-private theorem bit8 (a b : UInt8) : ((a &&& b) != 0) = !(Nat.beq (Nat.land a.toNat b.toNat) 0) := by
+theorem bit8 (a b : UInt8) : ((a &&& b) != 0) = !(Nat.beq (Nat.land a.toNat b.toNat) 0) := by
   rw [bne, beq8, and8]; rfl
 
-private theorem at_bytes (b : ByteArray) (i : Nat) : PpuPalette.«at» (PortLink.bytes b) i = (b.get! i).toNat := by
+theorem at_bytes (b : ByteArray) (i : Nat) : PpuPalette.«at» (PortLink.bytes b) i = (b.get! i).toNat := by
   have g : ∀ (l : List Nat) (i : Nat), listGetElem? l i = l[i]? := by
     intro l
     induction l with
@@ -59,7 +59,7 @@ private theorem at_bytes (b : ByteArray) (i : Nat) : PpuPalette.«at» (PortLink
   rw [List.getElem?_map]
   cases b.data.toList[i]? <;> rfl
 
-private theorem bytes_set (b : ByteArray) (i : Nat) (v : UInt8) :
+theorem bytes_set (b : ByteArray) (i : Nat) (v : UInt8) :
     PortLink.bytes (b.set! i v) = (PortLink.bytes b).set i v.toNat := by
   cases b with
   | mk d =>
@@ -231,23 +231,23 @@ theorem idle_dots_link (p : Ppu) (f : Fifo) :
       rw [sub _ _ (Nat.le_of_lt c5), hnd]
   · rfl
 
-theorem skip_link (p : Ppu) (f : Fifo) (k : UInt16) (h : f.dot.toNat + k.toNat < 65536) :
+theorem skip_link (p : Ppu) (f : Fifo) (k : UInt16) :
     absFifo (Line.skip p f k) = PpuFifoB.skip (absFifo f) k.toNat := by
-  have e : (f.dot + k).toNat = f.dot.toNat + k.toNat := by
-    rw [UInt16.toNat_add]; exact Nat.mod_eq_of_lt h
-  show { absFifo f with dot := (f.dot + k).toNat } = { absFifo f with dot := f.dot.toNat + k.toNat }
+  have e : (f.dot + k).toNat = (f.dot.toNat + k.toNat) % 65536 := UInt16.toNat_add _ _
+  show { absFifo f with dot := (f.dot + k).toNat }
+    = { absFifo f with dot := (f.dot.toNat + k.toNat) % 65536 }
   rw [e]
 
 /-! ### The line and dot of a clock value -/
 
-/-- `position` for times that do not overflow (the clock never gets near 2^63). -/
-theorem position_link (p : Ppu) (t : UInt64) (ht : t.toNat < 2 ^ 63)
-    (hl : p.ly_time.toNat < 2 ^ 63) :
+theorem position_link (p : Ppu) (t : UInt64) :
     (Line.position p t).1.toNat = PpuFifoB.position_line (absCore p.toCore) t.toNat ∧
     (Line.position p t).2.toNat = PpuFifoB.position_dot (absCore p.toCore) t.toNat := by
   have hly := p.ly.toNat_lt
   have hblt : Nat.blt t.toNat p.ly_time.toNat = decide (t < p.ly_time) := by
     rw [Bool.eq_iff_iff, Nat.blt_eq, decide_eq_true_iff, UInt64.lt_iff_toNat_lt]
+  have ht := t.toNat_lt
+  have hl := p.ly_time.toNat_lt
   unfold Line.position PpuFifoB.position_line PpuFifoB.position_dot PpuFifoB.pos_dot0
     PpuFifoB.pos_ly PpuFifoB.pos_d PpuFifoB.pos_far PpuFifoB.pos_k PpuFifoB.pos_lt
   simp only [absCore, hblt]
@@ -385,8 +385,9 @@ theorem position_link (p : Ppu) (t : UInt64) (ht : t.toNat < 2 ^ 63)
       rw [if_neg c, decide_eq_false c]
       cases p.ds
       all_goals
-        simp only [Bool.false_eq_true, if_false, if_true, UInt64.toNat_sub, UInt64.toNat_add,
-          UInt64.toNat_mul, UInt64.toNat_div, UInt64.reduceToNat, hd]
+        simp only [Bool.false_eq_true, if_false, if_true, PpuLycnt.sub64, PpuLycnt.w64,
+          UInt64.toNat_sub, UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_div,
+          UInt64.reduceToNat, hd]
         omega
   · cases decide (t < p.ly_time)
     · exact Nat.lt_of_lt_of_le (Nat.mod_lt _ (by decide)) (by decide)
@@ -409,10 +410,9 @@ theorem position_link (p : Ppu) (t : UInt64) (ht : t.toNat < 2 ^ 63)
     · have c' := c
       rw [UInt64.lt_iff_toNat_lt] at c'
       rw [decide_eq_false c]
-      show 1 ≤ p.ly_time.toNat + _ * _ - t.toNat
       cases p.ds
       all_goals
-        simp only [Bool.false_eq_true, if_false, if_true]
+        simp only [Bool.false_eq_true, if_false, if_true, PpuLycnt.sub64, PpuLycnt.w64]
         omega
 
 /-! ### The OAM scan -/
@@ -683,8 +683,7 @@ theorem object_due_link (p : Ppu) (f : Fifo) :
     · rfl
   · rfl
 
-/-- `obj_oam` for times that do not overflow. -/
-theorem obj_oam_link (p : Ppu) (f : Fifo) (addr : Nat) (h : f.cc.toNat < 2 ^ 63) :
+theorem obj_oam_link (p : Ppu) (f : Fifo) (addr : Nat) :
     (Mode3.obj_oam p f addr).toNat
       = PpuFifoB.obj_oam (absCore p.toCore) (absFifo f) addr := by
   unfold Mode3.obj_oam PpuFifoB.obj_oam
@@ -713,6 +712,7 @@ theorem obj_oam_link (p : Ppu) (f : Fifo) (addr : Nat) (h : f.cc.toNat < 2 ^ 63)
         rw [UInt64.toNat_add, UInt64.toNat_div, hs]
         show ((f.cc.toNat - f.dma_t0.toNat) / 4 + 1) % 18446744073709551616
           = (f.cc.toNat - f.dma_t0.toNat) / 4 + 1
+        have := f.cc.toNat_lt
         exact Nat.mod_eq_of_lt (by omega)
     generalize hdone : (if f.cc < f.dma_t0 then (0 : UInt64) else (f.cc - f.dma_t0) / 4 + 1) = done
       at done_eq ⊢

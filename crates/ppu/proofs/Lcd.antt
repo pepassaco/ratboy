@@ -1,0 +1,375 @@
+-- Proofs of lcd.rt's contracts that the default tactic leaves. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod Lcd ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, refl
+from std.Bool use cond, false, true
+from std.Path use ◌≡◌, ap, sym
+from std.Bool use Bool
+from native.Bool use leb, ltb
+from Rattle.ppu.specs.PpuAbs use core
+from Rattle.ppu.specs.PpuState use PpuCore
+from Rattle.ppu.specs.PpuLcd use update_step, ly_turn, update_loop, catch_up, lcd_off, next_mem_event, mem_event
+from Rattle.ppu.specs.PpuLycnt use ly_event
+from Rattle.ppu.specs.PpuLcd use write_reg, write_reg_high, write_lcdc, write_stat, reg_scy, reg_scx, reg_lyc,
+    lcdc_power, power_on, power_clear, no_events, cpu_write, vram_written, oam_written, vram_writable,
+    oam_writable, lcdc_store, lcdc_written, lcdc_switch_from, lcdc_stat, lcdc_change, changed, schedule_all
+from Rattle.ppu.specs.PpuIrqs use lyc_lcd_reset, ev_at, disabled
+from native.List use set, replicate, get_elem?
+from std.Bool use ◌&&◌
+from native.Bool use eqb
+from Prim.Native.Nat use bit_and
+from Rattle.ppu.specs.PpuRenderRun use update
+from Rattle.ppu.crate.needs use
+    lcd-write_reg-returns-goal, lcd-write_lcdc-returns-goal, lcd-lcdc_power-returns-goal,
+    lcd-power_on-returns-goal, lcd-cpu_write-returns-then-addr-le40959-goal,
+    lcd-cpu_write-returns-then-addr-le65279-goal,
+    lcd-update_step-returns-goal, lcd-update_step-returns-clause-unnamed-2-goal,
+    lcd-update-returns-then-lcdc-eq0-goal, lcd-update-returns-goal,
+    lcd-update-loop-guard-init-goal, lcd-update-loop-guard-preserved-goal,
+    lcd-update-returns-clause-unnamed-2-goal
+
+pub lcd-pick_true : (b : Bool) → (x y : PpuCore) → b ≡ true → cond b x y ≡ x
+lcd-pick_true true x y _ = refl
+lcd-pick_true false x y h = grind (h)
+
+pub lcd-pick_false : (b : Bool) → (x y : PpuCore) → b ≡ false → cond b x y ≡ y
+lcd-pick_false false x y _ = refl
+lcd-pick_false true x y h = grind (h)
+
+pub lcd-tr : {A : Type 0} {x y z : A} → x ≡ y → y ≡ z → x ≡ z
+lcd-tr h1 h2 = grind only (h1, h2)
+
+pub lcd-ly_turn_eq : (q : PpuCore) → ly_turn q ≡ record (ly_event q) { ev_ly = (ly_event q).ly_time }
+lcd-ly_turn_eq q = refl
+
+pub lcd-at_true : (a : PpuCore) → (idx t : ℕ) → update_step a idx true t ≡ ly_turn (update a t)
+lcd-at_true a idx t = refl
+
+pub lcd-at_false : (a : PpuCore) → (idx t : ℕ) → update_step a idx false t ≡ mem_event (update a t) idx t
+lcd-at_false a idx t = refl
+
+pub lcd-trans : (x y z : PpuCore) → x ≡ y → y ≡ z → x ≡ z
+lcd-trans x y z h1 h2 = grind only (h1, h2)
+
+pub lcd-step_true : (a b c new : PpuCore) → (idx t : ℕ) → (f : Bool) → f ≡ true → b ≡ update a t
+    → c ≡ ly_event b → new ≡ record c { ev_ly = c.ly_time } → new ≡ update_step a idx f t
+lcd-step_true a b c new idx t f h h1 h2 h3 =
+  let c2 : c ≡ ly_event (update a t) = lcd-trans c (ly_event b) (ly_event (update a t)) h2 (ap ly_event h1) in
+  let n2 : new ≡ record (ly_event (update a t)) { ev_ly = (ly_event (update a t)).ly_time } =
+    lcd-trans new (record c { ev_ly = c.ly_time })
+      (record (ly_event (update a t)) { ev_ly = (ly_event (update a t)).ly_time }) h3
+      (ap (λ q. record q { ev_ly = q.ly_time }) c2) in
+  let s2 : update_step a idx true t ≡ update_step a idx f t = ap (λ g. update_step a idx g t) (sym h) in
+  lcd-trans new (update_step a idx true t) (update_step a idx f t) n2 s2
+
+pub lcd-step_false : (a b new : PpuCore) → (idx t : ℕ) → (f : Bool) → f ≡ false → b ≡ update a t
+    → new ≡ mem_event b idx t → new ≡ update_step a idx f t
+lcd-step_false a b new idx t f h h1 h2 =
+  let n2 : new ≡ mem_event (update a t) idx t =
+    lcd-trans new (mem_event b idx t) (mem_event (update a t) idx t) h2 (ap (λ q. mem_event q idx t) h1) in
+  let s2 : update_step a idx false t ≡ update_step a idx f t = ap (λ g. update_step a idx g t) (sym h) in
+  lcd-trans new (update_step a idx false t) (update_step a idx f t) n2 s2
+
+-- Two values of one term are equal.
+pub lcd-join : (x y z : PpuCore) → x ≡ y → x ≡ z → y ≡ z
+lcd-join x y z h1 h2 = grind only (h1, h2)
+
+-- The last catch-up of the renderer, from the loop's end.
+pub lcd-last : (new lp ul whole : PpuCore) → (tc : ℕ) → new ≡ update lp tc → lp ≡ ul
+    → whole ≡ update ul tc → new ≡ whole
+lcd-last new lp ul whole tc h1 h2 h3 =
+  let h4 : new ≡ update ul tc = lcd-trans new (update lp tc) (update ul tc) h1 (ap (λ q. update q tc) h2) in
+  lcd-join (update ul tc) new whole (lcd-join new (update ul tc) new h4 refl) (lcd-join whole (update ul tc) whole h3 refl)
+
+pub lcd-update_step-returns {𝓁} : lcd-update_step-returns-goal {𝓁}
+lcd-update_step-returns known =
+  elim known.if-ly_first.branch [
+      inl way ↦
+        lcd-step_true (core known.args.p.old) (core known.borrow-update.new)
+          (core way.borrow-ly_event.new) (core known.args.p.new) known.args.idx known.args.t
+          known.args.ly_first way.if-ly_first.is known.update.ensures.value
+          way.ly_event.ensures.value (ap core way.end-p)
+    | inr way ↦
+        lcd-step_false (core known.args.p.old) (core known.borrow-update.new)
+          (core known.args.p.new) known.args.idx known.args.t known.args.ly_first
+          way.if-ly_first.is known.update.ensures.value way.mem_event.ensures.value
+  ]
+
+pub lcd-update_step-returns-clause-unnamed-2 {𝓁} : lcd-update_step-returns-clause-unnamed-2-goal {𝓁}
+lcd-update_step-returns-clause-unnamed-2 known =
+  elim known.if-ly_first.branch [
+      inl way ↦ grind (known.update.ensures.unnamed-2, way.ly_event.ensures.unnamed-2, way.end-p)
+    | inr way ↦ grind (known.update.ensures.unnamed-2, way.mem_event.ensures.unnamed-2)
+  ]
+
+-- The loop of the specification stays where the next event is past `tc`.
+pub lcd-update_loop_stop : (k : ℕ) (p : PpuCore) (tc : ℕ)
+    → ltb tc (cond (leb p.ev_ly (next_mem_event p).0) p.ev_ly (next_mem_event p).0) ≡ true
+    → update_loop k p tc ≡ p
+lcd-update_loop_stop zero p tc _ = refl
+lcd-update_loop_stop (suc k) p tc h =
+  lcd-pick_true (ltb tc (cond (leb p.ev_ly (next_mem_event p).0) p.ev_ly (next_mem_event p).0)) p
+    (update_loop k (update_step p (next_mem_event p).1 (leb p.ev_ly (next_mem_event p).0)
+      (cond (leb p.ev_ly (next_mem_event p).0) p.ev_ly (next_mem_event p).0)) tc) h
+
+pub lcd-catch_off : (p : PpuCore) (tc : ℕ) → lcd_off p ≡ true → catch_up p tc ≡ p
+unfolding catch_up
+lcd-catch_off p tc h = lcd-pick_true (lcd_off p) p (update (update_loop 10000 p tc) tc) h
+
+pub lcd-catch_on : (p : PpuCore) (tc : ℕ) → lcd_off p ≡ false
+    → catch_up p tc ≡ update (update_loop 10000 p tc) tc
+unfolding catch_up
+lcd-catch_on p tc h = lcd-pick_false (lcd_off p) p (update (update_loop 10000 p tc) tc) h
+
+pub lcd-update-returns-then-lcdc-eq0 {𝓁} : lcd-update-returns-then-lcdc-eq0-goal {𝓁}
+lcd-update-returns-then-lcdc-eq0 known =
+  let off : lcd_off (core known.args.p.old) ≡ true = grind only (lcd_off, known.if-lcdc-eq0.is) in
+  let c : catch_up (core known.args.p.old) known.args.cc ≡ core known.args.p.old =
+    lcd-catch_off (core known.args.p.old) known.args.cc off in
+  let e : core known.args.p.new ≡ core known.args.p.old = ap core known.end-p in
+  grind only (c, e)
+
+pub lcd-update-returns {𝓁} : lcd-update-returns-goal {𝓁}
+lcd-update-returns known =
+  let stop : update_loop (10000 - known.loop-guard.guard) (core known.loop-guard.p) known.args.cc
+      ≡ core known.loop-guard.p =
+    elim known.after-loop-guard.branch [
+      inl way ↦ lcd-update_loop_stop (10000 - known.loop-guard.guard) (core known.loop-guard.p)
+        known.args.cc
+        (elim way.if-ly_first.branch [
+            inl w ↦ grind (w.if-ly_first.is, w.t-is, way.ly_first.is,
+              way.next_mem_event-mem_time.ensures.value, way.if-cc-t.is, cond, core)
+          | inr w ↦ grind (w.if-ly_first.is, w.t-is, way.ly_first.is,
+              way.next_mem_event-mem_time.ensures.value, way.if-cc-t.is, cond, core)
+        ])
+    | inr way ↦
+        let z : 10000 - known.loop-guard.guard ≡ 0 = omega only (way.loop-guard-test.is) in
+        grind (z, update_loop)
+    ] in
+  let on : lcd_off (core known.args.p.old) ≡ false = grind only (lcd_off, known.if-lcdc-eq0.is) in
+  let c : catch_up (core known.args.p.old) known.args.cc
+      ≡ update (update_loop 10000 (core known.args.p.old) known.args.cc) known.args.cc =
+    lcd-catch_on (core known.args.p.old) known.args.cc on in
+  let inv : update_loop (10000 - known.loop-guard.guard) (core known.loop-guard.p) known.args.cc
+      ≡ update_loop 10000 (core known.args.p.old) known.args.cc = known.loop-guard.invariant.0 in
+  let e : core known.args.p.new ≡ update (core known.loop-guard.p) known.args.cc =
+    known.update.ensures.value in
+  let same : core known.loop-guard.p ≡ update_loop 10000 (core known.args.p.old) known.args.cc =
+    lcd-join (update_loop (10000 - known.loop-guard.guard) (core known.loop-guard.p) known.args.cc)
+      (core known.loop-guard.p) (update_loop 10000 (core known.args.p.old) known.args.cc) stop inv in
+  lcd-last (core known.args.p.new) (core known.loop-guard.p)
+    (update_loop 10000 (core known.args.p.old) known.args.cc)
+    (catch_up (core known.args.p.old) known.args.cc) known.args.cc e same c
+
+pub lcd-update-loop-guard-init {𝓁} : lcd-update-loop-guard-init-goal {𝓁}
+lcd-update-loop-guard-init known = (refl, omega, refl, refl)
+
+-- One turn of the loop of the specification, whatever names its event, order and time have.
+pub lcd-update_loop_go : (k : ℕ) (p q : PpuCore) (tc i : ℕ) (f : Bool) (t : ℕ)
+    → i ≡ (next_mem_event p).1 → f ≡ leb p.ev_ly (next_mem_event p).0
+    → t ≡ cond f p.ev_ly (next_mem_event p).0 → ltb tc t ≡ false → q ≡ update_step p i f t
+    → update_loop (suc k) p tc ≡ update_loop k q tc
+lcd-update_loop_go k p q tc i f t hi hf ht hlt hq =
+  let me : ℕ = (next_mem_event p).0 in
+  let lf : Bool = leb p.ev_ly (next_mem_event p).0 in
+  let t0 : ℕ = cond (leb p.ev_ly (next_mem_event p).0) p.ev_ly (next_mem_event p).0 in
+  let ht0 : t ≡ t0 = lcd-tr ht (ap (λ g. cond g p.ev_ly (next_mem_event p).0) hf) in
+  let h0 : ltb tc t0 ≡ false = lcd-tr (ap (λ x. ltb tc x) (sym ht0)) hlt in
+  let turn : update_loop (suc k) p tc
+      ≡ update_loop k (update_step p (next_mem_event p).1 lf t0) tc =
+    lcd-pick_false (ltb tc t0) p (update_loop k (update_step p (next_mem_event p).1 lf t0) tc) h0 in
+  let u1 : update_step p (next_mem_event p).1 lf t0 ≡ update_step p i lf t0 =
+    ap (λ x. update_step p x lf t0) (sym hi) in
+  let u2 : update_step p i lf t0 ≡ update_step p i f t0 = ap (λ x. update_step p i x t0) (sym hf) in
+  let u3 : update_step p i f t0 ≡ update_step p i f t = ap (λ x. update_step p i f x) (sym ht0) in
+  let u : update_step p (next_mem_event p).1 lf t0 ≡ q = lcd-tr u1 (lcd-tr u2 (lcd-tr u3 (sym hq))) in
+  lcd-tr turn (ap (λ x. update_loop k x tc) u)
+
+pub lcd-update-loop-guard-preserved {𝓁} : lcd-update-loop-guard-preserved-goal {𝓁}
+lcd-update-loop-guard-preserved known =
+  let p : PpuCore = core known.loop-guard.p in
+  let q : PpuCore = core known.borrow-update_step.new in
+  let tc : ℕ = known.args.cc in
+  let g : ℕ = known.loop-guard.guard in
+  let me : ℕ × ℕ = (known.next_mem_event-mem_time.result.0, known.next_mem_event-mem_time.result.1) in
+  let f : Bool = known.ly_first.result in
+  let t : ℕ = known.if-ly_first.t in
+  let hm0 : known.next_mem_event-mem_time.result.0 ≡ (next_mem_event p).0 =
+    ap (λ x. x.0) known.next_mem_event-mem_time.ensures.value in
+  let hi : known.next_mem_event-mem_time.result.1 ≡ (next_mem_event p).1 =
+    ap (λ x. x.1) known.next_mem_event-mem_time.ensures.value in
+  let hf : f ≡ leb p.ev_ly (next_mem_event p).0 =
+    lcd-tr known.ly_first.is (ap (λ x. leb p.ev_ly x) hm0) in
+  let ht : t ≡ cond f p.ev_ly (next_mem_event p).0 =
+    elim known.if-ly_first.branch [
+      inl way ↦ lcd-tr way.t-is (ap (λ b. cond b p.ev_ly (next_mem_event p).0) (sym way.if-ly_first.is))
+    | inr way ↦ lcd-tr (lcd-tr way.t-is hm0)
+        (ap (λ b. cond b p.ev_ly (next_mem_event p).0) (sym way.if-ly_first.is))
+    ] in
+  let hlt : ltb tc t ≡ false = grind only (known.if-cc-t.is) in
+  let hq : q ≡ update_step p known.next_mem_event-mem_time.result.1 f t = known.update_step.ensures.value in
+  let step : update_loop (suc (10000 - (g + 1))) p tc ≡ update_loop (10000 - (g + 1)) q tc =
+    lcd-update_loop_go (10000 - (g + 1)) p q tc known.next_mem_event-mem_time.result.1 f t hi hf ht hlt hq in
+  let n : 10000 - g ≡ suc (10000 - (g + 1)) = omega only (known.loop-guard-test.is) in
+  let back : update_loop (10000 - g) p tc ≡ update_loop (10000 - (g + 1)) q tc =
+    lcd-tr (ap (λ k. update_loop k p tc) n) step in
+  (lcd-tr (sym back) known.loop-guard.invariant.0,
+   omega only (known.loop-guard-test.is),
+   lcd-tr known.update_step.ensures.unnamed-2.0 known.loop-guard.invariant.2,
+   lcd-tr known.update_step.ensures.unnamed-2.1 known.loop-guard.invariant.3)
+
+pub lcd-update-returns-clause-unnamed-2 {𝓁} : lcd-update-returns-clause-unnamed-2-goal {𝓁}
+lcd-update-returns-clause-unnamed-2 known =
+  (lcd-tr known.update.ensures.unnamed-2.0 known.loop-guard.invariant.2,
+   lcd-tr known.update.ensures.unnamed-2.1 known.loop-guard.invariant.3)
+
+-- ---- write_reg: one register each, the rest in write_reg_high.
+
+pub lcd-reg_high : (p : PpuCore) (addr v tc : ℕ) → eqb addr 65344 ≡ false → eqb addr 65345 ≡ false
+    → eqb addr 65346 ≡ false → eqb addr 65347 ≡ false → eqb addr 65349 ≡ false
+    → write_reg p addr v tc ≡ write_reg_high p addr v tc
+lcd-reg_high p addr v tc h1 h2 h3 h4 h5 =
+  let c5 : PpuCore = cond (eqb addr 65349) (reg_lyc p v tc) (write_reg_high p addr v tc) in
+  let c4 : PpuCore = cond (eqb addr 65347) (reg_scx p v tc) c5 in
+  let c3 : PpuCore = cond (eqb addr 65346) (reg_scy p v tc) c4 in
+  let c2 : PpuCore = cond (eqb addr 65345) (write_stat p v tc) c3 in
+  lcd-tr (lcd-pick_false (eqb addr 65344) (write_lcdc p v tc) c2 h1)
+    (lcd-tr (lcd-pick_false (eqb addr 65345) (write_stat p v tc) c3 h2)
+      (lcd-tr (lcd-pick_false (eqb addr 65346) (reg_scy p v tc) c4 h3)
+        (lcd-tr (lcd-pick_false (eqb addr 65347) (reg_scx p v tc) c5 h4)
+          (lcd-pick_false (eqb addr 65349) (reg_lyc p v tc) (write_reg_high p addr v tc) h5))))
+
+pub lcd-write_reg-returns {𝓁} : lcd-write_reg-returns-goal {𝓁}
+lcd-write_reg-returns known =
+  elim known.match-addr.branch [
+      inl way ↦
+        lcd-tr way.write_lcdc.ensures.value
+          (ap (λ a. write_reg (core known.args.p.old) a known.args.v known.args.cc) (sym way.in_65344.is))
+    | inr (inl way) ↦
+        lcd-tr way.write_stat.ensures.value
+          (ap (λ a. write_reg (core known.args.p.old) a known.args.v known.args.cc) (sym way.in_65345.is))
+    | inr (inr (inl way)) ↦
+        lcd-tr way.reg_scy.ensures.value
+          (ap (λ a. write_reg (core known.args.p.old) a known.args.v known.args.cc) (sym way.in_65346.is))
+    | inr (inr (inr (inl way))) ↦
+        lcd-tr way.reg_scx.ensures.value
+          (ap (λ a. write_reg (core known.args.p.old) a known.args.v known.args.cc) (sym way.in_65347.is))
+    | inr (inr (inr (inr (inl way)))) ↦
+        lcd-tr way.reg_lyc.ensures.value
+          (ap (λ a. write_reg (core known.args.p.old) a known.args.v known.args.cc) (sym way.in_65349.is))
+    | inr (inr (inr (inr (inr way)))) ↦
+        let h1 : eqb known.args.addr 65344 ≡ false = grind (way.in_default.is) in
+        let h2 : eqb known.args.addr 65345 ≡ false = grind (way.in_default.is) in
+        let h3 : eqb known.args.addr 65346 ≡ false = grind (way.in_default.is) in
+        let h4 : eqb known.args.addr 65347 ≡ false = grind (way.in_default.is) in
+        let h5 : eqb known.args.addr 65349 ≡ false = grind (way.in_default.is) in
+        lcd-tr way.write_reg_high.ensures.value
+          (sym (lcd-reg_high (core known.args.p.old) known.args.addr known.args.v known.args.cc
+            h1 h2 h3 h4 h5))
+  ]
+
+-- ---- LCDC.
+
+pub lcd-power_on-returns {𝓁} : lcd-power_on-returns-goal {𝓁}
+unfolding replicate
+lcd-power_on-returns known =
+  let a : PpuCore = lyc_lcd_reset (core known.args.p.old) in
+  let e1 : core known.borrow-lyc_lcd_reset.new ≡ a = known.lyc_lcd_reset.ensures.value in
+  let x : ℕ = known.element-p-ev.value in
+  let g : ev_at a 5 ≡ x = grind only (ev_at, e1, known.element-p-ev.is, core) in
+  let cleared : PpuCore → ℕ → PpuCore =
+    λ q y. record (record q { ms_lyc = q.lyc_src }) { ev = set no_events 5 y } in
+  let m : cleared (core known.borrow-lyc_lcd_reset.new) x ≡ power_clear (record a { ms_lyc = a.lyc_src }) =
+    lcd-tr (ap (λ q. cleared q x) e1) (ap (λ y. cleared a y) (sym g)) in
+  lcd-tr known.schedule_all.ensures.value
+    (ap (λ q. schedule_all q known.args.cc false) m)
+
+pub lcd-lcdc_power-returns {𝓁} : lcd-lcdc_power-returns-goal {𝓁}
+unfolding replicate
+lcd-lcdc_power-returns known =
+  let q : PpuCore = core known.args.p.old in
+  let off : PpuCore = record q { ev = no_events } in
+  let d : ℕ = known.args.data in
+  let tc : ℕ = known.args.cc in
+  elim known.if-data-ne0.branch [
+      inl way ↦
+        let h : eqb (bit_and d 128) 0 ≡ false = grind only (way.if-data-ne0.is) in
+        lcd-tr way.power_on.ensures.value
+          (sym (lcd-pick_false (eqb (bit_and d 128) 0) off (power_on q tc) h))
+    | inr way ↦
+        let h : eqb (bit_and d 128) 0 ≡ true = grind only (way.if-data-ne0.is) in
+        let e : core known.args.p.new ≡ off = ap core way.end-p in
+        lcd-tr e (sym (lcd-pick_true (eqb (bit_and d 128) 0) off (power_on q tc) h))
+  ]
+
+pub lcd-write_lcdc-returns {𝓁} : lcd-write_lcdc-returns-goal {𝓁}
+lcd-write_lcdc-returns known =
+  let o : PpuCore = core known.args.p.old in
+  let d : ℕ = known.args.data in
+  let tc : ℕ = known.args.cc in
+  let mid : core known.if-io_lcdc-ne0.p ≡ lcdc_written o d tc =
+    elim known.if-io_lcdc-ne0.branch [
+        inl way ↦
+          let h : changed o.io_lcdc d 128 ≡ true = grind only (changed, way.if-io_lcdc-ne0.is) in
+          let e : core way.borrow-lcdc_switch.new
+              ≡ lcdc_switch_from (lcdc_stat o d tc) d tc =
+            lcd-tr way.lcdc_switch.ensures.value
+              (ap (λ r. lcdc_switch_from r d tc) way.lcdc_stat-stat.ensures.value) in
+          lcd-tr (ap core way.p-is) (lcd-tr e
+            (sym (lcd-pick_true (changed o.io_lcdc d 128)
+              (lcdc_switch_from (lcdc_stat o d tc) d tc) (lcdc_change o d tc) h)))
+      | inr way ↦
+          let h : changed o.io_lcdc d 128 ≡ false = grind only (changed, way.if-io_lcdc-ne0.is) in
+          lcd-tr (ap core way.p-is) (lcd-tr way.lcdc_change.ensures.value
+            (sym (lcd-pick_false (changed o.io_lcdc d 128)
+              (lcdc_switch_from (lcdc_stat o d tc) d tc) (lcdc_change o d tc) h)))
+    ] in
+  let ne : eqb o.io_lcdc d ≡ false = grind only (known.if-io_lcdc-data.is) in
+  let e : core known.args.p.new ≡ lcdc_store (core known.if-io_lcdc-ne0.p) d = ap core known.end-p in
+  lcd-tr e (lcd-tr (ap (λ q. lcdc_store q d) mid)
+    (sym (lcd-pick_false (eqb o.io_lcdc d) o (lcdc_store (lcdc_written o d tc) d) ne)))
+
+-- ---- cpu_write: VRAM and OAM.
+
+pub lcd-cpu_write-returns-then-addr-le40959 {𝓁} : lcd-cpu_write-returns-then-addr-le40959-goal {𝓁}
+lcd-cpu_write-returns-then-addr-le40959 known =
+  let o : PpuCore = core known.args.p.old in
+  let addr : ℕ = known.args.addr in
+  let v : ℕ = known.args.v in
+  let h : leb 32768 addr && leb addr 40959 ≡ true =
+    grind only (known.if-addr-ge32768.is, known.if-addr-le40959.is) in
+  let e : core known.args.p.new ≡ vram_written (vram_writable o o.cc) o.cc addr v =
+    lcd-tr known.vram_written.ensures.value
+      (ap (λ r. vram_written r o.cc addr v) known.vram_writable-ok.ensures.value) in
+  lcd-tr e (sym (lcd-pick_true (leb 32768 addr && leb addr 40959)
+    (vram_written (vram_writable o o.cc) o.cc addr v)
+    (cond (leb 65024 addr && leb addr 65279)
+      (oam_written (oam_writable o o.cc) o.cc (bit_and addr 255) v)
+      (write_reg o addr v o.cc)) h))
+
+pub lcd-cpu_write-returns-then-addr-le65279 {𝓁} : lcd-cpu_write-returns-then-addr-le65279-goal {𝓁}
+lcd-cpu_write-returns-then-addr-le65279 known =
+  let o : PpuCore = core known.args.p.old in
+  let addr : ℕ = known.args.addr in
+  let v : ℕ = known.args.v in
+  let h1 : leb 32768 addr && leb addr 40959 ≡ false =
+    elim known.not-then-addr-ge32768.branch [
+      inl way ↦ grind only (way.if-addr-ge32768.is)
+    | inr way ↦ grind only (way.if-addr-ge32768.is, way.if-addr-le40959.is)
+    ] in
+  let h2 : leb 65024 addr && leb addr 65279 ≡ true =
+    grind only (known.if-addr-ge65024.is, known.if-addr-le65279.is) in
+  let e : core known.args.p.new ≡ oam_written (oam_writable o o.cc) o.cc (bit_and addr 255) v =
+    lcd-tr known.oam_written.ensures.value
+      (ap (λ r. oam_written r o.cc (bit_and addr 255) v) known.oam_writable-ok.ensures.value) in
+  lcd-tr e (lcd-tr
+    (sym (lcd-pick_true (leb 65024 addr && leb addr 65279)
+      (oam_written (oam_writable o o.cc) o.cc (bit_and addr 255) v)
+      (write_reg o addr v o.cc) h2))
+    (sym (lcd-pick_false (leb 32768 addr && leb addr 40959)
+      (vram_written (vram_writable o o.cc) o.cc addr v)
+      (cond (leb 65024 addr && leb addr 65279)
+        (oam_written (oam_writable o o.cc) o.cc (bit_and addr 255) v)
+        (write_reg o addr v o.cc)) h1)))

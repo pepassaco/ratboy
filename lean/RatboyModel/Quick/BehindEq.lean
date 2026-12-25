@@ -652,22 +652,31 @@ theorem dots_to_event_pos (gb : Gb P A) : 0 < dots_to_event gb := by
   refine e _ ?_
   cases QuickPpu.ds gb.ppu <;> simp
 
+/-- `n` dots keep `Good` while the clock has room, and move the clock by at most `2 n`. -/
+theorem good_iter {Good : Gb P A → Prop} (law : BulkPpu Good) : ∀ (n : Nat) (x : Gb P A), Good x →
+    (DmaPpu.cc x.ppu).toNat + 2 * n < ROOM →
+    Good (iter ppu_dot n x) ∧ (DmaPpu.cc (iter ppu_dot n x).ppu).toNat ≤ (DmaPpu.cc x.ppu).toNat + 2 * n := by
+  intro n
+  induction n with
+  | zero => intro x h _; exact ⟨h, Nat.le_refl _⟩
+  | succ n ih =>
+    intro x h r
+    have g1 := law.good_dot x h (by omega)
+    have c1 := law.cc_dot x h
+    have i := ih (ppu_dot x) g1 (by omega)
+    exact ⟨i.1, by show (DmaPpu.cc (iter ppu_dot n (ppu_dot x)).ppu).toNat ≤ _; omega⟩
+
 theorem ppu_dots_loop_eq (chunk : Bool) (Good : Gb P A → Prop) (law : BulkPpu Good) :
-    ∀ (fuel left : Nat) (gb : Gb P A), Good gb → left ≤ fuel →
-      ppu_dots_loop chunk fuel left gb = iter ppu_dot left gb := by
-  have good_iter : ∀ (n : Nat) (x : Gb P A), Good x → Good (iter ppu_dot n x) := by
-    intro n
-    induction n with
-    | zero => intro x h; exact h
-    | succ n ih => intro x h; exact ih _ (law.good_dot x h)
+    ∀ (fuel left : Nat) (gb : Gb P A), Good gb → (DmaPpu.cc gb.ppu).toNat + 2 * left < ROOM →
+      left ≤ fuel → ppu_dots_loop chunk fuel left gb = iter ppu_dot left gb := by
   intro fuel
   induction fuel with
   | zero =>
-    intro left gb _ h
+    intro left gb _ _ h
     have : left = 0 := by omega
     subst this; rfl
   | succ fuel ih =>
-    intro left gb hg hl
+    intro left gb hg hr hl
     unfold ppu_dots_loop
     split
     · rename_i h; subst h; rfl
@@ -687,10 +696,11 @@ theorem ppu_dots_loop_eq (chunk : Bool) (Good : Gb P A → Prop) (law : BulkPpu 
       · refine ⟨?_, ?_, ?_⟩ <;> omega
     have step : ppu_dot { gb with ppu := QuickPpu.skip gb.ppu (UInt64.ofNat (ds_step gb * (k - 1))) } =
         iter ppu_dot k gb := by
-      rw [← law.quiet gb (k - 1) hg (by omega)]
+      rw [← law.quiet gb (k - 1) hg (by omega) (by omega)]
       congr 1
       omega
-    rw [step, ih (left - k) _ (good_iter k gb hg) (by omega), ← iter_add]
+    have gi := good_iter law k gb hg (by omega)
+    rw [step, ih (left - k) _ gi.1 (by omega) (by omega), ← iter_add]
     congr 1
     omega
 
@@ -736,7 +746,8 @@ theorem flushed_eq_run_t (chunk : Bool) (Good : Gb P A → Prop) (law : BulkPpu 
     (hlen : gb.counters.ticks.toNat - q.synced.toNat = n * ticks_per_t gb)
     (hc : gb.cart = iter Cart.Cart.tick
       (hits gb.tick_phase.toNat (q.cart_at.toNat - q.synced.toNat) 256) cart0)
-    (howed : q.apu_owed.toNat + hits gb.tick_phase.toNat (n * ticks_per_t gb) 2 < 2 ^ 64) :
+    (howed : q.apu_owed.toNat + hits gb.tick_phase.toNat (n * ticks_per_t gb) 2 < 2 ^ 64)
+    (hroom : (DmaPpu.cc gb.ppu).toNat + 2 * (n * ticks_per_t gb) < ROOM) :
     flushed chunk q gb =
       run_t n { gb with counters := { gb.counters with ticks := q.synced }, cart := cart0,
                         apu := iter ClockApu.tick q.apu_owed.toNat gb.apu } := by
@@ -840,9 +851,22 @@ theorem flushed_eq_run_t (chunk : Bool) (Good : Gb P A → Prop) (law : BulkPpu 
         unfold C; split <;> rfl
     rw [this]
   have ph' : ({ gb with cart := cartN } : Gb P A).tick_phase = gb.tick_phase := rfl
+  have pp : (counters_sync n ({ gb with cart := cartN } : Gb P A)).ppu = gb.ppu := by
+    rw [← C_iter]
+    have : ∀ (m : Nat) (x : Gb P A), (iter C m x).ppu = x.ppu := by
+      intro m
+      induction m with
+      | zero => intro x; rfl
+      | succ m ih =>
+        intro x
+        refine (ih (C x)).trans ?_
+        unfold C; split <;> rfl
+    rw [this]
+  have hle : hits gb.tick_phase.toNat len 2 ≤ len := by
+    unfold hits; dsimp only; split <;> omega
   rw [ph', show ppu_dots chunk (hits gb.tick_phase.toNat len 2) (counters_sync n { gb with cart := cartN }) =
       iter ppu_dot (hits gb.tick_phase.toNat len 2) (counters_sync n { gb with cart := cartN }) from
-    ppu_dots_loop_eq chunk Good law _ _ _ good (Nat.le_refl _)]
+    ppu_dots_loop_eq chunk Good law _ _ _ good (by rw [pp]; omega) (Nat.le_refl _)]
   -- the reference side
   generalize hg0 : ({ gb with counters := { gb.counters with ticks := q.synced }, cart := cart0, apu := iter ClockApu.tick q.apu_owed.toNat gb.apu } : Gb P A) = g0
   have tpt0 : ticks_per_t g0 = ticks_per_t gb := by rw [← hg0]; rfl

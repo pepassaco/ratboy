@@ -22,10 +22,23 @@ theorem halt_check_hold (gb : Gb P A) : (Hdma.halt_check gb).ppu_irq_hold = gb.p
   · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
+/-- A held request IE does not enable does not change what the CPU is shown. -/
+theorem and_or_hold (a b c : UInt8) (h : c &&& a = 0) : a &&& (b ||| c) &&& 0x1F = a &&& b &&& 0x1F := by
+  apply UInt8.toBitVec_inj.mp
+  have h' := congrArg UInt8.toBitVec h
+  simp only [UInt8.toBitVec_and, UInt8.toBitVec_or] at h' ⊢
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have := congrArg (fun x => x.getLsbD i) h'
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_or] at this ⊢
+  simp at this
+  revert this
+  cases a.toBitVec.getLsbD i <;> cases b.toBitVec.getLsbD i <;> cases c.toBitVec.getLsbD i <;> simp
+
 /-- **`complete` is `complete_cpu`**, with `hdma.no_irq` and `ppu_irq_hold` clear, no
 acknowledgement in this M-cycle, the CPU not stopped by it, and no speed-switch pause. -/
 theorem complete_eq (gb : Gb P A) (data : UInt8) (hnoirq : gb.hdma.no_irq = false)
-    (hhold : gb.ppu_irq_hold = 0) (hpause : gb.switch_pause = 0)
+    (hhold : gb.ppu_irq_hold &&& gb.ie = 0) (hpause : gb.switch_pause = 0)
     (hack : (complete gb data).cpu.irq_ack = none)
     (hstop : (complete gb data).cpu.phase ≠ .stopped) :
     complete_cpu gb data = complete gb data := by
@@ -50,8 +63,8 @@ theorem complete_eq (gb : Gb P A) (data : UInt8) (hnoirq : gb.hdma.no_irq = fals
     rw [hnoirq, if_neg Bool.false_ne_true, e0]
     split
     · obtain ⟨h1, h2, h3, _, _⟩ := halt_check_hold gb
-      simp only [h1, hhold, UInt8.or_zero]
-      rw [← h3]
+      simp only [h1, h2, h3]
+      rw [and_or_hold _ _ _ hhold]
     · rfl
   unfold complete_cpu
   rw [core]

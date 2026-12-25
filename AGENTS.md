@@ -107,6 +107,10 @@ Many agents build the same tree at once, so one broken file blocks everyone.
   (`{ a := .., b := .. }`), not `⟨..⟩`, so a new field elsewhere does not break your proof.
 - Proofs use only the axioms `propext` and `Quot.sound`; CI rejects `Classical.choice` and `sorry`.
   `beq_self_eq_true` on `UInt*` and `simp` on `if` conditions or `Bool` goals can pull in `Classical.choice`.
+- Full test suites (test_quick with RATBOY_QUICK_ALL, the unfiltered test_gambatte/test_screens/test_mooneye) are run
+  only by the `suite-runner` agent, continuously on a snapshot of the shared tree (latest results in
+  F:\ratboy-ref\runner\latest.md; ask it for a run after a landing). Other agents run filtered subsets
+  (RATBOY_FILTER) covering their change, plus ppucheck/quickcheck at moderate size.
 - In `proofs/Invariants.antt`, every `from` line goes in the header block at the top (AnTT requires it), not next to
   your new records; method invariants are named `impl-<Type>-<method>-given`.
 - Edit shared files (`lib.rt`, `Lib.antt`, `export.py`, `RatboyModel.lean`, docs) with targeted edits after

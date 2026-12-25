@@ -1,0 +1,405 @@
+-- The M-cycle of crates/gb (clock.rt): the goals with branches. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod MCycle ⦃this_target : ThisTarget⦄ where
+
+from Rattle.gb.crate.needs use
+    clock-window-returns-clause-machine-goal, clock-hdma_cycle-returns-clause-machine-goal,
+    clock-m_cycle_hdma-returns-then-copying-clause-machine-goal, clock-m_cycle_hdma-returns-clause-machine-goal,
+    clock-m_cycle-returns-clause-machine-goal,
+    clock-m_cycle_body-returns-then-copying-clause-machine-goal,
+    clock-m_cycle_body-returns-then-stall-gt0-clause-machine-goal,
+    clock-m_cycle_body-returns-then-serves-clause-machine-goal,
+    clock-m_cycle_body-returns-clause-machine-goal,
+    clock-accessed-returns-clause-machine-goal, clock-cpu_access-returns-clause-machine-goal
+from Rattle.cpu.specs.State use Access, ARead, AWrite, AIdle
+from Rattle.gb.specs.GbMachineAbs use acc
+from Rattle.gb.specs.GbCycle use
+    accessed, access_data, before_access, prefetch_waits, dmg_oam_bug, complete_cpu
+from std.Path use ◌≡◌, subst, sym
+from RattleGenerated.Prelude use refl, true, false, inl, inr
+from std.Bool use Bool, cond, not
+from Prim.Native.Nat use ℕ, ◌<◌
+from native.Bool use ltb
+from Rattle.gb.specs.GbMachine use GbCore
+from Rattle.ppu.specs.PpuState use PpuState
+from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.cart.specs.CartAbs use hardware
+from Rattle.gb.specs.GbMachineAbs use gb, port, timing, apu_ops
+from Rattle.gb.specs.GbBusMachine use reads, cpu_read_result
+from Rattle.gb.specs.GbDmaMachine use copy_cycle, copy_cycle_result
+from Rattle.gb.specs.GbClock use run_t, m_cycle_tail, dmg_early_wake
+from Rattle.gb.specs.GbCycle use
+    window, hdma_cycle, m_cycle_hdma, m_cycle, m_cycle_run, body_after, body_runs, rendered,
+    prologue, stall_step, woken_cycle, body_cpu, serves, cpu_access, bytes_done, dma_stepped,
+    service_start, resume_step, resume_run, tail_cycle
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- ---- `m_cycle_body`, one lemma a way through it. ----
+
+pub body_copying : (g m : GbCore PpuState ApuCore) → m ≡ prologue port timing g → m.hdma.copying ≡ true
+    → (m ≡ body_after port timing apu_ops g) × (false ≡ body_runs port timing g)
+body_copying g m h c =
+  let p : (prologue port timing g).hdma.copying ≡ true = subst (λ x. x.hdma.copying ≡ true) h c in
+  ( subst (λ b. m ≡ cond b (prologue port timing g)
+        (cond (ltb 0 (prologue port timing g).stall) (stall_step port timing (prologue port timing g))
+          (body_cpu port timing apu_ops (woken_cycle port timing g)))) (sym p) h
+  , subst (λ b. false ≡ cond b false
+        (cond (ltb 0 (prologue port timing g).stall) true
+          (not (serves (woken_cycle port timing g))))) (sym p) refl )
+
+pub body_stalled : (g m r : GbCore PpuState ApuCore) → m ≡ prologue port timing g → m.hdma.copying ≡ false
+    → ltb 0 m.stall ≡ true → r ≡ stall_step port timing m
+    → (r ≡ body_after port timing apu_ops g) × (true ≡ body_runs port timing g)
+body_stalled g m r h c s k =
+  let p : (prologue port timing g).hdma.copying ≡ false = subst (λ x. x.hdma.copying ≡ false) h c in
+  let q : ltb 0 (prologue port timing g).stall ≡ true = subst (λ x. ltb 0 x.stall ≡ true) h s in
+  let k' : r ≡ stall_step port timing (prologue port timing g) = subst (λ x. r ≡ stall_step port timing x) h k in
+  ( subst (λ b. r ≡ cond b (prologue port timing g)
+        (cond (ltb 0 (prologue port timing g).stall) (stall_step port timing (prologue port timing g))
+          (body_cpu port timing apu_ops (woken_cycle port timing g)))) (sym p)
+      (subst (λ b. r ≡ cond b (stall_step port timing (prologue port timing g))
+          (body_cpu port timing apu_ops (woken_cycle port timing g))) (sym q) k')
+  , subst (λ b. true ≡ cond b false
+        (cond (ltb 0 (prologue port timing g).stall) true
+          (not (serves (woken_cycle port timing g))))) (sym p)
+      (subst (λ b. true ≡ cond b true (not (serves (woken_cycle port timing g)))) (sym q) refl) )
+
+pub body_served : (g m w : GbCore PpuState ApuCore) → m ≡ prologue port timing g → m.hdma.copying ≡ false
+    → ltb 0 m.stall ≡ false → w ≡ dmg_early_wake port m → serves w ≡ true
+    → (w ≡ body_after port timing apu_ops g) × (false ≡ body_runs port timing g)
+body_served g m w h c s k v =
+  let p : (prologue port timing g).hdma.copying ≡ false = subst (λ x. x.hdma.copying ≡ false) h c in
+  let q : ltb 0 (prologue port timing g).stall ≡ false = subst (λ x. ltb 0 x.stall ≡ false) h s in
+  let k' : w ≡ woken_cycle port timing g = subst (λ x. w ≡ dmg_early_wake port x) h k in
+  let v' : serves (woken_cycle port timing g) ≡ true = subst (λ x. serves x ≡ true) k' v in
+  ( subst (λ b. w ≡ cond b (prologue port timing g)
+        (cond (ltb 0 (prologue port timing g).stall) (stall_step port timing (prologue port timing g))
+          (body_cpu port timing apu_ops (woken_cycle port timing g)))) (sym p)
+      (subst (λ b. w ≡ cond b (stall_step port timing (prologue port timing g))
+          (body_cpu port timing apu_ops (woken_cycle port timing g))) (sym q)
+        (subst (λ b. w ≡ cond b (woken_cycle port timing g)
+            (cpu_access port timing apu_ops (woken_cycle port timing g))) (sym v') k'))
+  , subst (λ b. false ≡ cond b false
+        (cond (ltb 0 (prologue port timing g).stall) true
+          (not (serves (woken_cycle port timing g))))) (sym p)
+      (subst (λ b. false ≡ cond b true (not (serves (woken_cycle port timing g)))) (sym q)
+        (subst (λ b. false ≡ not b) (sym v') refl)) )
+
+pub body_ran : (g m w r : GbCore PpuState ApuCore) → m ≡ prologue port timing g → m.hdma.copying ≡ false
+    → ltb 0 m.stall ≡ false → w ≡ dmg_early_wake port m → serves w ≡ false
+    → r ≡ cpu_access port timing apu_ops w
+    → (r ≡ body_after port timing apu_ops g) × (true ≡ body_runs port timing g)
+body_ran g m w r h c s k v a =
+  let p : (prologue port timing g).hdma.copying ≡ false = subst (λ x. x.hdma.copying ≡ false) h c in
+  let q : ltb 0 (prologue port timing g).stall ≡ false = subst (λ x. ltb 0 x.stall ≡ false) h s in
+  let k' : w ≡ woken_cycle port timing g = subst (λ x. w ≡ dmg_early_wake port x) h k in
+  let v' : serves (woken_cycle port timing g) ≡ false = subst (λ x. serves x ≡ false) k' v in
+  let a' : r ≡ cpu_access port timing apu_ops (woken_cycle port timing g) =
+    subst (λ x. r ≡ cpu_access port timing apu_ops x) k' a in
+  ( subst (λ b. r ≡ cond b (prologue port timing g)
+        (cond (ltb 0 (prologue port timing g).stall) (stall_step port timing (prologue port timing g))
+          (body_cpu port timing apu_ops (woken_cycle port timing g)))) (sym p)
+      (subst (λ b. r ≡ cond b (stall_step port timing (prologue port timing g))
+          (body_cpu port timing apu_ops (woken_cycle port timing g))) (sym q)
+        (subst (λ b. r ≡ cond b (woken_cycle port timing g)
+            (cpu_access port timing apu_ops (woken_cycle port timing g))) (sym v') a'))
+  , subst (λ b. true ≡ cond b false
+        (cond (ltb 0 (prologue port timing g).stall) true
+          (not (serves (woken_cycle port timing g))))) (sym p)
+      (subst (λ b. true ≡ cond b true (not (serves (woken_cycle port timing g)))) (sym q)
+        (subst (λ b. true ≡ not b) (sym v') refl)) )
+
+pub clock-m_cycle_body-returns-then-copying-clause-machine {𝓁} : clock-m_cycle_body-returns-then-copying-clause-machine-goal {𝓁}
+clock-m_cycle_body-returns-then-copying-clause-machine known =
+  λ hw.
+    let g' = rendered port timing (gb known.args.gb.old) known.args.out.old.want_video in
+    let r = known.render_switch.ensures.machine in
+    let hw1 = subst (λ c. hardware c.mbc) (sym known.render_switch.ensures.kept) hw in
+    let p = known.prologue.ensures.machine hw1 in
+    let h : gb known.borrow-prologue.new ≡ prologue port timing g' =
+      subst (λ x. gb known.borrow-prologue.new ≡ prologue port timing x) r p.0 in
+    let b = body_copying g' (gb known.borrow-prologue.new) h known.if-copying.is in
+    ( subst (λ x. (gb x ≡ body_after port timing apu_ops g') × (false ≡ body_runs port timing g'))
+        (sym known.end-gb) b
+    , subst (λ x. hardware x.cart.mbc) (sym known.end-gb) p.1 )
+
+pub clock-m_cycle_body-returns-then-stall-gt0-clause-machine {𝓁} : clock-m_cycle_body-returns-then-stall-gt0-clause-machine-goal {𝓁}
+clock-m_cycle_body-returns-then-stall-gt0-clause-machine known =
+  λ hw.
+    let g' = rendered port timing (gb known.args.gb.old) known.args.out.old.want_video in
+    let r = known.render_switch.ensures.machine in
+    let hw1 = subst (λ c. hardware c.mbc) (sym known.render_switch.ensures.kept) hw in
+    let p = known.prologue.ensures.machine hw1 in
+    let h : gb known.borrow-prologue.new ≡ prologue port timing g' =
+      subst (λ x. gb known.borrow-prologue.new ≡ prologue port timing x) r p.0 in
+    let st = known.stall_step.ensures.machine p.1 in
+    let q : ltb 0 (gb known.borrow-prologue.new).stall ≡ true = grind (known.if-stall-gt0.is) in
+    ( body_stalled g' (gb known.borrow-prologue.new) (gb known.args.gb.new) h known.if-copying.is q st.0
+    , st.1 )
+
+pub clock-m_cycle_body-returns-then-serves-clause-machine {𝓁} : clock-m_cycle_body-returns-then-serves-clause-machine-goal {𝓁}
+clock-m_cycle_body-returns-then-serves-clause-machine known =
+  λ hw.
+    let g' = rendered port timing (gb known.args.gb.old) known.args.out.old.want_video in
+    let r = known.render_switch.ensures.machine in
+    let hw1 = subst (λ c. hardware c.mbc) (sym known.render_switch.ensures.kept) hw in
+    let p = known.prologue.ensures.machine hw1 in
+    let h : gb known.borrow-prologue.new ≡ prologue port timing g' =
+      subst (λ x. gb known.borrow-prologue.new ≡ prologue port timing x) r p.0 in
+    let q : ltb 0 (gb known.borrow-prologue.new).stall ≡ false = grind (known.if-stall-gt0.is) in
+    let w = known.dmg_early_wake.ensures.machine in
+    let v : serves (gb known.borrow-dmg_early_wake.new) ≡ true =
+      subst (λ x. x ≡ true) known.serves.ensures.machine known.if-serves.is in
+    let b = body_served g' (gb known.borrow-prologue.new) (gb known.borrow-dmg_early_wake.new)
+        h known.if-copying.is q w v in
+    ( subst (λ x. (gb x ≡ body_after port timing apu_ops g') × (false ≡ body_runs port timing g'))
+        (sym known.end-gb) b
+    , subst (λ x. hardware x.cart.mbc) (sym known.end-gb)
+        (subst (λ c. hardware c.mbc) (sym known.dmg_early_wake.ensures.kept) p.1) )
+
+pub clock-m_cycle_body-returns-clause-machine {𝓁} : clock-m_cycle_body-returns-clause-machine-goal {𝓁}
+clock-m_cycle_body-returns-clause-machine known =
+  λ hw.
+    let g' = rendered port timing (gb known.args.gb.old) known.args.out.old.want_video in
+    let r = known.render_switch.ensures.machine in
+    let hw1 = subst (λ c. hardware c.mbc) (sym known.render_switch.ensures.kept) hw in
+    let p = known.prologue.ensures.machine hw1 in
+    let h : gb known.borrow-prologue.new ≡ prologue port timing g' =
+      subst (λ x. gb known.borrow-prologue.new ≡ prologue port timing x) r p.0 in
+    let q : ltb 0 (gb known.borrow-prologue.new).stall ≡ false = grind (known.if-stall-gt0.is) in
+    let w = known.dmg_early_wake.ensures.machine in
+    let v : serves (gb known.borrow-dmg_early_wake.new) ≡ false =
+      subst (λ x. x ≡ false) known.serves.ensures.machine known.if-serves.is in
+    let a = known.cpu_access.ensures.machine
+        (subst (λ c. hardware c.mbc) (sym known.dmg_early_wake.ensures.kept) p.1) in
+    ( body_ran g' (gb known.borrow-prologue.new) (gb known.borrow-dmg_early_wake.new) (gb known.args.gb.new)
+        h known.if-copying.is q w v a.0
+    , a.1 )
+
+-- ---- `m_cycle`: the body, the T-cycles or the service, the tail. ----
+
+pub clock-m_cycle-returns-clause-machine {𝓁} : clock-m_cycle-returns-clause-machine-goal {𝓁}
+clock-m_cycle-returns-clause-machine known =
+  λ hw.
+    let g' = rendered port timing (gb known.args.gb.old) known.args.out.old.want_video in
+    let b = known.m_cycle_body.ensures.machine hw in
+    let mid = gb known.borrow-m_cycle_body-2.new in
+    let ran : (gb known.if-m_cycle_body.gb
+          ≡ m_cycle_run port timing apu_ops (body_after port timing apu_ops g') (body_runs port timing g'))
+        × hardware known.if-m_cycle_body.gb.cart.mbc =
+      elim known.if-m_cycle_body.branch [
+        inl way ↦
+          let s = way.run_t.ensures.machine b.1 in
+          let yes : body_runs port timing g' ≡ true =
+            subst (λ x. x ≡ true) b.0.1 way.if-m_cycle_body.is in
+          let e : mid ≡ body_after port timing apu_ops g' = b.0.0 in
+          let k : gb way.borrow-run_t-then-m_cycle_body.new
+              ≡ run_t 4 port timing apu_ops (body_after port timing apu_ops g') =
+            subst (λ x. gb way.borrow-run_t-then-m_cycle_body.new ≡ run_t 4 port timing apu_ops x) e s.0 in
+          ( subst (λ x. gb x ≡ m_cycle_run port timing apu_ops (body_after port timing apu_ops g')
+                  (body_runs port timing g')) (sym way.gb-is)
+              (subst (λ y. gb way.borrow-run_t-then-m_cycle_body.new
+                  ≡ m_cycle_run port timing apu_ops (body_after port timing apu_ops g') y) (sym yes) k)
+          , subst (λ x. hardware x.cart.mbc) (sym way.gb-is) s.1 )
+      | inr way ↦
+          let s = way.m_cycle_hdma.ensures.machine b.1 in
+          let no : body_runs port timing g' ≡ false =
+            subst (λ x. x ≡ false) b.0.1 way.if-m_cycle_body.is in
+          let e : mid ≡ body_after port timing apu_ops g' = b.0.0 in
+          let k : gb way.borrow-m_cycle_hdma-else-m_cycle_body.new
+              ≡ m_cycle_hdma port timing apu_ops (body_after port timing apu_ops g') =
+            subst (λ x. gb way.borrow-m_cycle_hdma-else-m_cycle_body.new
+                ≡ m_cycle_hdma port timing apu_ops x) e s.0 in
+          ( subst (λ x. gb x ≡ m_cycle_run port timing apu_ops (body_after port timing apu_ops g')
+                  (body_runs port timing g')) (sym way.gb-is)
+              (subst (λ y. gb way.borrow-m_cycle_hdma-else-m_cycle_body.new
+                  ≡ m_cycle_run port timing apu_ops (body_after port timing apu_ops g') y) (sym no) k)
+          , subst (λ x. hardware x.cart.mbc) (sym way.gb-is) s.1 )
+      ] in
+    ( subst (λ x. gb known.args.gb.new ≡ m_cycle_tail port x) ran.0 known.m_cycle_tail.ensures.machine
+    , subst (λ c. hardware c.mbc) (sym known.m_cycle_tail.ensures.kept) ran.1 )
+
+-- ---- An HDMA/GDMA service. ----
+
+pub clock-window-returns-clause-machine {𝓁} : clock-window-returns-clause-machine-goal {𝓁}
+clock-window-returns-clause-machine known =
+  λ hw.
+    let g = gb known.args.gb.old in
+    let c = known.copy_cycle.ensures.machine hw in
+    let a = known.copy_cycle.ensures.answer hw in
+    let h = known.copy_cycle.ensures.hw hw in
+    elim known.if-copy_cycle.branch [
+      inl way ↦
+        let yes : copy_cycle_result port timing apu_ops (reads timing apu_ops) g ≡ true =
+          subst (λ x. x ≡ true) a way.if-copy_cycle.is in
+        let base : gb known.args.gb.new ≡ bytes_done port (copy_cycle port timing apu_ops (reads timing apu_ops) g) =
+          subst (λ x. gb known.args.gb.new ≡ bytes_done port x) c way.bytes_done.ensures.machine in
+        ( subst (λ d. gb known.args.gb.new
+              ≡ cond d (bytes_done port (copy_cycle port timing apu_ops (reads timing apu_ops) g))
+                  (copy_cycle port timing apu_ops (reads timing apu_ops) g)) (sym yes) base
+        , subst (λ k. hardware k.mbc) (sym way.bytes_done.ensures.kept) h )
+    | inr way ↦
+        let no : copy_cycle_result port timing apu_ops (reads timing apu_ops) g ≡ false =
+          subst (λ x. x ≡ false) a way.if-copy_cycle.is in
+        ( subst (λ d. gb known.args.gb.new
+              ≡ cond d (bytes_done port (copy_cycle port timing apu_ops (reads timing apu_ops) g))
+                  (copy_cycle port timing apu_ops (reads timing apu_ops) g)) (sym no)
+            (subst (λ x. gb x ≡ copy_cycle port timing apu_ops (reads timing apu_ops) g) (sym way.end-gb) c)
+        , subst (λ x. hardware x.cart.mbc) (sym way.end-gb) h )
+    ]
+
+pub clock-m_cycle_hdma-returns-then-copying-clause-machine {𝓁} : clock-m_cycle_hdma-returns-then-copying-clause-machine-goal {𝓁}
+clock-m_cycle_hdma-returns-then-copying-clause-machine known =
+  λ hw.
+    let s = known.hdma_cycle.ensures.machine hw in
+    let g = gb known.args.gb.old in
+    ( subst (λ d. gb known.args.gb.new ≡ cond d (hdma_cycle port timing apu_ops g)
+          (window port timing apu_ops (service_start port timing apu_ops (dma_stepped port timing g))))
+        (sym known.if-copying.is) s.0
+    , s.1 )
+
+pub clock-m_cycle_hdma-returns-clause-machine {𝓁} : clock-m_cycle_hdma-returns-clause-machine-goal {𝓁}
+clock-m_cycle_hdma-returns-clause-machine known =
+  λ hw.
+    let g = gb known.args.gb.old in
+    let a = known.dma_stepped.ensures.machine hw in
+    let b = known.service_start.ensures.machine a.1 in
+    let c = known.window.ensures.machine b.1 in
+    let b' : gb known.borrow-service_start.new
+        ≡ service_start port timing apu_ops (dma_stepped port timing g) =
+      subst (λ x. gb known.borrow-service_start.new ≡ service_start port timing apu_ops x) a.0 b.0 in
+    ( subst (λ d. gb known.args.gb.new ≡ cond d (hdma_cycle port timing apu_ops g)
+          (window port timing apu_ops (service_start port timing apu_ops (dma_stepped port timing g))))
+        (sym known.if-copying.is)
+        (subst (λ x. gb known.args.gb.new ≡ window port timing apu_ops x) b' c.0)
+    , c.1 )
+
+pub clock-hdma_cycle-returns-clause-machine {𝓁} : clock-hdma_cycle-returns-clause-machine-goal {𝓁}
+clock-hdma_cycle-returns-clause-machine known =
+  λ hw.
+    let g = gb known.args.gb.old in
+    elim known.if-resume.branch [
+      inl way ↦
+        let a = way.resume_step.ensures.machine hw in
+        let b = way.resume_run.ensures.machine a.1 in
+        let k : gb known.args.gb.new ≡ resume_run port timing apu_ops (resume_step port timing g) =
+          subst (λ x. gb known.args.gb.new ≡ resume_run port timing apu_ops x) a.0 b.0 in
+        ( subst (λ d. gb known.args.gb.new ≡ cond d
+              (resume_run port timing apu_ops (resume_step port timing g))
+              (cond g.hdma.tail (tail_cycle port timing apu_ops g) (window port timing apu_ops g)))
+            (sym way.if-resume.is) k
+        , b.1 )
+    | inr way ↦
+        let done : (gb known.args.gb.new
+              ≡ cond g.hdma.tail (tail_cycle port timing apu_ops g) (window port timing apu_ops g))
+            × hardware known.args.gb.new.cart.mbc =
+          elim way.if-tail.branch [
+            inl w ↦
+              let s = w.tail_cycle.ensures.machine hw in
+              ( subst (λ d. gb known.args.gb.new
+                    ≡ cond d (tail_cycle port timing apu_ops g) (window port timing apu_ops g))
+                  (sym w.if-tail.is) s.0
+              , s.1 )
+          | inr w ↦
+              let s = w.window.ensures.machine hw in
+              ( subst (λ d. gb known.args.gb.new
+                    ≡ cond d (tail_cycle port timing apu_ops g) (window port timing apu_ops g))
+                  (sym w.if-tail.is) s.0
+              , s.1 )
+          ] in
+        ( subst (λ d. gb known.args.gb.new ≡ cond d
+              (resume_run port timing apu_ops (resume_step port timing g))
+              (cond g.hdma.tail (tail_cycle port timing apu_ops g) (window port timing apu_ops g)))
+            (sym way.if-resume.is) done.0
+        , done.1 )
+    ]
+
+-- ---- The CPU's access. ----
+
+pub cpu_accessed : (g m1 m2 m3 r : GbCore PpuState ApuCore) → (x : Access) → (pf : Bool) → (byte : ℕ)
+    → x ≡ g.cpu.next → pf ≡ prefetch_waits (dma_stepped port timing g) → m1 ≡ before_access port timing g
+    → m2 ≡ accessed port timing apu_ops x pf m1 → byte ≡ access_data port timing apu_ops x pf m1
+    → m3 ≡ dmg_oam_bug timing x m2 → r ≡ complete_cpu port timing apu_ops m3 byte
+    → r ≡ cpu_access port timing apu_ops g
+cpu_accessed g m1 m2 m3 r x pf byte hx hp h1 h2 hb h3 h4 =
+  let a : m2 ≡ accessed port timing apu_ops g.cpu.next (prefetch_waits (dma_stepped port timing g))
+        (before_access port timing g) =
+    subst (λ y. m2 ≡ accessed port timing apu_ops y (prefetch_waits (dma_stepped port timing g))
+        (before_access port timing g)) hx
+      (subst (λ y. m2 ≡ accessed port timing apu_ops x y (before_access port timing g)) hp
+        (subst (λ y. m2 ≡ accessed port timing apu_ops x pf y) h1 h2)) in
+  let b : byte ≡ access_data port timing apu_ops g.cpu.next (prefetch_waits (dma_stepped port timing g))
+        (before_access port timing g) =
+    subst (λ y. byte ≡ access_data port timing apu_ops y (prefetch_waits (dma_stepped port timing g))
+        (before_access port timing g)) hx
+      (subst (λ y. byte ≡ access_data port timing apu_ops x y (before_access port timing g)) hp
+        (subst (λ y. byte ≡ access_data port timing apu_ops x pf y) h1 hb)) in
+  let c : m3 ≡ dmg_oam_bug timing g.cpu.next (accessed port timing apu_ops g.cpu.next
+        (prefetch_waits (dma_stepped port timing g)) (before_access port timing g)) =
+    subst (λ y. m3 ≡ dmg_oam_bug timing g.cpu.next y) a
+      (subst (λ y. m3 ≡ dmg_oam_bug timing y m2) hx h3) in
+  subst (λ y. r ≡ complete_cpu port timing apu_ops
+        (dmg_oam_bug timing g.cpu.next (accessed port timing apu_ops g.cpu.next
+          (prefetch_waits (dma_stepped port timing g)) (before_access port timing g))) y) b
+    (subst (λ y. r ≡ complete_cpu port timing apu_ops y byte) c h4)
+
+pub clock-cpu_access-returns-clause-machine {𝓁} : clock-cpu_access-returns-clause-machine-goal {𝓁}
+clock-cpu_access-returns-clause-machine known =
+  λ hw.
+    let b = known.before_access-prefetched.ensures.machine hw in
+    let a = known.accessed-opcode_byte.ensures.machine b.1 in
+    let d = known.dmg_oam_bug.ensures.machine in
+    let hw3 = subst (λ c. hardware c.mbc) (sym known.dmg_oam_bug.ensures.kept) a.1 in
+    let c = known.complete_cpu.ensures.machine hw3 in
+    ( cpu_accessed (gb known.args.gb.old) (gb known.borrow-before_access.new) (gb known.borrow-accessed-2.new)
+        (gb known.borrow-dmg_oam_bug.new) (gb known.args.gb.new) (acc known.pins-access.result)
+        known.before_access-prefetched.result known.accessed-opcode_byte.result
+        known.pins-access.ensures.value b.0.1 b.0.0 a.0.0 a.0.1 d c.0
+    , c.1 )
+
+pub clock-accessed-returns-clause-machine {𝓁} : clock-accessed-returns-clause-machine-goal {𝓁}
+clock-accessed-returns-clause-machine known =
+  λ hw.
+    elim known.after-match-access.branch [
+      inl w ↦
+        ( subst (λ a. (gb known.args.gb.new ≡ accessed port timing apu_ops (acc a) known.args.prefetched (gb known.args.gb.old))
+              × (known.after-match-access.opcode_byte
+                  ≡ access_data port timing apu_ops (acc a) known.args.prefetched (gb known.args.gb.old)))
+            (sym w.in-Read.is)
+            (subst (λ p. (gb known.args.gb.new
+                    ≡ accessed port timing apu_ops (ARead w.in-Read.field-0) p (gb known.args.gb.old))
+                  × (known.after-match-access.opcode_byte
+                    ≡ access_data port timing apu_ops (ARead w.in-Read.field-0) p (gb known.args.gb.old)))
+              (sym w.if-prefetched.is)
+              ( subst (λ x. gb x ≡ gb known.args.gb.old) (sym w.end-gb) refl , w.opcode_byte-is ))
+        , subst (λ x. hardware x.cart.mbc) (sym w.end-gb) hw )
+    | inr (inl w) ↦
+        ( subst (λ a. (gb known.args.gb.new ≡ accessed port timing apu_ops (acc a) known.args.prefetched (gb known.args.gb.old))
+              × (known.after-match-access.opcode_byte
+                  ≡ access_data port timing apu_ops (acc a) known.args.prefetched (gb known.args.gb.old)))
+            (sym w.in-Read.is)
+            (subst (λ p. (gb known.args.gb.new
+                    ≡ accessed port timing apu_ops (ARead w.in-Read.field-0) p (gb known.args.gb.old))
+                  × (known.after-match-access.opcode_byte
+                    ≡ access_data port timing apu_ops (ARead w.in-Read.field-0) p (gb known.args.gb.old)))
+              (sym w.if-prefetched.is)
+              ( w.cpu_read-opcode_byte.ensures.machine
+              , subst (λ n. n ≡ cpu_read_result port timing apu_ops (gb known.args.gb.old) w.in-Read.field-0)
+                  (sym w.opcode_byte-is) (w.cpu_read-opcode_byte.ensures.answer hw) ))
+        , w.cpu_read-opcode_byte.ensures.hw hw )
+    | inr (inr (inl w)) ↦
+        ( subst (λ a. (gb known.args.gb.new ≡ accessed port timing apu_ops (acc a) known.args.prefetched (gb known.args.gb.old))
+              × (known.after-match-access.opcode_byte
+                  ≡ access_data port timing apu_ops (acc a) known.args.prefetched (gb known.args.gb.old)))
+            (sym w.in-Write.is)
+            ( w.cpu_write.ensures.machine hw , w.opcode_byte-is )
+        , w.cpu_write.ensures.hw hw )
+    | inr (inr (inr w)) ↦
+        ( subst (λ a. (gb known.args.gb.new ≡ accessed port timing apu_ops (acc a) known.args.prefetched (gb known.args.gb.old))
+              × (known.after-match-access.opcode_byte
+                  ≡ access_data port timing apu_ops (acc a) known.args.prefetched (gb known.args.gb.old)))
+            (sym w.in-Idle.is)
+            ( subst (λ x. gb x ≡ gb known.args.gb.old) (sym w.end-gb) refl , w.opcode_byte-is )
+        , subst (λ x. hardware x.cart.mbc) (sym w.end-gb) hw )
+    ]

@@ -193,10 +193,12 @@ structure LagW (Good : Gb P A → Prop) (q : Lag) (gb : Gb P A) (n : Nat) : Prop
   cart : q.cart_at.toNat ≤ gb.counters.ticks.toNat
   len : gb.counters.ticks.toNat - q.synced.toNat = n * ticks_per_t gb
   owed : q.apu_owed.toNat + hits gb.tick_phase.toNat (n * ticks_per_t gb) 2 < 2 ^ 64
+  clock : (DmaPpu.cc gb.ppu).toNat ≤ 2 * q.synced.toNat + 2 ^ 19
+  tick : gb.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18
 
 theorem lagw_of_lagok {Good : Gb P A → Prop} {q : Lag} {gb : Gb P A} {n : Nat} {cart0 : Cart.Cart}
     (h : LagOk Good q gb n cart0) : LagW Good q gb n :=
-  ⟨h.good, h.sync, h.cart, h.len, h.owed⟩
+  ⟨h.good, h.sync, h.cart, h.len, h.owed, h.clock, h.tick⟩
 
 theorem good_Sc {Good Idle : Gb P A → Prop} (law : Laws Good Idle) (gb : Gb P A) (k : Cart.Cart)
     (h : Good gb) : Good (Sc k gb) :=
@@ -204,7 +206,7 @@ theorem good_Sc {Good Idle : Gb P A → Prop} (law : Laws Good Idle) (gb : Gb P 
 
 theorem lagw_Sc {Good Idle : Gb P A → Prop} (law : Laws Good Idle) {q : Lag} {gb : Gb P A} {n : Nat}
     (h : LagW Good q gb n) (k : Cart.Cart) : LagW Good q (Sc k gb) n :=
-  ⟨good_Sc law gb k h.good, h.sync, h.cart, h.len, h.owed⟩
+  ⟨good_Sc law gb k h.good, h.sync, h.cart, h.len, h.owed, h.clock, h.tick⟩
 
 /-- The console with the crystal that stands at `c` at `synced`, at `cart_at`. -/
 def lagcart (q : Lag) (gb : Gb P A) (c : Cart.Cart) : Gb P A :=
@@ -212,7 +214,7 @@ def lagcart (q : Lag) (gb : Gb P A) (c : Cart.Cart) : Gb P A :=
 
 theorem lagok_lagcart {Good Idle : Gb P A → Prop} (law : Laws Good Idle) {q : Lag} {gb : Gb P A}
     {n : Nat} (h : LagW Good q gb n) (c : Cart.Cart) : LagOk Good q (lagcart q gb c) n c :=
-  ⟨good_Sc law gb _ h.good, h.sync, h.cart, h.len, rfl, h.owed⟩
+  ⟨good_Sc law gb _ h.good, h.sync, h.cart, h.len, rfl, h.owed, h.clock, h.tick⟩
 
 /-! ## 1. The lag after `cart_sync` -/
 
@@ -255,7 +257,7 @@ theorem lagok_cart_sync (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws
     have hs := h.sync
     have hc := h.cart
     rw [eq, eg]
-    exact ⟨good_Sc law gb _ h.good, Nat.le_trans hs hc, Nat.le_refl _, h.len, cr, h.owed⟩
+    exact ⟨good_Sc law gb _ h.good, Nat.le_trans hs hc, Nat.le_refl _, h.len, cr, h.owed, h.clock, h.tick⟩
   refine ⟨lag, fe, ?_, ?_, cr, ?_⟩
   · unfold real; rw [fe]
   · rw [eq]
@@ -283,7 +285,7 @@ theorem flushed_lagW (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Go
 /-- A quick M-cycle keeps `LagW`, four T-cycles further behind. -/
 theorem lagw_adv {Good Idle : Gb P A → Prop} (law : Laws Good Idle) {q : Lag} {gb : Gb P A} {n : Nat}
     (h : LagW Good q gb n) (c : Cpu.Cpu) (w hh : ByteArray) (cy ins : UInt64)
-    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 64)
+    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18)
     (howed : q.apu_owed.toNat + hits gb.tick_phase.toNat ((n + 4) * ticks_per_t gb) 2 < 2 ^ 64) :
     LagW Good q (adv gb c w hh cy ins) (n + 4) := by
   have a := lagok_adv law (lagok_lagcart law h gb.cart) c w hh cy ins hroom howed
@@ -311,7 +313,7 @@ on the real state puts the cartridge `k` in and does the CPU's part. -/
 theorem cart_core (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good Idle) {q : Lag}
     {g : Gb P A} {n : Nat} (h : LagW Good q g n) (hat : q.cart_at = g.counters.ticks)
     (k c0 : Cart.Cart) (c : Cpu.Cpu) (w hh : ByteArray) (cy ins : UInt64)
-    (hroom : g.counters.ticks.toNat + 8 < 2 ^ 64)
+    (hroom : g.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18)
     (howed : q.apu_owed.toNat + hits g.tick_phase.toNat ((n + 4) * ticks_per_t g) 2 < 2 ^ 64)
     (hs : (c.phase == .stopped) = (g.cpu.phase == .stopped))
     (hidle : Idle (base q g c0)) (hen : DmaPpu.hdma_enabled (flushed chunk q g).ppu = false)
@@ -431,7 +433,7 @@ theorem synced_facts (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Go
   · have hs := h.sync
     have hc := h.cart
     rw [hq, hg]
-    exact ⟨good_Sc law gb _ h.good, Nat.le_trans hs hc, Nat.le_refl _, h.len, h.owed⟩
+    exact ⟨good_Sc law gb _ h.good, Nat.le_trans hs hc, Nat.le_refl _, h.len, h.owed, h.clock, h.tick⟩
   · rw [hq, hg]; rfl
   · unfold real; rw [← fe]
 
@@ -444,7 +446,7 @@ theorem plain_cartram_read_step (chunk : Bool) {Good Idle : Gb P A → Prop} (la
     (a : UInt16) (ha1 : 0xA000 ≤ a.toNat) (ha2 : a.toNat < 0xC000)
     (hcs : cart_sync q gb = (q', g))
     (hpins : g.cpu.next = .read a) (c : PlainCond g (g.cart.read a))
-    (hroom : g.counters.ticks.toNat + 8 < 2 ^ 64)
+    (hroom : g.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18)
     (howed : q'.apu_owed.toNat + hits g.tick_phase.toNat ((n + 4) * ticks_per_t g) 2 < 2 ^ 64)
     (hpend : g.ie &&& (flushed chunk q' g).iflag &&& 0x1F = g.ie &&& g.iflag &&& 0x1F)
     (hen : DmaPpu.hdma_enabled (flushed chunk q' g).ppu = false)
@@ -518,7 +520,7 @@ theorem plain_cart_write_step (chunk : Bool) {Good Idle : Gb P A → Prop} (law 
     (a : UInt16) (v : UInt8) (ha : a.toNat < 0x8000 ∨ (0xA000 ≤ a.toNat ∧ a.toNat < 0xC000))
     (hcs : cart_sync q gb = (q', g))
     (hpins : g.cpu.next = .write a v) (c : PlainCond g 0xFF)
-    (hroom : g.counters.ticks.toNat + 8 < 2 ^ 64)
+    (hroom : g.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18)
     (howed : q'.apu_owed.toNat + hits g.tick_phase.toNat ((n + 4) * ticks_per_t g) 2 < 2 ^ 64)
     (hpend : g.ie &&& (flushed chunk q' g).iflag &&& 0x1F = g.ie &&& g.iflag &&& 0x1F)
     (hen : DmaPpu.hdma_enabled (flushed chunk q' g).ppu = false)

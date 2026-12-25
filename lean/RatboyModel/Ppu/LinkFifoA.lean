@@ -640,8 +640,7 @@ theorem render_link (p : Ppu.Ppu) (f : Fifo) (v : Video) :
       match (match !Nat.beq px 0 && bpri with
           | true => false | false => PpuFifoA.take_ob (absFifo f)) with
       | true => PpuFifoA.obj_color (core p) g
-          (PpuPalette.at (absFifo f).ob_pal (absFifo f).ob_read)
-          (PpuPalette.at (absFifo f).ob_px (absFifo f).ob_read)
+          (PpuFifoA.taken_pal (absFifo f)) (PpuFifoA.taken_px (absFifo f))
       | false => PpuFifoA.bg_color (core p) g (PpuFifoA.shown_bpal (absFifo f)) px := rfl
   have bpx : PpuFifoA.shown_bpx (absFifo f) =
       (if f.insert_bg_pixel then 0 else f.bg_px.get! f.bg_read.toNat).toNat := by
@@ -681,13 +680,23 @@ theorem render_link (p : Ppu.Ppu) (f : Fifo) (v : Video) :
     rw [b0, take_link, atb_list]
     cases takeOb f <;> rfl
   have opal : (takeOb f = true) →
-      PpuPalette.at (absFifo f).ob_pal (absFifo f).ob_read =
+      PpuFifoA.taken_pal (absFifo f) =
         (if takeOb f then f.ob_pal.get! f.ob_read.toNat else 0).toNat := by
-    intro t; rw [if_pos t]; exact at_bytes _ _
+    intro t
+    rw [if_pos t]
+    show (match PpuFifoA.take_ob (absFifo f) with
+      | true => PpuPalette.at (PortLink.bytes f.ob_pal) f.ob_read.toNat
+      | false => 0) = _
+    rw [take_link, t]; exact at_bytes _ _
   have opx : (takeOb f = true) →
-      PpuPalette.at (absFifo f).ob_px (absFifo f).ob_read =
+      PpuFifoA.taken_px (absFifo f) =
         (if takeOb f then f.ob_px.get! f.ob_read.toNat else 0).toNat := by
-    intro t; rw [if_pos t]; exact at_bytes _ _
+    intro t
+    rw [if_pos t]
+    show (match PpuFifoA.take_ob (absFifo f) with
+      | true => PpuPalette.at (PortLink.bytes f.ob_px) f.ob_read.toNat
+      | false => 0) = _
+    rw [take_link, t]; exact at_bytes _ _
   revert out
   rw [sc, bpx, bpal, bpri, take_link]
   generalize (if takeOb f then (if f.insert_bg_pixel then false else f.bg_pri[f.bg_read.toNat]!)

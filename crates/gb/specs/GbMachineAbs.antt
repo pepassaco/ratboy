@@ -1,0 +1,134 @@
+-- The implementation's console as the specification's (GbMachine.antt), and the chips'
+-- specifications as the operations it uses. SPDX-License-Identifier: GPL-2.0-only.
+-- Not exported to Lean: it names the compiler's types and only renames fields.
+
+from std.List use List, [], ◌∷◌
+from Rattle.gb.types use Gb, PowerOn, Counters, init-InitData as InitData
+from Rattle.gb.specs.GbMachine use GbApuOps, GbConfig, GbCore, GbCounters, GbInit, GbPpuCore, GbPpuPort
+from Rattle.gb.specs.GbAbs use timer
+from Rattle.gb.specs.GbDmaAbs use cgb, dma
+from Rattle.gb.specs.GbHdmaAbs use hdma
+from Rattle.gb.specs.GbConsoleAbs use joypad, serial
+from Rattle.cpu.specs.Abs use access, core
+from Rattle.cart.specs.CartAbs use cart
+from Rattle.ppu.specs.PpuAbs use ppu
+from Rattle.ppu.specs.PpuState use PpuState
+from Rattle.ppu.specs.PpuVideo use PpuVideo
+from Rattle.ppu.specs.PpuPortLcd use dot_core
+from Rattle.ppu.specs.PpuPort use
+    ppu_lcd_on, ppu_hdma_enabled, ppu_irq_lines, ppu_take_hdma, ppu_set_halted,
+    ppu_dma_write, disable_hdma, set_compat, load_extra_oam, load_palettes
+from Rattle.apu.specs.ApuAbs use apu
+from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.apu.specs.ApuGsr use
+    apu_tick, apu_read, apu_write, apu_div_reset, apu_set_double_speed, apu_pcm12, apu_pcm34
+
+abbrev pub config : PowerOn → GbConfig
+config c = record { cgb = cgb c.model; counter = c.counter }
+
+abbrev pub init : InitData → GbInit
+init d = record {
+  wram = d.wram; vram = d.vram; fe00 = d.fe00; io = d.io; bg_pal = d.bg_pal; obj_pal = d.obj_pal;
+}
+
+abbrev pub counters : Counters → GbCounters
+counters c = record {
+  ticks = c.ticks; cycles = c.cycles; frames = c.frames; vblanks = c.vblanks;
+  instructions = c.instructions; resets = c.resets;
+}
+
+abbrev pub gb : Gb → GbCore PpuState ApuCore
+gb g = record {
+  config = config g.config; init = init g.init; boot = g.boot; counters = counters g.counters;
+  cpu = core g.cpu; ppu = ppu g.ppu; apu = apu g.apu; cart = cart g.cart;
+  wram = g.wram; hram = g.hram; fea0 = g.fea0; ie = g.ie; iflag = g.iflag;
+  timer = timer g.timer; dma = dma g.dma; hdma = hdma g.hdma; serial = serial g.serial;
+  joypad = joypad g.joypad; svbk = g.svbk; key0 = g.key0; double_speed = g.double_speed;
+  speed_armed = g.speed_armed; switch_pause = g.switch_pause;
+  counter_reset_due = g.counter_reset_due; stop_mode = g.stop_mode; stall = g.stall;
+  boot_mapped = g.boot_mapped; cgb_mode = g.cgb_mode; ff72 = g.ff72; ff73 = g.ff73;
+  ff74 = g.ff74; ff75 = g.ff75; rp = g.rp; powered = g.powered; tick_phase = g.tick_phase;
+  lcd_off_dots = g.lcd_off_dots; ppu_irq_hold = g.ppu_irq_hold; ppu_irq_due = g.ppu_irq_due;
+  blank_lcd = g.blank_lcd; irq_time = g.irq_time; halt_cycles = g.halt_cycles;
+}
+
+-- The PPU's port methods as their contracts (crates/ppu/src/lib.rt) state them.
+abbrev pub port : GbPpuPort PpuState
+port = record {
+  cc = λ p. p.core.cc;
+  irq_cc = λ p. p.core.irq_time;
+  irq_lines = λ p. record p { core = ppu_irq_lines p.core };
+  irq_lines_result = λ p. p.core.irq;
+  take_hdma = λ p. record p { core = ppu_take_hdma p.core };
+  take_hdma_result = λ p. p.core.hdma_request;
+  vblank_started = λ p. p.core.vblank_edge;
+  lcd_on = λ p. ppu_lcd_on p.core;
+  hdma_enabled = λ p. ppu_hdma_enabled p.core;
+  dma_write = λ p i v. record p { core = ppu_dma_write p.core i v };
+  set_compat = λ p on. record p { core = set_compat p.core on };
+  set_halted = λ p on. record p { core = ppu_set_halted p.core on };
+  set_stopped = λ p on. p;
+  set_hdma_in_progress = λ p on. p;
+  disable_hdma = λ p. record p { core = disable_hdma p.core };
+  load_palettes = λ p bg obj. record p { core = load_palettes p.core bg obj };
+  load_extra_oam = λ p b. record p { core = load_extra_oam p.core b };
+  render = λ p. p.render;
+  vram = λ p. p.core.vram;
+  set_vram = λ p v. record p { core = record p.core { vram = v } };
+  vram_bank = λ p. p.core.vram_bank;
+  oam = λ p. p.core.oam;
+  set_oam = λ p v. record p { core = record p.core { oam = v } };
+  paint = λ p c. p;
+}
+
+-- The picture the dot's pixel engine draws into: nothing reads it back (crates/gb/proofs/Indep.antt),
+-- so the state after a dot is the one drawn into any picture.
+abbrev pub blank_video : PpuVideo
+blank_video = record { frame = []; pixels = 0 }
+
+-- The PPU's timing core as its contracts (crates/ppu/src/lib.rt) state it.
+abbrev pub timing : GbPpuCore PpuState
+timing = record {
+  dot = λ p. record p {
+    core = Rattle.ppu.specs.PpuPortLcd.dot_core p.core;
+    fifo = Rattle.ppu.specs.PpuPortLcd.dot_fifo p.core p.render p.fifo blank_video;
+  };
+  sync_ahead = λ p n. record p { core = Rattle.ppu.specs.PpuPort.flush (Rattle.ppu.specs.PpuPortLcd.synced p.core n) };
+  read = λ p a. record p { core = (Rattle.ppu.specs.PpuPortLcd.read p.core a).0 };
+  read_result = λ p a. (Rattle.ppu.specs.PpuPortLcd.read p.core a).1;
+  peek = λ p a. (Rattle.ppu.specs.PpuPortLcd.read p.core a).1;
+  write = λ p a v. record p {
+    core = Rattle.ppu.specs.PpuPortLcd.write p.core a v;
+    fifo = Rattle.ppu.specs.PpuPortLcd.write_fifo (Rattle.ppu.specs.PpuPortLcd.write p.core a v) p.render p.fifo a v;
+  };
+  oam_bug = λ p a k. record p { core = Rattle.ppu.specs.PpuPortLcd.oam_bug p.core a k };
+  hdma_period = λ p. record p { core = (Rattle.ppu.specs.PpuPortLcd.hdma_period p.core).0 };
+  hdma_period_result = λ p. (Rattle.ppu.specs.PpuPortLcd.hdma_period p.core).1;
+  enable_hdma = λ p. record p { core = Rattle.ppu.specs.PpuPortLcd.enable_hdma_port p.core };
+  set_oam_dma = λ p on. record p {
+    core = Rattle.ppu.specs.PpuPortLcd.set_oam_dma p.core on;
+    fifo = Rattle.ppu.specs.PpuPortLcd.oam_dma_fifo p.core p.fifo on;
+  };
+  set_double_speed = λ p on. record p {
+    core = Rattle.ppu.specs.PpuPortLcd.set_double_speed p.core on;
+    fifo = Rattle.ppu.specs.PpuPortLcd.set_double_speed_fifo p.core on p.fifo;
+  };
+  set_render = λ p on. record p {
+    render = on;
+    fifo = Rattle.ppu.specs.PpuPortLcd.set_render_fifo p.core p.render on p.fifo;
+  };
+  oam_read_blocked = λ p. record p { core = (Rattle.ppu.specs.PpuPortLcd.oam_read_blocked p.core).0 };
+  oam_read_blocked_result = λ p. (Rattle.ppu.specs.PpuPortLcd.oam_read_blocked p.core).1;
+  oam_write_blocked = λ p. record p { core = (Rattle.ppu.specs.PpuPortLcd.oam_write_blocked p.core).0 };
+  oam_write_blocked_result = λ p. (Rattle.ppu.specs.PpuPortLcd.oam_write_blocked p.core).1;
+}
+
+-- The sound unit's methods as their contracts (crates/apu/src/lib.rt) state them.
+abbrev pub apu_ops : GbApuOps ApuCore
+apu_ops = record {
+  tick = apu_tick; read = apu_read; write = apu_write; div_reset = apu_div_reset;
+  set_double_speed = apu_set_double_speed; pcm12 = apu_pcm12; pcm34 = apu_pcm34;
+}
+
+abbrev pub acc : Rattle.cpu.types.Access → Rattle.cpu.specs.State.Access
+acc a = access a

@@ -42,7 +42,7 @@ pub enum CartError {
 }
 
 /// The mapper chip. One variant per chip, never a trait object.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mbc {
     /// ROM only, possibly with RAM.
     Plain(r717::Plain),
@@ -482,8 +482,26 @@ impl Cart {
     }
 
     /// A byte of the header area (`addr` < $150) as it sits in bank 0 of the image.
-    pub fn header_byte(&self, addr: u16) -> u8 {
+    pub fn header_byte(&self, addr: u16) -> u8
+        ensures { result ≡ specs.cart.header_byte (specs.abs.cart self.now) addr }
+    {
         self.rom[(addr as usize) % self.rom.len()]
+    }
+
+    /// A copy of the cartridge, for a power cycle (the derived `clone` states nothing about the
+    /// mapper it copies).
+    pub fn snapshot(&self) -> Cart
+        ensures { specs.abs.cart result ≡ specs.abs.cart self.now }
+        ensures hw { result.mbc ≡ self.now.mbc }
+    {
+        Cart {
+            rom: self.rom.clone(),
+            header: self.header,
+            mbc: self.mbc,
+            ram: self.ram.clone(),
+            battery: self.battery,
+            rtc_stamp: self.rtc_stamp,
+        }
     }
 
     /// Appends everything about the cartridge that can change: equal keys behave alike.

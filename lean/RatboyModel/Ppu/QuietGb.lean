@@ -653,11 +653,15 @@ theorem before_event (ev cc step : UInt64) (d : Nat) (hd : 0 < d) (hs : step = 1
     rw [UInt64.toNat_div, num] at h
     rcases sN with s | s <;> rw [s] at h ⊢ <;> omega
 
-/-- **`QuietPpu`** for the concrete PPU. -/
-theorem quiet_ppu : Quick.Behind.QuietPpu (P := Unit) (A := A) QuietGood := by
-  intro gb ie d good hk
+/-- Before the dot `next_ppu_dot` names, no dot sets a bit of IF that `ie` enables, no frame ends,
+and the held PPU request does not change. -/
+theorem quiet_dots (gb : Gb Unit A) (ie : UInt8) (d : Nat) (good : QuietGood gb)
+    (hk : ∀ k, Quick.Behind.next_ppu_dot gb ie = some k → d < k.toNat) :
+    (Quick.Behind.iter Quick.Behind.ppu_dot d gb).iflag &&& ie = gb.iflag &&& ie ∧
+      (Quick.Behind.iter Quick.Behind.ppu_dot d gb).counters.frames = gb.counters.frames ∧
+      (Quick.Behind.iter Quick.Behind.ppu_dot d gb).ppu_irq_hold = gb.ppu_irq_hold := by
   cases Nat.eq_zero_or_pos d with
-  | inl h => subst h; exact ⟨rfl, rfl⟩
+  | inl h => subst h; exact ⟨rfl, rfl, rfl⟩
   | inr hd =>
   have D : Quick.Behind.DISABLED = DISABLED := rfl
   have Dn : DISABLED.toNat = 2 ^ 64 - 1 := by unfold DISABLED; rfl
@@ -672,8 +676,9 @@ theorem quiet_ppu : Quick.Behind.QuietPpu (P := Unit) (A := A) QuietGood := by
     omega
   have finish : ∀ S, Still gb ie S d (Quick.Behind.iter Quick.Behind.ppu_dot d gb) →
       (Quick.Behind.iter Quick.Behind.ppu_dot d gb).iflag &&& ie = gb.iflag &&& ie ∧
-        (Quick.Behind.iter Quick.Behind.ppu_dot d gb).counters.frames = gb.counters.frames :=
-    fun _ s => ⟨s.iflag, s.frames⟩
+        (Quick.Behind.iter Quick.Behind.ppu_dot d gb).counters.frames = gb.counters.frames ∧
+        (Quick.Behind.iter Quick.Behind.ppu_dot d gb).ppu_irq_hold = gb.ppu_irq_hold :=
+    fun _ s => ⟨s.iflag, s.frames, s.hold⟩
   -- the event waited for, without the held request
   generalize he0 : (_root_.ite ((gb.ppu.ppu.lcdc &&& 0x80 == 0) = true)
       (gb.ppu.ppu.cc + (_root_.ite ((if gb.ppu.ppu.ds then Quick.Behind.FRAME_CYCLES * 2
@@ -860,5 +865,22 @@ theorem quiet_ppu : Quick.Behind.QuietPpu (P := Unit) (A := A) QuietGood := by
       refine ⟨i2, fun k => ?_, Or.inl trivial⟩
       rw [k.ev 2 (Ne.symm i2) (by decide) (by decide)]
       exact s
+
+/-- The part of `QuietGood` that dots keep: with the LCD on, the mode 1 event is scheduled. -/
+def QuietM1 (gb : Gb Unit A) : Prop :=
+  (gb.ppu.ppu.lcdc &&& 0x80 == 0) = false → gb.ppu.ppu.evAt EV_M1IRQ ≠ DISABLED
+
+/-- **`QuietPpu`** for the concrete PPU (the clock room gives `QuietGood.cc`). -/
+theorem quiet_ppu : Quick.Behind.QuietPpu (P := Unit) (A := A) QuietM1 :=
+  fun gb ie d m1 room hk =>
+    have r' : gb.ppu.ppu.cc.toNat + 2 * d < 2 ^ 63 := Nat.lt_of_lt_of_le room (show 2 ^ 60 ≤ 2 ^ 63 from Nat.pow_le_pow_right (by decide) (by decide))
+    let r := quiet_dots gb ie d { cc := by omega, m1 := m1 } hk
+    ⟨r.1, r.2.1⟩
+
+/-- The held-request form: before the dot `next_ppu_dot` names, no dot changes `ppu_irq_hold`. -/
+theorem quiet_hold (gb : Gb Unit A) (ie : UInt8) (d : Nat) (good : QuietGood gb)
+    (hk : ∀ k, Quick.Behind.next_ppu_dot gb ie = some k → d < k.toNat) :
+    (Quick.Behind.iter Quick.Behind.ppu_dot d gb).ppu_irq_hold = gb.ppu_irq_hold :=
+  (quiet_dots gb ie d good hk).2.2
 
 end Ratboy.Ppu

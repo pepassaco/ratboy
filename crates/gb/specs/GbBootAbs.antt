@@ -1,0 +1,11 @@
+-- init.rt's `BootChoice` as the specification's. SPDX-License-Identifier: GPL-2.0-only.
+-- Not exported to Lean: it names the compiler's types and only renames fields.
+
+from Rattle.gb.types use init-BootChoice as BootChoice
+from Rattle.gb.specs.GbBoot use GbBootChoice
+
+abbrev pub choice : BootChoice → GbBootChoice
+choice c = record {
+  extra_t = c.extra_t; chime_t = c.chime_t; lcd_dots = c.lcd_dots; title_b = c.title_b;
+  bg = c.bg; obj0 = c.obj0; obj1 = c.obj1;
+}

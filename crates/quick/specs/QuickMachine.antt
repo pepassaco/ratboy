@@ -1,0 +1,369 @@
+-- The M-cycles the quick loop runs itself (crates/quick/src/lib.rt `complete`, `dma_cycle`,
+-- derived from Gambatte-Speedrun r717 libgambatte/src/memory.cpp) over the whole console's record
+-- (crates/gb/specs/GbMachine.antt). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌+◌, ◌-◌
+from native.List use length
+from std.Option use Option, none, some
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from Rattle.cpu.specs.State use
+    ARead, AIdle, AWrite, Access, PExec, PFetch, PHalted, PInterrupt, PLocked, PStopped, Phase
+
+from Rattle.cart.specs.CartBoard use cart_write, or_open, read_driven, rom_offset
+from Rattle.gb.specs.GbBusMachine use read_other
+from Rattle.ppu.specs.PpuLcd use vram_index
+from Rattle.ppu.specs.PpuState use PpuCore
+from Rattle.quick.specs.QuickBehind use cart_periods, cart_ticks, next_event_for
+from Rattle.quick.specs.QuickBlock use wadd
+from Rattle.quick.specs.QuickLib use vram_until, wake, wram_at
+from Rattle.cpu.specs.Step use clock, is_fetch, is_halted
+from Rattle.gb.specs.GbDma use GbDmaSrc, SInvalid, SOff, SRom, SSram, SVram, SWram
+from Rattle.gb.specs.GbConsole use byte_at, put_at, wram_index
+from Rattle.gb.specs.GbDmaMachine use dma_begin, halt_check
+from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPort
+from Rattle.quick.specs.QuickLibStep use
+    cached, earlier_than, halt_check_due, ly_now, m_ticks, pending, ppu_cc_now, runnable, wrap64
+
+-- ---- `complete` ----
+
+abbrev pub checked_for : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → Bool → GbCore P A
+checked_for port core g due = cond due (halt_check port core g) g
+
+abbrev pub clocked : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+clocked g «data» = record g { cpu = clock g.cpu «data» (pending g.ie g.iflag) }
+
+-- A HALT entered with an HBlank request waiting keeps the byte it read.
+abbrev pub kept_byte : {P A : Type 0} → GbCore P A → Bool → ℕ → GbCore P A
+kept_byte g due «data» =
+    cond (due && is_halted g.cpu.phase && eqb g.hdma.halt_snapshot 2)
+        (record g {
+            cpu = record g.cpu { halt_bug = true };
+            hdma = record g.hdma { halt_opcode = «data» };
+        })
+        g
+
+abbrev pub due_now : {P A : Type 0} → GbCore P A → Bool
+due_now g = halt_check_due g.cpu.phase g.cpu.opcode g.cpu.step
+
+abbrev pub complete : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → GbCore P A
+complete port core g «data» =
+    kept_byte (clocked (checked_for port core g (due_now g)) «data») (due_now g) «data»
+
+-- ---- `dma_cycle` ----
+
+-- The access of an M-cycle run during an OAM DMA: whether it is taken, the byte read, and the
+-- write it makes.
+pub record DmaAccess : Type 0 where
+  pub ok : Bool
+  pub «data» : ℕ
+  pub store : Bool
+  pub addr : ℕ
+  pub value : ℕ
+
+abbrev pub no_access : DmaAccess
+no_access = record { ok = false; «data» = 255; store = false; addr = 0; value = 0; }
+
+abbrev pub plain_access : ℕ → DmaAccess
+plain_access «data» = record { ok = true; «data» = «data»; store = false; addr = 0; value = 0; }
+
+-- Outside HRAM, or IE.
+abbrev pub outside_hram : ℕ → Bool
+outside_hram a = ltb a 65408 || eqb a 65535
+
+abbrev pub read_byte : Bool → ℕ → DmaAccess
+read_byte fetch byte = cond (fetch && eqb byte 16) no_access (plain_access byte)
+
+abbrev pub dma_access : Bool → List ℕ → Access → DmaAccess
+dma_access fetch hram (ARead a) =
+    cond (outside_hram a) no_access (read_byte fetch (byte_at hram (a - 65408)))
+dma_access fetch hram (AWrite a v) =
+    cond (outside_hram a) no_access
+        (record { ok = true; «data» = 255; store = true; addr = a; value = v; })
+dma_access fetch hram AIdle = plain_access 255
+
+abbrev pub is_sram : GbDmaSrc → Bool
+is_sram SSram = true
+is_sram SOff = false
+is_sram SRom = false
+is_sram SVram = false
+is_sram SWram = false
+is_sram SInvalid = false
+
+abbrev pub fetch_phase : {P A : Type 0} → GbCore P A → Bool
+fetch_phase g = is_fetch g.cpu.phase
+
+abbrev pub dma_refused : {P A : Type 0} → GbPpuPort P → GbCore P A → Bool
+dma_refused port g =
+    not (eqb g.dma.start_pos 0) || leb 159 g.dma.pos || is_sram g.dma.src
+        || not (runnable g.cpu.phase g.cpu.step g.halt_cycles g.hdma.was_halted g.dma.halted_before)
+        || not (eqb g.stall 0) || port.render g.ppu
+
+abbrev pub dma_waits : {P A : Type 0} → GbCore P A → Bool
+dma_waits g =
+    (fetch_phase g && g.cpu.ime && not (eqb (pending g.ie g.iflag) 0))
+        || (not (fetch_phase g) && eqb g.cpu.opcode 16)
+
+-- One M-cycle and, at a fetch, one instruction.
+abbrev pub counted : {P A : Type 0} → GbCore P A → Bool → GbCore P A
+counted g fetch =
+    record g {
+        counters = record g.counters {
+            cycles = wrap64 (g.counters.cycles + 1);
+            instructions = cond fetch (wrap64 (g.counters.instructions + 1)) g.counters.instructions;
+        };
+    }
+
+abbrev pub stored : {P A : Type 0} → GbCore P A → DmaAccess → GbCore P A
+stored g acc =
+    cond acc.store (record g { hram = put_at g.hram (acc.addr - 65408) acc.value }) g
+
+abbrev pub ticked : {P A : Type 0} → GbCore P A → GbCore P A
+ticked g =
+    record g {
+        counters = record g.counters { ticks = wrap64 (g.counters.ticks + m_ticks g.double_speed) };
+    }
+
+pub record Taken (P A : Type 0) : Type 0 where
+  pub ok : Bool
+  pub gb : GbCore P A
+
+abbrev pub untaken : {P A : Type 0} → GbCore P A → Taken P A
+untaken g = record { ok = false; gb = g; }
+
+abbrev pub dma_done : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → DmaAccess → Taken P A
+dma_done port core g acc = record {
+  ok = true;
+  gb = ticked (complete port core
+      (stored (dma_begin port core (counted g (fetch_phase g))) acc) acc.«data»);
+}
+
+abbrev pub dma_tried : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → DmaAccess → Taken P A
+dma_tried port core g acc = cond acc.ok (dma_done port core g acc) (untaken g)
+
+abbrev pub dma_cycle : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → Taken P A
+dma_cycle port core g =
+    cond (dma_refused port g || dma_waits g) (untaken g)
+        (dma_tried port core g (dma_access (fetch_phase g) g.hram g.cpu.next))
+
+-- ---- `quick_cycle` ----
+--
+-- The PPU stays abstract: the console's port, and `view`, the fields of the PPU quick reads.
+
+-- The parts of lib.rt `Quick` an M-cycle reads or changes.
+pub record QState : Type 0 where
+  pub synced : ℕ
+  pub cart_at : ℕ
+  pub rom_lo : ℕ
+  pub rom_hi : ℕ
+  pub wram_hi : ℕ
+  pub boot : Bool
+  pub if_until : ℕ
+  pub if_valid : Bool
+
+pub record Step (P A : Type 0) : Type 0 where
+  pub ok : Bool
+  pub q : QState
+  pub gb : GbCore P A
+
+-- A read's byte, or a refusal; either way the quick state and console it leaves (the cartridge
+-- crystal and the IF cache may have moved).
+pub record Got (P A : Type 0) : Type 0 where
+  pub ok : Bool
+  pub «data» : ℕ
+  pub q : QState
+  pub gb : GbCore P A
+
+abbrev pub got : {P A : Type 0} → QState → GbCore P A → ℕ → Got P A
+got q g «data» = record { ok = true; «data» = «data»; q = q; gb = g; }
+
+abbrev pub missed : {P A : Type 0} → QState → GbCore P A → Got P A
+missed q g = record { ok = false; «data» = 255; q = q; gb = g; }
+
+-- The cartridge crystal up to now (behind.rt `cart_sync`).
+abbrev pub synced_cart : {P A : Type 0} → QState → GbCore P A → GbCore P A
+synced_cart q g =
+    record g {
+        cart = cart_ticks (cart_periods g.tick_phase q.synced q.cart_at g.counters.ticks) g.cart;
+    }
+
+abbrev pub cart_synced_q : {P A : Type 0} → QState → GbCore P A → QState
+cart_synced_q q g = record q { cart_at = g.counters.ticks }
+
+-- The IF cache (lib.rt `if_exact`).
+abbrev pub cache_if : {P A : Type 0} → (P → PpuCore) → QState → GbCore P A → QState
+cache_if view q g =
+    record q {
+        if_until = cached q.if_valid q.if_until
+            (next_event_for
+                record {
+                    ppu = view g.ppu; hold = g.ppu_irq_hold; due = g.ppu_irq_due; timer = g.timer;
+                    serial = g.serial; double_speed = g.double_speed; synced = q.synced;
+                    phase = g.tick_phase;
+                } 31);
+        if_valid = true;
+    }
+
+abbrev pub if_answer : {P A : Type 0} → QState → GbCore P A → Bool → Got P A
+if_answer q g exact =
+    cond exact (got q g (bit_or 224 g.iflag)) (missed q g)
+
+abbrev pub ly_answer : {P A : Type 0} → QState → GbCore P A → Option ℕ → Got P A
+ly_answer q g (some v) = got q g v
+ly_answer q g none = missed q g
+
+abbrev pub ly_read : {P A : Type 0} → (P → PpuCore) → QState → GbCore P A → Option ℕ
+ly_read view q g =
+    ly_now (view g.ppu)
+        (ppu_cc_now (view g.ppu).cc g.tick_phase g.counters.ticks q.synced (view g.ppu).ds)
+
+abbrev pub rom_read : {P A : Type 0} → QState → GbCore P A → ℕ → ℕ
+rom_read q g a =
+    byte_at g.cart.rom (wadd (cond (ltb a 16384) q.rom_lo q.rom_hi) (bit_and a 16383))
+
+abbrev pub read_io : {P A : Type 0} → (P → PpuCore) → QState → GbCore P A → ℕ → Got P A
+read_io view q g a =
+    cond (eqb a 65295)
+        (if_answer (cache_if view q g) g
+            (earlier_than g.counters.ticks (cache_if view q g).if_until))
+    (cond (eqb a 65348) (ly_answer q g (ly_read view q g))
+        (missed q g))
+
+abbrev pub read_high : {P A : Type 0} → (P → PpuCore) → QState → GbCore P A → ℕ → Got P A
+read_high view q g a =
+    cond (leb 49152 a && ltb a 65024) (got q g (byte_at g.wram (wram_at q.wram_hi a)))
+    (cond (leb 65408 a && ltb a 65535) (got q g (byte_at g.hram (a - 65408)))
+    (cond (eqb a 65535) (got q g g.ie)
+    (cond (leb 40960 a && ltb a 49152)
+        (got (cart_synced_q q g) (synced_cart q g) (or_open (read_driven (synced_cart q g).cart a)))
+        (read_io view q g a))))
+
+abbrev pub quick_read :
+    {P A : Type 0} → (P → PpuCore) → GbApuOps A → QState → GbCore P A → ℕ → Got P A
+quick_read view apu q g a =
+    cond (ltb a 32768)
+        (cond q.boot (got q g (read_other apu g a)) (got q g (rom_read q g a)))
+        (read_high view q g a)
+
+-- STOP goes to the console's own M-cycle.
+abbrev pub not_stop : {P A : Type 0} → Got P A → Bool → Got P A
+not_stop r fetch = cond (r.ok && fetch && eqb r.«data» 16) (missed r.q r.gb) r
+
+-- The writes.
+abbrev pub put_wram : {P A : Type 0} → QState → GbCore P A → ℕ → ℕ → Got P A
+put_wram q g a v = got q (record g { wram = put_at g.wram (wram_at q.wram_hi a) v }) 255
+
+abbrev pub put_vram :
+    {P A : Type 0} → GbPpuPort P → (P → PpuCore) → QState → GbCore P A → ℕ → ℕ → Got P A
+put_vram port view q g a v =
+    got q
+        (record g {
+            ppu = port.set_vram g.ppu (put_at (port.vram g.ppu) (vram_index (view g.ppu) a) v);
+        })
+        255
+
+abbrev pub writable_now :
+    {P A : Type 0} → GbPpuPort P → (P → PpuCore) → QState → GbCore P A → Bool
+writable_now port view q g =
+    ltb g.counters.ticks
+        (vram_until q.synced g.tick_phase (port.render g.ppu) (view g.ppu).lcdc (view g.ppu).ly
+            (view g.ppu).ly_time (view g.ppu).cc (view g.ppu).ds
+            (wake (view g.ppu).now (view g.ppu).cycles (view g.ppu).ds))
+
+abbrev pub written_cart : {P A : Type 0} → QState → GbCore P A → ℕ → ℕ → GbCore P A
+written_cart q g a v =
+    record (synced_cart q g) { cart = cart_write (synced_cart q g).cart a v }
+
+-- A ROM write may switch banks (lib.rt `remap`).
+abbrev pub remapped : {P A : Type 0} → QState → GbCore P A → QState
+remapped q g =
+    record q {
+        boot = g.boot_mapped;
+        rom_lo = rom_offset g.cart 0;
+        rom_hi = rom_offset g.cart 16384;
+        wram_hi = wram_index 53248 g.cgb_mode g.svbk (length g.wram);
+    }
+
+abbrev pub put_cart : {P A : Type 0} → QState → GbCore P A → ℕ → ℕ → Got P A
+put_cart q g a v =
+    got (cond (ltb a 32768)
+            (remapped (cart_synced_q q g) (written_cart q g a v))
+            (cart_synced_q q g))
+        (written_cart q g a v) 255
+
+abbrev pub write_other : {P A : Type 0} → QState → GbCore P A → ℕ → ℕ → Got P A
+write_other q g a v =
+    cond (ltb a 32768 || (leb 40960 a && ltb a 49152)) (put_cart q g a v) (missed q g)
+
+abbrev pub write_low :
+    {P A : Type 0} → GbPpuPort P → (P → PpuCore) → QState → GbCore P A → ℕ → ℕ → Bool → Got P A
+write_low port view q g a v vram_open =
+    cond vram_open (put_vram port view q g a v) (write_other q g a v)
+
+abbrev pub quick_write :
+    {P A : Type 0} → GbPpuPort P → (P → PpuCore) → QState → GbCore P A → ℕ → ℕ → Got P A
+quick_write port view q g a v =
+    cond (leb 49152 a && ltb a 65024) (put_wram q g a v)
+    (cond (leb 65408 a && ltb a 65535)
+        (got q (record g { hram = put_at g.hram (a - 65408) v }) 255)
+        (write_low port view q g a v
+            (leb 32768 a && ltb a 40960 && writable_now port view q g)))
+
+abbrev pub quick_access :
+    {P A : Type 0} → GbPpuPort P → (P → PpuCore) → GbApuOps A → QState → GbCore P A → Bool
+        → Access → Got P A
+quick_access port view apu q g fetch (ARead a) = not_stop (quick_read view apu q g a) fetch
+quick_access port view apu q g fetch (AWrite a v) = quick_write port view q g a v
+quick_access port view apu q g fetch AIdle = got q g 255
+
+abbrev pub oam_idu : Option ℕ → Bool → Bool
+oam_idu (some a) cgb = not cgb && leb 65024 a && leb a 65279
+oam_idu none cgb = false
+
+abbrev pub dispatching : Phase → Bool
+dispatching PInterrupt = true
+dispatching PFetch = false
+dispatching PExec = false
+dispatching PHalted = false
+dispatching PStopped = false
+dispatching PLocked = false
+
+-- The acknowledgement, a STOP, or an address the DMG OAM bug acts on.
+abbrev pub quick_refused : {P A : Type 0} → GbCore P A → Bool
+quick_refused g =
+    cond (dispatching g.cpu.phase) (leb 4 g.cpu.step)
+        (not (fetch_phase g) && eqb g.cpu.opcode 16)
+    || oam_idu g.cpu.idu_addr g.config.cgb
+
+abbrev pub moved_on : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+moved_on g m =
+    record g { counters = record g.counters { ticks = wrap64 (g.counters.ticks + m) } }
+
+abbrev pub quick_done :
+    {P A : Type 0} → GbPpuPort P → GbPpuCore P → Got P A → Bool → ℕ → Step P A
+quick_done port core r fetch m = record {
+  ok = true; q = r.q;
+  gb = moved_on (complete port core (counted r.gb fetch) r.«data») m;
+}
+
+abbrev pub quick_finish :
+    {P A : Type 0} → GbPpuPort P → GbPpuCore P → Got P A → Bool → ℕ → Step P A
+quick_finish port core r fetch m =
+    cond r.ok (quick_done port core r fetch m) (record { ok = false; q = r.q; gb = r.gb; })
+
+abbrev pub quick_cycle :
+    {P A : Type 0} → GbPpuPort P → GbPpuCore P → (P → PpuCore) → GbApuOps A → QState
+        → GbCore P A → ℕ → Step P A
+quick_cycle port core view apu q g m =
+    cond (quick_refused g) (record { ok = false; q = q; gb = g; })
+        (quick_finish port core
+            (quick_access port view apu q g (fetch_phase g) g.cpu.next) (fetch_phase g) m)
+
+-- What a read or a write helper answers.
+abbrev pub answered : {P A : Type 0} → QState → GbCore P A → Option ℕ → Got P A
+answered q g (some v) = got q g v
+answered q g none = missed q g
+
+abbrev pub wrote : Bool → Option ℕ
+wrote ok = cond ok (some 255) none

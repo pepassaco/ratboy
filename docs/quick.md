@@ -142,6 +142,12 @@ run behind, so its budgets stay small); the block executor's per-instruction cos
 fetch from ROM, the checks at the top of the loop); the acknowledging M-cycle of each
 interrupt still goes behind.
 
+Cost of `dma_cycle` refusing while a picture is wanted (2026-12-25; 6000 CGB frames with
+`--hash`, user time, minimum of 9 runs interleaved with a build without the refusal, on a heavily
+loaded machine, load about 110, so read the figures as rough): with one OAM DMA a frame and a
+halted CPU otherwise, no measurable cost (6.8 s against 7.2 s); with OAM DMA running all the time
+(a synthetic worst case), twice the time (20.9 s against 10.5 s). Headless runs are unaffected.
+
 ## Structure changes (for the Lean models of crates/quick)
 
 Changed in the speed round of 2026-12-25; models of `quick` should follow:
@@ -184,6 +190,9 @@ Changed in the speed round of 2026-12-25; models of `quick` should follow:
 - quickfuzz found two picture-only differences (the state agreed): `behind_cycle` set the PPU's
   halt flag before the M-cycle's dots ran (`dma_scan_halt`, `dma_scan_wake`, `dma_scan_speed`),
   and `dma_cycle` stepped a once frozen DMA ahead of the pixel pipeline (`dma_frozen_speed`).
+- A DMG CPU halted with PC in $FF00-$FF7F wakes early and reads at PC in the same M-cycle
+  (`dmg_early_wake`); `behind_cycle` had not caught the APU up, since the halted CPU's pins are
+  idle. `touches_apu` is now true while halted (`early_wake_apu`).
 
   Where quick reproduces the rest of `clock::m_cycle` for those M-cycles:
   | `m_cycle` step | quick |

@@ -1,0 +1,64 @@
+-- Proofs of predict.rt's contracts that the default tactic leaves. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod Predict ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use inl, inr, refl
+from std.Path use ◌≡◌
+from Rattle.ppu.specs.PpuPredict use from_state, from_state_at, min_i32, predict_run, predict_step, predict_after, tile_step, tile_go, tile_body, tile_open, predict_left, w32, u32_of
+from Rattle.ppu.specs.PpuPredict use PpuPredCall, PpuPredStep, StepStop, CallTile
+from Rattle.ppu.specs.PpuPredictAbs use at_pos
+from Rattle.ppu.specs.PpuAbs use core
+from Rattle.ppu.specs.PpuState use PpuCore
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌+◌
+from std.Bool use false
+from RattleIntegers.Integer use ◌-ℤ◌
+from Rattle.ppu.crate.needs use predict-from_state-returns-goal, predict-tile-returns-goal
+
+-- ---- from_state: one arm of the match per PPU state.
+
+pub predict-from_state-returns {𝓁} : predict-from_state-returns-goal {𝓁}
+predict-from_state-returns known =
+  elim known.match-state.branch [
+      inl way ↦ grind (from_state, from_state_at, way.in-M2Ly0.is, way.m2_ly0.ensures.value, way.value-is)
+    | inr (inl way) ↦ grind (from_state, from_state_at, way.in-M2LyNon0F0.is, way.m2_lynon0_f0.ensures.value, way.value-is)
+    | inr (inr (inl way)) ↦ grind (from_state, from_state_at, way.in-M2LyNon0F1.is, way.m2_lynon0_f1.ensures.value, way.value-is)
+    | inr (inr (inr (inl way))) ↦ grind (from_state, from_state_at, way.in-M3StartF0.is, way.m3_start_f0.ensures.value, way.value-is, way.m3_ly-ly.ensures.value)
+    | inr (inr (inr (inr (inl way)))) ↦ grind (from_state, from_state_at, way.in-M3StartF1.is, way.m3_start_f1.ensures.value, way.value-is, way.x.is)
+    | inr (inr (inr (inr (inr (inl way))))) ↦ grind (from_state, from_state_at, way.in-Tile0.is, way.tile_cur.ensures.value, way.value-is, way.min_i32-endx.ensures.value)
+    | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ grind (from_state, from_state_at, way.in-Tile1.is, way.tile_cur-in-Tile1.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ grind (from_state, from_state_at, way.in-Tile2.is, way.tile_cur-in-Tile2.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ grind (from_state, from_state_at, way.in-Tile3.is, way.tile_cur-in-Tile3.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦ grind (from_state, from_state_at, way.in-Tile4.is, way.tile_cur-in-Tile4.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦ grind (from_state, from_state_at, way.in-Tile5.is, way.tile_cur-in-Tile5.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))) ↦ grind (from_state, from_state_at, way.in-Load0.is, way.load.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))) ↦ grind (from_state, from_state_at, way.in-Load1.is, way.load-in-Load1.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))) ↦ grind (from_state, from_state_at, way.in-Load2.is, way.load-in-Load2.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))) ↦ grind (from_state, from_state_at, way.in-Load3.is, way.load-in-Load3.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))) ↦ grind (from_state, from_state_at, way.in-Load4.is, way.load-in-Load4.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))) ↦ grind (from_state, from_state_at, way.in-Load5.is, way.load-in-Load5.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))) ↦
+        elim way.if-xpos-endx.branch [
+          inl w ↦ grind (from_state, from_state_at, way.in-Win0.is, way.win_cur.ensures.value, way.value-is, w.if-xpos-endx.is, w.endx-is, w.min_i32-endx-then-xpos-endx.ensures.value)
+        | inr w ↦ grind (from_state, from_state_at, way.in-Win0.is, way.win_cur.ensures.value, way.value-is, w.if-xpos-endx.is, w.endx.is)
+        ]
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))))) ↦ grind (from_state, from_state_at, way.in-Win1.is, way.win_cur-in-Win1.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))))) ↦ grind (from_state, from_state_at, way.in-Win2.is, way.win_cur-in-Win2.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))))))))))))) ↦ grind (from_state, from_state_at, way.in-Win3.is, way.win_cur-in-Win3.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))))))))))))))) ↦ grind (from_state, from_state_at, way.in-Win4.is, way.win_cur-in-Win4.ensures.value, way.value-is)
+    | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way))))))))))))))))))))) ↦ grind (from_state, from_state_at, way.in-Win5.is, way.win_cur-in-Win5.ensures.value, way.value-is)
+  ]
+
+-- ---- tile: one step of `predict_run`.
+
+pub predict-run_pos : (k : ℕ) → (p : PpuCore) → (call : PpuPredCall) → (j : ℕ) → k ≡ suc j
+    → predict_run k p call ≡ predict_after (predict_run j) (predict_step p call)
+predict-run_pos zero p call j h = grind (h)
+predict-run_pos (suc n) p call j h = grind (h)
+
+pub predict-tile-returns {𝓁} : predict-tile-returns-goal {𝓁}
+predict-tile-returns known =
+  let unfolds : known.args.fuel ≡ suc (known.args.fuel - 1) = omega only (known.if-fuel-eq0.is) in
+  grind (predict-run_pos, unfolds, predict_step, tile_step, tile_go, tile_body, predict_after,
+    known.tile_open-opened.ensures.value, known.tile_open-opened.ensures.unnamed-2,
+    known.if-opened.is, known.if-xpos-tx.is, known.wrapping_add-base.ensures.value,
+    known.tile_window-hit.ensures.value, known.tile_hit.ensures.value, at_pos, w32, u32_of)

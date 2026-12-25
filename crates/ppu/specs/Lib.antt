@@ -8,12 +8,19 @@ pub mod PpuLcd
 pub mod PpuAbs
 pub mod PpuIrqs
 pub mod PpuLycnt
+pub mod PpuStateIo
 pub mod PpuPalette
+pub mod PpuFast
 pub mod PpuRender
+pub mod PpuPredict
+pub mod PpuPredictAbs
+pub mod PpuRenderRun
 pub mod PpuPort
+pub mod PpuPortLcd
 pub mod PpuFifoA
 pub mod PpuFifoB
 pub mod PpuSprites
+pub mod PpuOamBug
 pub mod PpuState
 pub mod PpuVideo
 pub mod PpuVideoAbs
@@ -23,10 +30,17 @@ pub use Rattle.ppu.specs.PpuAbs as ppu_abs
 pub use Rattle.ppu.specs.PpuLycnt as lycnt
 pub use Rattle.ppu.specs.PpuIrqs as irqs
 pub use Rattle.ppu.specs.PpuPalette as palette
+pub use Rattle.ppu.specs.PpuStateIo as state
 pub use Rattle.ppu.specs.PpuRender as render
+pub use Rattle.ppu.specs.PpuRenderRun as render_run
+pub use Rattle.ppu.specs.PpuFast as fast
 pub use Rattle.ppu.specs.PpuLcd as lcd
 pub use Rattle.ppu.specs.PpuVideo as video
 pub use Rattle.ppu.specs.PpuVideoAbs as video_abs
 pub use Rattle.ppu.specs.PpuFifoA as fifo_a
 pub use Rattle.ppu.specs.PpuFifoB as fifo_b
 pub use Rattle.ppu.specs.PpuSprites as sprites
+pub use Rattle.ppu.specs.PpuPredict as predict
+pub use Rattle.ppu.specs.PpuPredictAbs as predict_abs
+pub use Rattle.ppu.specs.PpuOamBug as oam_bug
+pub use Rattle.ppu.specs.PpuPortLcd as port_lcd

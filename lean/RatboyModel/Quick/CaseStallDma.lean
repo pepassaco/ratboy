@@ -316,18 +316,18 @@ theorem base_advs (q : Lag) (gb : Gb P A) (cart0 : Cart.Cart) :
 
 theorem lagok_advs {Good Idle : Gb P A → Prop} (law : Laws Good Idle) (sl : StallLaws Good Idle)
     {q : Lag} {gb : Gb P A} {n : Nat} {cart0 : Cart.Cart} (h : LagOk Good q gb n cart0)
-    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 64)
+    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18)
     (howed : q.apu_owed.toNat + hits gb.tick_phase.toNat ((n + 4) * ticks_per_t gb) 2 < 2 ^ 64) :
     LagOk Good q (advs gb) (n + 4) cart0 := by
   have a := lagok_adv law h gb.cpu gb.wram gb.hram (gb.counters.cycles + 1) gb.counters.instructions hroom howed
-  exact ⟨sl.good_stall _ _ a.good, a.sync, a.cart, a.len, a.crystal, a.owed⟩
+  exact ⟨sl.good_stall _ _ a.good, a.sync, a.cart, a.len, a.crystal, a.owed, a.clock, a.tick⟩
 
 /-- **One M-cycle of the reset stall is a reference M-cycle of the real state.** `hnf`: the stall
 stays positive, or no frame ends in the T-cycles still behind. -/
 theorem stall_step (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good Idle)
     (sl : StallLaws Good Idle) {q : Lag} {gb : Gb P A} {n : Nat} {cart0 : Cart.Cart}
     (h : LagOk Good q gb n cart0) (out : Output)
-    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 64)
+    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18)
     (howed : q.apu_owed.toNat + hits gb.tick_phase.toNat ((n + 4) * ticks_per_t gb) 2 < 2 ^ 64)
     (hl : gb.joypad.lines_now = gb.joypad.lines) (hh : gb.cpu.joypad_held = (gb.joypad.lines != 0x0F))
     (hs : gb.stop_mode = false) (hph : gb.cpu.phase ≠ .halted) (hpause : gb.switch_pause = 0)
@@ -411,7 +411,7 @@ def advsN : Nat → Gb P A → Gb P A
 
 /-- What the real state must agree on at each stall M-cycle. -/
 structure StallAt (chunk : Bool) (q : Lag) (g : Gb P A) (n : Nat) : Prop where
-  room : g.counters.ticks.toNat + 8 < 2 ^ 64
+  room : g.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18
   owed : q.apu_owed.toNat + hits g.tick_phase.toNat ((n + 4) * ticks_per_t g) 2 < 2 ^ 64
   en : DmaPpu.hdma_enabled (flushed chunk q g).ppu = false
   rq : DmaPpu.take_hdma_request (real chunk q g).ppu = ((real chunk q g).ppu, false)
@@ -478,7 +478,7 @@ theorem stall_iter (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good
         show decide (gb.stall - 1 > 0) = decide (gb.stall > 0)
         rw [decide_eq_true a, decide_eq_true b]
     have r := ih q (advs gb) (n + 4) cart0 h' hpw hbt hl hh hs hph hpause hwas hcopy hbefore hrun
-      hidle' (by rw [es, pred]; omega) hnf' (by
+      hidle' (by rw [es, pred]; exact Nat.le_sub_of_add_le hk) hnf' (by
         intro j hj
         have := hat (j + 1) (by omega)
         rw [show n + 4 * (j + 1) = n + 4 + 4 * j by omega] at this
@@ -555,7 +555,10 @@ theorem skip_stall_step (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws
   rename_i hc
   have ek : (if cycles_to gb «until» stop > gb.stall.toNat then gb.stall.toNat
       else cycles_to gb «until» stop) = k := by
-    rw [hkdef]; split <;> omega
+    rw [hkdef]
+    split
+    · rename_i c; exact (Nat.min_eq_right (Nat.le_of_lt c)).symm
+    · rename_i c; exact (Nat.min_eq_left (Nat.le_of_not_lt c)).symm
   dsimp only at hsk
   rw [ek] at hsk
   split at hsk
@@ -574,7 +577,7 @@ theorem skip_stall_step (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws
     · exact absurd (by rw [e, Bool.or_true]) hc
   rw [eg]
   exact stall_iter chunk law sl input hi out k q gb n cart0 h hpw hbt hl hh hs c1 hpause c2 hcopy c3
-    hrun hidle (by omega) (fun _ => hnf) hat
+    hrun hidle (hkdef ▸ Nat.min_le_right _ _) (fun _ => hnf) hat
 
 /-! ## `dma_cycle` -/
 
@@ -667,7 +670,7 @@ structure DmaCond (G : Gb P A) : Prop where
   pos : G.dma.pos.toNat < 159
   start : G.dma.start_pos = 0
   before : G.dma.halted_before = false
-  hold : halt_checking G.cpu = true → G.ppu_irq_hold = 0
+  hold : halt_checking G.cpu = true → G.ppu_irq_hold &&& G.ie = 0
   acc : HramAccess G.cpu.next
   ack : (dmaCpu G).irq_ack = none
   cstop : (dmaCpu G).phase ≠ .stopped
@@ -761,7 +764,7 @@ theorem write_hram (g : Gb P A) (a : UInt16) (v : UInt8) (out : Output) (h1 : 0x
 /-- `complete_cpu` with HBlank DMA off and no request. -/
 theorem complete_off (g : Gb P A) (d : UInt8) (hnoirq : g.hdma.no_irq = false)
     (hreq : g.hdma.request = .None) (hen : DmaPpu.hdma_enabled g.ppu = false)
-    (hhold : halt_checking g.cpu = true → g.ppu_irq_hold = 0) (hpause : g.switch_pause = 0)
+    (hhold : halt_checking g.cpu = true → g.ppu_irq_hold &&& g.ie = 0) (hpause : g.switch_pause = 0)
     (hack : (Cpu.clock g.cpu d { pending := g.ie &&& g.iflag &&& 0x1F }).irq_ack = none)
     (hstop : (Cpu.clock g.cpu d { pending := g.ie &&& g.iflag &&& 0x1F }).phase ≠ .stopped) :
     complete_cpu g d =
@@ -905,7 +908,7 @@ theorem dmaAcc_some (g : Gb P A) (fetch : Bool) (data : UInt8) (store : Option (
       have : a = 0xFFFF := UInt16.toNat_inj.mp (by rw [e]; rfl)
       rw [this]; rfl
     have := a.toNat_lt
-    omega
+    exact ⟨x |> Nat.le_of_not_lt, by omega⟩
   unfold dmaData dmaHram
   generalize g.cpu.next = nx at h ⊢
   unfold dmaAcc at h
@@ -1082,7 +1085,7 @@ theorem dma_cycle_some (gb g' : Gb P A) (h : dma_cycle gb = some g')
 theorem dma_cycle_step (chunk : Bool) {Good Idle Owned : Gb P A → Prop} (law : Laws Good Idle)
     (dl : DmaLaws Good Owned) {q : Lag} {gb g' : Gb P A} {n : Nat} {cart0 : Cart.Cart}
     (h : LagOk Good q gb n cart0) (out : Output) (hc : dma_cycle gb = some g')
-    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 64)
+    (hroom : gb.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18)
     (howed : q.apu_owed.toNat + hits gb.tick_phase.toNat ((n + 4) * ticks_per_t gb) 2 < 2 ^ 64)
     (hl : gb.joypad.lines_now = gb.joypad.lines) (hh : gb.cpu.joypad_held = (gb.joypad.lines != 0x0F))
     (hs : gb.stop_mode = false) (hcopy : gb.hdma.copying = false) (hreq : gb.hdma.request = .None)
@@ -1091,7 +1094,7 @@ theorem dma_cycle_step (chunk : Bool) {Good Idle Owned : Gb P A → Prop} (law :
     (hrom : gb.dma.src = .Rom → gb.dma.reg < 0x80)
     (hack : (dmaCpu gb).irq_ack = none) (hcstop : (dmaCpu gb).phase ≠ .stopped)
     (hpend : gb.ie &&& (flushed chunk q gb).iflag &&& 0x1F = gb.ie &&& gb.iflag &&& 0x1F)
-    (hhold : halt_checking gb.cpu = true → (flushed chunk q gb).ppu_irq_hold = 0)
+    (hhold : halt_checking gb.cpu = true → (flushed chunk q gb).ppu_irq_hold &&& gb.ie = 0)
     (hen : DmaPpu.hdma_enabled (flushed chunk q gb).ppu = false)
     (hen0 : DmaPpu.hdma_enabled gb.ppu = false)
     (hrq : DmaPpu.take_hdma_request (real chunk q gb).ppu = ((real chunk q gb).ppu, false))
@@ -1127,7 +1130,8 @@ theorem dma_cycle_step (chunk : Bool) {Good Idle Owned : Gb P A → Prop} (law :
     have a := lagok_adv law h (dmaCpu gb) gb.wram (dmaHram gb) (gb.counters.cycles + 1)
       (if Cpu.at_fetch gb.cpu then gb.counters.instructions + 1 else gb.counters.instructions) hroom howed
     rw [eg, ← m_ticks_eq gb |>.symm]
-    exact ⟨law.good_wr _ _ _ _ _ _ (dl.good_write _ i v a.good), a.sync, a.cart, a.len, a.crystal, a.owed⟩
+    exact ⟨law.good_wr _ _ _ _ _ _ (dl.good_write _ i v a.good), a.sync, a.cart, a.len, a.crystal, a.owed,
+      by show (DmaPpu.cc (DmaPpu.dma_write _ i v)).toNat ≤ _; rw [law.cc_write]; exact a.clock, a.tick⟩
   refine ⟨lag', ?_⟩
   have hR' := flushed_base chunk law lag'
   -- the source byte is the same on the real state
@@ -1192,7 +1196,7 @@ theorem dma_cycle_step (chunk : Bool) {Good Idle Owned : Gb P A → Prop} (law :
       pos := by rw [rr.dma]; exact pos
       start := by rw [rr.dma]; exact start
       before := by rw [rr.dma]; exact hbefore
-      hold := by rw [rr.cpu]; exact hhold
+      hold := by rw [rr.cpu, rr.ie]; exact hhold
       acc := by rw [rr.cpu]; exact acc
       ack := by rw [eCpu]; exact hack
       cstop := by rw [eCpu]; exact hcstop }

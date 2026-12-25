@@ -7,7 +7,7 @@ open Ratboy.Ppu Ratboy.Ppu.Ppu Ratboy.Ppu.Render Ratboy.Ppu.Sprites
 
 /-- What the split needs of each state of a run with up to `D` cycles of later budget. -/
 def Bound (D : Nat) (q : Core) : Prop :=
-  q.r717_pixels = false ∧ q.cycles.toInt < 2 ^ 61 ∧ q.now.toNat + 2 * D < 2 ^ 62 ∧ 2 * D ≤ q.now.toNat ∧
+  q.r717_pixels = false ∧ q.cycles.toInt < 2 ^ 61 ∧ q.now.toNat + 2 * D < 2 ^ 62 ∧ (if q.ds then 2 else 1) * D ≤ q.now.toNat ∧
   (next_m2_time q).toNat < 2 ^ 62 ∧ (q.ds = true → q.now.toNat % 2 = (next_m2_time q).toNat % 2) ∧
   D < 2 ^ 32
 
@@ -50,6 +50,7 @@ theorem cycles_of_A (x y) (d : Nat) (p : Core) (hd : d < 2 ^ 32)
 theorem shl_back (x y) (d D : Nat) (p : Core) (h : Bound D (A x y d p)) (hd : d ≤ D) :
     (A x y d p).now.toNat = p.now.toNat + (if p.ds then 2 else 1) * d := by
   obtain ⟨_, _, h1, h2, _, _, h3⟩ := h
+  rw [show (A x y d p).ds = p.ds from rfl] at h2
   have e : d.toUInt64.toNat = d := by
     simp only [Nat.toUInt64_eq, UInt64.toNat_ofNat']
     exact Nat.mod_eq_of_lt (by omega)
@@ -64,6 +65,7 @@ theorem Bound_back (x y) (d D : Nat) (p : Core) (h : Bound D (A x y d p)) (hd : 
     (hc : p.cycles.toInt < 2 ^ 61) : XOk d p ∧ Bound (D - d) p := by
   have hn := shl_back x y d D p h hd
   obtain ⟨hr, _, h1, h2, h3, h4, h5⟩ := h
+  rw [show (A x y d p).ds = p.ds from rfl] at h2
   have hm : next_m2_time (A x y d p) = next_m2_time p := rfl
   rw [hm] at h3 h4
   have hpar : p.ds = true → p.now.toNat % 2 = (next_m2_time p).toNat % 2 := by
@@ -75,7 +77,7 @@ theorem Bound_back (x y) (d D : Nat) (p : Core) (h : Bound D (A x y d p)) (hd : 
   have hs : (if p.ds then 2 else 1) = 1 ∨ (if p.ds then 2 else 1) = 2 := by
     split <;> simp
   refine ⟨Or.inr ⟨?_, h3, hpar, by omega⟩, hr, hc, ?_, ?_, h3, hpar, by omega⟩
-  all_goals rcases hs with hs | hs <;> rw [hs] at hn <;> omega
+  all_goals rcases hs with hs | hs <;> rw [hs] at hn h2 <;> (try rw [hs]) <;> omega
 
 /-- Splitting a run of the per-state machine: run with `d` cycles less, add them, run again. -/
 theorem runs_split {L D q N r} (h : Runs L D q N r) (x y) (d : Nat) (p : Core) (hq : q = A x y d p)
@@ -117,7 +119,7 @@ theorem runs_split {L D q N r} (h : Runs L D q N r) (x y) (d : Nat) (p : Core) (
       refine .step c ?_ (g ▸ hrun)
       have := (lt0 _).mp a
       obtain ⟨_, _, b3, b4, b5, b6, b7⟩ := hb
-      refine ⟨hr', by omega, by rw [hn]; exact b3, by rw [hn]; exact b4, by rw [hm]; exact b5, ?_, b7⟩
+      refine ⟨hr', by omega, by rw [hn]; exact b3, by rw [hn, show (A x y d (dispatch_state p)).ds = p.ds from hds]; exact b4, by rw [hm]; exact b5, ?_, b7⟩
       rw [hn, hm]
       show (dispatch_state p).ds = true → _
       rw [hds]; exact b6

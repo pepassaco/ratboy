@@ -24,6 +24,20 @@ def dot (u : Unit) : Unit :=
   let r := Ppu.dot u.ppu u.video
   { ppu := r.1, video := r.2 }
 
+def dots : Nat → Ppu → Video → Ppu
+  | 0, p, _ => p
+  | n + 1, p, v =>
+    let r := Ppu.dot p v
+    dots n r.1 r.2
+
+/-- `power.rt` `boot_ppu` from `set_render(false)` on: the dots draw into a scratch picture. -/
+def boot_lcd (u : Unit) (n : Nat) : Unit :=
+  let p := Ppu.write (Ppu.set_render u.ppu false) 0xFF40 0x91
+  let p := dots n p Video.new
+  let p := (Ppu.irq_lines p).1
+  let p := (Ppu.take_hdma_request p).1
+  { u with ppu := Ppu.set_render p true }
+
 /-- `blit`'s painting (`crates/gb/src/clock.rt`): every entry of `Video::frame` becomes `colour`. -/
 def paint (u : Unit) (colour : UInt16) : Unit :=
   { u with video := { u.video with frame := Array.replicate u.video.frame.size colour } }
@@ -56,6 +70,7 @@ instance : MachinePpu Unit where
   load_extra_oam u b := u.map (Ppu.load_extra_oam · b)
   load_palettes u bg obj := u.map (Ppu.load_palettes · bg obj)
   set_compat u on := u.map (Ppu.set_compat · on)
+  boot_lcd u n := u.boot_lcd n
   sync_ahead u n := u.sync_ahead n
   take_hdma_request u := let r := Ppu.take_hdma_request u.ppu; ({ u with ppu := r.1 }, r.2)
   enable_hdma u := u.map Ppu.enable_hdma

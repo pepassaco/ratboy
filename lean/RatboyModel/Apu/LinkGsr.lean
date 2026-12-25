@@ -273,7 +273,7 @@ theorem tap_eq (c : UInt16) (nr3 : UInt8) : tap c nr3 = apu_noise_tap c.toNat nr
     show x &&& 1 = _
     rw [one, and_mask]
   have le : decide (nr3.toNat / 16 < 14) = Nat.ble (nr3.toNat / 16) 13 := by
-    rw [Bool.eq_iff_iff, decide_eq_true_iff, Nat.ble_eq]; omega
+    rw [Bool.eq_iff_iff, decide_eq_true_iff, Nat.ble_eq]; exact Nat.lt_succ_iff
   have bit : ∀ b : Nat, decide (b % 2 = 1) = !Nat.beq (b % 2) 0 := by
     intro b
     rcases Nat.mod_two_eq_zero_or_one b with e | e <;> rw [e] <;> rfl

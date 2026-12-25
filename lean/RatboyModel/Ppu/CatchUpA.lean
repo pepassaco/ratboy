@@ -44,6 +44,10 @@ theorem dots_toCore (n : Nat) (p : Ppu) (v : Video) : (dots n p v).1.toCore = cd
 /-- The clock step of a dot. -/
 def stepN (c : Core) : Nat := if c.ds then 2 else 1
 
+/-- How far the renderer clock `now` may run ahead of the dot clock `cc` (`Lcd.speed_change` leaves it
+up to 8 ahead). -/
+def RLAG : Nat := 8
+
 /-- `x == x` on `UInt8` without the `Ord` instances (which bring `Classical.choice`). -/
 theorem u8_beq_refl (x : UInt8) : (x == x) = true := decide_eq_true rfl
 

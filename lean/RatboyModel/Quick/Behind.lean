@@ -224,6 +224,10 @@ def next_event (gb : Gb P A) (q : Lag) : UInt64 := next_event_for gb q gb.ie
 
 /-! ## What quick relies on in the PPU and the APU -/
 
+/-- The clock room the PPU laws assume: the PPU clock stays below `ROOM` over the dots they cover
+(no invariant kept by every dot can bound the clock, so the bound is a hypothesis of each law). -/
+def ROOM : Nat := 2 ^ 60
+
 /-- Skipping to the next event: the dot after `j` dots without an event is one dot from the skipped
 clock. (`j + 1` dots are not `j` dots that only move the clock: an LCD-on dot also advances the
 renderer; `Ppu::catch_up` is what makes the two sides equal.) `Good` is whatever invariant of the
@@ -232,8 +236,11 @@ console the PPU needs; every dot keeps it.
 For the concrete PPU this is equality on the machine-visible state: instantiate `P` with the PPU
 without its picture data (which feeds nothing back). -/
 structure BulkPpu (Good : Gb P A → Prop) : Prop where
-  good_dot : ∀ gb, Good gb → Good (ppu_dot gb)
-  quiet : ∀ (gb : Gb P A) (j : Nat), Good gb → j + 1 ≤ dots_to_event gb →
+  good_dot : ∀ gb, Good gb → (DmaPpu.cc gb.ppu).toNat + 2 < ROOM → Good (ppu_dot gb)
+  /-- A dot moves the PPU clock by at most 2. -/
+  cc_dot : ∀ gb, Good gb → (DmaPpu.cc (ppu_dot gb).ppu).toNat ≤ (DmaPpu.cc gb.ppu).toNat + 2
+  quiet : ∀ (gb : Gb P A) (j : Nat), Good gb → (DmaPpu.cc gb.ppu).toNat + 2 * (j + 1) < ROOM →
+    j + 1 ≤ dots_to_event gb →
     iter ppu_dot (j + 1) gb =
       ppu_dot { gb with ppu := QuickPpu.skip gb.ppu (UInt64.ofNat (ds_step gb * j)) }
   /-- Nor does `Good` depend on what the other parts do. -/
@@ -242,10 +249,16 @@ structure BulkPpu (Good : Gb P A → Prop) : Prop where
 /-- Before the dot `next_ppu_dot` names, no dot sets a bit of IF that `ie` enables, and no frame
 ends. -/
 def QuietPpu (Good : Gb P A → Prop) : Prop :=
-  ∀ (gb : Gb P A) (ie : UInt8) (d : Nat), Good gb →
+  ∀ (gb : Gb P A) (ie : UInt8) (d : Nat), Good gb → (DmaPpu.cc gb.ppu).toNat + 2 * d < ROOM →
     (∀ k, next_ppu_dot gb ie = some k → d < k.toNat) →
     (iter ppu_dot d gb).iflag &&& ie = gb.iflag &&& ie ∧
       (iter ppu_dot d gb).counters.frames = gb.counters.frames
+
+/-- Nor do those dots put an interrupt IE enables on hold (HALT's check reads `IE & (IF | hold)`). -/
+def QuietHold (Good : Gb P A → Prop) : Prop :=
+  ∀ (gb : Gb P A) (ie : UInt8) (d : Nat), Good gb → (DmaPpu.cc gb.ppu).toNat + 2 * d < ROOM →
+    (∀ k, next_ppu_dot gb ie = some k → d < k.toNat) →
+    (iter ppu_dot d gb).ppu_irq_hold &&& ie = gb.ppu_irq_hold &&& ie
 
 /-- `Apu::run` is that many ticks. -/
 def BulkApu (A : Type) [QuickApu A] : Prop :=

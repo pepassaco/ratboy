@@ -2,9 +2,22 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ℕ, ◌-◌
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌
 from std.Path use ◌≡◌
-from Rattle.gb.crate.given use serial-impl-Serial-tick-given
+from native.List use length, replicate
+from std.List use List, [], ◌∷◌
+from Rattle.gb.crate.given use
+    init-palette-given, init-title_row-given, power-apply_io-given, power-boot_clear-given,
+    power-boot_hram-given, power-header_sum-given,
+    serial-impl-Serial-tick-given,
+    impl-Gb-run_instruction-given, clock-run_t-given, clock-t_cycle-given, power-copy_into-given,
+    power-copy_from-given, power-fresh-given
+from Rattle.gb.specs.GbPower use least
+from Rattle.cart.specs.CartAbs use cart, hardware
+from Rattle.gb.specs.GbMachineAbs use gb, port, timing, apu_ops
+from Rattle.gb.specs.GbClock use counter_t, ticks_n, run_t
+from Rattle.gb.specs.GbBoot use io_hram, logo_hram, stack_hram, title_sum, palettes, put_from, row_scan, title_row, zero_bank2
+from Rattle.cart.specs.CartHuc3 use byte_at
 from Rattle.gb.specs.GbIrq use low, shifted
 
 -- `Serial::tick` shifts until `cnt` is down to the target: the bits still to shift and the lowest
@@ -20,4 +33,98 @@ serial-impl-Serial-tick = record {
       × (now.self.old.active ≡ now.args.self.old.active)
       × (now.self.old.sc ≡ now.args.self.old.sc)
       × (now.self.old.fast ≡ now.args.self.old.fast);
+}
+
+-- The scan of the palette table: what is left of it gives the same row.
+abbrev pub init-title_row {𝓁} : init-title_row-given {𝓁, _}
+init-title_row = record {
+  loop-i = λ now.
+      row_scan (108 - now.i) now.i now.any now.args.sum now.args.letter
+          ≡ title_row now.args.sum now.args.letter;
+}
+
+abbrev pub init-palette {𝓁} : init-palette-given {𝓁, _}
+init-palette = record {
+  loop-i = λ now.
+      now.c ≡ put_from (replicate 4 0) 0
+          (λ k. byte_at palettes ((now.args.set % 45) * 12 + (now.args.part % 3) * 4 + k))
+          now.i;
+}
+
+-- The IO dump's HRAM bytes, one at a time; the PPU register loop changes the PPU only.
+abbrev pub power-apply_io {𝓁} : power-apply_io-given {𝓁, _}
+power-apply_io = record {
+  loop-i = λ now. now.gb.old.hram ≡ io_hram now.args.gb.old.hram now.args.init.now.io now.i;
+  loop-i-2 = λ now. now.i ≡ now.i;
+}
+
+-- The WRAM bank 2 loop clears the bytes and keeps the length, which `Gb`'s invariant needs.
+abbrev pub power-boot_clear {𝓁} : power-boot_clear-given {𝓁, _}
+power-boot_clear = record {
+  loop-i = λ now. now.i ≡ now.i;
+  loop-i-2 = λ now.
+      (now.gb.old.wram ≡ zero_bank2 now.args.gb.old.wram (now.i - 8192))
+      × (length now.gb.old.wram ≡ length now.args.gb.old.wram);
+  loop-i-3 = λ now. now.i ≡ now.i;
+}
+
+-- The logo copied into HRAM, then the stack's bytes over it.
+abbrev pub power-boot_hram {𝓁} : power-boot_hram-given {𝓁, _}
+power-boot_hram = record {
+  loop-i = λ now. now.gb.old.hram ≡ logo_hram now.args.gb.old.hram (cart now.args.gb.old.cart) now.i;
+  loop-i-then-is_cgb = λ now.
+      now.gb.old.hram
+          ≡ stack_hram (logo_hram now.args.gb.old.hram (cart now.args.gb.old.cart) 48) now.stack now.i;
+}
+
+abbrev pub power-header_sum {𝓁} : power-header_sum-given {𝓁, _}
+power-header_sum = record {
+  loop-a = λ now. now.sum ≡ title_sum (cart now.args.cart.now) (now.a - 308);
+}
+
+-- `run_instruction` gives up after 100,000 M-cycles.
+abbrev pub impl-Gb-run_instruction {𝓁} : impl-Gb-run_instruction-given {𝓁, _}
+impl-Gb-run_instruction = record {
+  loop-self-measure = λ now. 100000 - now.guard;
+  loop-self = λ now. now.guard ≤ 100000;
+}
+
+-- `run_t`: after `i` T-cycles the console is `i` steps of the specification along.
+abbrev pub clock-run_t {𝓁} : clock-run_t-given {𝓁, _}
+clock-run_t = record {
+  loop-i = λ now.
+      (hardware now.args.gb.old.cart.mbc
+          → (gb now.gb.old ≡ run_t now.i port timing apu_ops (gb now.args.gb.old))
+              × hardware now.gb.old.cart.mbc)
+          × (now.out.old.want_video ≡ now.args.out.old.want_video);
+}
+
+-- `t_cycle`: the counter, then `i` of its ticks.
+abbrev pub clock-t_cycle {𝓁} : clock-t_cycle-given {𝓁, _}
+clock-t_cycle = record {
+  loop-i = λ now.
+      (hardware now.args.gb.old.cart.mbc
+          → (gb now.gb.old ≡ ticks_n now.i port timing apu_ops (counter_t (gb now.args.gb.old)))
+              × hardware now.gb.old.cart.mbc)
+          × (now.out.old.want_video ≡ now.args.out.old.want_video);
+}
+
+-- The copies write one byte a turn, as far as both sides reach.
+abbrev pub power-copy_into {𝓁} : power-copy_into-given {𝓁, _}
+power-copy_into = record {
+  loop-i = λ now. now.dst.old ≡ put_from now.args.dst.old 0 (λ k. byte_at now.args.src.now k) now.i;
+}
+
+abbrev pub power-copy_from {𝓁} : power-copy_from-given {𝓁, _}
+power-copy_from = record {
+  loop-i = λ now.
+      now.dst.old
+          ≡ put_from now.args.dst.old 0 (λ k. byte_at now.args.src.now (now.args.from + k))
+              (least now.i (length now.args.src.now - now.args.from));
+}
+
+-- The wave RAM loop: nothing to keep.
+abbrev pub power-fresh {𝓁} : power-fresh-given {𝓁, _}
+power-fresh = record {
+  loop-i = λ now. now.i ≡ now.i;
 }

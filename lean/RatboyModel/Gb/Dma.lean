@@ -80,7 +80,9 @@ def source_byte (gb : Gb P A) (i : UInt8) : UInt8 :=
   | .Vram =>
     let vram := PpuPort.vram gb.ppu
     let bank := if DmaPpu.vram_bank gb.ppu != 0 && decide (vram.size > 0x2000) then 0x2000 else 0
-    vram.get! (bank + (addr &&& 0x1FFF).toNat)
+    -- `Ppu::vram_byte`: $FF beyond the chip's banks
+    let at_ := bank + (addr &&& 0x1FFF).toNat
+    if at_ < vram.size then vram.get! at_ else 0xFF
   | .Wram => gb.wram.get! (wram_index gb (0xC000 ||| (addr &&& 0x1FFF)))
   | .Invalid => 0xFF
   | .Off => 0xFF

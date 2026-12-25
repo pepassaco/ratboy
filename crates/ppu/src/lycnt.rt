@@ -8,6 +8,7 @@ use crate::render::shl_ds;
 use crate::Ppu;
 
 /// Cycles per line: 456, or 912 at double speed.
+#[total]
 pub fn line_time(p: &Ppu) -> u64
     ensures { result ≡ specs.lycnt.line_time (specs.ppu_abs.core p.now) }
 {
@@ -15,6 +16,7 @@ pub fn line_time(p: &Ppu) -> u64
 }
 
 /// `lineCycles(cc)`: the line cycle (0..455) at `cc`, as Gambatte's 32-bit `unsigned`.
+#[total]
 pub fn line_cycles(p: &Ppu, cc: u64) -> u32
     ensures { result ≡ specs.lycnt.line_cycles (specs.ppu_abs.core p.now) cc }
 {
@@ -24,6 +26,7 @@ pub fn line_cycles(p: &Ppu, cc: u64) -> u32
 }
 
 /// `frameCycles(cc)`.
+#[total]
 pub fn frame_cycles(p: &Ppu, cc: u64) -> u64
     ensures { result ≡ specs.lycnt.frame_cycles (specs.ppu_abs.core p.now) cc }
 {
@@ -32,6 +35,7 @@ pub fn frame_cycles(p: &Ppu, cc: u64) -> u64
 
 /// `nextLineCycle(lineCycle, cc)`: the next time at or after `cc` (within a line) of that line
 /// cycle.
+#[total]
 pub fn next_line_cycle(p: &Ppu, line_cycle: u64, cc: u64) -> u64
     ensures { result ≡ specs.lycnt.next_line_cycle (specs.ppu_abs.core p.now) line_cycle cc }
 {
@@ -43,10 +47,11 @@ pub fn next_line_cycle(p: &Ppu, line_cycle: u64, cc: u64) -> u64
 }
 
 /// `nextFrameCycle(frameCycle, cc)`.
+#[total]
 pub fn next_frame_cycle(p: &Ppu, frame_cycle: u64, cc: u64) -> u64
     ensures { result ≡ specs.lycnt.next_frame_cycle (specs.ppu_abs.core p.now) frame_cycle cc }
 {
-    let ahead = (153 - (p.ly as u64)) * 456 + frame_cycle;
+    let ahead = (153u64.saturating_sub(p.ly as u64) * 456).wrapping_add(frame_cycle);
     let mut tmp = p.ly_time.wrapping_add(shl_ds(p, ahead));
     let frame = shl_ds(p, crate::FRAME_CYCLES);
     if tmp.wrapping_sub(cc) > frame {
@@ -56,6 +61,7 @@ pub fn next_frame_cycle(p: &Ppu, frame_cycle: u64, cc: u64) -> u64
 }
 
 /// `reset(videoCycles, lastUpdate)`.
+#[total]
 pub fn reset(p: &mut Ppu, video_cycles: u64, last_update: u64)
     ensures { specs.ppu_abs.core p.new ≡ specs.lycnt.reset (specs.ppu_abs.core p.old) video_cycles last_update }
     ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
@@ -67,11 +73,12 @@ pub fn reset(p: &mut Ppu, video_cycles: u64, last_update: u64)
 }
 
 /// `doEvent`: LY increments.
+#[total]
 pub fn ly_event(p: &mut Ppu)
     ensures { specs.ppu_abs.core p.new ≡ specs.lycnt.ly_event (specs.ppu_abs.core p.old) }
     ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
 {
-    p.ly = p.ly + 1;
+    p.ly = p.ly.wrapping_add(1);
     if (p.ly as u64) == crate::LINES_PER_FRAME {
         p.ly = 0;
     }

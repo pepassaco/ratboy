@@ -3,3 +3,78 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use false
+from std.Path use ◌≡◌, ◌∙◌, ap, refl, sym
+from std.Option use Option, none, some
+from native.List use get_elem?, get_elem?-eq-none, length
+from Rattle.apu.specs.ApuAbs use seen
+from Rattle.apu.specs.ApuFlat use ApuRd, apu_then, apu_done, apu_rd_at, apu_rd8
+from Rattle.apu.specs.ApuRun use apu_batch, apu_run, apu_run_go, apu_skip_quiet
+from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.apu.specs.ApuAbs use core
+from Rattle.apu.crate.needs use gsr-run-impl-Gsr-run_round-returns-then-k-ne0-clause-same-goal
+
+
+from Rattle.apu.crate.needs use
+    state-impl-R-a-u8-returns-then-at-len-goal,
+    state-impl-R-a-u16-returns-goal
+
+-- Addition that computes, for the induction below.
+abbrev pub apu_add : ℕ → ℕ → ℕ
+apu_add zero m = m
+apu_add (suc j) m = suc (apu_add j m)
+
+pub apu_add_eq : (j m : ℕ) → apu_add j m ≡ j + m
+apu_add_eq zero m = grind
+apu_add_eq (suc j) m = grind (apu_add_eq j m)
+
+-- The dots of a stretch already applied may be taken off the count at once.
+pub apu_run_go_skip : (j m : ℕ) → (g : ApuCore) → apu_run_go (apu_add j m) j g ≡ apu_run_go m 0 g
+apu_run_go_skip zero m g = refl
+apu_run_go_skip (suc j) m g = apu_run_go_skip j m g
+
+pub apu_run_go_dropped :
+    (n j m : ℕ) → (g : ApuCore) → j + m ≡ n → apu_run_go n j g ≡ apu_run_go m 0 g
+apu_run_go_dropped n j m g is = grind (is, apu_add_eq j m, apu_run_go_skip j m g)
+
+-- A round that skips a quiet stretch.
+pub apu_run_jump :
+    (n k : ℕ) → (g : ApuCore) → apu_batch g n ≡ k → eqb k 0 ≡ false → 2 * k ≤ n
+    → apu_run n g ≡ apu_run (n - 2 * k) (apu_skip_quiet g k)
+apu_run_jump zero k g is skips fits = grind (is, skips, fits)
+apu_run_jump (suc n) k g is skips fits =
+    grind (is, skips, fits, apu_run_go_dropped n (2 * k - 1) (suc n - 2 * k) (apu_skip_quiet g k))
+
+pub gsr-run-impl-Gsr-run_round-returns-then-k-ne0-clause-same {𝓁} : gsr-run-impl-Gsr-run_round-returns-then-k-ne0-clause-same-goal {𝓁}
+gsr-run-impl-Gsr-run_round-returns-then-k-ne0-clause-same known =
+    grind_qf (known.skip_quiet.ensures.value,
+        apu_run_jump known.args.left known.quiet_steps-k.result (core known.args.self.old)
+            (grind (known.if-left-ge4.is, known.if-dot_phase.is, known.if-skip-eq0.is, known.quiet_steps-k.ensures.value))
+            (grind (known.if-k-ne0.is))
+            (grind (known.quiet_steps-k.ensures.bounded)))
+
+-- ---- The state encoding (src/state.rt, specs/ApuFlat.antt)
+
+-- A successful read.
+pub flat_ok : {A : Type 0} → {res : Option A} → {at : ℕ} → {m : Option (ApuRd A)} → {v : A}
+    → seen res at ≡ m → res ≡ some v → m ≡ some (record { val = v; at = at })
+flat_ok {at = at} e is = sym e ∙ ap (λ r. seen r at) is
+
+-- One step of a sequence of reads.
+pub flat_step : {A : Type 0} → {B : Type 0} → {m : Option (ApuRd A)} → {r : ApuRd A} → {o : Option (ApuRd B)}
+    → m ≡ some r → (f : ApuRd A → Option (ApuRd B)) → f r ≡ o → apu_then m f ≡ o
+flat_step is f rest = ap (λ x. apu_then x f) is ∙ rest
+
+
+pub state-impl-R-a-u8-returns-then-at-len {𝓁} : state-impl-R-a-u8-returns-then-at-len-goal {𝓁}
+state-impl-R-a-u8-returns-then-at-len known =
+    sym (ap (λ x. apu_rd_at x known.args.self.old.at) (get_elem?-eq-none known.args.self.old.b.now (grind (known.len.ensures.value, known.if-at-len.is))))
+
+pub state-impl-R-a-u16-returns {𝓁} : state-impl-R-a-u16-returns-goal {𝓁}
+state-impl-R-a-u16-returns known =
+    sym (flat_step (flat_ok known.u8.ensures.value known.in_ok-u8.is) _
+        (flat_step (flat_ok (known.u8-2.ensures.value ∙ ap (λ b. apu_rd8 b.now known.borrow-u8.new.at) known.u8.ensures.bytes) known.in_ok-u8-2.is) _
+            (ap (λ v. apu_done v known.args.self.new.at) (grind (known.lo.is, known.hi.is)))))

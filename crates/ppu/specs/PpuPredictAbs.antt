@@ -1,0 +1,28 @@
+-- The predictor's values as the specification's. Not exported to Lean: it names the compiler's
+-- types. SPDX-License-Identifier: GPL-2.0-only.
+
+from RattleIntegers.Integer use pos, ℤ, leb_ℤ
+from std.Bool use Bool, ◌&&◌
+from Rattle.ppu.types use predict-Pos as Pos
+from Rattle.ppu.specs.PpuPredict use PpuPos
+
+abbrev pub at_pos : Pos → PpuPos
+at_pos s = record {
+  xpos = s.xpos;
+  endx = s.endx;
+  ly = s.ly;
+  next_sprite = s.next_sprite;
+  we_master = s.we_master;
+  wds = s.wds;
+  fno = s.fno;
+}
+
+-- The ranges that keep predict.rt's i32 arithmetic from overflowing (its `requires` clauses).
+abbrev pub x_ok : ℤ → Bool
+x_ok x = leb_ℤ (pos 0) x && leb_ℤ x (pos 1000)
+
+abbrev pub fno_ok : ℤ → Bool
+fno_ok n = leb_ℤ (pos 0) n && leb_ℤ n (pos 5)
+
+abbrev pub pos_ok : Pos → Bool
+pos_ok s = x_ok s.xpos && x_ok s.endx && fno_ok s.fno

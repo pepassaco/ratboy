@@ -1,0 +1,134 @@
+-- The console's port into the PPU where it runs the timing core (crates/ppu/src/lib.rt; behaviour
+-- derived from Gambatte-Speedrun r717 libgambatte/src/video.h and video.cpp, cited there).
+-- SPDX-License-Identifier: GPL-2.0-only.
+--
+-- Each is stated on the timing state alone: the render switch, the pixel engine and the picture
+-- have clauses of their own.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from Rattle.ppu.specs.PpuState use PpuCore, PpuFifo
+from Rattle.ppu.specs.PpuVideo use PpuVideo
+from Rattle.ppu.specs.PpuPort use refresh_ev_next, flush, flush_result
+from Rattle.ppu.specs.PpuLycnt use w64
+from Rattle.ppu.specs.PpuSprites use oam_change_source, schedule
+from Rattle.ppu.specs.PpuOamBug use trigger
+from Rattle.ppu.specs.PpuRenderRun use update
+from Rattle.ppu.specs.PpuFifoA use cpu_write
+from Rattle.ppu.specs.PpuFifoB use follow, run
+from Rattle.ppu.specs.PpuLcd use catch_up, is_hdma_period, enable_hdma, oam_readable, oam_writable,
+    cpu_read, write_port, speed_change, lcd_off, set_ev
+
+abbrev pub refreshed : PpuCore × Bool → PpuCore × Bool
+refreshed r = (refresh_ev_next r.0, r.1)
+
+abbrev pub blocked : PpuCore × Bool → PpuCore × Bool
+blocked r = (refresh_ev_next r.0, not r.1)
+
+abbrev pub read_done : PpuCore × ℕ → PpuCore × ℕ
+read_done r = (refresh_ev_next r.0, r.1)
+
+abbrev pub hdma_period : PpuCore → PpuCore × Bool
+hdma_period p = refreshed (is_hdma_period p p.cc)
+
+abbrev pub oam_read_blocked : PpuCore → PpuCore × Bool
+oam_read_blocked p = blocked (oam_readable p p.cc)
+
+abbrev pub oam_write_blocked : PpuCore → PpuCore × Bool
+oam_write_blocked p = blocked (oam_writable p p.cc)
+
+abbrev pub enable_hdma_port : PpuCore → PpuCore
+enable_hdma_port p = refresh_ev_next (enable_hdma p)
+
+abbrev pub read : PpuCore → ℕ → PpuCore × ℕ
+read p addr = read_done (cpu_read p addr)
+
+-- `sync_ahead` before the queued pixels are handed over.
+abbrev pub synced : PpuCore → ℕ → PpuCore
+synced p ahead = refresh_ev_next (catch_up p (w64 (p.cc + ahead)))
+
+-- ---- Writes, the dot and the switches. ----
+
+abbrev pub write : PpuCore → ℕ → ℕ → PpuCore
+write p addr v = write_port p addr v
+
+-- The pixel engine's part of a write: LCD registers are queued for it.
+abbrev pub write_fifo : PpuCore → Bool → PpuFifo → ℕ → ℕ → PpuFifo
+write_fifo c rendering f addr v =
+    cond (leb 65344 addr && leb addr 65355) (cpu_write c rendering f addr v) f
+
+abbrev pub oam_bug : PpuCore → ℕ → ℕ → PpuCore
+oam_bug p addr kind = refresh_ev_next (trigger p addr kind)
+
+abbrev pub oam_dma_scan : PpuCore → Bool → PpuCore
+oam_dma_scan p on =
+    let q = oam_change_source p on p.cc in
+    cond (lcd_off q) q (set_ev q 4 (schedule q p.cc))
+
+abbrev pub same_bool : Bool → Bool → Bool
+same_bool a b = cond a b (not b)
+
+abbrev pub set_oam_dma : PpuCore → Bool → PpuCore
+set_oam_dma p on =
+    cond (same_bool on p.oam_dma) p (refresh_ev_next (oam_dma_scan (catch_up p p.cc) on))
+
+abbrev pub oam_dma_fifo : PpuCore → PpuFifo → Bool → PpuFifo
+oam_dma_fifo c f on = cond on (record f { dma_t0 = c.cc; oam_old = c.oam }) f
+
+abbrev pub switch_at : PpuCore → ℕ
+switch_at p = cond p.ds p.cc (w64 (p.cc + 8))
+
+abbrev pub set_double_speed : PpuCore → Bool → PpuCore
+set_double_speed p on =
+    cond (same_bool on p.ds) p (refresh_ev_next (speed_change p (switch_at p)))
+
+-- The pipeline re-synchronises after a speed switch.
+abbrev pub set_double_speed_fifo : PpuCore → Bool → PpuFifo → PpuFifo
+set_double_speed_fifo p on f =
+    cond (same_bool on p.ds) f (follow (set_double_speed p on) f)
+
+abbrev pub set_render_fifo : PpuCore → Bool → Bool → PpuFifo → PpuFifo
+set_render_fifo c was on f = cond (on && not was) (follow c f) f
+
+-- ---- One dot. ----
+
+abbrev pub dot_clock : PpuCore → PpuCore
+dot_clock p =
+    record p { hblank_edge = false; vblank_edge = false; cc = w64 (p.cc + cond p.ds 2 1) }
+
+abbrev pub off_next : PpuCore → ℕ
+off_next p = w64 (p.off_cycles + cond p.ds 2 1)
+
+abbrev pub dot_off_at : PpuCore → ℕ → PpuCore
+dot_off_at p n =
+    cond (leb (cond p.ds 140448 70224) n)
+        (record p { off_cycles = 0; vblank_edge = true })
+        (record p { off_cycles = n })
+
+abbrev pub dot_run : PpuCore → PpuCore
+dot_run p =
+    cond (ltb p.cc p.ev_next) (update p p.cc) (refresh_ev_next (catch_up p p.cc))
+
+-- The timing state and the picture after the dot's timing part, before the pixel engine.
+abbrev pub dot_core : PpuCore → PpuCore
+dot_core p =
+    let q = dot_clock p in
+    cond (lcd_off q) (dot_off_at q (off_next q)) (flush (dot_run q))
+
+abbrev pub dot_video : PpuCore → PpuVideo → PpuVideo
+dot_video p v =
+    let q = dot_clock p in
+    cond (lcd_off q) v (flush_result (dot_run q) v)
+
+abbrev pub draw_fifo : PpuCore → Bool → PpuFifo → PpuVideo → PpuFifo
+draw_fifo c rendering f v = cond rendering (run c rendering f v).fifo f
+
+abbrev pub draw_picture : PpuCore → Bool → PpuFifo → PpuVideo → PpuVideo
+draw_picture c rendering f v = cond rendering (run c rendering f v).video v
+
+abbrev pub dot_fifo : PpuCore → Bool → PpuFifo → PpuVideo → PpuFifo
+dot_fifo p rendering f v = draw_fifo (dot_core p) rendering f (dot_video p v)
+
+abbrev pub dot_picture : PpuCore → Bool → PpuFifo → PpuVideo → PpuVideo
+dot_picture p rendering f v = draw_picture (dot_core p) rendering f (dot_video p v)

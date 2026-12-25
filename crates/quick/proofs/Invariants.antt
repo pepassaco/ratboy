@@ -5,11 +5,23 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ℕ, ◌≤◌, ◌-◌
 from std.Path use ◌≡◌
 from std.Bool use false
+from native.List use length
+from Rattle.quick.crate.given use selftest-left_out-given, selftest-by_cycles-given, selftest-randomise-given
 from Rattle.quick.crate.given use timer-run-given
+from Rattle.gb.specs.GbMachineAbs use gb as mgb, port as mport, timing as mtiming
+from Rattle.quick.specs.QuickSync use ppu_dots as sync_dots
+from Rattle.quick.crate.given use run-given, slow_run-given
 from Rattle.quick.specs.QuickTimer use done, run_loop
 from Rattle.gb.specs.GbAbs use timer
+from Rattle.gb.specs.GbConsoleAbs use serial as console_serial
+from Rattle.quick.specs.QuickBehind use cart_ticks, serial_run
+from Rattle.cart.specs.CartAbs use cart, hardware
 
-from Rattle.quick.crate.given use behind-serial-given, behind-cart_sync-given, behind-dots_to_event-given, behind-stat_event-given
+from Rattle.quick.crate.given use behind-ppu_dots-given, behind-serial-given, behind-cart_sync-given
+from Rattle.quick.crate.given use block-commit-given, block-drive-given
+from Rattle.quick.specs.QuickBlockRun use apply_writes, run_loop as blk_loop
+from Rattle.quick.specs.QuickBlockAbs use ctx as blk_ctx, mem as blk_mem, plan as blk_plan,
+    state as blk_state
 
 abbrev pub timer-run {𝓁} : timer-run-given {𝓁, _}
 timer-run = record {
@@ -20,26 +32,89 @@ timer-run = record {
 }
 
 -- The catch-up loops of behind.rt only count up to their ends.
+abbrev pub behind-ppu_dots {𝓁} : behind-ppu_dots-given {𝓁, _}
+behind-ppu_dots = record {
+  loop-left = λ now.
+      (now.left ≤ now.args.n)
+      × (now.gb.old.cart ≡ now.args.gb.old.cart)
+      × (now.out.old.want_video ≡ now.args.out.old.want_video)
+      × ((f : ℕ) × ((now.left ≤ f)
+          × (sync_dots f mport mtiming now.args.out.old.want_video now.left (mgb now.gb.old)
+              ≡ sync_dots now.args.n mport mtiming now.args.out.old.want_video now.args.n (mgb now.args.gb.old))));
+  loop-left-measure = λ now. now.left;
+}
+
 abbrev pub behind-serial {𝓁} : behind-serial-given {𝓁, _}
 behind-serial = record {
-  loop-i = λ now. now.i ≤ now.args.nt;
+  loop-i = λ now.
+      (now.i ≤ now.args.nt)
+      × (serial_run (now.args.nt - now.i) (console_serial now.gb.old.serial) now.gb.old.iflag
+          ≡ serial_run now.args.nt (console_serial now.args.gb.old.serial) now.args.gb.old.iflag)
+      × (now.gb.old ≡ record now.args.gb.old { serial = now.gb.old.serial; iflag = now.gb.old.iflag });
   loop-i-measure = λ now. now.args.nt - now.i;
 }
 
 abbrev pub behind-cart_sync {𝓁} : behind-cart_sync-given {𝓁, _}
 behind-cart_sync = record {
-  loop-i = λ now. now.i ≤ now.n;
+  loop-i = λ now.
+      (now.i ≤ now.n)
+      × (now.gb.old ≡ record now.args.gb.old { cart = now.gb.old.cart })
+      × (hardware now.args.gb.old.cart.mbc →
+          (cart now.gb.old.cart ≡ cart_ticks now.i (cart now.args.gb.old.cart))
+          × hardware now.gb.old.cart.mbc);
   loop-i-measure = λ now. now.n - now.i;
 }
 
-abbrev pub behind-dots_to_event {𝓁} : behind-dots_to_event-given {𝓁, _}
-behind-dots_to_event = record {
-  loop-i = λ now. now.i ≤ 8;
-  loop-i-measure = λ now. 8 - now.i;
+-- The self test writes WRAM and HRAM; neither length changes.
+abbrev pub selftest-left_out {𝓁} : selftest-left_out-given {𝓁, _}
+selftest-left_out = record {
+  loop-i = λ now. now.i ≤ 13;
+  loop-i-measure = λ now. 13 - now.i;
 }
 
-abbrev pub behind-stat_event {𝓁} : behind-stat_event-given {𝓁, _}
-behind-stat_event = record {
-  loop-i = λ now. now.i ≤ 6;
-  loop-i-measure = λ now. 6 - now.i;
+abbrev pub selftest-by_cycles {𝓁} : selftest-by_cycles-given {𝓁, _}
+selftest-by_cycles = record {
+  loop-n = λ now. length now.gb.old.wram ≡ length now.args.gb.old.wram;
+}
+
+abbrev pub selftest-randomise {𝓁} : selftest-randomise-given {𝓁, _}
+selftest-randomise = record {
+  loop-i = λ now. length now.g.old.wram ≡ length now.args.g.old.wram;
+  loop-i-2 = λ now. length now.g.old.wram ≡ length now.args.g.old.wram;
+}
+
+abbrev pub block-commit {𝓁} : block-commit-given {𝓁, _}
+block-commit = record {
+  loop-i-measure = λ now. now.p.count - now.i;
+  loop-i = λ now.
+      (blk_mem now.m.old ≡ apply_writes now.i (blk_plan now.p.now) (blk_mem now.args.m.old))
+      × (now.i ≤ now.p.now.count)
+      × (now.m.old.wram.new ≡ now.args.m.old.wram.new)
+      × (now.m.old.hram.new ≡ now.args.m.old.hram.new)
+      × (now.m.old.vram.new ≡ now.args.m.old.vram.new);
+}
+
+abbrev pub block-drive {𝓁} : block-drive-given {𝓁, _}
+block-drive = record {
+  loop-fuel-measure = λ now. now.fuel;
+  loop-fuel = λ now.
+      (blk_loop now.fuel (blk_ctx now.x.now) (blk_state now.c.old now.m.old now.s.old)
+          ≡ blk_loop now.args.n (blk_ctx now.x.now)
+              (blk_state now.args.c.old now.args.m.old now.args.s.old))
+      × (now.c.new ≡ now.args.c.new)
+      × (now.m.old.wram.new ≡ now.args.m.old.wram.new)
+      × (now.m.old.hram.new ≡ now.args.m.old.hram.new)
+      × (now.m.old.vram.new ≡ now.args.m.old.vram.new);
+}
+
+abbrev pub run {𝓁} : run-given {𝓁, _}
+run = record {
+  loop-guard = λ now. now.guard ≤ 18446744073709551615;
+  loop-guard-measure = λ now. 18446744073709551615 - now.guard;
+}
+
+abbrev pub slow_run {𝓁} : slow_run-given {𝓁, _}
+slow_run = record {
+  loop-guard = λ now. now.guard ≤ 18446744073709551615;
+  loop-guard-measure = λ now. 18446744073709551615 - now.guard;
 }

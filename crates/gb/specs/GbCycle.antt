@@ -1,0 +1,375 @@
+-- One CPU M-cycle with the power on over the whole console (crates/gb/src/clock.rt `m_cycle` and
+-- what it calls), following the value flow of the code; each PPU operation sees the state the one
+-- before it left. The serial byte an M-cycle starts to send is `m_cycle_sent`.
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from std.Option use Option, none, some
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.cart.specs.CartBoard use cart_tick, power_cycle
+from Rattle.cart.specs.CartState use CartCore
+from Rattle.gb.specs.GbConsole use off_cycles, off_dots, off_frames, off_tick_phase, off_ticks_count
+from Rattle.cpu.specs.State use
+    Access, AIdle, ARead, AWrite, Core, Phase, PExec, PFetch, PHalted, PInterrupt, PLocked, PStopped
+from Rattle.cpu.specs.Step use acked, clock, is_fetch, is_halted, is_stopped
+from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPort
+from Rattle.gb.specs.GbClock use
+    ack_irq, dmg_early_wake, halt_checking, halt_prefetch, m_cycle_tail, run_t, shorten_pause_g
+from Rattle.gb.specs.GbDmaMachine use
+    after_clock, copy_cycle, copy_cycle_result, dma_begin, halt_check, hdma_finish, hdma_start,
+    stop_wake, track_halt
+from Rattle.gb.specs.GbBusMachine use
+    cpu_read, cpu_read_result, cpu_write, joypad_update, reads, sent_byte
+from Rattle.gb.specs.GbHdma use GbReq, RqGeneral, RqHblank, RqNone
+
+-- ---- The CPU's completion ----
+
+abbrev pub shown : ℕ → ℕ → ℕ
+shown ie lines = bit_and (bit_and ie lines) 31
+
+abbrev pub shown_lines : {P A : Type 0} → GbCore P A → ℕ
+shown_lines g = cond g.hdma.no_irq 0 g.iflag
+
+abbrev pub irq_dropped : {P A : Type 0} → GbCore P A → GbCore P A
+irq_dropped g = record g { hdma = record g.hdma { no_irq = false } }
+
+abbrev pub checked_cycle : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+checked_cycle port core g =
+    cond (halt_checking g) (halt_check port core (irq_dropped g)) (irq_dropped g)
+
+abbrev pub cpu_lines : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ
+cpu_lines port core g =
+    cond (halt_checking g)
+        (shown g.ie (bit_or (shown_lines g) (checked_cycle port core g).ppu_irq_hold))
+        (shown g.ie (shown_lines g))
+
+abbrev pub cpu_clocked : {P A : Type 0} → GbCore P A → ℕ → ℕ → GbCore P A
+cpu_clocked g value pending = record g { cpu = clock g.cpu value pending }
+
+abbrev pub prefetched_at_halt : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+prefetched_at_halt g value =
+    record g {
+        cpu = record g.cpu { halt_bug = true };
+        hdma = record g.hdma { halt_opcode = value };
+    }
+
+abbrev pub halt_prefetched : {P A : Type 0} → GbCore P A → Bool → ℕ → GbCore P A
+halt_prefetched g check value =
+    cond (check && is_halted g.cpu.phase && eqb g.hdma.halt_snapshot 2) (prefetched_at_halt g value) g
+
+abbrev pub clock_cpu : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → GbCore P A
+clock_cpu port core g value =
+    halt_prefetched
+        (cpu_clocked (checked_cycle port core g) value (cpu_lines port core g))
+        (halt_checking g) value
+
+abbrev pub cpu_acked : {P A : Type 0} → GbCore P A → GbCore P A
+cpu_acked g = record g { cpu = acked g.cpu }
+
+abbrev pub ack_if : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → Option ℕ → GbCore P A
+ack_if port core g (some mask) = ack_irq port core g mask
+ack_if port core g none = g
+
+abbrev pub acknowledge : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+acknowledge port core g = ack_if port core (cpu_acked g) g.cpu.irq_ack
+
+abbrev pub complete_cpu : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → ℕ → GbCore P A
+complete_cpu port core apu g value =
+    after_clock port core apu (reads core apu) (acknowledge port core (clock_cpu port core g value))
+
+-- ---- The CPU's access ----
+
+abbrev pub in_oam : ℕ → Bool
+in_oam a = leb 65024 a && leb a 65279
+
+abbrev pub bugged : {P A : Type 0} → GbPpuCore P → GbCore P A → ℕ → ℕ → GbCore P A
+bugged core g a kind =
+    cond (in_oam a) (record g { ppu = core.oam_bug g.ppu a kind }) g
+
+abbrev pub bug_of_access : {P A : Type 0} → GbPpuCore P → Access → GbCore P A → GbCore P A
+bug_of_access core (ARead a) g = bugged core g a 0
+bug_of_access core (AWrite a v) g = bugged core g a 1
+bug_of_access core AIdle g = g
+
+abbrev pub bug_of_idu : {P A : Type 0} → GbPpuCore P → Option ℕ → GbCore P A → GbCore P A
+bug_of_idu core (some a) g = bugged core g a 2
+bug_of_idu core none g = g
+
+abbrev pub oam_bug_access : {P A : Type 0} → GbPpuCore P → Access → GbCore P A → GbCore P A
+oam_bug_access core access g =
+    bug_of_idu core (bug_of_access core access g).cpu.idu_addr (bug_of_access core access g)
+
+abbrev pub dmg_oam_bug : {P A : Type 0} → GbPpuCore P → Access → GbCore P A → GbCore P A
+dmg_oam_bug core access g =
+    cond (g.config.cgb || (g.dma.running && ltb g.dma.pos 160)) g (oam_bug_access core access g)
+
+abbrev pub accessed : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → Access → Bool → GbCore P A → GbCore P A
+accessed port core apu (ARead a) prefetched g = cond prefetched g (cpu_read port core g a)
+accessed port core apu (AWrite a v) prefetched g = cpu_write port core apu g a v
+accessed port core apu AIdle prefetched g = g
+
+abbrev pub access_data : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → Access → Bool → GbCore P A → ℕ
+access_data port core apu (ARead a) prefetched g =
+    cond prefetched g.hdma.halt_opcode (cpu_read_result port core apu g a)
+access_data port core apu (AWrite a v) prefetched g = 255
+access_data port core apu AIdle prefetched g = 255
+
+abbrev pub access_sent : {P A : Type 0} → Access → GbCore P A → Option ℕ
+access_sent (ARead a) g = none
+access_sent (AWrite a v) g = sent_byte g a v
+access_sent AIdle g = none
+
+abbrev pub count_fetch : {P A : Type 0} → GbCore P A → GbCore P A
+count_fetch g =
+    cond (is_fetch g.cpu.phase)
+        (record g {
+            counters = record g.counters {
+                instructions = (g.counters.instructions + 1) % 18446744073709551616;
+            };
+        })
+        g
+
+abbrev pub take_prefetch : {P A : Type 0} → GbCore P A → GbCore P A
+take_prefetch g = record g { hdma = record g.hdma { prefetched = false } }
+
+abbrev pub prefetch_waits : {P A : Type 0} → GbCore P A → Bool
+prefetch_waits g = g.hdma.prefetched && is_fetch g.cpu.phase
+
+abbrev pub taken_if : {P A : Type 0} → Bool → GbCore P A → GbCore P A
+taken_if prefetched g = cond prefetched (take_prefetch g) g
+
+abbrev pub dma_stepped : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+dma_stepped port core g = dma_begin port core (count_fetch g)
+
+abbrev pub before_access : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+before_access port core g =
+    taken_if (prefetch_waits (dma_stepped port core g)) (dma_stepped port core g)
+
+abbrev pub cpu_access_with : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → Access → Bool → GbCore P A → GbCore P A
+cpu_access_with port core apu acc prefetched g =
+    complete_cpu port core apu
+        (dmg_oam_bug core acc (accessed port core apu acc prefetched g))
+        (access_data port core apu acc prefetched g)
+
+abbrev pub cpu_access : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+cpu_access port core apu g =
+    cpu_access_with port core apu g.cpu.next (prefetch_waits (dma_stepped port core g))
+        (before_access port core g)
+
+abbrev pub cpu_access_sent : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → Option ℕ
+cpu_access_sent port core g = access_sent g.cpu.next (before_access port core g)
+
+-- ---- The M-cycle ----
+
+abbrev pub counted_cycle : {P A : Type 0} → GbCore P A → GbCore P A
+counted_cycle g =
+    record g {
+        counters = record g.counters { cycles = (g.counters.cycles + 1) % 18446744073709551616 };
+    }
+
+abbrev pub prologue : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+prologue port core g =
+    track_halt port core (stop_wake port (joypad_update (counted_cycle g)))
+
+abbrev pub asking : GbReq → Bool
+asking RqNone = false
+asking RqHblank = true
+asking RqGeneral = true
+
+abbrev pub serves : {P A : Type 0} → GbCore P A → Bool
+serves g =
+    asking g.hdma.request
+        && (is_fetch g.cpu.phase || halt_prefetch g
+            || (is_stopped g.cpu.phase && ltb 0 g.switch_pause))
+
+abbrev pub stall_step : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+stall_step port core g =
+    record (dma_begin port core g) { stall = (dma_begin port core g).stall - 1 }
+
+abbrev pub woken_cycle : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+woken_cycle port core g = dmg_early_wake port (prologue port core g)
+
+abbrev pub body_cpu : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+body_cpu port core apu g =
+    cond (serves g) g (cpu_access port core apu g)
+
+abbrev pub body_after : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+body_after port core apu g =
+    cond (prologue port core g).hdma.copying (prologue port core g)
+        (cond (ltb 0 (prologue port core g).stall) (stall_step port core (prologue port core g))
+            (body_cpu port core apu (woken_cycle port core g)))
+
+abbrev pub body_runs : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → Bool
+body_runs port core g =
+    cond (prologue port core g).hdma.copying false
+        (cond (ltb 0 (prologue port core g).stall) true
+            (not (serves (woken_cycle port core g))))
+
+abbrev pub body_sent : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → Option ℕ
+body_sent port core g =
+    cond (prologue port core g).hdma.copying none
+        (cond (ltb 0 (prologue port core g).stall) none
+            (cond (serves (woken_cycle port core g)) none
+                (cpu_access_sent port core (woken_cycle port core g))))
+
+-- ---- The M-cycles of an HDMA/GDMA service ----
+
+abbrev pub with_short_flags : {P A : Type 0} → GbCore P A → GbCore P A
+with_short_flags g =
+    record g { hdma = record g.hdma { copying = true; resume = true; no_irq = true } }
+
+abbrev pub bytes_done : {P A : Type 0} → GbPpuPort P → GbCore P A → GbCore P A
+bytes_done port g =
+    cond (shorten_pause_g g).hdma.short
+        (with_short_flags (hdma_finish port (shorten_pause_g g)))
+        (record (shorten_pause_g g) { hdma = record (shorten_pause_g g).hdma { tail = true } })
+
+abbrev pub window_done : {P A : Type 0} → GbPpuPort P → Bool → GbCore P A → GbCore P A
+window_done port done g = cond done (bytes_done port g) g
+
+abbrev pub window : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+window port core apu g =
+    window_done port (copy_cycle_result port core apu (reads core apu) g)
+        (copy_cycle port core apu (reads core apu) g)
+
+abbrev pub resume_cleared : {P A : Type 0} → GbCore P A → GbCore P A
+resume_cleared g = record g { hdma = record g.hdma { resume = false; copying = false } }
+
+abbrev pub stepped_if : {P A : Type 0} → GbPpuPort P → GbPpuCore P → Bool → GbCore P A → GbCore P A
+stepped_if port core step g = cond step (dma_begin port core g) g
+
+abbrev pub resume_step : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+resume_step port core g =
+    stepped_if port core (not (resume_cleared g).hdma.no_irq) (resume_cleared g)
+
+abbrev pub resume_run : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+resume_run port core apu g =
+    cond (is_stopped g.cpu.phase) g
+        (run_t 4 port core apu (complete_cpu port core apu g g.hdma.fetched))
+
+abbrev pub tail_resumed : {P A : Type 0} → GbCore P A → GbCore P A
+tail_resumed g = record g { hdma = record g.hdma { copying = true; resume = true } }
+
+abbrev pub tail_cycle : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+tail_cycle port core apu g =
+    tail_resumed (hdma_finish port (run_t 4 port core apu g))
+
+abbrev pub hdma_cycle : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+hdma_cycle port core apu g =
+    cond g.hdma.resume (resume_run port core apu (resume_step port core g))
+        (cond g.hdma.tail (tail_cycle port core apu g) (window port core apu g))
+
+abbrev pub fetch_from_halt : {P A : Type 0} → GbCore P A → Bool
+fetch_from_halt g = g.hdma.short || prefetch_waits g
+
+abbrev pub service_read : {P A : Type 0} → GbPpuPort P → GbPpuCore P → Access → GbCore P A → GbCore P A
+service_read port core (ARead a) g = cpu_read port core g a
+service_read port core (AWrite a v) g = g
+service_read port core AIdle g = g
+
+abbrev pub service_data : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → Access → GbCore P A → ℕ
+service_data port core apu (ARead a) g = cpu_read_result port core apu g a
+service_data port core apu (AWrite a v) g = 255
+service_data port core apu AIdle g = 255
+
+abbrev pub service_fetch : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+service_fetch port core g =
+    cond (fetch_from_halt g) (take_prefetch g) (service_read port core g.cpu.next g)
+
+abbrev pub service_byte : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → ℕ
+service_byte port core apu g =
+    cond (fetch_from_halt g) g.hdma.halt_opcode (service_data port core apu g.cpu.next g)
+
+abbrev pub service_start : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+service_start port core apu g =
+    hdma_start port (service_fetch port core g) (service_byte port core apu g)
+
+abbrev pub m_cycle_hdma : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+m_cycle_hdma port core apu g =
+    cond g.hdma.copying (hdma_cycle port core apu g)
+        (window port core apu (service_start port core apu (dma_stepped port core g)))
+
+abbrev pub m_cycle_run : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → Bool → GbCore P A
+m_cycle_run port core apu g true = run_t 4 port core apu g
+m_cycle_run port core apu g false = m_cycle_hdma port core apu g
+
+abbrev pub m_cycle : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → GbCore P A
+m_cycle port core apu g =
+    m_cycle_tail port
+        (m_cycle_run port core apu (body_after port core apu g) (body_runs port core g))
+
+abbrev pub m_cycle_sent : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → Option ℕ
+m_cycle_sent port core g = body_sent port core g
+
+-- ---- The whole cycle: the buttons, the power line, then the M-cycle ----
+
+-- Powering up (power.rt `power_up`, the boot state) is its own specification; the cycle takes it.
+abbrev pub crystal_off : {P A : Type 0} → GbCore P A → CartCore
+crystal_off g = cond (ltb (off_tick_phase g.tick_phase) 8) (cart_tick g.cart) g.cart
+
+abbrev pub off_cycle : {P A : Type 0} → GbCore P A → GbCore P A
+off_cycle g =
+    record g {
+        tick_phase = off_tick_phase g.tick_phase;
+        cart = crystal_off g;
+        lcd_off_dots = off_dots g.lcd_off_dots;
+        counters = record g.counters {
+            ticks = off_ticks_count g.counters.ticks;
+            cycles = off_cycles g.counters.cycles;
+            frames = off_frames g.lcd_off_dots g.counters.frames;
+        };
+    }
+
+abbrev pub buttons_set : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+buttons_set g buttons = record g { joypad = record g.joypad { buttons = buttons } }
+
+abbrev pub cut : {P A : Type 0} → GbCore P A → GbCore P A
+cut g = record g { powered = false; cart = power_cycle g.cart; lcd_off_dots = 0 }
+
+abbrev pub settled : {P A : Type 0} → (GbCore P A → GbCore P A) → GbCore P A → Bool → GbCore P A
+settled power_up g power =
+    cond g.powered (cond power g (cut g)) (cond power (power_up g) g)
+
+abbrev pub powered_cycle : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → Bool → GbCore P A → GbCore P A
+powered_cycle port core apu true g = m_cycle port core apu g
+powered_cycle port core apu false g = off_cycle g
+
+abbrev pub cycle : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → (GbCore P A → GbCore P A) → GbCore P A → ℕ → Bool → GbCore P A
+cycle port core apu power_up g buttons power =
+    powered_cycle port core apu power (settled power_up (buttons_set g buttons) power)
+
+abbrev pub cycle_sent : {P A : Type 0} → GbPpuPort P → GbPpuCore P → (GbCore P A → GbCore P A) → GbCore P A → ℕ → Bool → Option ℕ
+cycle_sent port core power_up g buttons power =
+    cond power (m_cycle_sent port core (settled power_up (buttons_set g buttons) power)) none
+
+-- ---- The picture switch (clock.rt `m_cycle_body`, `Output.want_video`) ----
+
+-- The pixel output is switched as the caller asks before the M-cycle. A model without the switch
+-- reads `render` as `want_video` whatever is asked.
+abbrev pub rendered : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → Bool → GbCore P A
+rendered port core g want_video =
+    cond (port.render g.ppu && want_video || not (port.render g.ppu) && not want_video) g
+        (record g { ppu = core.set_render g.ppu want_video })
+
+abbrev pub switched : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → Bool → Bool → GbCore P A
+switched port core g true want_video = rendered port core g want_video
+switched port core g false want_video = g
+
+-- `Gb::cycle` with the picture switch.
+abbrev pub cycle_video : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → (GbCore P A → GbCore P A) → GbCore P A → ℕ → Bool → Bool → GbCore P A
+cycle_video port core apu power_up g buttons power want_video =
+    powered_cycle port core apu power
+        (switched port core (settled power_up (buttons_set g buttons) power) power want_video)
+
+abbrev pub cycle_video_sent : {P A : Type 0} → GbPpuPort P → GbPpuCore P → (GbCore P A → GbCore P A) → GbCore P A → ℕ → Bool → Bool → Option ℕ
+cycle_video_sent port core power_up g buttons power want_video =
+    cond power
+        (m_cycle_sent port core
+            (rendered port core (settled power_up (buttons_set g buttons) power) want_video))
+        none
+
+-- `oam_bug` (DMG): not while OAM DMA owns OAM.
+abbrev pub oam_bug_unless : {P A : Type 0} → GbPpuCore P → Access → GbCore P A → GbCore P A
+oam_bug_unless core access g =
+    cond (g.dma.running && ltb g.dma.pos 160) g (oam_bug_access core access g)

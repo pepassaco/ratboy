@@ -1,0 +1,404 @@
+-- The CPU's address space, the joypad lines and the console's register writes over the whole
+-- console (crates/gb/src/bus.rt, joypad.rt, and the parts of dma.rt and hdma.rt the bus calls),
+-- following the data flow of the code; each PPU operation sees the state the one before it left.
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Option use Option, none, some
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPort
+from Rattle.gb.specs.GbClock use
+    cgb_bit, latch_serial_g, take_ppu_irqs
+from Rattle.gb.specs.GbDmaMachine use
+    GbBusReads, cart_byte, poll
+from Rattle.cart.specs.CartBoard use cart_write
+from Rattle.gb.specs.GbDma use GbDmaSrc, SInvalid, SOff, SRom, SSram, SVram, SWram, busy, in_conflict_area, read_key1, write
+from Rattle.gb.specs.GbHdma use GbReq, RqGeneral, RqHblank, address, stopped_by
+from Rattle.gb.specs.GbConsole use
+    GbIoCore, byte_at, compat_hidden, div_reset, ff50_acts, ff50_compat, ff50_mode,
+    joypad_if, joypad_read, joypad_seen, joypad_selected, latched_armed, latched_ff75,
+    latched_key0, latched_plain, latched_rp, latched_svbk, lines_now, ppu_owned, is_ppu_register,
+    put_at, read_io, read_sc, unusable_index, wram_index, write_sc
+from Rattle.gb.specs.GbIrq use
+    register_read, written_ie, written_if, written_serial, written_timer, write_if_ahead,
+    write_if_timer, write_if_value
+from Rattle.gb.specs.GbTimer use write_div
+
+-- ---- The joypad lines (joypad.rt) ----
+
+abbrev pub joypad_update : {P A : Type 0} → GbCore P A → GbCore P A
+joypad_update g =
+    record g {
+        iflag = joypad_if g.iflag g.joypad;
+        joypad = joypad_seen g.joypad;
+        cpu = record g.cpu { joypad_held = not (eqb (lines_now g.joypad) 15) };
+    }
+
+abbrev pub joypad_write : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+joypad_write g v = joypad_update (record g { joypad = joypad_selected g.joypad v })
+
+-- ---- Reads ----
+
+abbrev pub boot_mapped_at : {P A : Type 0} → GbCore P A → ℕ → Bool
+boot_mapped_at g addr =
+    cond (ltb 256 (length g.boot))
+        (ltb addr 256 || (leb 512 addr && ltb addr (length g.boot)))
+        (ltb addr (length g.boot))
+
+abbrev pub rom_byte : {P A : Type 0} → GbCore P A → ℕ → ℕ
+rom_byte g addr =
+    cond (g.boot_mapped && boot_mapped_at g addr) (byte_at g.boot addr) (cart_byte g addr)
+
+abbrev pub read_unusable : {P A : Type 0} → GbCore P A → ℕ → ℕ
+read_unusable g addr = cond g.config.cgb (byte_at g.fea0 (unusable_index addr)) 0
+
+abbrev pub io_of : {P A : Type 0} → GbApuOps A → GbCore P A → ℕ → GbIoCore
+io_of apu g addr = record {
+  cgb_hw = g.config.cgb;
+  cgb_mode = g.cgb_mode;
+  joyp = joypad_read g.joypad;
+  sb = g.serial.sb;
+  sc = read_sc g.serial g.cgb_mode;
+  irq_reg = register_read g.timer g.iflag g.ie addr;
+  dma_reg = g.dma.reg;
+  key0 = g.key0;
+  key1 = read_key1 g.config.cgb g.double_speed g.speed_armed;
+  hdma5 = g.hdma.ff55;
+  rp = g.rp;
+  svbk = g.svbk;
+  ff72 = g.ff72;
+  ff73 = g.ff73;
+  ff74 = g.ff74;
+  ff75 = g.ff75;
+  pcm12 = apu.pcm12 g.apu;
+  pcm34 = apu.pcm34 g.apu;
+}
+
+abbrev pub read_high : {P A : Type 0} → GbApuOps A → GbCore P A → ℕ → ℕ
+read_high apu g addr =
+    cond (leb 65408 addr && ltb addr 65535) (byte_at g.hram (addr - 65408))
+    (cond (eqb addr 65535) g.ie
+    (cond (leb 65296 addr && ltb addr 65344) (apu.read g.apu addr)
+    (read_io (io_of apu g addr) addr)))
+
+abbrev pub read_other : {P A : Type 0} → GbApuOps A → GbCore P A → ℕ → ℕ
+read_other apu g addr =
+    cond (ltb addr 32768) (rom_byte g addr)
+    (cond (ltb addr 49152) (cart_byte g addr)
+    (cond (ltb addr 65024)
+        (byte_at g.wram (wram_index addr g.cgb_mode g.svbk (length g.wram)))
+    (cond (ltb addr 65280) (read_unusable g addr)
+    (read_high apu g addr))))
+
+abbrev pub hidden : {P A : Type 0} → GbCore P A → ℕ → Bool
+hidden g addr = compat_hidden addr g.config.cgb g.cgb_mode g.boot_mapped
+
+abbrev pub unusable_range : ℕ → Bool
+unusable_range addr = leb 65184 addr && ltb addr 65280
+
+abbrev pub ppu_read : {P A : Type 0} → GbPpuCore P → GbCore P A → ℕ → GbCore P A
+ppu_read core g addr = record g { ppu = core.read g.ppu addr }
+
+abbrev pub oam_read_asked : {P A : Type 0} → GbPpuCore P → GbCore P A → GbCore P A
+oam_read_asked core g = record g { ppu = core.oam_read_blocked g.ppu }
+
+abbrev pub read_plain : {P A : Type 0} → GbPpuCore P → GbCore P A → ℕ → GbCore P A
+read_plain core g addr =
+    cond (hidden g addr) g
+    (cond (ppu_owned addr) (ppu_read core g addr)
+    (cond (unusable_range addr) (oam_read_asked core g) g))
+
+abbrev pub read_plain_result : {P A : Type 0} → GbPpuCore P → GbApuOps A → GbCore P A → ℕ → ℕ
+read_plain_result core apu g addr =
+    cond (hidden g addr) 255
+    (cond (ppu_owned addr) (core.read_result g.ppu addr)
+    (cond (unusable_range addr && core.oam_read_blocked_result g.ppu) 255
+        (read_other apu (read_plain core g addr) addr)))
+
+-- What `Gb::peek` answers: no DMA conflict and no side effect.
+abbrev pub peek_plain : {P A : Type 0} → GbPpuCore P → GbApuOps A → GbCore P A → ℕ → ℕ
+peek_plain core apu g addr =
+    cond (hidden g addr) 255
+    (cond (ppu_owned addr) (core.peek g.ppu addr) (read_other apu g addr))
+
+-- The reads the DMA copy makes (GbDmaMachine.antt).
+abbrev pub reads : {P A : Type 0} → GbPpuCore P → GbApuOps A → GbBusReads P A
+reads core apu = record {
+  read_other = read_other apu;
+  read_plain = read_plain core;
+  read_plain_result = read_plain_result core apu;
+}
+
+-- ---- OAM DMA conflicts (dma.rt `conflict_read`, `conflict_write`) ----
+
+abbrev pub is_wram_src : GbDmaSrc → Bool
+is_wram_src SWram = true
+is_wram_src SRom = false
+is_wram_src SSram = false
+is_wram_src SVram = false
+is_wram_src SInvalid = false
+is_wram_src SOff = false
+
+abbrev pub is_vram_src : GbDmaSrc → Bool
+is_vram_src SVram = true
+is_vram_src SRom = false
+is_vram_src SSram = false
+is_vram_src SWram = false
+is_vram_src SInvalid = false
+is_vram_src SOff = false
+
+abbrev pub conflict_wram : {P A : Type 0} → GbCore P A → ℕ → ℕ
+conflict_wram g addr =
+    wram_index
+        (bit_or (cond (eqb (bit_and (g.dma.reg / 16) 1) 0) 49152 53248) (bit_and addr 4095))
+        g.cgb_mode g.svbk (length g.wram)
+
+abbrev pub set_oam_at : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → ℕ → GbCore P A
+set_oam_at port g i v = record g { ppu = port.set_oam g.ppu (put_at (port.oam g.ppu) i v) }
+
+abbrev pub conflict_from_wram : {P A : Type 0} → GbCore P A → ℕ → Bool
+conflict_from_wram g addr = g.config.cgb && not (is_wram_src g.dma.src) && leb 49152 addr
+
+abbrev pub conflict_read : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → GbCore P A
+conflict_read port g addr =
+    cond (conflict_from_wram g addr) g
+        (cond (g.config.cgb && is_vram_src g.dma.src) (set_oam_at port g g.dma.pos 0) g)
+
+abbrev pub conflict_read_result : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → ℕ
+conflict_read_result port g addr =
+    cond (conflict_from_wram g addr) (byte_at g.wram (conflict_wram g addr))
+        (byte_at (port.oam g.ppu) g.dma.pos)
+
+abbrev pub conflict_write_cgb : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → ℕ → GbCore P A
+conflict_write_cgb port g addr v =
+    cond (ltb addr 49152) (set_oam_at port g g.dma.pos (cond (is_vram_src g.dma.src) 0 v))
+        (cond (is_wram_src g.dma.src) g (record g { wram = put_at g.wram (conflict_wram g addr) v }))
+
+abbrev pub conflict_write : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → ℕ → GbCore P A
+conflict_write port g addr v =
+    cond g.config.cgb (conflict_write_cgb port g addr v)
+        (set_oam_at port g g.dma.pos
+            (cond (is_wram_src g.dma.src) (bit_and (byte_at (port.oam g.ppu) g.dma.pos) v) v))
+
+-- ---- HDMA's registers and the LCD switching on (hdma.rt `write`, `lcd_turned_on`) ----
+
+abbrev pub write5_stop : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → GbCore P A
+write5_stop port g v =
+    cond (eqb (bit_and v 128) 0)
+        (cond (port.hdma_enabled g.ppu)
+            (record g { hdma = stopped_by g.hdma v; ppu = port.disable_hdma g.ppu })
+            (record g { hdma = stopped_by g.hdma v }))
+        (record g { hdma = stopped_by g.hdma v })
+
+abbrev pub off_started : {P A : Type 0} → GbCore P A → GbCore P A
+off_started g = record g { hdma = record g.hdma { request = RqHblank; off_active = true } }
+
+abbrev pub general_asked : {P A : Type 0} → GbCore P A → GbCore P A
+general_asked g = record g { hdma = record g.hdma { request = RqGeneral } }
+
+abbrev pub hblank_on : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+hblank_on port core g = poll port (record g { ppu = core.enable_hdma g.ppu })
+
+abbrev pub write5_new : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → GbCore P A
+write5_new port core g v =
+    cond (eqb (bit_and v 128) 0) (general_asked g)
+        (cond (port.lcd_on g.ppu) (hblank_on port core g) (off_started g))
+
+abbrev pub ff55_taken : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+ff55_taken g v = record g { hdma = record g.hdma { ff55 = bit_and v 127 } }
+
+abbrev pub write5 : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → GbCore P A
+write5 port core g v =
+    cond (port.hdma_enabled g.ppu || g.hdma.off_active)
+        (write5_stop port (ff55_taken g v) v)
+        (write5_new port core (ff55_taken g v) v)
+
+abbrev pub hdma_write : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → ℕ → GbCore P A
+hdma_write port core g addr v =
+    cond (leb 65361 addr && leb addr 65364)
+        (record g { hdma = address g.hdma addr v })
+        (write5 port core g v)
+
+abbrev pub lcd_off_noted : {P A : Type 0} → GbCore P A → GbCore P A
+lcd_off_noted g = record g { hdma = record g.hdma { off_active = false } }
+
+abbrev pub lcd_turned_on : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+lcd_turned_on port core g =
+    cond (g.hdma.off_active && port.lcd_on g.ppu) (hblank_on port core (lcd_off_noted g)) g
+
+-- ---- Writes ----
+
+abbrev pub unusable_asked : {P A : Type 0} → GbPpuCore P → GbCore P A → GbCore P A
+unusable_asked core g = record g { ppu = core.oam_write_blocked g.ppu }
+
+abbrev pub write_unusable : {P A : Type 0} → GbPpuCore P → GbCore P A → ℕ → ℕ → GbCore P A
+write_unusable core g addr v =
+    cond g.config.cgb
+        (cond (core.oam_write_blocked_result g.ppu) (unusable_asked core g)
+            (record (unusable_asked core g) { fea0 = put_at g.fea0 (unusable_index addr) v }))
+        g
+
+-- IF write: the requests due at once are flagged, the PPU synced, then `v` stored.
+abbrev pub if_synced : {P A : Type 0} → GbPpuCore P → GbCore P A → GbCore P A
+if_synced core g =
+    record g { ppu = core.sync_ahead g.ppu (write_if_ahead g.double_speed) }
+
+abbrev pub if_timed : {P A : Type 0} → GbCore P A → GbCore P A
+if_timed g = record g { timer = write_if_timer g.timer g.double_speed }
+
+abbrev pub if_flagged : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → GbCore P A
+if_flagged port core g =
+    take_ppu_irqs port (if_synced core (if_timed (latch_serial_g g (write_if_ahead g.double_speed))))
+
+abbrev pub if_stored : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+if_stored g v = record g { ppu_irq_hold = 0; iflag = write_if_value v }
+
+abbrev pub write_if : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → GbCore P A
+write_if port core g v = if_stored (if_flagged port core g) v
+
+abbrev pub div_written : {P A : Type 0} → GbApuOps A → GbCore P A → GbCore P A
+div_written apu g =
+    record g {
+        timer = write_div g.timer;
+        iflag = written_if g.iflag g.timer 65284 0;
+        apu = apu.div_reset g.apu;
+        serial = div_reset g.serial;
+    }
+
+abbrev pub timer_written : {P A : Type 0} → GbCore P A → ℕ → ℕ → GbCore P A
+timer_written g addr v =
+    record g {
+        timer = written_timer g.timer g.double_speed addr v;
+        iflag = written_if g.iflag g.timer addr v;
+        ie = written_ie g.ie addr v;
+    }
+
+abbrev pub write_irq_register : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → ℕ → ℕ → GbCore P A
+write_irq_register port core apu g addr v =
+    cond (eqb addr 65284) (div_written apu g)
+        (cond (eqb addr 65295) (write_if port core g v) (timer_written g addr v))
+
+abbrev pub write_latch : {P A : Type 0} → GbCore P A → ℕ → ℕ → GbCore P A
+write_latch g addr v =
+    record g {
+        key0 = latched_key0 g.boot_mapped g.key0 addr v;
+        speed_armed = latched_armed g.cgb_mode g.speed_armed addr v;
+        rp = latched_rp g.cgb_mode g.rp addr v;
+        svbk = latched_svbk g.cgb_mode g.svbk addr v;
+        ff72 = latched_plain g.config.cgb g.ff72 65394 addr v;
+        ff73 = latched_plain g.config.cgb g.ff73 65395 addr v;
+        ff74 = latched_plain g.cgb_mode g.ff74 65396 addr v;
+        ff75 = latched_ff75 g.config.cgb g.ff75 addr v;
+    }
+
+abbrev pub unmapped : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → GbCore P A
+unmapped port g v =
+    record g {
+        boot_mapped = false;
+        cgb_mode = ff50_mode g.boot_mapped v g.config.cgb g.key0 g.cgb_mode;
+        ppu = port.set_compat g.ppu (ff50_compat g.config.cgb g.key0);
+    }
+
+abbrev pub write_ff50 : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → GbCore P A
+write_ff50 port g v = cond (ff50_acts g.boot_mapped v) (unmapped port g v) g
+
+abbrev pub dma_written : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+dma_written g v = record g { dma = write g.dma v g.config.cgb }
+
+abbrev pub serial_written : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+serial_written g v = record g { serial = write_sc g.serial v g.cgb_mode g.timer.counter }
+
+abbrev pub sb_written : {P A : Type 0} → GbCore P A → ℕ → GbCore P A
+sb_written g v = record g { serial = record g.serial { sb = v } }
+
+abbrev pub is_irq_port : ℕ → Bool
+is_irq_port addr =
+    eqb addr 65284 || eqb addr 65285 || eqb addr 65286 || eqb addr 65287 || eqb addr 65295
+
+abbrev pub is_latch_port : ℕ → Bool
+is_latch_port addr =
+    eqb addr 65356 || eqb addr 65357 || eqb addr 65366 || eqb addr 65392
+        || (leb 65394 addr && leb addr 65397)
+
+abbrev pub is_hdma_port : ℕ → Bool
+is_hdma_port addr = leb 65361 addr && leb addr 65365
+
+abbrev pub write_hdma_port : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → ℕ → GbCore P A
+write_hdma_port port core g addr v = cond g.cgb_mode (hdma_write port core g addr v) g
+
+abbrev pub write_io : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → ℕ → ℕ → GbCore P A
+write_io port core apu g addr v =
+    cond (eqb addr 65280) (joypad_write g v)
+    (cond (eqb addr 65281) (sb_written g v)
+    (cond (eqb addr 65282) (serial_written g v)
+    (cond (is_irq_port addr) (write_irq_register port core apu g addr v)
+    (cond (eqb addr 65350) (dma_written g v)
+    (cond (is_latch_port addr) (write_latch g addr v)
+    (cond (eqb addr 65360) (write_ff50 port g v)
+    (cond (is_hdma_port addr) (write_hdma_port port core g addr v)
+    g)))))))
+
+abbrev pub cart_written : {P A : Type 0} → GbCore P A → ℕ → ℕ → GbCore P A
+cart_written g addr v = record g { cart = cart_write g.cart addr v }
+
+abbrev pub ppu_written : {P A : Type 0} → GbPpuCore P → GbCore P A → ℕ → ℕ → GbCore P A
+ppu_written core g addr v = record g { ppu = core.write g.ppu addr v }
+
+abbrev pub ppu_register_written : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → ℕ → GbCore P A
+ppu_register_written port core g addr v =
+    cond (eqb addr 65344) (lcd_turned_on port core (ppu_written core g addr v))
+        (ppu_written core g addr v)
+
+abbrev pub wram_written : {P A : Type 0} → GbCore P A → ℕ → ℕ → GbCore P A
+wram_written g addr v =
+    record g { wram = put_at g.wram (wram_index addr g.cgb_mode g.svbk (length g.wram)) v }
+
+abbrev pub hram_written : {P A : Type 0} → GbCore P A → ℕ → ℕ → GbCore P A
+hram_written g addr v = record g { hram = put_at g.hram (addr - 65408) v }
+
+abbrev pub write_plain : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → ℕ → ℕ → GbCore P A
+write_plain port core apu g addr v =
+    cond (ltb addr 32768) (cart_written g addr v)
+    (cond (ltb addr 40960) (ppu_written core g addr v)
+    (cond (ltb addr 49152) (cart_written g addr v)
+    (cond (ltb addr 65024) (wram_written g addr v)
+    (cond (ltb addr 65184) (ppu_written core g addr v)
+    (cond (ltb addr 65280) (write_unusable core g addr v)
+    (cond (leb 65408 addr && ltb addr 65535) (hram_written g addr v)
+    (cond (eqb addr 65535) (write_irq_register port core apu g addr v)
+    (cond (leb 65296 addr && ltb addr 65344) (record g { apu = apu.write g.apu addr v })
+    (cond (is_ppu_register addr) (ppu_register_written port core g addr v)
+    (write_io port core apu g addr v))))))))))
+
+-- ---- A CPU access during OAM DMA ----
+
+abbrev pub dma_hides : {P A : Type 0} → GbCore P A → ℕ → Bool
+dma_hides g addr = busy g.dma && leb 65024 addr && ltb addr 65280
+
+abbrev pub dma_clashes : {P A : Type 0} → GbCore P A → ℕ → Bool
+dma_clashes g addr = busy g.dma && in_conflict_area g.dma.src g.config.cgb addr
+
+abbrev pub cpu_read : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → GbCore P A
+cpu_read port core g addr =
+    cond (dma_hides g addr) g
+        (cond (dma_clashes g addr) (conflict_read port g addr) (read_plain core g addr))
+
+abbrev pub cpu_read_result : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → ℕ → ℕ
+cpu_read_result port core apu g addr =
+    cond (dma_hides g addr) 255
+        (cond (dma_clashes g addr) (conflict_read_result port g addr)
+            (read_plain_result core apu g addr))
+
+abbrev pub cpu_write : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbCore P A → ℕ → ℕ → GbCore P A
+cpu_write port core apu g addr v =
+    cond (dma_hides g addr) g
+        (cond (dma_clashes g addr) (conflict_write port g addr v)
+            (write_plain port core apu g addr v))
+
+-- The byte a write of SC starts to send, if any.
+abbrev pub sent_byte : {P A : Type 0} → GbCore P A → ℕ → ℕ → Option ℕ
+sent_byte g addr v =
+    cond (eqb addr 65282 && eqb (bit_and v 129) 129 && not (dma_hides g addr || dma_clashes g addr))
+        (some g.serial.sb) none
