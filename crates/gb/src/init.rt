@@ -38,20 +38,33 @@ pub struct InitData {
     pub obj_pal: Vec<u8>,
 }
 
+#[total]
 fn slice(bytes: &[u8], from: usize, len: usize) -> Vec<u8> {
     let mut v: Vec<u8> = Vec::new();
-    v.extend_from_slice(&bytes[from..from + len]);
+    if from <= bytes.len() && len <= bytes.len() - from {
+        v.extend_from_slice(&bytes[from..from + len]);
+    }
     v
 }
 
+#[total]
 fn filled(len: usize, value: u8) -> Vec<u8> {
     let mut v: Vec<u8> = Vec::new();
     v.resize(len, value);
     v
 }
 
+/// Stores `x` at `v[i]`, if there is such a byte.
+#[total]
+fn put(v: &mut Vec<u8>, i: usize, x: u8) {
+    if i < v.len() {
+        v[i] = x;
+    }
+}
+
 impl InitData {
     /// Reads the file described above.
+    #[total]
     pub fn parse(bytes: &[u8]) -> Result<InitData, String> {
         if bytes.len() != FILE_SIZE {
             return Err(format!("power-on file has {} bytes, expected {}", bytes.len(), FILE_SIZE));
@@ -75,6 +88,7 @@ impl InitData {
     /// docs/nondeterminism.md and Pan Docs "Power Up Sequence" ($FF00 $CF, SC $7C, TAC $F8,
     /// IF $E1, KEY1 $7E, VBK $FE, RP $3E, SVBK $F8, FF75 $8F), the rest of $FF00-$FF7F $FF,
     /// wave RAM $00/$FF alternating, HRAM and IE zero.
+    #[total]
     pub fn builtin(model: Model) -> InitData {
         let mut wram = filled(0x8000, 0);
         match model {
@@ -88,21 +102,21 @@ impl InitData {
             0x728F, 0x7300,
         ];
         for i in 0..regs.len() {
-            io[(regs[i] >> 8) as usize] = (regs[i] & 0xFF) as u8;
+            put(&mut io, (regs[i] >> 8) as usize, (regs[i] & 0xFF) as u8);
         }
-        io[0x72] = 0x00;
-        io[0x74] = 0x00;
-        io[0x75] = 0x8F;
+        put(&mut io, 0x72, 0x00);
+        put(&mut io, 0x74, 0x00);
+        put(&mut io, 0x75, 0x8F);
         for i in 0x80..0x100usize {
-            io[i] = 0;
+            put(&mut io, i, 0);
         }
         for i in 0x30..0x40usize {
-            io[i] = if i & 1 == 0 { 0x00 } else { 0xFF };
+            put(&mut io, i, if i & 1 == 0 { 0x00 } else { 0xFF });
         }
         let mut bg_pal = filled(0x40, 0);
         for i in 0..0x20usize {
-            bg_pal[2 * i] = 0xFF;
-            bg_pal[2 * i + 1] = 0x7F;
+            put(&mut bg_pal, 2 * i, 0xFF);
+            put(&mut bg_pal, 2 * i + 1, 0x7F);
         }
         InitData {
             wram,
@@ -115,6 +129,7 @@ impl InitData {
     }
 }
 
+#[total]
 fn cgb_wram(wram: &mut Vec<u8>) {
     for i in 0..0x1000usize {
         let col = i & 0x0F;
@@ -133,22 +148,23 @@ fn cgb_wram(wram: &mut Vec<u8>) {
                 v = 0x00;
             }
         }
-        wram[i] = v;
+        put(wram, i, v);
     }
     for bank in 1..8usize {
         for i in 0..0x1000usize {
-            let v = if bank == 2 { 0 } else { wram[i] };
-            wram[bank * 0x1000 + i] = v;
+            let v = if bank == 2 || i >= wram.len() { 0 } else { wram[i] };
+            put(wram, bank * 0x1000 + i, v);
         }
     }
 }
 
+#[total]
 fn dmg_wram(wram: &mut Vec<u8>) {
     for i in 0..0x1000usize {
         let stripe = (i >> 8) & 1 == 1;
         let second = i >= 0x800;
         let v = if stripe != second { 0xFF } else { 0x00 };
-        wram[i] = v;
-        wram[0x1000 + i] = v;
+        put(wram, i, v);
+        put(wram, 0x1000 + i, v);
     }
 }

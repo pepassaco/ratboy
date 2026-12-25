@@ -1,0 +1,132 @@
+-- Formal specification of the sound unit's interface as the console uses it (crates/apu/src/lib.rt):
+-- construction, levels and the boot ROM's writes. SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from RattleIntegers.Integer use pos
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from native.List use get_elem?
+from Rattle.apu.specs.ApuState use
+    ApuCore, ApuEnvelope, ApuLength, ApuLevels, ApuNoise, ApuSquare, ApuSweep, ApuWave
+from Rattle.apu.specs.ApuChannels use apu_dac_on, apu_noise_output, apu_square_output, apu_wave_output
+from Rattle.apu.specs.ApuUnits use apu_off
+from Rattle.apu.specs.ApuGsr use apu_byte, apu_reg, apu_set_reg, apu_tick, apu_write
+
+abbrev pub apu_level : Bool → ℕ → ℕ
+apu_level dac value = cond dac value 0
+
+abbrev pub apu_dac_bit : Bool → ℕ → ℕ
+apu_dac_bit dac bit = cond dac bit 0
+
+abbrev pub apu_levels : ApuCore → ApuLevels
+apu_levels g = record {
+  ch = apu_level (apu_dac_on g.ch1.env.nr2) (apu_square_output g.ch1)
+      ∷ apu_level (apu_dac_on g.ch2.env.nr2) (apu_square_output g.ch2)
+      ∷ apu_level g.ch3.dac (apu_wave_output g.ch3)
+      ∷ apu_level (apu_dac_on g.ch4.env.nr2) (apu_noise_output g.ch4)
+      ∷ [];
+  nr50 = apu_reg g 20;
+  nr51 = apu_reg g 21;
+  dacs = apu_dac_bit (apu_dac_on g.ch1.env.nr2) 1 + apu_dac_bit (apu_dac_on g.ch2.env.nr2) 2
+      + apu_dac_bit g.ch3.dac 4 + apu_dac_bit (apu_dac_on g.ch4.env.nr2) 8;
+}
+
+-- ---- Power-on
+
+abbrev pub apu_env_new : ApuEnvelope
+apu_env_new = record { cd = apu_off; nr2 = 0; volume = 0 }
+
+abbrev pub apu_len_new : ℕ → ApuLength
+apu_len_new count = record { cd = apu_off; count = count }
+
+abbrev pub apu_square_new : ApuSquare
+apu_square_new = record {
+  cd = apu_off; period = 4096; pos = 0; duty = 0; high = false; env = apu_env_new;
+  length = apu_len_new 0; nr4 = 0; master = false; reloaded = false;
+}
+
+abbrev pub apu_sweep_new : ApuSweep
+apu_sweep_new = record { cd = apu_off; shadow = 0; nr0 = 0; neg = false }
+
+abbrev pub apu_wave_new : ApuWave
+apu_wave_new = record {
+  dac = false; nr3 = 0; nr4 = 0; length = apu_len_new 256; cd = apu_off;
+  just_read = false; pos = 0; shift = 4; buf = 0; master = false;
+}
+
+abbrev pub apu_noise_new : ApuNoise
+apu_noise_new = record {
+  env = apu_env_new; length = apu_len_new 0; nr3 = 0; counter = 0; reg = 255; cd = pos 4;
+  live = true; nr4 = 0; master = false;
+}
+
+-- 32 clear registers, then the 16 bytes of wave RAM.
+abbrev pub apu_power_regs : List ℕ → List ℕ
+apu_power_regs wave =
+    0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷
+    0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 
+    apu_byte (get_elem? wave 0) ∷ apu_byte (get_elem? wave 1) ∷ apu_byte (get_elem? wave 2) ∷
+    apu_byte (get_elem? wave 3) ∷ apu_byte (get_elem? wave 4) ∷ apu_byte (get_elem? wave 5) ∷
+    apu_byte (get_elem? wave 6) ∷ apu_byte (get_elem? wave 7) ∷ apu_byte (get_elem? wave 8) ∷
+    apu_byte (get_elem? wave 9) ∷ apu_byte (get_elem? wave 10) ∷ apu_byte (get_elem? wave 11) ∷
+    apu_byte (get_elem? wave 12) ∷ apu_byte (get_elem? wave 13) ∷ apu_byte (get_elem? wave 14) ∷
+    apu_byte (get_elem? wave 15) ∷ []
+
+abbrev pub apu_power_on : Bool → List ℕ → ApuCore
+apu_power_on cgb wave = record {
+  cgb = cgb; double_speed = false; lu_odd = true; dot_phase = false; skip = 0; clk = 4;
+  enabled = false; regs = apu_power_regs wave; ch1 = apu_square_new; ch2 = apu_square_new;
+  sweep = apu_sweep_new; ch3 = apu_wave_new; ch4 = apu_noise_new;
+}
+
+-- r717's wave RAM at power-on.
+abbrev pub apu_wave_ram : Bool → List ℕ
+apu_wave_ram true =
+    0 ∷ 255 ∷ 0 ∷ 255 ∷ 0 ∷ 255 ∷ 0 ∷ 255 ∷ 0 ∷ 255 ∷ 0 ∷ 255 ∷ 0 ∷ 255 ∷ 0 ∷ 255 ∷ []
+apu_wave_ram false =
+    113 ∷ 114 ∷ 213 ∷ 145 ∷ 88 ∷ 187 ∷ 42 ∷ 250 ∷ 207 ∷ 60 ∷ 84 ∷ 117 ∷ 72 ∷ 207 ∷ 143 ∷ 217 ∷ []
+
+-- The boot ROM's sound writes.
+abbrev pub apu_boot_writes : ApuCore → ApuCore
+apu_boot_writes g =
+    apu_write (apu_write (apu_write (apu_write (apu_write (apu_write (apu_write g 65318 128) 65297 128) 65298 243) 65317 243) 65316 119) 65299 193) 65300 135
+
+-- What is left of channel 1's chime, and the noise divider.
+abbrev pub apu_boot_faded : ApuCore → ApuCore
+apu_boot_faded g = record g {
+    ch1 = record g.ch1 { env = record g.ch1.env { cd = apu_off; volume = 0 }; reloaded = true };
+    ch4 = record g.ch4 { cd = pos 2; counter = cond g.cgb 1930 2786 };
+}
+
+-- The CGB boot ROM fills wave RAM with $00 $FF.
+abbrev pub apu_boot_wave : ApuCore → ApuCore
+apu_boot_wave g =
+    apu_set_reg (apu_set_reg (apu_set_reg (apu_set_reg (apu_set_reg (apu_set_reg (apu_set_reg (apu_set_reg (apu_set_reg (apu_set_reg (apu_set_reg (apu_set_reg (apu_set_reg (apu_set_reg (apu_set_reg (apu_set_reg g 32 0) 33 255) 34 0) 35 255) 36 0) 37 255) 38 0) 39 255) 40 0) 41 255) 42 0) 43 255) 44 0) 45 255) 46 0) 47 255
+
+abbrev pub apu_boot_phase : ApuCore → ℕ → ℕ → ℕ → Bool → ApuCore
+apu_boot_phase g clk cd at high = record g {
+    clk = clk;
+    ch1 = record g.ch1 { cd = pos cd; pos = at; high = high };
+}
+
+abbrev pub apu_boot_late : ApuCore → ApuCore
+apu_boot_late g =
+    cond g.cgb
+        (apu_boot_wave (apu_boot_phase g 8016 73 6 true))
+        (apu_boot_phase g 9702 11 2 false)
+
+-- From power-on to the boot ROM's hand-over.
+abbrev pub apu_handover : ApuCore → ApuCore
+apu_handover g = apu_boot_late (apu_boot_faded (apu_boot_writes g))
+
+abbrev pub apu_ticks : ℕ → ApuCore → ApuCore
+apu_ticks zero g = g
+apu_ticks (suc n) g = apu_ticks n (apu_tick g)
+
+-- The hand-over `extra` T-cycles later, channel 1 as `chime` T-cycles later.
+abbrev pub apu_handover_after : ApuCore → ℕ → ℕ → ApuCore
+apu_handover_after g extra chime =
+    record (apu_ticks extra (apu_handover g)) { ch1 = (apu_ticks chime (apu_handover g)).ch1 }
+
+abbrev pub apu_post_boot : Bool → ApuCore
+apu_post_boot cgb = apu_handover (apu_power_on cgb (apu_wave_ram cgb))

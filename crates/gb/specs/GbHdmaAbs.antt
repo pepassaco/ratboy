@@ -1,0 +1,38 @@
+-- The implementation's HDMA record as the specification's. SPDX-License-Identifier: GPL-2.0-only.
+-- Not exported to Lean: it names the compiler's types and only renames constructors and fields.
+
+from Rattle.gb.types use hdma-Hdma as Hdma, hdma-Request as Request
+from Rattle.gb.types use General, Hblank, None
+from Rattle.cpu.types use Exec, Fetch, Halted, Interrupt, Locked, Phase, Stopped
+from std.Bool use Bool, false, true
+from Rattle.gb.specs.GbHdma use GbReq, RqGeneral, RqHblank, RqNone, GbHdmaCore
+
+abbrev pub halted : Phase → Bool
+halted Halted = true
+halted Fetch = false
+halted Exec = false
+halted Interrupt = false
+halted Stopped = false
+halted Locked = false
+
+abbrev pub stopped : Phase → Bool
+stopped Stopped = true
+stopped Fetch = false
+stopped Exec = false
+stopped Interrupt = false
+stopped Halted = false
+stopped Locked = false
+
+abbrev pub request : Request → GbReq
+request None = RqNone
+request Hblank = RqHblank
+request General = RqGeneral
+
+abbrev pub hdma : Hdma → GbHdmaCore
+hdma h = record {
+  src = h.src; dst = h.dst; ff55 = h.ff55; request = request h.request; copying = h.copying;
+  bytes_left = h.bytes_left; after_len = h.after_len; tail = h.tail; resume = h.resume;
+  fetched = h.fetched; was_halted = h.was_halted; halt_state = h.halt_state;
+  halt_snapshot = h.halt_snapshot; short = h.short; no_irq = h.no_irq; halt_opcode = h.halt_opcode;
+  prefetched = h.prefetched; off_active = h.off_active;
+}

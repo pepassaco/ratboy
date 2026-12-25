@@ -1,0 +1,54 @@
+-- The CB-prefixed opcodes of the block executor (block.rt `apply`, `prefixed`).
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, not, ◌&&◌
+from std.Option use Option
+from Rattle.cpu.specs.Alu use pair
+from Rattle.cpu.specs.Regs use get_r, set_r
+from Rattle.cpu.specs.State use Core
+from Rattle.cpu.specs.Step use bit_st, shift_res, shift_st
+from Rattle.quick.specs.QuickBlock use
+    BPlan, BRes, add_write, fail, imm, took, with_rd, writable
+
+abbrev pub bit_of : ℕ → ℕ
+bit_of cb = bit_and (cb / 8) 7
+
+abbrev pub apply_st : Core → ℕ → ℕ → Core
+apply_st c cb v =
+    cond (eqb (cb / 64) 0) (shift_st c (bit_of cb) v)
+    (cond (eqb (cb / 64) 1) (bit_st c (bit_of cb) v)
+    c)
+
+abbrev pub apply_res : Core → ℕ → ℕ → ℕ
+apply_res c cb v =
+    cond (eqb (cb / 64) 0) (shift_res c (bit_of cb) v)
+    (cond (eqb (cb / 64) 1) v
+    (cond (eqb (cb / 64) 2) (bit_and v (255 - 2 ^ bit_of cb))
+    (bit_or v (2 ^ bit_of cb))))
+
+abbrev pub cb_reg : Core → BPlan → ℕ → ℕ → BRes
+cb_reg c p cb n =
+    took (set_r (apply_st c cb (get_r c n)) n (apply_res c cb (get_r c n))) p 2
+
+abbrev pub cb_done : Core → BPlan → ℕ → ℕ → ℕ → BRes
+cb_done c p cb addr v =
+    cond (eqb (cb / 64) 1) (took (apply_st c cb v) p 3)
+        (took (apply_st c cb v) (add_write p addr (apply_res c cb v)) 4)
+
+abbrev pub cb_mem : (ℕ → Option ℕ) → Core → BPlan → ℕ → ℕ → BRes
+cb_mem rd c p cb addr =
+    with_rd (rd addr) (fail c p) (λ v.
+        cond (not (eqb (cb / 64) 1) && not (writable p addr)) (fail c p)
+            (cb_done c p cb addr v))
+
+abbrev pub cb_second : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+cb_second rd c p cb =
+    cond (not (eqb (bit_and cb 7) 6))
+        (cb_reg c p cb (bit_and cb 7))
+        (cb_mem rd c p cb (pair c.h c.l))
+
+abbrev pub prefixed : (ℕ → Option ℕ) → Core → BPlan → BRes
+prefixed rd c p =
+    imm rd c p (λ c1 cb. cb_second rd (record c1 { cb_opcode = cb }) p cb)

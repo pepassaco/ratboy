@@ -8,7 +8,10 @@
 pub const OFF: i32 = 0x7FFF_FFFF;
 
 /// Counts a pending event one step down; true when it is due.
-pub fn due(cd: &mut i32) -> bool {
+pub fn due(cd: &mut i32) -> bool
+    ensures { result ≡ specs.unit.apu_due cd.old }
+    ensures counted { cd.new ≡ specs.unit.apu_due_cd cd.old }
+{
     if *cd == OFF {
         return false;
     }
@@ -25,16 +28,22 @@ pub struct Envelope {
 }
 
 impl Envelope {
-    pub fn power_on() -> Envelope {
+    pub fn power_on() -> Envelope
+        ensures { specs.abs.env result ≡ specs.io.apu_env_new }
+    {
         Envelope { cd: OFF, nr2: 0, volume: 0 }
     }
 
-    pub fn dac_on(&self) -> bool {
+    pub fn dac_on(&self) -> bool
+        ensures { result ≡ specs.ch.apu_dac_on self.now.nr2 }
+    {
         self.nr2 & 0xF8 != 0
     }
 
     /// r717 `EnvelopeUnit::event`.
-    pub fn step(&mut self) {
+    pub fn step(&mut self)
+        ensures { specs.abs.env self.new ≡ specs.unit.apu_env_step (specs.abs.env self.old) }
+    {
         if !due(&mut self.cd) {
             return;
         }
@@ -58,7 +67,10 @@ impl Envelope {
 
     /// NRx2 write ("zombie mode"), whether or not the channel is on. Returns
     /// whether the DAC is now off.
-    pub fn write_nr2(&mut self, value: u8) -> bool {
+    pub fn write_nr2(&mut self, value: u8) -> bool
+        ensures { specs.abs.env self.new ≡ specs.unit.apu_env_write_nr2 (specs.abs.env self.old) value }
+        ensures dac { result ≡ specs.unit.apu_dac_off value }
+    {
         if self.nr2 & 7 == 0 && self.cd != OFF {
             self.volume = self.volume.wrapping_add(1);
         } else if self.nr2 & 8 == 0 {
@@ -73,7 +85,10 @@ impl Envelope {
     }
 
     /// Trigger at time `cc`. Returns whether the DAC is off.
-    pub fn trigger(&mut self, cc: u16) -> bool {
+    pub fn trigger(&mut self, cc: u16) -> bool
+        ensures { specs.abs.env self.new ≡ specs.unit.apu_env_trigger (specs.abs.env self.old) cc }
+        ensures dac { result ≡ specs.unit.apu_dac_off self.old.nr2 }
+    {
         let mut period = (self.nr2 & 7) as i32;
         if period == 0 {
             period = 8;
@@ -81,7 +96,8 @@ impl Envelope {
         if cc.wrapping_add(2) & 0x7000 == 0 {
             period += 1;
         }
-        let phase = ((cc as i32) - 0x1000) & 0x7FFF;
+        // `((cc as i32) - 0x1000) & 0x7FFF`, taken in `u16`.
+        let phase = (cc.wrapping_sub(0x1000) & 0x7FFF) as i32;
         self.cd = period * 0x8000 - phase;
         self.volume = self.nr2 >> 4;
         !self.dac_on()
@@ -97,18 +113,25 @@ pub struct Length {
 }
 
 impl Length {
-    pub fn power_on(count: u16) -> Length {
+    pub fn power_on(count: u16) -> Length
+        ensures { specs.abs.len result ≡ specs.io.apu_len_new count }
+    {
         Length { cd: OFF, count }
     }
 
     /// Time until a counter holding `count` expires: it counts the
     /// multiples of $2000 of `cc`.
-    fn until(count: u16, cc: u16) -> i32 {
+    fn until(count: u16, cc: u16) -> i32
+        ensures { result ≡ specs.unit.apu_len_until count cc }
+    {
         ((count as i32) << 13) - ((cc & 0x1FFF) as i32)
     }
 
     /// True when the counter expires on this step.
-    pub fn step(&mut self) -> bool {
+    pub fn step(&mut self) -> bool
+        ensures { specs.abs.len self.new ≡ specs.unit.apu_len_step (specs.abs.len self.old) }
+        ensures expired { result ≡ specs.unit.apu_due self.old.cd }
+    {
         if !due(&mut self.cd) {
             return false;
         }
@@ -117,9 +140,21 @@ impl Length {
         true
     }
 
+    /// The counter's value at time `cc`, whether or not it is running.
+    pub fn remaining(&self, cc: u16) -> u16
+        ensures { result ≡ specs.unit.apu_len_running (specs.abs.len self.now) cc }
+    {
+        if self.cd != OFF {
+            (self.cd.wrapping_add((cc & 0x1FFF) as i32) >> 13) as u16
+        } else {
+            self.count
+        }
+    }
+
     /// NRx1 write; `mask` is $3F, or $FF for the wave channel.
     pub fn write_nr1(&mut self, value: u8, mask: u16, nr4: u8, cc: u16)
         requires byte_mask { mask ≤ 255 }
+        ensures { specs.abs.len self.new ≡ specs.unit.apu_len_write_nr1 value mask nr4 cc }
     {
         self.count = (!(value as u16) & mask) + 1;
         self.cd = if nr4 & 0x40 != 0 { Length::until(self.count, cc) } else { OFF };
@@ -129,6 +164,8 @@ impl Length {
     /// off (r717 `LengthCounter::nr4Change`).
     pub fn write_nr4(&mut self, old: u8, new: u8, mask: u16, cc: u16) -> bool
         requires byte_mask { mask ≤ 255 }
+        ensures { specs.abs.len self.new ≡ specs.unit.apu_len_write_nr4 (specs.abs.len self.old) old new mask cc }
+        ensures expired { result ≡ specs.unit.apu_len_expired (specs.abs.len self.old) old new cc }
     {
         if self.cd != OFF {
             self.count = (self.cd.wrapping_add((cc & 0x1FFF) as i32) >> 13) as u16;

@@ -1,0 +1,459 @@
+//! ppucapture: runs a ROM in the console (crates/gb) and writes the PPU's side of the run as a
+//! ppucheck input stream (main.rt has the format), so that real test-ROM traffic can be replayed
+//! through crates/ppu and the Lean model (tests/test_ppucheck.py). The stream holds ROM-derived
+//! bytes (VRAM contents): never commit one.
+//!
+//!   ppucapture MODEL FRAMES ROM > stream     MODEL dmg or cgb; runs up to FRAMES frames
+//!
+//! The console calls the PPU from inside `Gb::cycle`, which a tool cannot intercept without
+//! changing crates/gb. So the capture infers each M-cycle's PPU calls from what it can see — the
+//! CPU's bus pins before the cycle (`Cpu::pins`, `oam_bug_addr`), and the PPU before and after it
+//! (dots run, OAM/VRAM bytes changed, OAM DMA, speed, HALT, HBlank DMA enable) — in the order of
+//! `gb/src/clock.rt`, and checks every guess: a shadow PPU runs the guessed operations and must
+//! equal the console's PPU field for field (`Ppu: PartialEq`, pixel pipeline included). If the
+//! first guess misses, variants are tried (an interrupt acknowledge's `sync_ahead(2)`, the HBlank
+//! request taken after the dots, `hdma_period` at the start, VRAM bytes written before the dots,
+//! no CPU access). If none matches, the first guess is written anyway and the shadow goes its own
+//! way from there (the stream stays a realistic one; it no longer follows the console). The
+//! report on stderr says how many M-cycles matched.
+//!
+//! Consecutive dot runs are merged (`dots with irq` n1 + n2 is the same state as n1 then n2). The
+//! case ends at FRAMES frames or when it holds 65,000 operations.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+mod ops;
+
+use cpu::Access;
+use gb::{Gb, InitData, Input, Model, Output, PowerOn};
+use ppu::{Ppu, Video};
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+const MAX_OPS: u32 = 65000;
+
+struct Capture {
+    /// The operations written so far (without the case header).
+    ops: Vec<u8>,
+    count: u32,
+    /// Where the last operation starts if it is a `dots with irq` (25), else `usize::MAX`.
+    last_dots: usize,
+    shadow: Ppu,
+    video: Video,
+}
+
+fn put16(v: &mut Vec<u8>, x: u16) {
+    v.push((x & 0xFF) as u8);
+    v.push((x >> 8) as u8);
+}
+
+/// Applies the encoded operations in `seq` to `p`.
+fn apply(p: &mut Ppu, v: &mut Video, seq: &[u8], cgb: bool) {
+    let mut cur = ops::Cursor { buf: seq.to_vec(), pos: 0 };
+    let mut sink = String::new();
+    while cur.pos < cur.buf.len() {
+        ops::op(&mut cur, &mut sink, p, v, cgb);
+        sink.clear();
+    }
+}
+
+/// The length of the operation at `seq[at]` (code and arguments).
+fn op_len(code: u8) -> usize {
+    match code {
+        0 | 8 | 14 => 4,
+        1 | 2 | 3 | 4 | 7 | 25 => 3,
+        5 | 6 | 9 | 10 | 11 | 15 => 2,
+        22 => 129,
+        23 => 97,
+        24 => 6,
+        _ => 1,
+    }
+}
+
+/// Appends the operations of `seq` to the stream, merging dot runs.
+fn emit(c: &mut Capture, seq: &[u8]) {
+    let mut at: usize = 0;
+    while at < seq.len() {
+        let code = seq[at];
+        let n = op_len(code);
+        if code == 25 && c.last_dots != usize::MAX {
+            let i = c.last_dots;
+            let old = (c.ops[i + 1] as u32) | ((c.ops[i + 2] as u32) << 8);
+            let add = (seq[at + 1] as u32) | ((seq[at + 2] as u32) << 8);
+            if old + add <= 0xFFFF {
+                let sum = old + add;
+                c.ops[i + 1] = (sum & 0xFF) as u8;
+                c.ops[i + 2] = (sum >> 8) as u8;
+                at = at + n;
+                continue;
+            }
+        }
+        c.last_dots = if code == 25 { c.ops.len() } else { usize::MAX };
+        for k in 0..n {
+            c.ops.push(seq[at + k]);
+        }
+        c.count = c.count + 1;
+        at = at + n;
+    }
+}
+
+/// What the capture saw of one M-cycle.
+struct Seen {
+    access: Access,
+    idu: Option<u16>,
+    dma_busy: bool,
+    cgb: bool,
+}
+
+/// The variants of a guess.
+struct Variant {
+    ack: bool,
+    take_after: bool,
+    period_first: bool,
+    vram_first: bool,
+    no_access: bool,
+}
+
+fn ppu_register(addr: u16) -> bool {
+    (addr >= 0xFF40 && addr <= 0xFF4B && addr != 0xFF46) || addr == 0xFF4F || (addr >= 0xFF68 && addr <= 0xFF6C)
+}
+
+fn ppu_owned(addr: u16) -> bool {
+    (addr >= 0x8000 && addr < 0xA000) || (addr >= 0xFE00 && addr < 0xFEA0) || ppu_register(addr)
+}
+
+/// The CPU access's operations (bus.rt routes).
+fn access_ops(seq: &mut Vec<u8>, s: &Seen, p0: &Ppu, p1: &Ppu) {
+    match s.access {
+        Access::Read(a) => {
+            if ppu_owned(a) {
+                seq.push(3);
+                put16(seq, a);
+            } else if a >= 0xFEA0 && a < 0xFF00 {
+                seq.push(20);
+            }
+        }
+        Access::Write(a, v) => {
+            if ppu_owned(a) {
+                seq.push(0);
+                put16(seq, a);
+                seq.push(v);
+            } else if a >= 0xFEA0 && a < 0xFF00 && s.cgb {
+                seq.push(21);
+            } else if a == 0xFF0F {
+                seq.push(15);
+                seq.push(if p0.ds { 2 } else { 1 });
+                seq.push(16);
+            }
+        }
+        Access::Idle => {}
+    }
+    if !p0.hdma_enabled() && p1.hdma_enabled() {
+        seq.push(12);
+        seq.push(17);
+    } else if p0.hdma_enabled() && !p1.hdma_enabled() {
+        seq.push(13);
+    }
+    if !s.cgb && !s.dma_busy {
+        match s.access {
+            Access::Read(a) => {
+                if a >= 0xFE00 && a <= 0xFEFF {
+                    seq.push(14);
+                    put16(seq, a);
+                    seq.push(0);
+                }
+            }
+            Access::Write(a, _) => {
+                if a >= 0xFE00 && a <= 0xFEFF {
+                    seq.push(14);
+                    put16(seq, a);
+                    seq.push(1);
+                }
+            }
+            Access::Idle => {}
+        }
+        if let Some(a) = s.idu {
+            if a >= 0xFE00 && a <= 0xFEFF {
+                seq.push(14);
+                put16(seq, a);
+                seq.push(2);
+            }
+        }
+    }
+}
+
+/// OAM DMA's operations: start, the bytes that changed (other than by the CPU's write), end.
+fn oam_ops(seq: &mut Vec<u8>, s: &Seen, p0: &Ppu, p1: &Ppu) {
+    if p1.oam_dma && (!p0.oam_dma || p1.fifo.dma_t0 != p0.fifo.dma_t0) {
+        seq.push(6);
+        seq.push(1);
+    }
+    let mut cpu_index: usize = 999;
+    if let Access::Write(a, _) = s.access {
+        if a >= 0xFE00 && a < 0xFEA0 {
+            cpu_index = (a - 0xFE00) as usize;
+        }
+    }
+    for i in 0..160usize {
+        if p1.oam[i] != p0.oam[i] && i != cpu_index {
+            seq.push(7);
+            seq.push(i as u8);
+            seq.push(p1.oam[i]);
+        }
+    }
+    if p0.oam_dma && !p1.oam_dma {
+        seq.push(6);
+        seq.push(0);
+    }
+}
+
+/// VRAM bytes that changed other than by the CPU's write (HDMA/GDMA).
+fn vram_ops(seq: &mut Vec<u8>, s: &Seen, p0: &Ppu, p1: &Ppu) {
+    let mut cpu_off: usize = 0x10000;
+    if let Access::Write(a, _) = s.access {
+        if a >= 0x8000 && a < 0xA000 {
+            cpu_off = (a - 0x8000) as usize;
+        }
+    }
+    let base: usize = if p1.vram_bank != 0 && p1.vram.len() > 0x2000 { 0x2000 } else { 0 };
+    for i in 0..p1.vram.len() {
+        if p1.vram[i] != p0.vram[i] && !(i >= base && i - base == cpu_off) {
+            seq.push(8);
+            put16(seq, (i & 0x1FFF) as u16);
+            seq.push(p1.vram[i]);
+        }
+    }
+}
+
+fn guess(s: &Seen, p0: &Ppu, p1: &Ppu, shadow: &Ppu, var: &Variant) -> Vec<u8> {
+    let mut seq: Vec<u8> = Vec::new();
+    if var.period_first {
+        seq.push(18);
+    }
+    if shadow.hdma_request {
+        seq.push(17);
+    }
+    oam_ops(&mut seq, s, p0, p1);
+    if !var.no_access {
+        access_ops(&mut seq, s, p0, p1);
+    }
+    if p0.ds != p1.ds {
+        seq.push(10);
+        seq.push(if p1.ds { 1 } else { 0 });
+    }
+    if var.ack {
+        seq.push(15);
+        seq.push(2);
+        seq.push(16);
+    }
+    if var.vram_first {
+        vram_ops(&mut seq, s, p0, p1);
+    }
+    let step: u64 = if p1.ds { 2 } else { 1 };
+    let k = (p1.cc - p0.cc) / step;
+    let mut left = k;
+    while left > 0 {
+        let n = if left > 0xFFFF { 0xFFFF } else { left };
+        seq.push(25);
+        put16(&mut seq, n as u16);
+        left = left - n;
+    }
+    if !var.vram_first {
+        vram_ops(&mut seq, s, p0, p1);
+    }
+    if var.take_after {
+        seq.push(17);
+    }
+    if p0.cpu_halted != p1.cpu_halted {
+        seq.push(11);
+        seq.push(if p1.cpu_halted { 1 } else { 0 });
+    }
+    seq
+}
+
+fn variant(i: u32) -> Variant {
+    Variant {
+        ack: i & 1 != 0,
+        take_after: i & 2 != 0,
+        period_first: i & 4 != 0,
+        vram_first: i & 8 != 0,
+        no_access: i & 16 != 0,
+    }
+}
+
+/// The post-boot state as `gb/src/power.rt` `post_boot` leaves the PPU: `Ppu::post_boot`, the
+/// power-on VRAM and OAM, then in compatibility mode OPRI and the palettes, and `set_compat`.
+fn header_ops(gb: &Gb, compat: bool) -> Vec<u8> {
+    let cgb = gb.config.is_cgb();
+    let fresh = Ppu::post_boot(cgb, compat, 0, 0);
+    let mut seq: Vec<u8> = Vec::new();
+    let n = gb.ppu.vram.len();
+    let mut bank1 = false;
+    for i in 0x2000..n {
+        if gb.ppu.vram[i] != fresh.vram[i] {
+            bank1 = true;
+        }
+    }
+    if bank1 {
+        seq.push(0);
+        put16(&mut seq, 0xFF4F);
+        seq.push(1);
+        for i in 0x2000..n {
+            if gb.ppu.vram[i] != fresh.vram[i] {
+                seq.push(8);
+                put16(&mut seq, (i & 0x1FFF) as u16);
+                seq.push(gb.ppu.vram[i]);
+            }
+        }
+        seq.push(0);
+        put16(&mut seq, 0xFF4F);
+        seq.push(0);
+    }
+    for i in 0..0x2000usize {
+        if gb.ppu.vram[i] != fresh.vram[i] {
+            seq.push(8);
+            put16(&mut seq, i as u16);
+            seq.push(gb.ppu.vram[i]);
+        }
+    }
+    for i in 0..160usize {
+        if gb.ppu.oam[i] != fresh.oam[i] {
+            seq.push(7);
+            seq.push(i as u8);
+            seq.push(gb.ppu.oam[i]);
+        }
+    }
+    if compat {
+        seq.push(0);
+        put16(&mut seq, 0xFF6C);
+        seq.push(1);
+        let bg: [u16; 4] = [0x7FFF, 0x1BEF, 0x6180, 0x0000];
+        let obj: [u16; 4] = [0x7FFF, 0x421F, 0x1CF2, 0x0000];
+        palette_ops(&mut seq, 0xFF68, 0, &bg);
+        palette_ops(&mut seq, 0xFF6A, 0, &obj);
+        palette_ops(&mut seq, 0xFF6A, 1, &obj);
+    }
+    seq.push(9);
+    seq.push(if compat { 1 } else { 0 });
+    seq
+}
+
+fn palette_ops(seq: &mut Vec<u8>, spec: u16, index: u8, colours: &[u16; 4]) {
+    seq.push(0);
+    put16(seq, spec);
+    seq.push(0x80 | (index * 8));
+    for i in 0..4usize {
+        seq.push(0);
+        put16(seq, spec + 1);
+        seq.push((colours[i] & 0xFF) as u8);
+        seq.push(0);
+        put16(seq, spec + 1);
+        seq.push((colours[i] >> 8) as u8);
+    }
+}
+
+fn say(s: &str) {
+    let _ = io::stderr().write_all(s.as_bytes());
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 4 {
+        say("usage: ppucapture dmg|cgb FRAMES ROM\n");
+        return ExitCode::from(2);
+    }
+    let model = if args[1] == "dmg" { Model::Dmg } else { Model::Cgb };
+    let frames: u64 = match args[2].parse::<u64>() {
+        Ok(f) => f,
+        Err(_) => 4,
+    };
+    let rom = match std::fs::read(&args[3]) {
+        Ok(r) => r,
+        Err(_) => {
+            say("ppucapture: cannot read the ROM\n");
+            return ExitCode::from(2);
+        }
+    };
+    let cart = match cart::Cart::new(rom) {
+        Ok(c) => c,
+        Err(_) => {
+            say("ppucapture: bad ROM\n");
+            return ExitCode::from(2);
+        }
+    };
+    let cgb = model == Model::Cgb;
+    let compat = cgb && (cart.header_byte(0x0143) & 0x80) == 0;
+    let mut gb = Gb::power_on(cart, Vec::new(), InitData::builtin(model), PowerOn::new(model));
+    let (ly, dot): (u8, u16) = if cgb { (144, 164) } else { (153, 396) };
+    let mut c = Capture {
+        ops: Vec::new(),
+        count: 0,
+        last_dots: usize::MAX,
+        shadow: Ppu::post_boot(cgb, compat, ly, dot),
+        video: Video::new(),
+    };
+    let head = header_ops(&gb, compat);
+    apply(&mut c.shadow, &mut c.video, &head, cgb);
+    emit(&mut c, &head);
+    let mut synced = c.shadow == gb.ppu;
+    if !synced {
+        say("ppucapture: the start state differs from the console's\n");
+    }
+    let mut out = Output::new();
+    let mut cycles: u64 = 0;
+    let mut matched: u64 = 0;
+    let mut variants: u64 = 0;
+    let mut first_miss: u64 = 0;
+    while gb.counters.frames < frames && c.count < MAX_OPS {
+        let p0 = gb.ppu.clone();
+        let seen = Seen { access: gb.cpu.pins(), idu: gb.cpu.oam_bug_addr(), dma_busy: gb.dma.busy(), cgb };
+        gb.cycle(Input::none(), &mut out);
+        cycles = cycles + 1;
+        let mut chosen: Vec<u8> = guess(&seen, &p0, &gb.ppu, &c.shadow, &variant(0));
+        if synced {
+            let mut found = false;
+            let mut i: u32 = 0;
+            while i < 32 && !found {
+                let seq = guess(&seen, &p0, &gb.ppu, &c.shadow, &variant(i));
+                let mut trial = c.shadow.clone();
+                let mut tv = c.video.clone();
+                apply(&mut trial, &mut tv, &seq, cgb);
+                if trial == gb.ppu {
+                    found = true;
+                    if i != 0 {
+                        variants = variants + 1;
+                    }
+                    chosen = seq;
+                }
+                i = i + 1;
+            }
+            if found {
+                matched = matched + 1;
+            } else {
+                synced = false;
+                first_miss = cycles;
+            }
+        }
+        apply(&mut c.shadow, &mut c.video, &chosen, cgb);
+        emit(&mut c, &chosen);
+    }
+    say(&format!(
+        "ppucapture: {} M-cycles, {} frames, {} operations; {} M-cycles matched the console ({} by a variant){}\n",
+        cycles, gb.counters.frames, c.count, matched, variants,
+        if synced { String::from(", all") } else { format!(", first miss at M-cycle {}", first_miss) }
+    ));
+    let mut stream: Vec<u8> = Vec::new();
+    stream.extend_from_slice(b"PPU0");
+    stream.push(1);
+    stream.push(if cgb { 1 } else { 0 });
+    stream.push(if compat { 1 } else { 0 });
+    stream.push(ly);
+    put16(&mut stream, dot);
+    stream.push(0);
+    put16(&mut stream, c.count as u16);
+    stream.extend_from_slice(&c.ops);
+    if io::stdout().write_all(&stream).is_err() {
+        return ExitCode::from(2);
+    }
+    ExitCode::SUCCESS
+}

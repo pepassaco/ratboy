@@ -1,0 +1,8 @@
+-- The implementation's `Video` as the specification's record (PpuVideo.antt). Not exported to
+-- Lean: it names the compiler's types. SPDX-License-Identifier: GPL-2.0-only.
+
+from Rattle.ppu.types use Video
+from Rattle.ppu.specs.PpuVideo use PpuVideo
+
+abbrev pub video : Video → PpuVideo
+video v = record { frame = v.frame; pixels = v.pixels }

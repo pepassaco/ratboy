@@ -1,0 +1,429 @@
+//! quickcheck: random programs run twice, by the reference `Gb::cycle` and by `quick::run`, cut at
+//! random M-cycle counts; after every run the two consoles must be equal (savestate key,
+//! counters, serial bytes and, when a picture is wanted, the frame).
+//!
+//!     quickcheck [SEED [CASES [RUNS]]]
+//!
+//! Prints `ok ...` and exits 0, or prints the first difference and exits 1. A case is a random
+//! 32 KiB ROM of the instructions the block executor runs (with loads, stores and jumps into all
+//! of memory), random I/O set-up (timer, STAT, LYC, serial, IE, the LCD) and interrupt handlers.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+use cart::Cart;
+use cpu::{Cpu, Regs};
+use gb::{Gb, InitData, Input, Model, Output, PowerOn};
+use quick::{Quick, Stop};
+use std::process::ExitCode;
+
+const BODY: usize = 0x0200;
+const END: usize = 0x3F00;
+
+fn next(seed: &mut u64) -> u64 {
+    let mut x = *seed;
+    x = x ^ (x << 13);
+    x = x ^ (x >> 7);
+    x = x ^ (x << 17);
+    *seed = x;
+    x
+}
+
+fn below(seed: &mut u64, n: u64) -> u64 {
+    next(seed) % n
+}
+
+fn byte(seed: &mut u64) -> u8 {
+    (next(seed) >> 11) as u8
+}
+
+/// An address of one of the classes the engines treat differently.
+fn address(seed: &mut u64) -> u16 {
+    let r = next(seed) as u16;
+    match below(seed, 16) {
+        0 | 1 | 2 | 3 => 0xC000 | (r & 0x1FFF),
+        4 => 0xE000 + (r % 0x1E00),
+        5 | 6 => 0xFF80 + (r % 0x7F),
+        7 | 8 => 0x8000 | (r & 0x1FFF),
+        9 => r & 0x7FFF,
+        10 => 0xFFFF,
+        11 => 0xFF00 | (io_register(seed) as u16),
+        12 => 0xFE00 | (r & 0xFF),
+        13 => 0xA000 | (r & 0x1FFF),
+        14 => 0xD000 | (r & 0x0FFF),
+        _ => 0xFF0F,
+    }
+}
+
+fn io_register(seed: &mut u64) -> u8 {
+    let list: [u8; 24] = [
+        0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x07, 0x0F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46,
+        0x47, 0x4A, 0x4B, 0x4F, 0x55, 0x68, 0x69, 0x70, 0x26,
+    ];
+    list[(next(seed) % 24) as usize]
+}
+
+fn put(rom: &mut Vec<u8>, at: &mut usize, b: u8) {
+    if *at < rom.len() {
+        rom[*at] = b;
+    }
+    *at = *at + 1;
+}
+
+fn put16(rom: &mut Vec<u8>, at: &mut usize, v: u16) {
+    put(rom, at, v as u8);
+    put(rom, at, (v >> 8) as u8);
+}
+
+/// One register-to-register or (HL) instruction (never HALT).
+fn simple(seed: &mut u64, rom: &mut Vec<u8>, at: &mut usize) {
+    match below(seed, 8) {
+        0 => {
+            let op = 0x40 + (below(seed, 64) as u8);
+            put(rom, at, if op == 0x76 { 0x00 } else { op });
+        }
+        1 => put(rom, at, 0x80 + (below(seed, 64) as u8)),
+        2 => {
+            put(rom, at, 0xC6 + 8 * (below(seed, 8) as u8));
+            let v = byte(seed);
+            put(rom, at, v);
+        }
+        3 => put(rom, at, 0x04 + 8 * (below(seed, 8) as u8) + (below(seed, 2) as u8)),
+        4 => put(rom, at, 0x07 + 8 * (below(seed, 8) as u8)),
+        5 => {
+            put(rom, at, 0xCB);
+            let v = byte(seed);
+            put(rom, at, v);
+        }
+        6 => put(rom, at, 0x09 + 16 * (below(seed, 3) as u8)),
+        _ => put(rom, at, 0x03 + 16 * (below(seed, 3) as u8) + 8 * (below(seed, 2) as u8)),
+    }
+}
+
+/// An instruction that uses memory, preceded by the load of its address where it needs one.
+fn memory(seed: &mut u64, rom: &mut Vec<u8>, at: &mut usize) {
+    let a = address(seed);
+    match below(seed, 8) {
+        0 => {
+            put(rom, at, 0x21);
+            put16(rom, at, a);
+            let ops: [u8; 10] = [0x22, 0x2A, 0x32, 0x3A, 0x34, 0x35, 0x36, 0x77, 0x7E, 0x86];
+            let op = ops[below(seed, 10) as usize];
+            put(rom, at, op);
+            if op == 0x36 {
+                let v = byte(seed);
+                put(rom, at, v);
+            }
+        }
+        1 => {
+            let pair = below(seed, 2) as u8;
+            put(rom, at, 0x01 + 16 * pair);
+            put16(rom, at, a);
+            put(rom, at, 0x02 + 16 * pair + 8 * (below(seed, 2) as u8));
+        }
+        2 => {
+            put(rom, at, if below(seed, 2) == 0 { 0xEA } else { 0xFA });
+            put16(rom, at, a);
+        }
+        3 => {
+            put(rom, at, if below(seed, 2) == 0 { 0xE0 } else { 0xF0 });
+            let r = if below(seed, 2) == 0 { io_register(seed) } else { 0x80 + (below(seed, 0x80) as u8) };
+            put(rom, at, r);
+        }
+        4 => {
+            put(rom, at, 0x0E);
+            put(rom, at, a as u8);
+            put(rom, at, if below(seed, 2) == 0 { 0xE2 } else { 0xF2 });
+        }
+        5 => {
+            put(rom, at, 0x08);
+            put16(rom, at, a);
+        }
+        6 => {
+            put(rom, at, 0x21);
+            put16(rom, at, a);
+            put(rom, at, 0xCB);
+            put(rom, at, 0x06 + 8 * (below(seed, 32) as u8));
+        }
+        _ => {
+            put(rom, at, 0x21);
+            put16(rom, at, a);
+            put(rom, at, 0x46 + 8 * (below(seed, 6) as u8));
+        }
+    }
+}
+
+/// The stack: balanced pushes and pops, calls of the subroutine at $01C0, RST, SP arithmetic.
+fn stack(seed: &mut u64, rom: &mut Vec<u8>, at: &mut usize) {
+    match below(seed, 6) {
+        0 => {
+            let n = below(seed, 4) as u8;
+            put(rom, at, 0xC5 + 16 * n);
+            simple(seed, rom, at);
+            put(rom, at, 0xC1 + 16 * (below(seed, 4) as u8));
+        }
+        1 => {
+            put(rom, at, if below(seed, 2) == 0 { 0xCD } else { 0xC4 + 8 * (below(seed, 4) as u8) });
+            put16(rom, at, 0x01C0);
+        }
+        2 => put(rom, at, 0xEF),
+        3 => {
+            put(rom, at, 0xE8);
+            let e = below(seed, 5) as u8;
+            put(rom, at, e);
+            put(rom, at, 0xE8);
+            put(rom, at, 0u8.wrapping_sub(e));
+        }
+        4 => {
+            put(rom, at, 0xF8);
+            let v = byte(seed);
+            put(rom, at, v);
+        }
+        _ => {
+            put(rom, at, 0x31);
+            let sp: u16 = match below(seed, 4) {
+                0 => 0xFFFE,
+                1 => 0xE000 + ((next(seed) as u16) & 0x0FFF),
+                _ => 0xC100 + ((next(seed) as u16) & 0x1EFF),
+            };
+            put16(rom, at, sp);
+        }
+    }
+}
+
+/// Jumps over one instruction, EI/DI, HALT and the rare mode switches.
+fn control(seed: &mut u64, rom: &mut Vec<u8>, at: &mut usize) {
+    match below(seed, 8) {
+        0 | 1 => {
+            let op: u8 = if below(seed, 3) == 0 { 0x18 } else { 0x20 + 8 * (below(seed, 4) as u8) };
+            put(rom, at, op);
+            put(rom, at, 1);
+            put(rom, at, 0x3C);
+        }
+        2 => {
+            let target = (*at + 4) as u16;
+            put(rom, at, if below(seed, 3) == 0 { 0xC3 } else { 0xC2 + 8 * (below(seed, 4) as u8) });
+            put16(rom, at, target);
+            put(rom, at, 0x04);
+        }
+        3 => put(rom, at, 0xFB),
+        4 => put(rom, at, 0xF3),
+        5 => {
+            if below(seed, 4) == 0 {
+                put(rom, at, 0x76);
+                put(rom, at, 0x00);
+            }
+        }
+        6 => {
+            if below(seed, 24) == 0 {
+                // KEY1 = 1, STOP: the CGB speed switch.
+                put(rom, at, 0x3E);
+                put(rom, at, 0x01);
+                put(rom, at, 0xE0);
+                put(rom, at, 0x4D);
+                put(rom, at, 0x10);
+                put(rom, at, 0x00);
+            }
+        }
+        _ => {
+            put(rom, at, 0x21);
+            put16(rom, at, ((*at + 3) & 0xFFFF) as u16);
+            put(rom, at, 0xE9);
+        }
+    }
+}
+
+fn io_write(rom: &mut Vec<u8>, at: &mut usize, reg: u8, value: u8) {
+    put(rom, at, 0x3E);
+    put(rom, at, value);
+    put(rom, at, 0xE0);
+    put(rom, at, reg);
+}
+
+/// Timer, STAT, LYC, window, serial and interrupt enables, then the LCD.
+fn setup(seed: &mut u64, rom: &mut Vec<u8>, at: &mut usize) {
+    let regs: [u8; 9] = [0x06, 0x05, 0x07, 0x45, 0x41, 0x4A, 0x4B, 0x43, 0x42];
+    for i in 0..9usize {
+        let v = byte(seed);
+        io_write(rom, at, regs[i], v);
+    }
+    if below(seed, 3) == 0 {
+        io_write(rom, at, 0x02, 0x81);
+    }
+    let ie = byte(seed) & 0x1F;
+    io_write(rom, at, 0xFF, ie);
+    let lcdc = if below(seed, 4) == 0 { byte(seed) & 0x7F } else { 0x80 | byte(seed) };
+    io_write(rom, at, 0x40, lcdc);
+    if below(seed, 3) != 0 {
+        put(rom, at, 0xFB);
+    }
+}
+
+fn program(seed: &mut u64) -> Vec<u8> {
+    let mut rom = vec![0u8; 0x8000];
+    // Interrupt handlers and RST $28: a few instructions between PUSH AF and POP AF.
+    let vectors: [usize; 6] = [0x28, 0x40, 0x48, 0x50, 0x58, 0x60];
+    for i in 0..6usize {
+        let v = vectors[i];
+        let mut at = v;
+        put(&mut rom, &mut at, 0xF5);
+        put(&mut rom, &mut at, 0x3C);
+        put(&mut rom, &mut at, 0xF1);
+        put(&mut rom, &mut at, if v == 0x28 { 0xC9 } else { 0xD9 });
+    }
+    let mut at: usize = 0x100;
+    put(&mut rom, &mut at, 0xC3);
+    put16(&mut rom, &mut at, 0x0150);
+    at = 0x0150;
+    setup(seed, &mut rom, &mut at);
+    put(&mut rom, &mut at, 0xC3);
+    put16(&mut rom, &mut at, BODY as u16);
+    // The subroutine.
+    at = 0x01C0;
+    simple(seed, &mut rom, &mut at);
+    memory(seed, &mut rom, &mut at);
+    put(&mut rom, &mut at, 0xC9);
+    at = BODY;
+    while at < END {
+        match below(seed, 10) {
+            0 | 1 | 2 | 3 => simple(seed, &mut rom, &mut at),
+            4 | 5 | 6 => memory(seed, &mut rom, &mut at),
+            7 => stack(seed, &mut rom, &mut at),
+            _ => control(seed, &mut rom, &mut at),
+        }
+    }
+    put(&mut rom, &mut at, 0xC3);
+    put16(&mut rom, &mut at, BODY as u16);
+    rom
+}
+
+fn console(rom: Vec<u8>, cgb: bool, counter: u16) -> Option<Gb> {
+    let cart = match Cart::new(rom) {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    let model = if cgb { Model::Cgb } else { Model::Dmg };
+    let mut config = PowerOn::new(model);
+    config.counter = counter;
+    let mut g = Gb::power_on(cart, Vec::new(), InitData::builtin(model), config);
+    let regs = Regs { a: 0x11, f: 0x80, b: 0, c: 0, d: 0xFF, e: 0x56, h: 0, l: 0x0D, sp: 0xDFF0, pc: 0x0100, ime: false };
+    g.cpu = Cpu::with_regs(regs);
+    g.cpu.gambatte_halt = true;
+    Some(g)
+}
+
+/// What differs between the two consoles, or "".
+fn difference(a: &Gb, b: &Gb, oa: &Output, ob: &Output) -> String {
+    let mut ka: Vec<u8> = Vec::new();
+    let mut kb: Vec<u8> = Vec::new();
+    a.key(&mut ka);
+    b.key(&mut kb);
+    let x = a.counters;
+    let y = b.counters;
+    if x.ticks != y.ticks || x.cycles != y.cycles || x.frames != y.frames || x.vblanks != y.vblanks || x.instructions != y.instructions {
+        return format!("counters: ticks {} {} cycles {} {} frames {} {} instructions {} {}", x.ticks, y.ticks, x.cycles, y.cycles, x.frames, y.frames, x.instructions, y.instructions);
+    }
+    if ka != kb {
+        let mut i: usize = 0;
+        while i < ka.len() && i < kb.len() && ka[i] == kb[i] {
+            i = i + 1;
+        }
+        return format!("key byte {} of {}: pc {} {} iflag {} {} timer {} {}", i, ka.len(), a.cpu.pc, b.cpu.pc, a.iflag, b.iflag, a.timer.counter, b.timer.counter);
+    }
+    if oa.serial != ob.serial {
+        return "serial output".to_string();
+    }
+    if oa.want_video && oa.video.frame != ob.video.frame {
+        return "frame".to_string();
+    }
+    String::new()
+}
+
+fn chunk(seed: &mut u64) -> u64 {
+    match below(seed, 8) {
+        0 => 1,
+        1 => 1 + below(seed, 6),
+        2 | 3 => 1 + below(seed, 40),
+        4 | 5 => 1 + below(seed, 500),
+        6 => 1 + below(seed, 4000),
+        _ => 1 + below(seed, 40000),
+    }
+}
+
+/// One case; returns "" or the difference, and adds the M-cycles run.
+fn case(seed: &mut u64, runs: u64, total: &mut u64) -> String {
+    let rom = program(seed);
+    let cgb = below(seed, 2) == 0;
+    let counter = next(seed) as u16;
+    let video = below(seed, 2) == 0;
+    let copy = rom.clone();
+    let mut a = match console(rom, cgb, counter) {
+        Some(g) => g,
+        None => return "no cartridge".to_string(),
+    };
+    let mut b = match console(copy, cgb, counter) {
+        Some(g) => g,
+        None => return "no cartridge".to_string(),
+    };
+    let mut oa = Output::new();
+    let mut ob = Output::new();
+    oa.want_video = video;
+    ob.want_video = video;
+    let mut q = Quick::new();
+    let mut input = Input::none();
+    let mut r: u64 = 0;
+    while r < runs {
+        if below(seed, 16) == 0 {
+            input.buttons = byte(seed);
+        }
+        let n = chunk(seed);
+        let start = b.counters.cycles;
+        let mut stop = Stop::frame();
+        stop.on_frame = below(seed, 8) == 0;
+        stop.cycles = start + n;
+        quick::run(&mut q, &mut b, input, &mut ob, stop);
+        // The reference runs as many M-cycles as quick did (a frame stop ends early).
+        while a.counters.cycles < b.counters.cycles {
+            a.cycle(input, &mut oa);
+        }
+        *total = *total + (b.counters.cycles - start);
+        let d = difference(&a, &b, &oa, &ob);
+        if !d.is_empty() {
+            return format!("run {} (from cycle {}, {} asked, cgb {}, video {}): {}", r, start, n, cgb, video, d);
+        }
+        r = r + 1;
+    }
+    String::new()
+}
+
+fn number(s: &str) -> u64 {
+    let mut v: u64 = 0;
+    for c in s.bytes() {
+        if c >= b'0' && c <= b'9' {
+            v = v.wrapping_mul(10).wrapping_add((c - b'0') as u64);
+        }
+    }
+    v
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    let first: u64 = if args.len() > 1 { number(&args[1]) } else { 1 };
+    let cases: u64 = if args.len() > 2 { number(&args[2]) } else { 200 };
+    let runs: u64 = if args.len() > 3 { number(&args[3]) } else { 300 };
+    let mut total: u64 = 0;
+    let mut i: u64 = 0;
+    while i < cases {
+        let mut seed: u64 = (first + i).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        for _ in 0..8u32 {
+            next(&mut seed);
+        }
+        let d = case(&mut seed, runs, &mut total);
+        if !d.is_empty() {
+            println!("DIFFERENT: seed {}: {}", first + i, d);
+            return ExitCode::from(1);
+        }
+        i = i + 1;
+    }
+    println!("ok: {} cases, {} M-cycles", cases, total);
+    ExitCode::SUCCESS
+}

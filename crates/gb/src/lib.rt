@@ -56,20 +56,24 @@ pub struct PowerOn {
 }
 
 impl PowerOn {
+    #[total]
     pub fn new(model: Model) -> PowerOn {
         PowerOn { model, counter: 8 }
     }
 
     /// A CGB.
+    #[total]
     pub fn default() -> PowerOn {
         PowerOn::new(Model::Cgb)
     }
 
     /// The same as `new` (kept for callers written before there was one behaviour).
+    #[total]
     pub fn plain(model: Model) -> PowerOn {
         PowerOn::new(model)
     }
 
+    #[total]
     pub fn is_cgb(&self) -> bool
         ensures { result ≡ specs.dmaabs.cgb self.now.model }
     {
@@ -81,6 +85,7 @@ impl PowerOn {
     }
 
     /// The silicon revision: CGB-C (3 on the scale 0..=5 for CGB-0, A, B, C, D, E) or DMG-B.
+    #[total]
     pub fn revision(&self) -> u8 {
         match self.model {
             Model::Cgb => 3,
@@ -100,6 +105,7 @@ pub struct Input {
 }
 
 impl Input {
+    #[total]
     pub fn none() -> Input {
         Input { buttons: 0, power: true }
     }
@@ -143,6 +149,7 @@ pub struct Counters {
 }
 
 impl Counters {
+    #[total]
     pub fn zero() -> Counters {
         Counters { ticks: 0, cycles: 0, frames: 0, vblanks: 0, instructions: 0, resets: 0 }
     }
@@ -163,6 +170,10 @@ pub struct Gb {
     pub cart: Cart,
     /// 32 KiB on CGB (8 banks of 4 KiB), 8 KiB on DMG.
     pub wram: Vec<u8>,
+    /// WRAM holds $C000-$DFFF at least: every index `bus::wram_index` gives is below 8192 or
+    /// below the length.
+    pub ghost wram_size: { 8192 ≤ length wram },
+    pub ghost wram_banks: { length wram % 4096 ≡ 0 },
     /// $FF80-$FFFE.
     pub hram: [u8; 127],
     /// $FEA0-$FEFF on CGB (readable and writable there; Gambatte keeps it in its OAM/IO array).
@@ -290,15 +301,18 @@ impl Gb {
     }
 
     /// Battery RAM (.sav layout) and RTC (.rtc layout), for writing out.
+    #[total]
     pub fn sram(&self) -> Vec<u8> {
         self.cart.sram()
     }
 
+    #[total]
     pub fn rtc(&self) -> Vec<u8> {
         self.cart.rtc()
     }
 
     /// The CPU's registers (for traces).
+    #[total]
     pub fn regs_line(&self) -> String {
         let c = &self.cpu;
         format!(

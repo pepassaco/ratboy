@@ -1,0 +1,50 @@
+-- LY and line timing (crates/ppu/src/lycnt.rt; Gambatte-Speedrun r717 video/ly_counter.cpp,
+-- GPL-2.0-only, Copyright (C) 2007 sinamas and contributors). `u64` wraps modulo 2^64.
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, ltb
+from std.Bool use cond
+from Rattle.ppu.specs.PpuState use PpuCore
+
+abbrev pub w64 : ℕ → ℕ
+w64 x = x % 18446744073709551616
+
+-- `a.wrapping_sub(b)` for `u64` values `a`, `b`.
+abbrev pub sub64 : ℕ → ℕ → ℕ
+sub64 a b = w64 (a + 18446744073709551616 - b)
+
+abbrev pub shl_ds : PpuCore → ℕ → ℕ
+shl_ds p x = cond p.ds (w64 (x + x)) x
+
+abbrev pub line_time : PpuCore → ℕ
+line_time p = cond p.ds 912 456
+
+abbrev pub line_cycles : PpuCore → ℕ → ℕ
+line_cycles p t =
+    let d = sub64 p.ly_time t in
+    sub64 456 (cond p.ds (d / 2) d) % 4294967296
+
+abbrev pub frame_cycles : PpuCore → ℕ → ℕ
+frame_cycles p t = p.ly * 456 + line_cycles p t
+
+abbrev pub next_line_cycle : PpuCore → ℕ → ℕ → ℕ
+next_line_cycle p lc t =
+    let tmp = w64 (p.ly_time + shl_ds p lc) in
+    cond (ltb (line_time p) (sub64 tmp t)) (sub64 tmp (line_time p)) tmp
+
+abbrev pub next_frame_cycle : PpuCore → ℕ → ℕ → ℕ
+next_frame_cycle p fc t =
+    let tmp = w64 (p.ly_time + shl_ds p ((153 - p.ly) * 456 + fc)) in
+    let frame = shl_ds p 70224 in
+    cond (ltb frame (sub64 tmp t)) (sub64 tmp frame) tmp
+
+abbrev pub reset : PpuCore → ℕ → ℕ → PpuCore
+reset p vc lu =
+    let ly = vc / 456 in
+    record p { ly = ly % 256; ly_time = w64 (lu + shl_ds p (456 - (vc - ly * 456))) }
+
+abbrev pub ly_event : PpuCore → PpuCore
+ly_event p =
+    let ly = (p.ly + 1) % 256 in
+    record p { ly = cond (eqb ly 154) 0 ly; ly_time = w64 (p.ly_time + line_time p) }

@@ -16,16 +16,22 @@ use crate::sprites;
 use crate::{Ppu, DISABLED, EV_HDMA, EV_LYCIRQ, EV_M0IRQ, EV_M1IRQ, EV_M2IRQ};
 use crate::{EV_ONESHOT_STATIRQ, EV_ONESHOT_UPDATEWY2, EV_SPRITEMAP, NUM_EVENTS};
 
-fn dsu(p: &Ppu) -> u64 {
+fn dsu(p: &Ppu) -> u64
+    ensures { result ≡ specs.lcd.dsu (specs.ppu_abs.core p.now) }
+{
     if p.ds { 1 } else { 0 }
 }
 
-fn cgbu(p: &Ppu) -> u64 {
+fn cgbu(p: &Ppu) -> u64
+    ensures { result ≡ specs.lcd.cgbu (specs.ppu_abs.core p.now) }
+{
     if p.cgb { 1 } else { 0 }
 }
 
 /// Raises IF bits; `time` is the interrupt's due time (0 = now).
-pub fn flag_irq(p: &mut Ppu, bits: u8, time: u64) {
+pub fn flag_irq(p: &mut Ppu, bits: u8, time: u64)
+    ensures { specs.ppu_abs.core p.new ≡ specs.lcd.flag_irq (specs.ppu_abs.core p.old) bits time }
+{
     p.irq = p.irq | bits;
     if time < p.irq_time {
         p.irq_time = time;
@@ -33,7 +39,9 @@ pub fn flag_irq(p: &mut Ppu, bits: u8, time: u64) {
 }
 
 /// `VideoInterruptRequester::flagHdmaReq`: only while the CPU is not halted.
-fn flag_hdma_video(p: &mut Ppu) {
+fn flag_hdma_video(p: &mut Ppu)
+    ensures { specs.ppu_abs.core p.new ≡ specs.lcd.flag_hdma_video (specs.ppu_abs.core p.old) }
+{
     if !p.cpu_halted {
         p.hdma_request = true;
         p.hblank_edge = true;
@@ -43,12 +51,16 @@ fn flag_hdma_video(p: &mut Ppu) {
 // ---- Schedules (video.cpp, anonymous namespace) ----
 
 /// `mode1IrqSchedule`: frame cycle 144 * 456 - 2.
-pub fn mode1_irq_schedule(p: &Ppu, cc: u64) -> u64 {
+pub fn mode1_irq_schedule(p: &Ppu, cc: u64) -> u64
+    ensures { result ≡ specs.lcd.mode1_irq_schedule (specs.ppu_abs.core p.now) cc }
+{
     lycnt::next_frame_cycle(p, 144 * 456 - 2, cc)
 }
 
 /// `mode2IrqSchedule`: line cycle 452 (line 0's at frame cycle 153 * 456 + 454), if enabled.
-pub fn mode2_irq_schedule(p: &Ppu, stat: u8, cc: u64) -> u64 {
+pub fn mode2_irq_schedule(p: &Ppu, stat: u8, cc: u64) -> u64
+    ensures { result ≡ specs.lcd.mode2_irq_schedule (specs.ppu_abs.core p.now) stat cc }
+{
     if stat & 0x20 == 0 {
         return DISABLED;
     }
@@ -77,7 +89,9 @@ pub fn m0_time_of_current_line(p: &mut Ppu, cc: u64) -> u64 {
 }
 
 /// `isHdmaPeriod`.
-fn hdma_period(p: &Ppu, m0: u64, cc: u64) -> bool {
+fn hdma_period(p: &Ppu, m0: u64, cc: u64) -> bool
+    ensures { result ≡ specs.lcd.hdma_period (specs.ppu_abs.core p.now) m0 cc }
+{
     (p.ly as u64) < crate::VRES && cc + 3 + 3 * dsu(p) < p.ly_time && cc >= m0
 }
 
@@ -108,7 +122,9 @@ pub fn enable_hdma(p: &mut Ppu) {
 // ---- The event loop ----
 
 /// The next memory event: the earliest, the highest index among equals (Gambatte's MinKeeper).
-fn next_mem_event(p: &Ppu) -> (u64, usize) {
+fn next_mem_event(p: &Ppu) -> (u64, usize)
+    ensures { result ≡ specs.lcd.next_mem_event (specs.ppu_abs.core p.now) }
+{
     let mut best = DISABLED;
     let mut idx: usize = 0;
     let mut i: usize = 0;
@@ -197,12 +213,16 @@ fn mem_event(p: &mut Ppu, idx: usize, t: u64) {
     }
 }
 
-fn inc_ly(ly: u8) -> u8 {
+fn inc_ly(ly: u8) -> u8
+    ensures { result ≡ specs.lcd.inc_ly ly }
+{
     if ly == 153 { 0 } else { ly + 1 }
 }
 
 /// `LCD::doMode2IrqEvent`.
-fn mode2_irq_event(p: &mut Ppu, t: u64) {
+fn mode2_irq_event(p: &mut Ppu, t: u64)
+    ensures { specs.ppu_abs.core p.new ≡ specs.lcd.mode2_irq_event (specs.ppu_abs.core p.old) t }
+{
     let ly = if p.ev_ly.wrapping_sub(t) < 16 { inc_ly(p.ly) } else { p.ly };
     let stat = p.stat_reg;
     let lyc = p.lyc_src;
@@ -258,9 +278,12 @@ pub fn speed_change(p: &mut Ppu, cc: u64) {
     update(p, cc);
     let now0 = p.now;
     let vc = if p.lcdc & 0x80 != 0 { lycnt::frame_cycles(p, now0) } else { 0 };
-    p.now = now0 - dsu(p);
+    // r717 (`PPU::speedChange`) takes the cycle off an unsigned counter. The clock is still 0 when
+    // the LCD was never on (a boot ROM that switches speed first): it wraps, and nothing reads it
+    // until enabling the LCD sets it again.
+    p.now = now0.wrapping_sub(dsu(p));
     sprites::reader_update(p, now0);
-    p.oam_lu = p.oam_lu.wrapping_sub(now0 - p.now);
+    p.oam_lu = p.oam_lu.wrapping_sub(now0.wrapping_sub(p.now));
     p.ds = !p.ds;
     let now = p.now;
     lycnt::reset(p, vc, now);
@@ -355,12 +378,16 @@ fn write_lcdc(p: &mut Ppu, data: u8, cc: u64) {
 // ---- STAT and LYC (with Gambatte's write-time interrupt rules) ----
 
 /// Gambatte's `int timeToNextLy = lyCounter.time() - cc`.
-fn time_to_next_ly(p: &Ppu, cc: u64) -> i64 {
+fn time_to_next_ly(p: &Ppu, cc: u64) -> i64
+    ensures { result ≡ specs.lcd.time_to_next_ly (specs.ppu_abs.core p.now) cc }
+{
     (p.ly_time.wrapping_sub(cc) as u32) as i32 as i64
 }
 
 /// `getLycCmpLy`: the LY the LYC comparator sees at `cc`, and the time to its next change.
-fn lyc_cmp_ly(p: &Ppu, cc: u64) -> (u8, i64) {
+fn lyc_cmp_ly(p: &Ppu, cc: u64) -> (u8, i64)
+    ensures { result ≡ specs.lcd.lyc_cmp_ly (specs.ppu_abs.core p.now) cc }
+{
     let mut ly = p.ly;
     let mut t = time_to_next_ly(p, cc);
     let line = lycnt::line_time(p) as i64;
@@ -382,7 +409,9 @@ fn lyc_cmp_ly(p: &Ppu, cc: u64) -> (u8, i64) {
 }
 
 /// `statChangeTriggersM2IrqCgb`.
-fn stat_triggers_m2_cgb(p: &Ppu, old: u8, data: u8, ly: u8, t: i64) -> bool {
+fn stat_triggers_m2_cgb(p: &Ppu, old: u8, data: u8, ly: u8, t: i64) -> bool
+    ensures { result ≡ specs.lcd.stat_triggers_m2_cgb (specs.ppu_abs.core p.now) old «data» ly t }
+{
     if old & 0x20 != 0 || data & (0x20 | 0x08) != 0x20 {
         return false;
     }
@@ -400,7 +429,9 @@ fn stat_triggers_m2_cgb(p: &Ppu, old: u8, data: u8, ly: u8, t: i64) -> bool {
 }
 
 /// `statChangeTriggersM0LycOrM1StatIrqCgb`.
-fn stat_triggers_m0_lyc_m1_cgb(p: &Ppu, old: u8, data: u8, lycperiod: bool, cc: u64) -> bool {
+fn stat_triggers_m0_lyc_m1_cgb(p: &Ppu, old: u8, data: u8, lycperiod: bool, cc: u64) -> bool
+    ensures { result ≡ specs.lcd.stat_triggers_m0_lyc_m1_cgb (specs.ppu_abs.core p.now) old «data» lycperiod cc }
+{
     let ly = p.ly as i64;
     let t = time_to_next_ly(p, cc);
     let ds = dsu(p) as i64;
@@ -423,7 +454,9 @@ fn stat_triggers_m0_lyc_m1_cgb(p: &Ppu, old: u8, data: u8, lycperiod: bool, cc: 
 }
 
 /// `statChangeTriggersStatIrqCgb`.
-fn stat_triggers_cgb(p: &Ppu, old: u8, data: u8, cc: u64) -> bool {
+fn stat_triggers_cgb(p: &Ppu, old: u8, data: u8, cc: u64) -> bool
+    ensures { result ≡ specs.lcd.stat_triggers_cgb (specs.ppu_abs.core p.now) old «data» cc }
+{
     if data & !old & (0x40 | 0x20 | 0x10 | 0x08) == 0 {
         return false;
     }
@@ -488,7 +521,9 @@ fn write_stat(p: &mut Ppu, data: u8, cc: u64) {
 }
 
 /// `lycRegChangeStatTriggerBlockedByM0OrM1Irq`.
-fn lyc_trigger_blocked(p: &Ppu, data: u8, cc: u64) -> bool {
+fn lyc_trigger_blocked(p: &Ppu, data: u8, cc: u64) -> bool
+    ensures { result ≡ specs.lcd.lyc_trigger_blocked (specs.ppu_abs.core p.now) «data» cc }
+{
     let t = time_to_next_ly(p, cc);
     if (p.ly as u64) < crate::VRES {
         return p.stat_reg & 0x08 != 0 && p.ev[EV_M0IRQ] > p.ly_time && data == p.ly;
@@ -498,7 +533,9 @@ fn lyc_trigger_blocked(p: &Ppu, data: u8, cc: u64) -> bool {
 }
 
 /// `lycRegChangeTriggersStatIrq`.
-fn lyc_triggers(p: &Ppu, old: u8, data: u8, cc: u64) -> bool {
+fn lyc_triggers(p: &Ppu, old: u8, data: u8, cc: u64) -> bool
+    ensures { result ≡ specs.lcd.lyc_triggers (specs.ppu_abs.core p.now) old «data» cc }
+{
     if p.stat_reg & 0x40 == 0 || (data as u64) >= crate::LINES_PER_FRAME || lyc_trigger_blocked(p, data, cc) {
         return false;
     }
@@ -581,7 +618,9 @@ pub fn get_ly_reg(p: &mut Ppu, cc: u64) -> u8 {
 
 /// The LY register at `cc` from the LY counter as it stands (`get_ly_reg` once the counter is
 /// up to date: `cc < ly_time`). Also used by crates/quick to read LY without catching up.
-pub fn ly_value(p: &Ppu, cc: u64) -> u8 {
+pub fn ly_value(p: &Ppu, cc: u64) -> u8
+    ensures { result ≡ specs.lcd.ly_value (specs.ppu_abs.core p.now) cc }
+{
     let mut ly = p.ly;
     let ahead = p.ly_time.wrapping_sub(cc);
     if (ly as u64) == crate::LINES_PER_FRAME - 1 {
@@ -709,7 +748,9 @@ fn oam_change(p: &mut Ppu, cc: u64) {
 
 // ---- CPU access ----
 
-pub fn vram_index(p: &Ppu, addr: u16) -> usize {
+pub fn vram_index(p: &Ppu, addr: u16) -> usize
+    ensures { result ≡ specs.lcd.vram_index (specs.ppu_abs.core p.now) addr }
+{
     let bank: usize = if p.vram_bank != 0 && p.vram.len() > 0x2000 { 0x2000 } else { 0 };
     bank + ((addr & 0x1FFF) as usize)
 }
@@ -868,7 +909,9 @@ fn write_dmg_palette(p: &mut Ppu, which: u8, v: u8, cc: u64) {
 }
 
 /// BCPD/OCPD: the byte is written only while palettes are accessible, and only if it differs;
-/// the index auto-increments either way.
+/// the index auto-increments either way, except on a CGB in DMG compatibility mode, where
+/// auto-increment is disabled (Pan Docs "Palettes", FF69; OCPS/OCPD work as BCPS/BCPD; r717
+/// increments there).
 fn write_color(p: &mut Ppu, bg: bool, v: u8, cc: u64) {
     if !p.cgb {
         return;
@@ -880,7 +923,8 @@ fn write_color(p: &mut Ppu, bg: bool, v: u8, cc: u64) {
         update(p, cc);
         palette::cgb_color_change(p, bg, index, v);
     }
-    let next = (reg & !0x3F) | (((index as u8) + (reg >> 7)) & 0x3F);
+    let step = if p.cgb_dmg { 0 } else { reg >> 7 };
+    let next = (reg & !0x3F) | (((index as u8) + step) & 0x3F);
     if bg {
         p.io_bcps = next;
     } else {

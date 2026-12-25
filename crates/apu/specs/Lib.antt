@@ -1,5 +1,21 @@
 -- What the contracts of crates/apu name. SPDX-License-Identifier: GPL-2.0-only.
 
+-- lean-apu: the formal link (tools/lean/export.py translates ApuState and ApuChannels to Lean;
+-- `ApuAbs` names the compiler's types and is not exported).
+pub mod ApuAbs
+pub mod ApuChannels
+pub mod ApuGsr
+pub mod ApuIface
+pub mod ApuSquare
+pub mod ApuState
+pub mod ApuUnits
+pub use Rattle.apu.specs.ApuAbs as abs
+pub use Rattle.apu.specs.ApuChannels as ch
+pub use Rattle.apu.specs.ApuGsr as gsr
+pub use Rattle.apu.specs.ApuIface as io
+pub use Rattle.apu.specs.ApuSquare as sq
+pub use Rattle.apu.specs.ApuUnits as unit
+
 from Prim.Native.Nat use ℕ, ◌<◌
 from RattleGenerated.Prelude use ⊤
 from std.Option use Option, none, some

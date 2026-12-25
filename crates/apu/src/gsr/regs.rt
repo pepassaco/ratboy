@@ -20,21 +20,33 @@ const READ_MASK: [u8; 32] = [
 const NR52: usize = 0x16;
 
 impl Gsr {
-    fn read_nr52(&self) -> u8 {
+    fn read_nr52(&self) -> u8
+        ensures { result ≡ specs.gsr.apu_read_nr52 (specs.abs.core self.now) }
+    {
         if !self.enabled {
             return 0x70;
         }
+        // Bit i is channel i + 1.
         let mut value = 0xF0u8;
-        for i in 0..4 {
-            if self.channel_on(i) {
-                value |= 1u8 << i;
-            }
+        if self.channel_on(0) {
+            value |= 1;
+        }
+        if self.channel_on(1) {
+            value |= 2;
+        }
+        if self.channel_on(2) {
+            value |= 4;
+        }
+        if self.channel_on(3) {
+            value |= 8;
         }
         value
     }
 
     /// Reads $FF10-$FF3F; other addresses read $FF.
-    pub fn read(&self, addr: u16) -> u8 {
+    pub fn read(&self, addr: u16) -> u8
+        ensures { result ≡ specs.gsr.apu_read (specs.abs.core self.now) addr }
+    {
         if addr < 0xFF10 || addr > 0xFF3F {
             return 0xFF;
         }
@@ -52,7 +64,9 @@ impl Gsr {
     }
 
     /// Writes $FF10-$FF3F; other addresses are ignored.
-    pub fn write(&mut self, addr: u16, value: u8) {
+    pub fn write(&mut self, addr: u16, value: u8)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_write (specs.abs.core self.old) addr value }
+    {
         if addr < 0xFF10 || addr > 0xFF3F {
             return;
         }
@@ -72,6 +86,7 @@ impl Gsr {
 
     fn write_on(&mut self, reg: usize, value: u8)
         requires in_regs { reg < 48 }
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_write_on (specs.abs.core self.old) reg value }
     {
         if reg < 0x0A {
             self.write_square(reg, value);
@@ -84,7 +99,9 @@ impl Gsr {
     }
 
     /// Powered off, the DMG still takes the length registers.
-    fn write_off(&mut self, reg: usize, value: u8) {
+    fn write_off(&mut self, reg: usize, value: u8)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_write_off (specs.abs.core self.old) reg value }
+    {
         if self.cgb {
             return;
         }
@@ -100,19 +117,72 @@ impl Gsr {
     }
 
     /// NR52 bit 7 changed. Off: r717 writes 0 to NR10-NR51 one by one, which
-    /// also sets every length counter to its maximum, on the DMG too. On: the
-    /// sequencer and generators reset.
-    fn write_power(&mut self, on: bool) {
+    /// also refills every length counter. A DMG's length counters are not
+    /// touched by power (`power_off`). On: the sequencer and generators reset.
+    fn write_power(&mut self, on: bool)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_write_power (specs.abs.core self.old) on }
+    {
         if on == self.enabled {
             return;
         }
         if on {
             self.reset();
         } else {
-            for reg in 0..NR52 {
-                self.write_on(reg, 0);
-            }
+            self.power_off();
         }
         self.enabled = on;
+    }
+
+    /// The registers go to 0 (duty bits included). The four length counters, the
+    /// wave channel's 8-bit one included, depend on the console, and neither case
+    /// is r717's (which refills them to their maximum):
+    /// - DMG: they keep their values. Pan Docs, "Audio Registers", NR52 ("... and
+    ///   the length timers (in AUD*LEN) on monochrome models"); gbdev wiki,
+    ///   "Gameboy sound hardware", "Differences" (DMG-03/05/06, MGB-01:
+    ///   "Preserved and can be written while off").
+    /// - CGB: they are 0 at the next power-on. Same section (CGB-02/04/05:
+    ///   "Always zero at power on"), from blargg's hardware research.
+    fn power_off(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_power_off (specs.abs.core self.old) }
+    {
+        let len1 = self.ch1.length.remaining(self.cc);
+        let len2 = self.ch2.length.remaining(self.cc);
+        let len3 = self.ch3.length.remaining(self.cc);
+        let len4 = self.ch4.length.remaining(self.cc);
+        // Registers $FF10 to NR51, in order (written out for the proofs).
+        self.write_on(0x00, 0);
+        self.write_on(0x01, 0);
+        self.write_on(0x02, 0);
+        self.write_on(0x03, 0);
+        self.write_on(0x04, 0);
+        self.write_on(0x05, 0);
+        self.write_on(0x06, 0);
+        self.write_on(0x07, 0);
+        self.write_on(0x08, 0);
+        self.write_on(0x09, 0);
+        self.write_on(0x0A, 0);
+        self.write_on(0x0B, 0);
+        self.write_on(0x0C, 0);
+        self.write_on(0x0D, 0);
+        self.write_on(0x0E, 0);
+        self.write_on(0x0F, 0);
+        self.write_on(0x10, 0);
+        self.write_on(0x11, 0);
+        self.write_on(0x12, 0);
+        self.write_on(0x13, 0);
+        self.write_on(0x14, 0);
+        self.write_on(0x15, 0);
+        // Writing 0 to NRx4 left every counter stopped, so the value is all there is to set.
+        if self.cgb {
+            self.ch1.length.count = 0;
+            self.ch2.length.count = 0;
+            self.ch3.length.count = 0;
+            self.ch4.length.count = 0;
+        } else {
+            self.ch1.length.count = len1;
+            self.ch2.length.count = len2;
+            self.ch3.length.count = len3;
+            self.ch4.length.count = len4;
+        }
     }
 }

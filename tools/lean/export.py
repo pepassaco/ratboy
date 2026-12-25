@@ -22,6 +22,7 @@ import argparse
 import dataclasses
 import hashlib
 import pathlib
+import re
 import sys
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
@@ -30,8 +31,11 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 # Module names are shared by all of them: lean/RatboyModel/Spec/ is flat.
 CRATES = {
     "cpu": ["Alu", "Regs", "Step"],
+    "apu": ["ApuChannels", "ApuUnits", "ApuSquare", "ApuGsr", "ApuIface"],
     "cart": ["CartBoard"],
-    "gb": ["GbTimer", "GbDma", "GbConsole"],
+    "gb": ["GbTimer", "GbDma", "GbHdma", "GbConsole", "GbIrq"],
+    "ppu": ["PpuState", "PpuPort", "PpuLycnt", "PpuIrqs", "PpuPalette", "PpuLcd", "PpuVideo", "PpuRender", "PpuSprites", "PpuFifoA", "PpuFifoB"],
+    "quick": ["QuickTimer", "QuickBlock", "QuickBlockExec"],
 }
 
 SKIPPED_MODULE_SUFFIXES = ("Facts",)
@@ -1329,8 +1333,12 @@ class Emitter:
     def _resolve_imports(self) -> None:
         prefix = f"Rattle.{self.crate}.specs."
         for imp in self.mod.imports:
-            if imp.module.startswith(prefix):
-                sib = imp.module[len(prefix) :]
+            # A module of another crate's specifications counts as a sibling when that crate
+            # is exported before this one (module names are shared: the output is flat).
+            other = re.match(r"Rattle\.\w+\.specs\.(.+)$", imp.module)
+            foreign = other is not None and other.group(1) in self.exported_by_sibling
+            if imp.module.startswith(prefix) or foreign:
+                sib = imp.module[len(prefix) :] if not foreign else other.group(1)
                 if sib in SKIPPED_MODULE_NAMES or sib.endswith(SKIPPED_MODULE_SUFFIXES):
                     raise ExportError(
                         f"{self.mod.path}:{imp.line}: definition module imports skipped module `{imp.module}`"

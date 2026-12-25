@@ -50,6 +50,17 @@ For a DMG cartridge, use `--model dmg` in ratboy and `--model dmg --bios $DMG` i
   frame 976, after which the stack contents briefly differ. Expected; not a bug.
 These differ by design. A mismatch in one of them is not a ratboy bug.
 
+- **DMG length counters across NR52 power-off.** On a DMG ratboy keeps the four length counters
+  when NR52 turns the APU off; r717 refills them to the maximum (it writes 0 to NR10-NR51 and counts
+  NRx1 = 0 as a load). Pan Docs, "Audio Registers", NR52 (the length timers on monochrome models are
+  not cleared); gbdev wiki, "Gameboy sound hardware", Power Control (DMG-03/05/06, MGB-01:
+  "Preserved and can be written while off"). No test ROM decides it (tests/test_apulength.py).
+  Visible in DMG mode as a channel that stops earlier in ratboy after a power cycle. CGB is the same
+  in both.
+- **CGB length counters across NR52 power-off.** On a CGB ratboy leaves the four length counters at 0;
+  r717 refills them to the maximum. gbdev wiki, "Gameboy sound hardware", "Differences" (CGB-02/04/05:
+  "Always zero at power on"). Visible only under the extra length clock of an NRx4 write
+  (tests/test_hw_apu.py, `LengthZeroOnCgbPowerOn`).
 - **$FF76 and $FF77 (PCM12 / PCM34).** On hardware these are live registers that show the channel
   outputs. r717 reads a constant there. ratboy returns the live outputs.
 - **Power cut.** r717 cuts at an instruction boundary; ratboy cuts at the next M-cycle
@@ -62,8 +73,17 @@ These differ by design. A mismatch in one of them is not a ratboy bug.
   joypad wake, KEY1 speed switch).
 - **Mappers.** ratboy follows hardware mapper behaviour (docs/semantics-cart.md); r717 has its own
   quirks there.
+- **Serial fast clock in DMG compatibility mode.** On a CGB running a DMG cartridge, SC = $83
+  selects no fast clock: the internal clock is 8192 Hz only (Pan Docs, "Serial Data Transfer",
+  "Internal Clock"). r717 runs the transfer at the fast rate there.
+- **BCPS/OCPS auto-increment in DMG compatibility mode.** A BGPD/OBPD write does not advance the
+  index there (Pan Docs, "Palettes", FF69). r717 advances it.
+- **VRAM DMA from $E000-$FFFF.** ratboy reads cartridge RAM $A000-$BFFF (TCAGBD, "The Cycle-Accurate
+  Game Boy Docs", 9.6.3). r717 reads echo WRAM below $FE00 and $FF from $FE00 up.
+- **MBC3 clock latch.** Only a $00 write to $6000-$7FFF followed by $01 latches (Pan Docs, "MBC3";
+  TCAGBD, MBC3). r717 also latches on a first $01 with no $00 before it.
 
-Sound and HALT are not on this list: ratboy's sound core is derived from r717, and its HALT follows
+The rest of sound, and HALT, are not on this list: ratboy's sound core is derived from r717, and its HALT follows
 the Gambatte hardware tests, so they should agree.
 
 ## Test ROMs

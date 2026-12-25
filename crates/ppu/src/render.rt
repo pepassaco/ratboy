@@ -19,12 +19,16 @@ pub const WIN_DRAW_STARTED: u8 = 2;
 pub const MAX_M3START_CYCLES: u32 = 80;
 
 /// Line cycle at which mode 3 starts (`m3StartLineCycle`): 83 DMG, 84 CGB.
-pub fn m3_start_line_cycle(p: &Ppu) -> i64 {
+pub fn m3_start_line_cycle(p: &Ppu) -> i64
+    ensures { result ≡ specs.render.m3_start_line_cycle (specs.ppu_abs.core p.now) }
+{
     if p.cgb { 84 } else { 83 }
 }
 
 /// Line cycle of the WY check on line 0 (`weMasterCheckLy0LineCycle`): 1 DMG, 2 CGB.
-pub fn we_master_check_ly0(p: &Ppu) -> i64 {
+pub fn we_master_check_ly0(p: &Ppu) -> i64
+    ensures { result ≡ specs.render.we_master_check_ly0 (specs.ppu_abs.core p.now) }
+{
     if p.cgb { 2 } else { 1 }
 }
 
@@ -32,13 +36,17 @@ pub const WE_MASTER_PRIOR: i64 = 450;
 pub const WE_MASTER_AFTER: i64 = 454;
 
 /// `x << ds` without overflow checks on a value that may be two's-complement negative.
-pub fn shl_ds(p: &Ppu, x: u64) -> u64 {
+pub fn shl_ds(p: &Ppu, x: u64) -> u64
+    ensures { result ≡ specs.lycnt.shl_ds (specs.ppu_abs.core p.now) x }
+{
     if p.ds { x.wrapping_add(x) } else { x }
 }
 
 /// Gambatte `nextCall`: take `cycles` from the budget and go to `s` (the driver runs `s` at once
 /// while the budget is not negative).
-pub fn next_call(p: &mut Ppu, cycles: i64, s: PState) {
+pub fn next_call(p: &mut Ppu, cycles: i64, s: PState)
+    ensures { specs.ppu_abs.core p.new ≡ specs.render.next_call (specs.ppu_abs.core p.old) cycles (specs.ppu_abs.pstate s) }
+{
     p.cycles = p.cycles - cycles;
     p.state = s;
 }
@@ -68,6 +76,11 @@ fn run(p: &mut Ppu) {
 }
 
 fn dispatch(p: &mut Ppu) {
+    // Without r717's pixels, the tile states take a fast path when they can (`fast.rt`, the
+    // same state).
+    if !p.r717_pixels && crate::fast::tile_state(p) {
+        return;
+    }
     match p.state {
         PState::M2Ly0 => m2_ly0(p),
         PState::M2LyNon0F0 => m2_lynon0_f0(p),
@@ -95,21 +108,29 @@ fn dispatch(p: &mut Ppu) {
     }
 }
 
-fn win_en(p: &Ppu) -> bool {
+fn win_en(p: &Ppu) -> bool
+    ensures { result ≡ specs.render.win_en (specs.ppu_abs.core p.now) }
+{
     p.lcdc & 0x20 != 0
 }
 
-fn obj_en(p: &Ppu) -> bool {
+fn obj_en(p: &Ppu) -> bool
+    ensures { result ≡ specs.render.obj_en (specs.ppu_abs.core p.now) }
+{
     p.lcdc & 0x02 != 0
 }
 
 /// A VRAM byte (0 beyond the end, as Gambatte's zeroed second DMG bank).
-pub fn vram_at(p: &Ppu, i: usize) -> u8 {
+pub fn vram_at(p: &Ppu, i: usize) -> u8
+    ensures { result ≡ specs.render.vram_at (specs.ppu_abs.core p.now) i }
+{
     if i < p.vram.len() { p.vram[i] } else { 0 }
 }
 
 /// What the PPU reads from OAM: OAM, or Gambatte's 0xFF page while OAM DMA runs.
-pub fn oam_at(p: &Ppu, i: usize) -> u8 {
+pub fn oam_at(p: &Ppu, i: usize) -> u8
+    ensures { result ≡ specs.render.oam_at (specs.ppu_abs.core p.now) i }
+{
     if p.oam_dma || i >= 160 { 0xFF } else { p.oam[i] }
 }
 
@@ -167,7 +188,16 @@ fn m2_lynon0_f1(p: &mut Ppu) {
 // ---- Tile fetches ----
 
 /// The tile data byte (`loadTileDataByte0/1`) for tile `reg1` with attributes `nattrib`.
-pub fn tile_byte(p: &Ppu, high: bool) -> u8 {
+pub fn tile_byte(p: &Ppu, high: bool) -> u8
+    ensures { result ≡ specs.render.tile_byte (specs.ppu_abs.core p.now) high }
+{
+    vram_at(p, tile_addr(p) + (if high { 1 } else { 0 }))
+}
+
+/// The VRAM index of the low tile data byte `tile_byte` reads (the high byte is the next one).
+pub fn tile_addr(p: &Ppu) -> usize
+    ensures { result ≡ specs.render.tile_addr (specs.ppu_abs.core p.now) }
+{
     let yoffset: u32 = if p.win_draw_state & WIN_DRAW_STARTED != 0 {
         p.win_ypos as u32
     } else {
@@ -178,25 +208,30 @@ pub fn tile_byte(p: &Ppu, high: bool) -> u8 {
     let bank: usize = if p.nattrib & 0x08 != 0 { 0x2000 } else { 0 };
     let low_table = p.reg1 & 0x80 != 0 || p.lcdc & 0x10 != 0;
     let base: usize = if low_table { 0 } else { 0x1000 };
-    let i = bank + base + (p.reg1 as usize) * 16 + (row as usize) * 2 + (if high { 1 } else { 0 });
-    vram_at(p, i)
+    bank + base + (p.reg1 as usize) * 16 + (row as usize) * 2
 }
 
 /// Background map row base: 0x1800/0x1C00 + 32 * ((SCY + LY) / 8 % 32).
-pub fn bg_map_row(p: &Ppu) -> usize {
+pub fn bg_map_row(p: &Ppu) -> usize
+    ensures { result ≡ specs.render.bg_map_row (specs.ppu_abs.core p.now) }
+{
     let sel: usize = if p.lcdc & 0x08 != 0 { 0x400 } else { 0 };
     let y = ((p.scy as usize) + (p.ly as usize)) & 0xF8;
     0x1800 + sel + y * 4
 }
 
 /// Window map row base: 0x1800/0x1C00 + 32 * (window line / 8).
-pub fn win_map_row(p: &Ppu) -> usize {
+pub fn win_map_row(p: &Ppu) -> usize
+    ensures { result ≡ specs.render.win_map_row (specs.ppu_abs.core p.now) }
+{
     let sel: usize = if p.lcdc & 0x40 != 0 { 0x400 } else { 0 };
     0x1800 + sel + ((p.win_ypos as usize) & 0xF8) * 4
 }
 
 /// Reads tile number and attributes at map address `a`.
-fn fetch_map(p: &mut Ppu, a: usize) {
+fn fetch_map(p: &mut Ppu, a: usize)
+    ensures { specs.ppu_abs.core p.new ≡ specs.render.fetch_map (specs.ppu_abs.core p.old) a }
+{
     p.reg1 = vram_at(p, a);
     p.nattrib = vram_at(p, a + 0x2000);
 }
@@ -264,7 +299,9 @@ fn m3_start_f1(p: &mut Ppu) {
 /// `stat-mode-sprites`, verified on CPU CGB C and DMG-CPU-08). r717's tile loop overlaps its fetch
 /// with the SCX & 7 wait (11 - SCX & 7, at least 6), so the tile loop starts this many cycles
 /// later when the line's first object (lists are sorted by X; 0xFF for none) is at X = 0.
-pub fn x0_sprite_wait(p: &Ppu, first_spx: u32) -> u32 {
+pub fn x0_sprite_wait(p: &Ppu, first_spx: u32) -> u32
+    ensures { result ≡ specs.render.x0_sprite_wait (specs.ppu_abs.core p.now) first_spx }
+{
     if first_spx != 0 || !(obj_en(p) || p.cgb) {
         return 0;
     }
@@ -393,7 +430,9 @@ pub fn plot_pixel_if_no_sprite(p: &mut Ppu) {
 }
 
 /// `nextM2Time`: the time of the next line's M2 state (cycle 450 of this line, or line 0's).
-pub fn next_m2_time(p: &Ppu) -> u64 {
+pub fn next_m2_time(p: &Ppu) -> u64
+    ensures { result ≡ specs.render.next_m2_time (specs.ppu_abs.core p.now) }
+{
     let nm2: u64 = if (p.ly as u64) < crate::VRES - 1 {
         WE_MASTER_PRIOR as u64
     } else {
@@ -418,7 +457,9 @@ pub fn xpos_end(p: &mut Ppu) {
 }
 
 /// `handleWinDrawStartReq` on a given x and window state (`wds` is updated as Gambatte does).
-pub fn win_start_req(p: &Ppu, xpos: u32, wds: &mut u8) -> bool {
+pub fn win_start_req(p: &Ppu, xpos: u32, wds: &mut u8) -> bool
+    ensures { (wds.new ≡ specs.render.win_start_req (specs.ppu_abs.core p.now) xpos wds.old) × (result ≡ specs.render.win_start_req_result (specs.ppu_abs.core p.now) xpos wds.old) }
+{
     let mut start = false;
     if xpos < 167 || p.cgb {
         *wds = *wds & WIN_DRAW_STARTED;
@@ -472,12 +513,7 @@ fn tile_f0(p: &mut Ppu) {
     if check_win(p) {
         return;
     }
-    // Without r717's pixels, a run of whole tiles at once (`fast.rt`, the same state).
-    if !p.r717_pixels {
-        if crate::fast::whole_tiles(p) || crate::fast::last_tile(p) {
-            return;
-        }
-    } else if whole_tile(p) {
+    if p.r717_pixels && whole_tile(p) {
         return;
     }
     p.tileword = p.ntileword;
@@ -671,7 +707,7 @@ fn load_f1(p: &mut Ppu) {
 }
 
 /// The VRAM address of the sprite row (`LoadSprites::f2/f4`).
-fn sprite_row_addr(p: &Ppu) -> usize {
+pub fn sprite_row_addr(p: &Ppu) -> usize {
     let c = cur(p);
     let attrib = p.sp_attrib[c];
     let line = p.sp_line[c] as usize;
@@ -769,7 +805,9 @@ fn win_f0(p: &mut Ppu) {
 /// A window started by WX = 0 (its first pixel at x = 0, so the start comes at x = 1) with
 /// SCX & 7 != 0 makes mode 3 one dot longer, on DMG and CGB (AGE `stat-mode-window`, verified on
 /// CPU CGB C; the pixel pipeline has it in `fifo/mode3.rt`). r717 has no such cycle.
-pub fn wx0_extra(p: &Ppu, xpos: i32, wds: u8) -> u32 {
+pub fn wx0_extra(p: &Ppu, xpos: i32, wds: u8) -> u32
+    ensures { result ≡ specs.render.wx0_extra (specs.ppu_abs.core p.now) xpos wds }
+{
     if p.wx == 0 && xpos == 1 && p.scx & 7 != 0 && wds & WIN_DRAW_STARTED != 0 && win_en(p) {
         1
     } else {

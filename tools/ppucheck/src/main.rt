@@ -1,0 +1,66 @@
+//! ppucheck: runs operation sequences against the display unit (crates/ppu) and prints a trace,
+//! for the differential test against the Lean model (lean/RatboyCheck/PpuTrace.lean, executable
+//! `ratboy-ppu-check`; tests/test_ppucheck.py generates the input, and `ppucapture`, capture.rt,
+//! writes it from test-ROM runs of the console).
+//!
+//! Input, little-endian. Magic "PPU0", then cases until the end, each a header
+//!   kind: u8 (0 `Ppu::power_on(cgb)`, 1 `Ppu::post_boot(cgb, compat, ly, dot)`), cgb: u8,
+//!   compat: u8, ly: u8, dot: u16, verbose: u8, count: u16,
+//! then `count` operations { code: u8, arguments } (bools are u8, non-zero = true):
+//!    0 write addr: u16, v: u8          13 disable_hdma
+//!    1 dots n: u16 (n x `dot`)         14 oam_bug addr: u16, kind: u8
+//!    2 catch_up n: u16                 15 sync_ahead n: u8
+//!    3 read addr: u16                  16 irq_lines (result: `irq_cc` before the call, the bits)
+//!    4 peek addr: u16                  17 take_hdma_request
+//!    5 set_render b                    18 hdma_period
+//!    6 set_oam_dma b                   19 stat_mode
+//!    7 dma_write index: u8, v: u8      20 oam_read_blocked
+//!    8 vram_dma_write offset: u16, v   21 oam_write_blocked
+//!    9 set_compat b                    22 load_palettes bg: 64 bytes, obj: 64 bytes
+//!   10 set_double_speed b              23 load_extra_oam 96 bytes
+//!   11 set_halted b                    24 save/load at: u16, byte: u8, len: u16
+//!   12 enable_hdma                     25 dots with irq n: u16: n x (`dot`, `irq_lines`)
+//! Codes above 25 do nothing and take no argument. Save/load: `save_state`, then
+//! `bytes[at] = byte` if `at` is inside it, cut to `len` bytes if longer, `load_state` into a fresh
+//! `Ppu::power_on(cgb)` from offset 0; the result is ok (0/1) and the offset reached, and if ok the
+//! case goes on with the loaded PPU. Each case starts with a fresh `Video::new()`.
+//!
+//! Output: one line per operation (numbers decimal, bools 0/1, hashes 16 hex digits):
+//!   CODE[ RESULT...] | cc irq irq_cc hblank_started vblank_started hdma_enabled lcd_on
+//!   next_event_cc next_mode1_irq_time | S K F pixels | REGS[ | SAVED]
+//! RESULT: 3, 4 the byte; 16 the due time and the bits; 17, 18, 20, 21 0/1; 19 the mode; 24 ok and
+//! offset; 25 the OR of the bits; none for the others. `irq` is the field `Ppu::irq` after the
+//! operation, `irq_cc` the method. S, K, F: FNV-1a-64 of the `save_state` bytes, of the `key`
+//! bytes and of the frame (each entry as two bytes, low first); pixels: `Video::pixels`. REGS:
+//! `peek` of FF40-FF4B, FF4F, FF68-FF6B as 34 hex digits. SAVED (only for a verbose case): the
+//! `save_state` bytes in hex.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+mod ops;
+
+use ppu::Video;
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let mut buf: Vec<u8> = Vec::new();
+    if io::stdin().read_to_end(&mut buf).is_err() || buf.len() < 4 {
+        return ExitCode::from(2);
+    }
+    let mut cur = ops::Cursor { buf, pos: 4 };
+    let mut out = String::new();
+    while cur.pos < cur.buf.len() {
+        let (mut p, cgb, verbose, count) = ops::start(&mut cur);
+        let mut v = Video::new();
+        for _ in 0..(count as u32) {
+            ops::op(&mut cur, &mut out, &mut p, &mut v, cgb);
+            ops::state(&mut out, &p, &v, verbose);
+        }
+        if io::stdout().write_all(out.as_bytes()).is_err() {
+            return ExitCode::from(2);
+        }
+        out.clear();
+    }
+    ExitCode::SUCCESS
+}

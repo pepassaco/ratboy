@@ -1,0 +1,134 @@
+-- $00-$3F of the block executor (block.rt `low`, `row0`, `indirect`, `inc_dec_op`, `accumulator`).
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option
+from Rattle.cpu.specs.Alu use add_hl_f, add_hl_value, pair, signed
+from Rattle.cpu.specs.Regs use
+    condition, dec16, get_r, get_rr, hi8, inc16, lo8, set_r, set_rr
+from Rattle.cpu.specs.State use Core
+from Rattle.cpu.specs.Step use add_hl, daa, shift_res, shift_st, step_res, step_st
+from Rattle.quick.specs.QuickBlock use
+    BPlan, BRes, add_write, fail, imm, imm2, took, with_rd, writable
+
+abbrev pub store_sp : Core → BPlan → ℕ → BRes
+store_sp c p a =
+    cond (not (writable p a) || not (writable p (inc16 a))) (fail c p)
+        (took c (add_write (add_write p a (lo8 c.sp)) (inc16 a) (hi8 c.sp)) 5)
+
+abbrev pub jr : Core → BPlan → ℕ → ℕ → BRes
+jr c p op e =
+    cond (eqb op 24 || condition c (op / 8))
+        (took (record c { pc = (c.pc + signed e) % 65536 }) p 3)
+        (took c p 2)
+
+abbrev pub row0 : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+row0 rd c p op =
+    cond (eqb op 0) (took c p 1)
+    (cond (eqb op 16) (fail c p)
+    (cond (eqb op 8)
+        (imm2 rd c p (λ c2 lo hi. store_sp (record c2 { z = lo; w = hi }) p (pair hi lo)))
+        (imm rd c p (λ c1 e. jr c1 p op e))))
+
+abbrev pub pair_of : ℕ → ℕ
+pair_of op = bit_and (op / 16) 3
+
+abbrev pub indirect_addr : Core → ℕ → ℕ
+indirect_addr c op = cond (leb 2 (pair_of op)) (pair c.h c.l) (get_rr c (pair_of op))
+
+-- HL+ and HL- move HL.
+abbrev pub bumped : Core → ℕ → ℕ → Core
+bumped c op addr =
+    cond (eqb (pair_of op) 2) (set_rr c 2 (inc16 addr))
+    (cond (eqb (pair_of op) 3) (set_rr c 2 (dec16 addr))
+    c)
+
+abbrev pub indirect_load : (ℕ → Option ℕ) → Core → BPlan → ℕ → ℕ → BRes
+indirect_load rd c p op addr =
+    with_rd (rd addr) (fail c p) (λ v. took (bumped (record c { a = v }) op addr) p 2)
+
+abbrev pub indirect_store : Core → BPlan → ℕ → ℕ → BRes
+indirect_store c p op addr =
+    cond (not (writable p addr)) (fail c p)
+        (took (bumped c op addr) (add_write p addr c.a) 2)
+
+abbrev pub indirect : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+indirect rd c p op =
+    cond (not (eqb (bit_and op 8) 0))
+        (indirect_load rd c p op (indirect_addr c op))
+        (indirect_store c p op (indirect_addr c op))
+
+abbrev pub reg_of : ℕ → ℕ
+reg_of op = bit_and (op / 8) 7
+
+abbrev pub inc_dec_reg : Core → BPlan → ℕ → Bool → BRes
+inc_dec_reg c p n down =
+    took (set_r (step_st c (get_r c n) down) n (step_res (get_r c n) down)) p 1
+
+abbrev pub inc_dec_mem : (ℕ → Option ℕ) → Core → BPlan → ℕ → Bool → BRes
+inc_dec_mem rd c p addr down =
+    cond (not (writable p addr)) (fail c p)
+        (with_rd (rd addr) (fail c p)
+            (λ v. took (step_st c v down) (add_write p addr (step_res v down)) 3))
+
+abbrev pub inc_dec_op : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+inc_dec_op rd c p op =
+    cond (not (eqb (reg_of op) 6))
+        (inc_dec_reg c p (reg_of op) (eqb (bit_and op 7) 5))
+        (inc_dec_mem rd c p (pair c.h c.l) (eqb (bit_and op 7) 5))
+
+abbrev pub rotate_a : Core → ℕ → Core
+rotate_a c n =
+    record (shift_st c n c.a) {
+        a = shift_res c n c.a;
+        f = bit_and (shift_st c n c.a).f 127;
+    }
+
+-- RLCA, RRCA, RLA, RRA, DAA, CPL, SCF, CCF.
+abbrev pub accumulator_at : Core → ℕ → Core
+accumulator_at c n =
+    cond (eqb n 4) (daa c)
+    (cond (eqb n 5) (record c { a = 255 - c.a; f = bit_or (bit_or c.f 64) 32 })
+    (cond (eqb n 6) (record c { f = bit_or (bit_and c.f 128) 16 })
+    (cond (eqb n 7) (record c { f = bit_xor (bit_and c.f 144) 16 })
+    (rotate_a c n))))
+
+abbrev pub accumulator : Core → ℕ → Core
+accumulator c op = accumulator_at c (reg_of op)
+
+abbrev pub load_rr_imm : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+load_rr_imm rd c p op =
+    imm2 rd c p (λ c2 lo hi.
+        took (set_rr (record c2 { z = lo; w = hi }) (op / 16) (pair hi lo)) p 3)
+
+abbrev pub inc_rr_value : ℕ → ℕ → ℕ
+inc_rr_value op v = cond (eqb (bit_and op 8) 0) (inc16 v) (dec16 v)
+
+abbrev pub inc_rr : Core → BPlan → ℕ → BRes
+inc_rr c p op =
+    took (set_rr c (pair_of op) (inc_rr_value op (get_rr c (pair_of op)))) p 2
+
+abbrev pub imm_store : Core → BPlan → ℕ → BRes
+imm_store c p v =
+    cond (not (writable p (pair c.h c.l))) (fail c p)
+        (took c (add_write p (pair c.h c.l) v) 3)
+
+abbrev pub load_imm : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+load_imm rd c p op =
+    imm rd c p (λ c1 v.
+        cond (eqb (reg_of op) 6) (imm_store c1 p v) (took (set_r c1 (reg_of op) v) p 2))
+
+abbrev pub low : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+low rd c p op =
+    cond (eqb (bit_and op 7) 0) (row0 rd c p op)
+    (cond (eqb (bit_and op 7) 1)
+        (cond (eqb (bit_and op 8) 0) (load_rr_imm rd c p op)
+            (took (add_hl c (get_rr c (op / 16))) p 2))
+    (cond (eqb (bit_and op 7) 2) (indirect rd c p op)
+    (cond (eqb (bit_and op 7) 3) (inc_rr c p op)
+    (cond (eqb (bit_and op 7) 4) (inc_dec_op rd c p op)
+    (cond (eqb (bit_and op 7) 5) (inc_dec_op rd c p op)
+    (cond (eqb (bit_and op 7) 6) (load_imm rd c p op)
+    (took (accumulator c op) p 1)))))))

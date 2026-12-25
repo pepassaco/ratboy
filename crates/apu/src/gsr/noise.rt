@@ -1,7 +1,16 @@
 // Derived from Gambatte-Speedrun r717 libgambatte/src/sound/channel4.cpp, channel4.h
 // (GPL-2.0-only), Copyright (C) 2007 sinamas and contributors.
 //! Channel 4, noise.
-#![dialect(Rust)]
+//!
+//! The generator follows the DMG-CPU B die, not r717 (which clocks it and
+//! restarts its period at every NR43 write): a prescaler loaded from NR43 bits
+//! 0-2 steps a 14-bit ripple counter that only APU power resets, and the noise
+//! register is clocked when the counter bit NR43 bits 4-7 select rises
+//! (https://github.com/msinger/dmg-sim, dmg_cpu_b.sv: jyco/jyre/jyfu, cexo to
+//! esep, eryf/etyr/feme). A trigger reloads the prescaler, not the counter. A
+//! CGB is modelled the same: LIJI reports glitch clocks on CGB-C when the upper
+//! bits change, depending on the instance (SameBoy issue 397); they are not
+//! modelled (UNPINNED).
 
 use super::units::{Envelope, Length, OFF};
 use super::Gsr;
@@ -11,34 +20,51 @@ pub struct Noise {
     pub env: Envelope,
     pub length: Length,
     pub nr3: u8,
+    /// The ripple counter, 14 bits.
+    pub counter: u16,
     /// 15 bits; the output is high while bit 0 is clear.
     pub reg: u16,
-    /// Distance to the generator's next clock. It runs whether or not the
+    /// Distance to the counter's next step. It runs whether or not the
     /// channel is on.
     pub cd: i32,
     /// r717's event counter is running: the register shifts even with the
-    /// channel off (after an NR43 write).
+    /// channel off.
     pub live: bool,
     pub nr4: u8,
     pub master: bool,
 }
 
-fn period(nr3: u8) -> i32 {
-    let mut shift = (nr3 >> 4) + 3;
-    let mut ratio = (nr3 & 7) as i32;
+/// APU steps between two steps of the counter: the prescaler counts `r` periods
+/// of 512 kHz (4 steps), half of one for r = 0.
+pub fn prescale(nr3: u8) -> i32
+    ensures { result ≡ specs.sq.apu_noise_prescale nr3 }
+{
+    let ratio = nr3 & 7;
     if ratio == 0 {
-        ratio = 1;
-        shift -= 1;
+        2
+    } else {
+        (ratio as i32) * 4
     }
-    ratio << shift
+}
+
+/// The level the counter feeds the register's clock: the bit NR43 selects,
+/// none for shifts 14 and 15.
+pub fn tap(counter: u16, nr3: u8) -> bool
+    ensures { result ≡ specs.sq.apu_noise_tap counter nr3 }
+{
+    let shift = nr3 >> 4;
+    shift < 14 && (counter >> (shift & 15)) & 1 != 0
 }
 
 impl Noise {
-    pub fn power_on() -> Noise {
+    pub fn power_on() -> Noise
+        ensures { specs.abs.noise result ≡ specs.io.apu_noise_new }
+    {
         Noise {
             env: Envelope::power_on(),
             length: Length::power_on(0),
             nr3: 0,
+            counter: 0,
             reg: 0xFF,
             cd: 4,
             live: true,
@@ -48,26 +74,29 @@ impl Noise {
     }
 
     /// r717 `Lfsr::disableMaster`, with the channel flag.
-    fn stop(&mut self) {
+    fn stop(&mut self)
+        ensures { specs.abs.noise self.new ≡ specs.ch.apu_noise_stop (specs.abs.noise self.old) }
+    {
         self.master = false;
         self.live = false;
         self.reg = 0x7FFF;
     }
 
     /// At APU power-on.
-    pub fn reset(&mut self) {
+    pub fn reset(&mut self)
+        ensures { specs.abs.noise self.new ≡ specs.sq.apu_noise_reset (specs.abs.noise self.old) }
+    {
         self.nr3 = 0;
+        self.counter = 0;
         self.stop();
-        self.cd = period(0);
+        // The first clock 4 steps after power-on, as r717 (UNPINNED).
+        self.cd = 4;
         self.env.cd = OFF;
     }
 
-    /// Steps between two clocks of the generator.
-    pub fn period(&self) -> i32 {
-        period(self.nr3)
-    }
-
-    pub fn shift(&mut self) {
+    pub fn shift(&mut self)
+        ensures { specs.abs.noise self.new ≡ specs.sq.apu_noise_shift (specs.abs.noise self.old) }
+    {
         if self.nr3 >= 0xE0 {
             return;
         }
@@ -79,7 +108,9 @@ impl Noise {
         }
     }
 
-    pub fn output(&self) -> u8 {
+    pub fn output(&self) -> u8
+        ensures { result ≡ specs.ch.apu_noise_output (specs.abs.noise self.now) }
+    {
         if self.reg & 1 == 0 {
             self.env.volume
         } else {
@@ -87,7 +118,9 @@ impl Noise {
         }
     }
 
-    fn quieten(&mut self) {
+    fn quieten(&mut self)
+        ensures { specs.abs.noise self.new ≡ specs.ch.apu_noise_quieten (specs.abs.noise self.old) }
+    {
         if !self.master {
             self.live = false;
         }
@@ -95,11 +128,15 @@ impl Noise {
 }
 
 impl Gsr {
-    pub fn step_noise(&mut self) {
+    pub fn step_noise(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_step_noise (specs.abs.core self.old) }
+    {
         self.ch4.cd = self.ch4.cd.wrapping_sub(1);
         if self.ch4.cd <= 0 {
-            self.ch4.cd = self.ch4.cd.wrapping_add(period(self.ch4.nr3));
-            if self.ch4.master || self.ch4.live {
+            self.ch4.cd = self.ch4.cd.wrapping_add(prescale(self.ch4.nr3));
+            let before = tap(self.ch4.counter, self.ch4.nr3);
+            self.ch4.counter = self.ch4.counter.wrapping_add(1) & 0x3FFF;
+            if !before && tap(self.ch4.counter, self.ch4.nr3) && (self.ch4.master || self.ch4.live) {
                 self.ch4.shift();
             }
         }
@@ -109,7 +146,9 @@ impl Gsr {
         }
     }
 
-    fn write_nr44(&mut self, value: u8) {
+    fn write_nr44(&mut self, value: u8)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_write_nr44 (specs.abs.core self.old) value }
+    {
         if self.ch4.length.write_nr4(self.ch4.nr4, value, 0x3F, self.cc) {
             self.ch4.stop();
         }
@@ -120,13 +159,16 @@ impl Gsr {
         self.ch4.master = !self.ch4.env.trigger(self.cc);
         if self.ch4.master {
             self.ch4.reg = 0x7FFF;
-            self.ch4.cd = self.ch4.cd.wrapping_add(4);
+            // The prescaler reloads; the 4 steps to the reload are UNPINNED.
+            self.ch4.cd = prescale(self.ch4.nr3).wrapping_add(4);
         }
         self.ch4.quieten();
     }
 
     /// NR41-NR44, by register index.
-    pub fn write_noise(&mut self, reg: usize, value: u8) {
+    pub fn write_noise(&mut self, reg: usize, value: u8)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_write_noise (specs.abs.core self.old) reg value }
+    {
         match reg {
             0x10 => self.ch4.length.write_nr1(value, 0x3F, self.ch4.nr4, self.cc),
             0x11 => {
@@ -136,12 +178,15 @@ impl Gsr {
                     self.ch4.quieten();
                 }
             }
-            // The generator clocks at once and restarts its period here
-            // (gambatte-speedrun's "Mickey" fix, PR 27).
+            // Only the register is written: the prescaler takes the new ratio at
+            // its next reload, and the register is clocked if the newly selected
+            // counter bit is higher than the old one.
             0x12 => {
+                let before = tap(self.ch4.counter, self.ch4.nr3);
                 self.ch4.nr3 = value;
-                self.ch4.cd = 0;
-                self.ch4.live = true;
+                if !before && tap(self.ch4.counter, value) && (self.ch4.master || self.ch4.live) {
+                    self.ch4.shift();
+                }
             }
             0x13 => self.write_nr44(value),
             _ => {}

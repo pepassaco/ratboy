@@ -30,7 +30,9 @@ pub struct Square {
 }
 
 impl Square {
-    pub fn power_on() -> Square {
+    pub fn power_on() -> Square
+        ensures { specs.abs.square result ≡ specs.io.apu_square_new }
+    {
         Square {
             cd: OFF,
             period: 4096,
@@ -46,7 +48,9 @@ impl Square {
     }
 
     /// At APU power-on.
-    pub fn reset(&mut self) {
+    pub fn reset(&mut self)
+        ensures { specs.abs.square self.new ≡ specs.sq.apu_square_reset (specs.abs.square self.old) }
+    {
         self.pos = 0;
         self.high = false;
         self.cd = OFF;
@@ -54,18 +58,24 @@ impl Square {
         self.reloaded = false;
     }
 
-    pub fn freq(&self) -> u16 {
+    pub fn freq(&self) -> u16
+        ensures { result ≡ specs.ch.apu_square_freq self.now.period }
+    {
         2048u16.wrapping_sub(self.period >> 1)
     }
 
     /// Takes effect at the next duty position.
-    pub fn set_freq(&mut self, freq: u16) {
+    pub fn set_freq(&mut self, freq: u16)
+        ensures { specs.abs.square self.new ≡ specs.ch.apu_square_set_freq (specs.abs.square self.old) freq }
+    {
         self.period = 2048u16.wrapping_sub(freq).wrapping_mul(2);
         self.reloaded = false;
     }
 
     /// The duty counter reloaded less than `steps` APU steps ago.
-    fn fresh(&self, steps: i32) -> bool {
+    fn fresh(&self, steps: i32) -> bool
+        ensures { result ≡ specs.sq.apu_fresh (specs.abs.square self.now) steps }
+    {
         self.reloaded && self.cd > (self.period as i32).wrapping_sub(steps)
     }
 
@@ -73,7 +83,9 @@ impl Square {
     /// reloaded still goes into that reload. SameSuite
     /// apu/channel_1/channel_1_freq_change_timing-cgb0BC (channel 2 has the
     /// same circuit: UNPINNED there and on the DMG).
-    fn write_freq(&mut self, freq: u16) {
+    fn write_freq(&mut self, freq: u16)
+        ensures { specs.abs.square self.new ≡ specs.sq.apu_square_write_freq (specs.abs.square self.old) freq }
+    {
         if !self.fresh(3) {
             self.set_freq(freq);
             return;
@@ -86,7 +98,9 @@ impl Square {
 
     /// What PCM12 shows on CGB-C: 0 for two steps after the output rises. SameSuite
     /// apu/README (the CGB-C and older read glitch), same test as above.
-    pub fn pcm(&self) -> u8 {
+    pub fn pcm(&self) -> u8
+        ensures { result ≡ specs.gsr.apu_square_pcm (specs.abs.square self.now) }
+    {
         if self.fresh(2) && self.pos == RISE[(self.duty & 3) as usize] {
             0
         } else {
@@ -94,7 +108,9 @@ impl Square {
         }
     }
 
-    pub fn output(&self) -> u8 {
+    pub fn output(&self) -> u8
+        ensures { result ≡ specs.ch.apu_square_output (specs.abs.square self.now) }
+    {
         if self.master && self.high {
             self.env.volume
         } else {
@@ -102,7 +118,9 @@ impl Square {
         }
     }
 
-    pub fn step_duty(&mut self) {
+    pub fn step_duty(&mut self)
+        ensures { specs.abs.square self.new ≡ specs.sq.apu_square_step_duty (specs.abs.square self.old) }
+    {
         if !due(&mut self.cd) {
             return;
         }
@@ -112,38 +130,50 @@ impl Square {
     }
 
     /// The next duty position.
-    pub fn advance(&mut self) {
+    pub fn advance(&mut self)
+        ensures { specs.abs.square self.new ≡ specs.sq.apu_square_advance (specs.abs.square self.old) }
+    {
         self.pos = self.pos.wrapping_add(1) & 7;
         // `duty` is two bits: the mask only matters to a forged state.
         self.high = (DUTIES >> ((self.duty & 3) * 8 + self.pos)) & 1 != 0;
     }
 
-    pub fn step_envelope_and_length(&mut self) {
+    pub fn step_envelope_and_length(&mut self)
+        ensures { specs.abs.square self.new ≡ specs.sq.apu_square_step_units (specs.abs.square self.old) }
+    {
         self.env.step();
         if self.length.step() {
             self.master = false;
         }
     }
 
-    fn write_nr1(&mut self, value: u8, cc: u16) {
+    fn write_nr1(&mut self, value: u8, cc: u16)
+        ensures { specs.abs.square self.new ≡ specs.sq.apu_square_write_nr1 (specs.abs.square self.old) value cc }
+    {
         self.length.write_nr1(value, 0x3F, self.nr4, cc);
         self.duty = value >> 6;
     }
 
-    fn write_nr2(&mut self, value: u8) {
+    fn write_nr2(&mut self, value: u8)
+        ensures { specs.abs.square self.new ≡ specs.sq.apu_square_write_nr2 (specs.abs.square self.old) value }
+    {
         if self.env.write_nr2(value) {
             self.master = false;
         }
     }
 
-    fn write_nr3(&mut self, value: u8) {
+    fn write_nr3(&mut self, value: u8)
+        ensures { specs.abs.square self.new ≡ specs.sq.apu_square_write_nr3 (specs.abs.square self.old) value }
+    {
         self.write_freq((self.freq() & 0x700) | (value as u16));
     }
 
     /// The duty unit's part of an NRx4 write. `odd` is r717's `ref`; `on` is
     /// the channel flag it sees (the old one on channel 1, the new one on
     /// channel 2).
-    fn write_duty_nr4(&mut self, value: u8, cc: u16, odd: u16, on: bool) {
+    fn write_duty_nr4(&mut self, value: u8, cc: u16, odd: u16, on: bool)
+        ensures { specs.abs.square self.new ≡ specs.sq.apu_square_write_duty (specs.abs.square self.old) value cc odd on }
+    {
         self.write_freq((((value & 7) as u16) << 8) | (self.freq() & 0xFF));
         if value & 0x80 != 0 {
             let early: i32 = if on { 2 } else { 0 };
@@ -152,7 +182,9 @@ impl Square {
         }
     }
 
-    fn write_length_nr4(&mut self, value: u8, cc: u16) {
+    fn write_length_nr4(&mut self, value: u8, cc: u16)
+        ensures { specs.abs.square self.new ≡ specs.sq.apu_square_write_length (specs.abs.square self.old) value cc }
+    {
         if self.length.write_nr4(self.nr4, value, 0x3F, cc) {
             self.master = false;
         }
@@ -160,19 +192,25 @@ impl Square {
 }
 
 impl Gsr {
-    pub fn step_square1(&mut self) {
+    pub fn step_square1(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_step_square1 (specs.abs.core self.old) }
+    {
         self.ch1.step_duty();
         self.step_sweep();
         self.ch1.step_envelope_and_length();
     }
 
-    pub fn step_square2(&mut self) {
+    pub fn step_square2(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_step_square2 (specs.abs.core self.old) }
+    {
         self.ch2.step_duty();
         self.ch2.step_envelope_and_length();
     }
 
     /// r717's `ref` argument, `!(lastUpdate_ & ds)`.
-    fn trigger_phase(&self) -> u16 {
+    fn trigger_phase(&self) -> u16
+        ensures { result ≡ specs.gsr.apu_trigger_phase (specs.abs.core self.now) }
+    {
         if self.double_speed && self.lu_odd {
             0
         } else {
@@ -180,7 +218,9 @@ impl Gsr {
         }
     }
 
-    fn write_nr14(&mut self, value: u8) {
+    fn write_nr14(&mut self, value: u8)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_write_nr14 (specs.abs.core self.old) value }
+    {
         let cc = self.cc;
         let odd = self.trigger_phase();
         self.ch1.write_length_nr4(value, cc);
@@ -193,7 +233,9 @@ impl Gsr {
         }
     }
 
-    fn write_nr24(&mut self, value: u8) {
+    fn write_nr24(&mut self, value: u8)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_write_nr24 (specs.abs.core self.old) value }
+    {
         let cc = self.cc;
         let odd = self.trigger_phase();
         self.ch2.write_length_nr4(value, cc);
@@ -206,7 +248,9 @@ impl Gsr {
     }
 
     /// NR10-NR24, by register index.
-    pub fn write_square(&mut self, reg: usize, value: u8) {
+    pub fn write_square(&mut self, reg: usize, value: u8)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_write_square (specs.abs.core self.old) reg value }
+    {
         let cc = self.cc;
         match reg {
             0x00 => self.write_nr10(value),

@@ -2,8 +2,27 @@
 -- SPDX-License-Identifier: GPL-2.0-only.
 -- Not exported to Lean: it names the compiler's types and only renames fields.
 
+from Rattle.cpu.types use Phase, Regs
+from Rattle.cpu.types use Exec, Fetch, Halted, Interrupt, Locked, Stopped
 from Rattle.gb.types use joypad-Joypad as Joypad, serial-Serial as Serial
-from Rattle.gb.specs.GbConsole use GbJoypadCore, GbSerialCore
+from Rattle.gb.types use Gb
+from Rattle.apu.specs.ApuAbs use apu
+from Rattle.apu.specs.ApuGsr use apu_pcm12, apu_pcm34
+from Rattle.gb.specs.GbAbs use timer
+from Rattle.gb.specs.GbDma use read_key1
+from Rattle.gb.specs.GbDmaAbs use cgb
+from Rattle.gb.specs.GbIrq use register_read
+from Rattle.gb.specs.GbConsole use GbIoCore, GbJoypadCore, GbRegsCore, GbSerialCore, joypad_read, read_sc
+from std.Bool use Bool
+from Prim.Native.Nat use ℕ
+
+abbrev pub phase : Phase → ℕ
+phase Fetch = 0
+phase Exec = 1
+phase Interrupt = 2
+phase Halted = 3
+phase Stopped = 4
+phase Locked = 5
 
 abbrev pub serial : Serial → GbSerialCore
 serial s = record {
@@ -12,3 +31,32 @@ serial s = record {
 
 abbrev pub joypad : Joypad → GbJoypadCore
 joypad j = record { select = j.select; buttons = j.buttons; lines = j.lines }
+
+abbrev pub regs : Regs → GbRegsCore
+regs r = record {
+  a = r.a; f = r.f; b = r.b; c = r.c; d = r.d; e = r.e; h = r.h; l = r.l; sp = r.sp; pc = r.pc;
+  ime = r.ime;
+}
+
+-- The registers of $FF00-$FF7F as `read_io` wants them; `addr` selects the timer's or IF's byte.
+abbrev pub io : Gb → ℕ → GbIoCore
+io g addr = record {
+  cgb_hw = cgb g.config.model;
+  cgb_mode = g.cgb_mode;
+  joyp = joypad_read (joypad g.joypad);
+  sb = g.serial.sb;
+  sc = read_sc (serial g.serial) g.cgb_mode;
+  irq_reg = register_read (timer g.timer) g.iflag g.ie addr;
+  dma_reg = g.dma.reg;
+  key0 = g.key0;
+  key1 = read_key1 (cgb g.config.model) g.double_speed g.speed_armed;
+  hdma5 = g.hdma.ff55;
+  rp = g.rp;
+  svbk = g.svbk;
+  ff72 = g.ff72;
+  ff73 = g.ff73;
+  ff74 = g.ff74;
+  ff75 = g.ff75;
+  pcm12 = apu_pcm12 (apu g.apu);
+  pcm34 = apu_pcm34 (apu g.apu);
+}

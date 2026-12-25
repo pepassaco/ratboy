@@ -156,6 +156,7 @@ fn put_noise(out: &mut Vec<u8>, n: &Noise) {
     put_env(out, &n.env);
     put_len(out, &n.length);
     out.push(n.nr3);
+    u16_(out, n.counter);
     u16_(out, n.reg);
     i32_(out, n.cd);
     b_(out, n.live);
@@ -167,6 +168,7 @@ fn get_noise(r: &mut R, n: &mut Noise) -> Option<()> {
     get_env(r, &mut n.env)?;
     get_len(r, &mut n.length)?;
     n.nr3 = r.u8()?;
+    n.counter = r.u16()?;
     n.reg = r.u16()?;
     n.cd = r.i32()?;
     n.live = r.b()?;

@@ -16,12 +16,16 @@ pub const S_OBJ_B: u8 = 4;
 pub const S_OBJ_C: u8 = 5;
 pub const S_OBJ_D: u8 = 6;
 
-fn sleep(p: &mut Ppu, next: u8, dots: u16) {
+fn sleep(p: &mut Ppu, next: u8, dots: u16)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_b.sleep (specs.ppu_abs.fifo p.old.fifo) next dots } }
+{
     p.fifo.step = next;
     p.fifo.wait = dots;
 }
 
-pub fn stop(p: &mut Ppu) {
+pub fn stop(p: &mut Ppu)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.stop (specs.ppu_abs.fifo p.old.fifo) } }
+{
     p.fifo.m3 = false;
     p.fifo.wait = 0;
     p.fifo.during_object_fetch = false;
@@ -113,7 +117,12 @@ fn top(p: &mut Ppu, video: &mut Video) {
 /// DMG also x + 6 unless WX was just written (the LCD then shifts one pixel left). WX >= 166
 /// (167 on CGB) never starts it. Pan Docs "Scrolling" (WX 0 and 166); mealybug `m3_wx_*`,
 /// `m3_window_timing*`.
-fn window_should_start(p: &mut Ppu) -> bool {
+fn window_should_start(p: &mut Ppu) -> bool
+    ensures {
+        (specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_b.window_should_start (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) })
+        × (result ≡ specs.fifo_b.window_should_start_result (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo))
+    }
+{
     let pos = p.fifo.position_in_line;
     let wx = p.fifo.wx;
     if wx == 0 {
@@ -141,14 +150,18 @@ fn window_should_start(p: &mut Ppu) -> bool {
     false
 }
 
-fn window_tail(p: &mut Ppu) {
+fn window_tail(p: &mut Ppu)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_b.window_tail (specs.ppu_abs.fifo p.old.fifo) } }
+{
     p.fifo.wx_triggered = true;
     p.fifo.fetcher_state = fetch::GET_TILE_T1;
     p.fifo.window_is_being_fetched = true;
 }
 
 /// SameBoy `x_for_object_match`.
-fn x_match(p: &Ppu) -> u8 {
+fn x_match(p: &Ppu) -> u8
+    ensures { result ≡ specs.fifo_b.x_match (specs.ppu_abs.fifo p.now.fifo) }
+{
     let x = p.fifo.position_in_line.wrapping_add(8);
     if x > 0xF0 { 0 } else { x }
 }
@@ -178,7 +191,9 @@ fn after_window(p: &mut Ppu, video: &mut Video) {
 
 /// Whether the next object is fetched now. With LCDC bit 1 clear the DMG skips objects; the CGB
 /// fetches them and drops the pixels later.
-fn object_due(p: &Ppu) -> bool {
+fn object_due(p: &Ppu) -> bool
+    ensures { result ≡ specs.fifo_b.object_due (specs.ppu_abs.core p.now) (specs.ppu_abs.fifo p.now.fifo) }
+{
     let n = p.fifo.n_vis;
     if n == 0 {
         return false;
@@ -226,14 +241,16 @@ fn obj_a(p: &mut Ppu, video: &mut Video) {
 /// writing: byte `(dest & !1) | (addr & 1)`, `dest` the next byte the DMA writes (strikethrough
 /// test, DMG and CGB; SameBoy display.c `oam_read`, `dma_current_dest`). `dest` and the byte's
 /// value are taken at the pipeline's own time.
-fn obj_oam(p: &Ppu, addr: usize) -> u8 {
+fn obj_oam(p: &Ppu, addr: usize) -> u8
+    ensures { result ≡ specs.fifo_b.obj_oam (specs.ppu_abs.core p.now) (specs.ppu_abs.fifo p.now.fifo) addr }
+{
     if !p.oam_dma {
         return crate::render::oam_at(p, addr);
     }
     let t = p.fifo.cc;
     let done: u64 = if t < p.fifo.dma_t0 { 0 } else { (t - p.fifo.dma_t0) / 4 + 1 };
     let dest = if done > 160 { 160 } else { done as usize };
-    let a = (dest & !1) | (addr & 1);
+    let a = dest / 2 * 2 + addr % 2;
     if a >= 160 {
         0xFF
     } else if a < dest {
@@ -288,7 +305,9 @@ fn obj_d(p: &mut Ppu, video: &mut Video) {
 /// Objects are ordered by X (DMG, and a CGB in DMG compatibility mode, which the boot ROM sets
 /// through OPRI bit 0) or by OAM index (CGB mode). Pan Docs "Drawing priority"; mooneye
 /// `manual-only/sprite_priority`.
-fn priority_by_x(p: &Ppu) -> bool {
+fn priority_by_x(p: &Ppu) -> bool
+    ensures { result ≡ specs.fifo_b.priority_by_x (specs.ppu_abs.core p.now) }
+{
     !p.cgb || p.cgb_dmg || p.io_opri & 1 != 0
 }
 

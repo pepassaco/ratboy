@@ -1,0 +1,133 @@
+-- Formal specification of the channels' generators (crates/apu/src/gsr/{square,wave,noise}.rt,
+-- derived from Gambatte-Speedrun r717 libgambatte/src/sound). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleIntegers.Integer use pos, ℤ, eqb_ℤ, ltb_ℤ, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from Rattle.apu.specs.ApuState use ApuEnvelope, ApuLength, ApuNoise, ApuSquare, ApuWave
+from Rattle.apu.specs.ApuChannels use apu_noise_stop, apu_square_freq, apu_square_set_freq
+from Rattle.apu.specs.ApuUnits use
+    apu_due, apu_due_cd, apu_env_step, apu_len_step, apu_len_write_nr1, apu_len_write_nr4,
+    apu_len_expired, apu_env_write_nr2, apu_dac_off, apu_off, apu_wrap32
+
+-- The duty counter reloaded less than `steps` APU steps ago.
+abbrev pub apu_fresh : ApuSquare → ℤ → Bool
+apu_fresh s steps = s.reloaded && ltb_ℤ (apu_wrap32 (pos s.period -ℤ steps)) s.cd
+
+abbrev pub apu_square_reset : ApuSquare → ApuSquare
+apu_square_reset s =
+    record s { pos = 0; high = false; cd = apu_off; env = record s.env { cd = apu_off }; reloaded = false }
+
+abbrev pub apu_keep_age : ApuSquare → ApuSquare → ApuSquare
+apu_keep_age old new =
+    record new {
+        cd = apu_wrap32 (pos new.period -ℤ apu_wrap32 (pos old.period -ℤ old.cd));
+        reloaded = true;
+    }
+
+abbrev pub apu_square_write_freq : ApuSquare → ℕ → ApuSquare
+apu_square_write_freq s freq =
+    cond (apu_fresh s (pos 3))
+        (apu_keep_age s (apu_square_set_freq s freq))
+        (apu_square_set_freq s freq)
+
+abbrev pub apu_position : ApuSquare → ℕ
+apu_position s = (bit_and s.duty 3) * 8 + bit_and ((s.pos + 1) % 256) 7
+
+abbrev pub apu_square_advance : ApuSquare → ApuSquare
+apu_square_advance s = record s {
+    pos = bit_and ((s.pos + 1) % 256) 7;
+    high = not (eqb (bit_and (2128707968 / (2 ^ apu_position s)) 1) 0);
+}
+
+abbrev pub apu_square_step_duty : ApuSquare → ApuSquare
+apu_square_step_duty s =
+    cond (apu_due s.cd)
+        (apu_square_advance
+            (record s { cd = apu_wrap32 (apu_due_cd s.cd +ℤ pos s.period); reloaded = true }))
+        (record s { cd = apu_due_cd s.cd })
+
+abbrev pub apu_square_step_units : ApuSquare → ApuSquare
+apu_square_step_units s = record s {
+    env = apu_env_step s.env;
+    length = apu_len_step s.length;
+    master = cond (apu_due s.length.cd) false s.master;
+}
+
+abbrev pub apu_square_write_nr1 : ApuSquare → ℕ → ℕ → ApuSquare
+apu_square_write_nr1 s value clk = record s {
+    length = apu_len_write_nr1 value 63 s.nr4 clk;
+    duty = value / 64;
+}
+
+abbrev pub apu_square_write_nr2 : ApuSquare → ℕ → ApuSquare
+apu_square_write_nr2 s value = record s {
+    env = apu_env_write_nr2 s.env value;
+    master = cond (apu_dac_off value) false s.master;
+}
+
+abbrev pub apu_square_write_nr3 : ApuSquare → ℕ → ApuSquare
+apu_square_write_nr3 s value =
+    apu_square_write_freq s (bit_or (bit_and (apu_square_freq s.period) 1792) value)
+
+abbrev pub apu_square_duty_trigger : ApuSquare → ℕ → ℕ → Bool → ApuSquare
+apu_square_duty_trigger s clk odd on = record s {
+    cd = pos s.period +ℤ pos 4 -ℤ pos (cond on 2 0) -ℤ pos (bit_and (bit_xor clk odd) 1);
+    reloaded = false;
+}
+
+abbrev pub apu_square_write_duty : ApuSquare → ℕ → ℕ → ℕ → Bool → ApuSquare
+apu_square_write_duty s value clk odd on =
+    cond (eqb (bit_and value 128) 0)
+        (apu_square_write_freq s
+            (bit_or ((bit_and value 7) * 256) (bit_and (apu_square_freq s.period) 255)))
+        (apu_square_duty_trigger
+            (apu_square_write_freq s
+                (bit_or ((bit_and value 7) * 256) (bit_and (apu_square_freq s.period) 255)))
+            clk odd on)
+
+abbrev pub apu_square_write_length : ApuSquare → ℕ → ℕ → ApuSquare
+apu_square_write_length s value clk = record s {
+    length = apu_len_write_nr4 s.length s.nr4 value 63 clk;
+    master = cond (apu_len_expired s.length s.nr4 value clk) false s.master;
+}
+
+abbrev pub apu_wave_period : ApuWave → ℤ
+apu_wave_period w = pos 2048 -ℤ pos (bit_or ((bit_and w.nr4 7) * 256) w.nr3)
+
+abbrev pub apu_wave_stop : ApuWave → ApuWave
+apu_wave_stop w = record w { master = false; cd = apu_off }
+
+-- APU steps between two steps of the noise counter.
+abbrev pub apu_noise_prescale : ℕ → ℤ
+apu_noise_prescale nr3 =
+    cond (eqb (bit_and nr3 7) 0) (pos 2) (pos (bit_and nr3 7 * 4))
+
+-- The counter bit NR43 selects to clock the register; none for shifts 14 and 15.
+abbrev pub apu_noise_tap : ℕ → ℕ → Bool
+apu_noise_tap counter nr3 =
+    leb (nr3 / 16) 13 && not (eqb (bit_and (counter / (2 ^ bit_and (nr3 / 16) 15)) 1) 0)
+
+abbrev pub apu_noise_reset : ApuNoise → ApuNoise
+apu_noise_reset n = record n {
+    nr3 = 0; counter = 0; master = false; live = false; reg = 32767; cd = pos 4;
+    env = record n.env { cd = apu_off };
+}
+
+abbrev pub apu_noise_feedback : ℕ → ℕ
+apu_noise_feedback reg = bit_and (bit_xor reg (reg / 2)) 1
+
+abbrev pub apu_noise_long : ℕ → ℕ
+apu_noise_long reg = bit_or (reg / 2) ((apu_noise_feedback reg * 16384) % 65536)
+
+abbrev pub apu_noise_short : ℕ → ℕ
+apu_noise_short reg =
+    bit_or (bit_and (apu_noise_long reg) 65471) ((apu_noise_feedback reg * 64) % 65536)
+
+abbrev pub apu_noise_shift : ApuNoise → ApuNoise
+apu_noise_shift n =
+    cond (leb 224 n.nr3) n
+        (record n {
+            reg = cond (eqb (bit_and n.nr3 8) 0) (apu_noise_long n.reg) (apu_noise_short n.reg);
+        })

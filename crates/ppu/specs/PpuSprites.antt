@@ -1,0 +1,172 @@
+-- The OAM scan (crates/ppu/src/sprites.rt; Gambatte-Speedrun r717 video/sprite_mapper.cpp,
+-- GPL-2.0-only, Copyright (C) 2007 sinamas and contributors). `u32` and `u64` wrap modulo 2^32 and
+-- 2^64. SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use replicate, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from native.List use get_elem?
+from Rattle.ppu.specs.PpuState use PpuCore
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuRender use oam_at
+from Rattle.ppu.specs.PpuLycnt use line_cycles, line_time, next_line_cycle, sub64, w64
+
+abbrev pub w32 : ℕ → ℕ
+w32 x = x % 4294967296
+
+-- `a.wrapping_sub(b)` for `u32` values `a`, `b`.
+abbrev pub sub32 : ℕ → ℕ → ℕ
+sub32 a b = w32 (a + 4294967296 - b)
+
+abbrev pub bool_of : Option Bool → Bool
+bool_of (some v) = v
+bool_of none = false
+
+abbrev pub at_b : List Bool → ℕ → Bool
+at_b l i = bool_of (get_elem? l i)
+
+abbrev pub schedule : PpuCore → ℕ → ℕ
+schedule p t = next_line_cycle p 80 t
+
+abbrev pub to_pos_cycles : PpuCore → ℕ → ℕ
+to_pos_cycles p t =
+    let lc = w32 (line_cycles p t + 1) in
+    cond (leb 456 lc) (lc - 456) lc
+
+abbrev pub min_u32 : ℕ → ℕ → ℕ
+min_u32 a b = cond (ltb a b) a b
+
+-- One position of `copy_scanned`.
+abbrev pub copy_pos : ℕ → ℕ
+copy_pos pos = cond (eqb (bit_and pos 1) 0) (w32 (cond (eqb pos 80) 0 pos + 1)) (w32 (pos + 1))
+
+abbrev pub copy_even : PpuCore → ℕ → PpuCore
+copy_even p k =
+    let q = cond p.cgb (record p { oam_lsbuf = set p.oam_lsbuf (k / 2) p.large_sprites_src }) p in
+    let q1 = record q { oam_buf = set q.oam_buf k (oam_at q (2 * k)) } in
+    record q1 { oam_buf = set q1.oam_buf (k + 1) (oam_at q1 (2 * k + 1)) }
+
+abbrev pub copy_odd : PpuCore → ℕ → PpuCore
+copy_odd p k =
+    record p { oam_lsbuf = set p.oam_lsbuf k ((at_b p.oam_lsbuf k && p.cgb) || p.large_sprites_src) }
+
+abbrev pub copy_one : PpuCore → ℕ → PpuCore
+copy_one p pos =
+    cond (eqb (bit_and pos 1) 0) (copy_even p (cond (eqb pos 80) 0 pos)) (copy_odd p (pos / 2))
+
+-- `left` positions of the scan from `pos`.
+abbrev pub copy_run : ℕ → ℕ → PpuCore → PpuCore
+copy_run zero pos p = p
+copy_run (suc left) pos p = copy_run left (copy_pos pos) (copy_one p pos)
+
+abbrev pub copy_scanned : PpuCore → ℕ → ℕ → PpuCore
+copy_scanned p start distance = copy_run distance start p
+
+-- The copy when OAM changed since the last update.
+abbrev pub reader_copy : PpuCore → ℕ → PpuCore
+reader_copy p t =
+    let lulc = to_pos_cycles p p.oam_lu in
+    let pos = min_u32 lulc 80 in
+    let elapsed0 = t - p.oam_lu in
+    let elapsed = cond p.ds (elapsed0 / 2) elapsed0 in
+    let cclc = to_pos_cycles p t in
+    let distance = cond (ltb elapsed 456)
+            (w32 (sub32 (min_u32 cclc 80) pos + cond (ltb cclc lulc) 80 0))
+            80 in
+    let lc = p.oam_last_change in
+    let target = w32 (sub32 lc pos + cond (leb lc pos) 80 0) in
+    let hit = leb target distance in
+    let q = cond hit (record p { oam_last_change = 255 }) p in
+    copy_scanned q pos (cond hit target distance)
+
+abbrev pub reader_update : PpuCore → ℕ → PpuCore
+reader_update p t =
+    cond (leb t p.oam_lu) p
+        (record (cond (eqb p.oam_last_change 255) p (reader_copy p t)) { oam_lu = t })
+
+abbrev pub change : PpuCore → ℕ → PpuCore
+change p t =
+    let q = reader_update p t in
+    record q { oam_last_change = min_u32 (to_pos_cycles q q.oam_lu) 80 % 256 }
+
+abbrev pub oam_change_source : PpuCore → Bool → ℕ → PpuCore
+oam_change_source p dma t = record (change p t) { oam_dma = dma }
+
+abbrev pub enable_display : PpuCore → ℕ → PpuCore
+enable_display p t =
+    record p {
+        oam_buf = replicate 80 0; oam_lsbuf = replicate 40 false;
+        oam_lu = w64 (t + cond p.ds 160 80 + 1); oam_last_change = 80;
+    }
+
+abbrev pub inactive_after_enable : PpuCore → ℕ → Bool
+inactive_after_enable p t = ltb t p.oam_lu
+
+-- Entry `i` added to line `ly`'s list, if it has room.
+abbrev pub map_push : PpuCore → ℕ → ℕ → PpuCore
+map_push p i ly =
+    let v = at p.sprite_num ly in
+    cond (ltb v 138)
+        (let q = record p { sprite_map = set p.sprite_map (ly * 10 + (v + 256 - 128) % 256) (2 * i % 256) } in
+            record q { sprite_num = set q.sprite_num ly ((at q.sprite_num ly + 1) % 256) })
+        p
+
+-- Entry `i` added to `n` lines from `ly`.
+abbrev pub map_lines : ℕ → ℕ → ℕ → PpuCore → PpuCore
+map_lines zero i ly p = p
+map_lines (suc n) i ly p = map_lines n i (ly + 1) (map_push p i ly)
+
+abbrev pub map_entry : PpuCore → ℕ → PpuCore
+map_entry p i =
+    let height = cond (at_b p.oam_lsbuf i) 16 8 in
+    let bottom = w32 (sub32 (at p.oam_buf (2 * i)) 17 + height) in
+    cond (ltb bottom (143 + height))
+        (map_lines (min_u32 bottom 143 + 1 - (bottom + 1 - height)) i (bottom + 1 - height) p)
+        p
+
+abbrev pub map_run : ℕ → ℕ → PpuCore → PpuCore
+map_run zero i p = p
+map_run (suc n) i p = map_run n (i + 1) (map_entry p i)
+
+abbrev pub map_sprites : PpuCore → PpuCore
+map_sprites p =
+    record (map_run 40 0 (record p { sprite_num = replicate 144 128 })) { next_m0_time = 0 }
+
+-- Insert `e` (of X `ex`) into line `ly`'s sorted entries below position `b`.
+abbrev pub sort_shift : ℕ → ℕ → ℕ → ℕ → PpuCore → PpuCore
+sort_shift ly e ex zero p = record p { sprite_map = set p.sprite_map (ly * 10 + 0) e }
+sort_shift ly e ex (suc b) p =
+    cond (ltb ex (at p.oam_buf (at p.sprite_map (ly * 10 + b) + 1)))
+        (sort_shift ly e ex b
+            (record p { sprite_map = set p.sprite_map (ly * 10 + suc b) (at p.sprite_map (ly * 10 + b)) }))
+        (record p { sprite_map = set p.sprite_map (ly * 10 + suc b) e })
+
+abbrev pub sort_down : PpuCore → ℕ → ℕ → PpuCore
+sort_down p ly a =
+    let e = at p.sprite_map (ly * 10 + a) in
+    sort_shift ly e (at p.oam_buf (e + 1)) a p
+
+abbrev pub sort_run : ℕ → ℕ → ℕ → PpuCore → PpuCore
+sort_run zero a ly p = p
+sort_run (suc n) a ly p = sort_run n (a + 1) ly (sort_down p ly a)
+
+abbrev pub ensure_sorted : PpuCore → ℕ → PpuCore
+ensure_sorted p ly =
+    cond (leb 144 ly || eqb (bit_and (at p.sprite_num ly) 128) 0) p
+        (let v = bit_and (at p.sprite_num ly) 127 in
+            sort_run (v - 1) 1 ly (record p { sprite_num = set p.sprite_num ly v }))
+
+abbrev pub num_sprites : PpuCore → ℕ → ℕ
+num_sprites p ly = cond (leb 144 ly) 0 (bit_and (at p.sprite_num ly) 127)
+
+abbrev pub do_event : PpuCore → ℕ → PpuCore
+do_event p t = map_sprites (reader_update p t)
+
+-- The next due time `do_event` returns.
+abbrev pub do_event_result : PpuCore → ℕ → ℕ
+do_event_result p t =
+    let q = do_event p t in
+    cond (eqb q.oam_last_change 255) 18446744073709551615 (w64 (t + line_time q))

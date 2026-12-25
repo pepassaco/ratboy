@@ -1,0 +1,34 @@
+-- One instruction of the block executor from its fetched opcode (block.rt `exec`).
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use ℕ, ◌/◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Option use Option
+from Rattle.cpu.specs.Regs use inc16
+from Rattle.cpu.specs.State use Core
+from Rattle.quick.specs.QuickBlock use BPlan, BRes, res
+from Rattle.quick.specs.QuickBlockHigh use high
+from Rattle.quick.specs.QuickBlockLoad use alu_r, load
+from Rattle.quick.specs.QuickBlockLow use low
+
+-- IME's delay.
+abbrev pub enabled : Core → Core
+enabled c = cond c.ime_scheduled (record c { ime = true; ime_scheduled = false }) c
+
+abbrev pub fetched : Core → ℕ → Core
+fetched c op = record (enabled c) { pc = inc16 c.pc; opcode = op }
+
+abbrev pub dispatch : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+dispatch rd c p op =
+    cond (eqb (op / 64) 0) (low rd c p op)
+    (cond (eqb (op / 64) 1) (load rd c p op)
+    (cond (eqb (op / 64) 2) (alu_r rd c p op)
+    (high rd c p op)))
+
+-- An instruction with no length is refused.
+abbrev pub sized : BRes → BRes
+sized r = res r.cpu r.plan (r.ok && ltb 0 r.plan.n)
+
+abbrev pub exec : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+exec rd c p op = sized (dispatch rd (fetched c op) p op)

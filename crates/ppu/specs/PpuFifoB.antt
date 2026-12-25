@@ -1,0 +1,234 @@
+-- The pixel pipeline's line and mode 3 (crates/ppu/src/fifo.rt, fifo/line.rt, fifo/mode3.rt;
+-- ported from SameBoy Core/display.c, MIT, Copyright (c) 2015-2024 Lior Halphon).
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from Rattle.ppu.specs.PpuState use PpuCore, PpuFifo
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuRender use oam_at
+
+-- ---- fifo.rt ----
+
+abbrev pub load_registers : PpuCore → PpuFifo → PpuFifo
+load_registers c f =
+    record f {
+        lcdc = c.io_lcdc; scx = c.io_scx; scy = c.io_scy; bgp = c.io_bgp;
+        obp0 = c.io_obp0; obp1 = c.io_obp1; wy = c.io_wy; wx = c.io_wx; q_n = 0;
+        cc = c.cc; synced = false;
+    }
+
+-- ---- fifo/line.rt: the line and dot of a clock value ----
+
+abbrev pub pos_lt : PpuCore → ℕ
+pos_lt c = cond c.ds 912 456
+
+-- Lines between the dot at `t` and the LY counter's line.
+abbrev pub pos_k : PpuCore → ℕ → ℕ
+pos_k c t =
+    cond (ltb t c.ly_time) ((c.ly_time - t - 1) / pos_lt c) ((t - c.ly_time) / pos_lt c + 1)
+
+-- Whether `t` is more than a line before the counter's next increment.
+abbrev pub pos_far : PpuCore → ℕ → Bool
+pos_far c t = ltb (pos_lt c) (c.ly_time - t)
+
+abbrev pub pos_ly : PpuCore → ℕ → ℕ
+pos_ly c t =
+    cond (ltb t c.ly_time)
+        (cond (pos_far c t) ((c.ly + 154 * (1 + pos_k c t / 154) - pos_k c t) % 154) c.ly)
+        ((c.ly + pos_k c t) % 154)
+
+abbrev pub pos_d : PpuCore → ℕ → ℕ
+pos_d c t =
+    cond (ltb t c.ly_time)
+        (cond (pos_far c t) (c.ly_time - t - pos_k c t * pos_lt c) (c.ly_time - t))
+        (c.ly_time + pos_k c t * pos_lt c - t)
+
+-- The dot before the line offset is taken off.
+abbrev pub pos_dot0 : PpuCore → ℕ → ℕ
+pos_dot0 c t =
+    (455 - cond c.ds ((pos_d c t - 1) / 2) (pos_d c t - 1)) + 8
+
+abbrev pub position_line : PpuCore → ℕ → ℕ
+position_line c t =
+    cond (leb 456 (pos_dot0 c t)) ((pos_ly c t + 1) % 154) (pos_ly c t) % 256
+
+abbrev pub position_dot : PpuCore → ℕ → ℕ
+position_dot c t =
+    cond (leb 456 (pos_dot0 c t)) (pos_dot0 c t - 456) (pos_dot0 c t) % 65536
+
+-- ---- fifo/line.rt: the line ----
+
+abbrev pub mode3_start_dot : PpuCore → PpuFifo → ℕ
+mode3_start_dot c f = cond (not f.first_line) 89 (cond c.cgb 91 92)
+
+abbrev pub next_line : ℕ → ℕ
+next_line l = cond (leb 153 l) 0 (l + 1)
+
+abbrev pub idle_dots : PpuCore → PpuFifo → ℕ
+idle_dots c f =
+    cond (not f.synced || f.m3 || f.wy_check_pending || leb 455 f.dot) 0
+    (cond (leb 144 f.line) (456 - (f.dot + 1))
+    (cond (ltb (f.dot + 1) 4) (4 - (f.dot + 1))
+    (cond (ltb 84 (f.dot + 1) && ltb (f.dot + 1) (mode3_start_dot c f))
+        (mode3_start_dot c f - (f.dot + 1))
+    (cond (ltb (mode3_start_dot c f) (f.dot + 1)) (456 - (f.dot + 1)) 0))))
+
+abbrev pub skip : PpuFifo → ℕ → PpuFifo
+skip f k = record f { dot = f.dot + k }
+
+abbrev pub wy_compare_line : PpuCore → PpuFifo → ℕ
+wy_compare_line c f =
+    cond (c.cgb && not c.ds || leb 3 f.dot) f.line (cond (eqb f.line 0) 0 (f.line - 1))
+
+abbrev pub wy_check : PpuFifo → ℕ → PpuFifo
+wy_check f line =
+    cond (not (eqb (bit_and f.lcdc 32) 0) && eqb f.wy line) (record f { wy_triggered = true }) f
+
+abbrev pub scheduled_wy_check_run : PpuCore → PpuFifo → PpuFifo
+scheduled_wy_check_run c f =
+    let g = wy_check f (wy_compare_line c f) in
+    cond (g.wy_triggered && g.m3 && c.cgb && not c.ds) (record g { wy_just_checked = true }) g
+
+abbrev pub scheduled_wy_check : PpuCore → PpuFifo → PpuFifo
+scheduled_wy_check c f =
+    let g = record f { wy_check_pending = false } in
+    cond (g.wy_triggered || leb 144 g.line) g (scheduled_wy_check_run c g)
+
+-- ---- fifo/line.rt: the OAM scan ----
+
+-- The first `j` (from `j`) with `vis_x[j] <= x`, after at most `fuel` steps.
+abbrev pub slot_from : ℕ → ℕ → ℕ → List ℕ → ℕ
+slot_from zero x j l = j
+slot_from (suc fuel) x j l = cond (leb (at l j) x) j (slot_from fuel x (j + 1) l)
+
+abbrev pub find_slot : PpuFifo → ℕ → ℕ → ℕ
+find_slot f x n = slot_from n x 0 f.vis_x
+
+-- `l[k] = l[k - 1]` for `k`, `k - 1`, ...: `fuel` steps.
+abbrev pub shifted : ℕ → ℕ → List ℕ → List ℕ
+shifted zero k l = l
+shifted (suc fuel) k l = shifted fuel (k - 1) (set l k (at l (k - 1)))
+
+abbrev pub shift_up : PpuFifo → ℕ → ℕ → PpuFifo
+shift_up f j n =
+    record f {
+        vis_idx = shifted (n - j) n f.vis_idx;
+        vis_x = shifted (n - j) n f.vis_x;
+        vis_y = shifted (n - j) n f.vis_y;
+    }
+
+abbrev pub covers_line : ℕ → ℕ → Bool → Bool
+covers_line line y tall =
+    not (ltb (line + 16) y || leb (y + cond tall 16 8) (line + 16))
+
+-- The entry goes into the sorted list at slot `j`.
+abbrev pub insert_at : PpuFifo → ℕ → ℕ → ℕ → ℕ → PpuFifo
+insert_at f j index x y =
+    let g = shift_up f j f.n_vis in
+    record g {
+        vis_idx = set g.vis_idx j (index % 256);
+        vis_x = set g.vis_x j x;
+        vis_y = set g.vis_y j y;
+        n_vis = (f.n_vis + 1) % 256;
+    }
+
+-- The entry with `y`, `x` joins the list if it covers the line and there is room.
+abbrev pub add_entry : PpuFifo → ℕ → ℕ → ℕ → PpuFifo
+add_entry f index x y =
+    cond (eqb f.n_vis 10) f
+    (cond (covers_line f.line y (not (eqb (bit_and f.lcdc 4) 0)))
+        (insert_at f (find_slot f x f.n_vis) index x y) f)
+
+-- While OAM DMA runs and the CPU is not halted, the scan's Y/X latches are not reloaded.
+abbrev pub scan_latched : PpuCore → Bool
+scan_latched c = c.oam_dma && not c.cpu_halted
+
+abbrev pub add_object : PpuCore → PpuFifo → ℕ → PpuFifo
+add_object c f index =
+    cond (scan_latched c) (add_entry f index f.scan_x f.scan_y)
+        (add_entry
+            (record f { scan_y = oam_at c (index * 4); scan_x = oam_at c (index * 4 + 1) })
+            index (oam_at c (index * 4 + 1)) (oam_at c (index * 4)))
+
+abbrev pub scan_start : PpuFifo → ℕ → PpuFifo
+scan_start f d = cond (eqb d 4) (record (wy_check f f.line) { n_vis = 0 }) f
+
+abbrev pub scan_entry : PpuCore → PpuFifo → ℕ → PpuFifo
+scan_entry c f d =
+    cond f.first_line f
+    (cond c.cgb
+        (cond (ltb ((d - 4) / 2) 40) (add_object c f ((d - 4) / 2)) f)
+        (cond (leb 6 d) (add_object c f ((d - 6) / 2)) f))
+
+abbrev pub scan_dot : PpuCore → PpuFifo → ℕ → PpuFifo
+scan_dot c f d = scan_entry c (scan_start f d) d
+
+-- ---- fifo/mode3.rt: helpers ----
+
+abbrev pub sleep : PpuFifo → ℕ → ℕ → PpuFifo
+sleep f next dots = record f { step = next; wait = dots }
+
+-- WX = 0 has its own rules.
+abbrev pub window_at_zero : PpuFifo → Bool
+window_at_zero f =
+    eqb f.position_in_line 249
+    || (eqb f.position_in_line 240 && not (eqb (bit_and f.scx 7) 0))
+    || (leb 241 f.position_in_line && leb f.position_in_line 248)
+
+-- WX = x + 6 on DMG: the LCD shifts one pixel left.
+abbrev pub window_early : PpuCore → PpuFifo → Bool
+window_early c f =
+    not c.cgb && eqb f.wx ((f.position_in_line + 6) % 256) && not f.wx_just_changed
+
+abbrev pub window_should_start_result : PpuCore → PpuFifo → Bool
+window_should_start_result c f =
+    cond (eqb f.wx 0) (window_at_zero f)
+    (cond (leb (cond c.cgb 167 166) f.wx) false
+    (cond (eqb f.wx ((f.position_in_line + 7) % 256)) true (window_early c f)))
+
+abbrev pub window_shifts : PpuCore → PpuFifo → Bool
+window_shifts c f =
+    not (eqb f.wx 0) && ltb f.wx (cond c.cgb 167 166)
+    && not (eqb f.wx ((f.position_in_line + 7) % 256)) && window_early c f && ltb 0 f.lcd_x
+
+abbrev pub window_should_start : PpuCore → PpuFifo → PpuFifo
+window_should_start c f = cond (window_shifts c f) (record f { lcd_x = f.lcd_x - 1 }) f
+
+abbrev pub window_tail : PpuFifo → PpuFifo
+window_tail f =
+    record f { wx_triggered = true; fetcher_state = 0; window_is_being_fetched = true }
+
+abbrev pub x_match_of : ℕ → ℕ
+x_match_of x = cond (ltb 240 x) 0 x
+
+abbrev pub x_match : PpuFifo → ℕ
+x_match f = x_match_of ((f.position_in_line + 8) % 256)
+
+abbrev pub object_due : PpuCore → PpuFifo → Bool
+object_due c f =
+    cond (eqb f.n_vis 0) false
+    (cond (eqb (bit_and f.lcdc 2) 0 && not c.cgb) false
+        (eqb (at f.vis_x (f.n_vis - 1)) (x_match f)))
+
+-- The number of bytes the DMA has written at the pipeline's time.
+abbrev pub dma_done : PpuFifo → ℕ
+dma_done f = cond (ltb f.cc f.dma_t0) 0 ((f.cc - f.dma_t0) / 4 + 1)
+
+abbrev pub dma_dest : PpuFifo → ℕ
+dma_dest f = cond (ltb 160 (dma_done f)) 160 (dma_done f)
+
+abbrev pub obj_oam_dma : PpuCore → PpuFifo → ℕ → ℕ → ℕ
+obj_oam_dma c f dest a =
+    cond (leb 160 a) 255 (cond (ltb a dest) (at c.oam a) (at f.oam_old a))
+
+abbrev pub obj_oam : PpuCore → PpuFifo → ℕ → ℕ
+obj_oam c f addr =
+    cond (not c.oam_dma) (oam_at c addr)
+        (obj_oam_dma c f (dma_dest f) (dma_dest f / 2 * 2 + addr % 2))
+
+abbrev pub priority_by_x : PpuCore → Bool
+priority_by_x c = not c.cgb || c.cgb_dmg || not (eqb (bit_and c.io_opri 1) 0)

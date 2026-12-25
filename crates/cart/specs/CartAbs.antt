@@ -37,6 +37,7 @@ abbrev pub rtc : Rtc → Rattle.cart.specs.CartState.Rtc
 rtc r = record {
   seconds = r.seconds; minutes = r.minutes; hours = r.hours; days_low = r.days_low;
   days_high = r.days_high; sub = r.sub; latched = r.latched;
+  armed = r.armed;
 }
 
 abbrev pub mbc3 : Mbc3 → Rattle.cart.specs.CartState.Mbc3

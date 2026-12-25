@@ -9,12 +9,12 @@
 //! Output: magic "DMT1", then per case
 //!   cgb, lcd, verbose: u8, cycles: u32, the initial state (words, then oam, fea0, wram, vram,
 //!   hram, sram, rom, each with its length as u32), then per M-cycle
-//!   buttons, flags, post_if, post_hold: u8, hash: u64 (with `verbose`, then the state words), and at the
-//!   end the hash of wram, sram and, without the LCD, vram: u64.
+//!   buttons, flags, post_if, post_hold: u8, the VRAM bytes HDMA wrote (count, bytes), hash: u64 (with `verbose`, then the state words), and at the
+//!   end the hash of wram, sram and vram: u64.
 //!
 //! The PPU's answers are asked of a copy of the PPU before the M-cycle, so the console itself is
-//! not disturbed. With the LCD on, VRAM is not compared (mode 3 blocks writes, which the model
-//! does not have).
+//! not disturbed. Whether mode 3 dropped one of HDMA's VRAM writes is the PPU's answer too: the
+//! model takes the real byte, after checking it is what the model wrote or what was there.
 #![dialect(Rust)]
 #![targets("x86_64-linux")]
 
@@ -287,6 +287,18 @@ fn pre_flags(gb: &mut Gb) -> u8 {
     (flag(period) | (flag(enable_req) << 1) | (flag(age_ok) << 2)) as u8
 }
 
+/// What the real VRAM holds where HDMA wrote in this M-cycle (the destination counter moved
+/// from `dst`): a count, then the bytes. Mode 3 drops some of these writes.
+fn put_vram_writes(out: &mut Vec<u8>, gb: &Gb, dst: u16, by_register: bool) {
+    let moved: u16 = if by_register { 0 } else { gb.hdma.dst.wrapping_sub(dst) };
+    out.push(moved as u8);
+    let bank: usize = if gb.ppu.vram_bank != 0 && gb.ppu.vram.len() > 0x2000 { 0x2000 } else { 0 };
+    for k in 0..moved {
+        let i = bank + ((dst.wrapping_add(k) & 0x1FFF) as usize);
+        out.push(gb.ppu.vram[i]);
+    }
+}
+
 fn put_initial(out: &mut Vec<u8>, gb: &Gb, rom: &[u8]) {
     let w = words(gb);
     put_u32(out, w.len() as u32);
@@ -339,6 +351,11 @@ fn run_case(cur: &mut Cursor, out: &mut Vec<u8>) -> bool {
             next += 1;
         }
         let pre = pre_flags(&mut g);
+        let dst = g.hdma.dst;
+        let by_register = match g.cpu.pins() {
+            Access::Write(a, _) => a == 0xFF53 || a == 0xFF54,
+            _ => false,
+        };
         g.cycle(Input { buttons, power: true }, &mut o);
         let flags = pre
             | ((flag(g.ppu.hdma_request) as u8) << 3)
@@ -347,6 +364,7 @@ fn run_case(cur: &mut Cursor, out: &mut Vec<u8>) -> bool {
         out.push(flags);
         out.push(g.iflag & 0x03);
         out.push(g.ppu_irq_hold);
+        put_vram_writes(out, &g, dst, by_register);
         let w = words(&g);
         put_u64(out, hash_words(&w));
         if verbose {
@@ -358,9 +376,7 @@ fn run_case(cur: &mut Cursor, out: &mut Vec<u8>) -> bool {
     }
     let mut h = hash_bytes(HASH0, &g.wram);
     h = hash_bytes(h, &g.cart.sram());
-    if !lcd {
-        h = hash_bytes(h, &g.ppu.vram);
-    }
+    h = hash_bytes(h, &g.ppu.vram);
     put_u64(out, h);
     true
 }

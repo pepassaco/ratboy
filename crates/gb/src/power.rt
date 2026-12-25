@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use apu::{Apu, ApuModel};
 use cart::Cart;
-use cpu::{Cpu, Regs};
+use cpu::{Cpu, Phase, Regs};
 use ppu::Ppu;
 
 use crate::clock;
@@ -22,6 +22,7 @@ use crate::{Counters, Gb, Hdma, InitData, Joypad, Model, OamDma, PowerOn, Serial
 /// that it is indexed by address ($900 bytes); in AGB mode the r717 patch is applied
 /// (docs/semantics-power.md "AGB patch": `b[F3] ^= 3`, `b[F5..=FA] = old b[F6..=FB]`,
 /// `b[FB] ^= $74`; checked against r717's `readBios` offsets on a CGB boot ROM image).
+#[total]
 pub fn prepare_boot(boot: Vec<u8>, config: &PowerOn) -> Vec<u8> {
     if boot.len() == 0 {
         return boot;
@@ -45,6 +46,7 @@ pub fn prepare_boot(boot: Vec<u8>, config: &PowerOn) -> Vec<u8> {
     b
 }
 
+#[total]
 fn apu_model(config: &PowerOn) -> ApuModel {
     match config.model {
         Model::Dmg => ApuModel::Dmg,
@@ -57,6 +59,7 @@ fn apu_model(config: &PowerOn) -> ApuModel {
     }
 }
 
+#[total]
 fn copy_into(dst: &mut [u8], src: &[u8]) {
     let n = if dst.len() < src.len() { dst.len() } else { src.len() };
     for i in 0..n {
@@ -66,13 +69,25 @@ fn copy_into(dst: &mut [u8], src: &[u8]) {
 
 /// The machine as power comes up. With a boot ROM: every register zero, PC = 0, the boot ROM
 /// mapped, memories from `init` (r717 `setInitState`). Without one: the post-boot state.
-pub fn fresh(cart: Cart, boot: Arc<Vec<u8>>, init: Arc<InitData>, config: PowerOn, counters: Counters) -> Gb {
+pub fn fresh(cart: Cart, boot: Arc<Vec<u8>>, init: Arc<InitData>, config: PowerOn, counters: Counters) -> Gb
+    ensures kept {
+        (result.config ≡ config) × (result.boot ≡ boot) × (result.init ≡ init)
+        × (result.counters ≡ counters) × (result.cart ≡ cart)
+    }
+    ensures latches {
+        (result.powered ≡ true) × (result.tick_phase ≡ 0) × (result.blank_lcd ≡ false)
+        × (result.stall ≡ 0) × (result.lcd_off_dots ≡ 0)
+    }
+{
     let cgb = config.is_cgb();
     let has_boot = boot.len() > 0;
     let mut wave = [0u8; 16];
     for i in 0..16usize {
         wave[i] = init.io[0x30 + i];
     }
+    let mut wram: Vec<u8> = Vec::new();
+    wram.resize(if cgb { 0x8000 } else { 0x2000 }, 0);
+    copy_into(&mut wram, &init.wram);
     let mut gb = Gb {
         config,
         init: init.clone(),
@@ -82,7 +97,7 @@ pub fn fresh(cart: Cart, boot: Arc<Vec<u8>>, init: Arc<InitData>, config: PowerO
         ppu: Ppu::power_on(cgb),
         apu: Apu::with_model(apu_model(&config), wave),
         cart,
-        wram: Vec::new(),
+        wram,
         hram: [0u8; 127],
         fea0: [0u8; 96],
         ie: 0,
@@ -116,9 +131,7 @@ pub fn fresh(cart: Cart, boot: Arc<Vec<u8>>, init: Arc<InitData>, config: PowerO
         irq_time: 0,
         halt_cycles: 0,
     };
-    gb.wram.resize(if cgb { 0x8000 } else { 0x2000 }, 0);
     gb.cpu.gambatte_halt = true;
-    copy_into(&mut gb.wram, &init.wram);
     copy_into(&mut gb.ppu.vram, &init.vram);
     copy_into(&mut gb.ppu.oam, &init.fe00[0..160]);
     copy_into(&mut gb.fea0, &init.fe00[160..256]);
@@ -134,7 +147,15 @@ pub fn fresh(cart: Cart, boot: Arc<Vec<u8>>, init: Arc<InitData>, config: PowerO
 /// (initstate.cpp `setInitialCgbIoamhram`, then DIV = LCDC = LY = 0). The PPU registers are
 /// written through the PPU while the LCD is off, and the CGB palettes through BCPS/OCPS with
 /// auto-increment.
-fn apply_io(gb: &mut Gb, init: &InitData) {
+fn apply_io(gb: &mut Gb, init: &InitData)
+    ensures {
+        (gb.new.config ≡ gb.old.config) × (gb.new.boot ≡ gb.old.boot) × (gb.new.init ≡ gb.old.init)
+        × (gb.new.counters ≡ gb.old.counters) × (gb.new.cart ≡ gb.old.cart)
+        × (gb.new.powered ≡ gb.old.powered) × (gb.new.tick_phase ≡ gb.old.tick_phase)
+        × (gb.new.blank_lcd ≡ gb.old.blank_lcd) × (gb.new.stall ≡ gb.old.stall)
+        × (gb.new.lcd_off_dots ≡ gb.old.lcd_off_dots)
+    }
+{
     let io = &init.io;
     gb.joypad.select = io[0x00] & 0x30;
     gb.serial.sb = io[0x01];
@@ -172,7 +193,15 @@ fn apply_io(gb: &mut Gb, init: &InitData) {
 /// dot 164 / 168 / line 153 dot 396). DMG compatibility palettes for a DMG cartridge on a CGB:
 /// docs/interfaces.md "Test runner needs" (non-Nintendo title: BG $FFFFFF,$7BFF31,$0063C6,
 /// $000000; OBJ $FFFFFF,$FF8484,$943939,$000000).
-fn post_boot(gb: &mut Gb) {
+fn post_boot(gb: &mut Gb)
+    ensures {
+        (gb.new.config ≡ gb.old.config) × (gb.new.boot ≡ gb.old.boot) × (gb.new.init ≡ gb.old.init)
+        × (gb.new.counters ≡ gb.old.counters) × (gb.new.cart ≡ gb.old.cart)
+        × (gb.new.powered ≡ gb.old.powered) × (gb.new.tick_phase ≡ gb.old.tick_phase)
+        × (gb.new.blank_lcd ≡ gb.old.blank_lcd) × (gb.new.stall ≡ gb.old.stall)
+        × (gb.new.lcd_off_dots ≡ gb.old.lcd_off_dots)
+    }
+{
     let cgb = gb.config.is_cgb();
     let agb = false;
     let compat = cgb && (gb.cart.header_byte(0x0143) & 0x80) == 0;
@@ -194,7 +223,7 @@ fn post_boot(gb: &mut Gb) {
     gb.ppu = Ppu::post_boot(cgb, compat, ly, dot);
     gb.ppu.vram = vram;
     gb.ppu.oam = oam;
-    gb.apu = Apu::post_boot(cgb);
+    gb.apu.boot_handover();
     gb.iflag = 0x01;
     gb.serial.sc = if cgb { 0x01 } else { 0x00 };
     gb.joypad.select = 0x00;
@@ -211,19 +240,35 @@ fn post_boot(gb: &mut Gb) {
     gb.ppu.set_compat(compat);
 }
 
-fn write_palette(gb: &mut Gb, spec: u16, index: u8, colours: &[u16; 4]) {
-    gb.ppu.write(spec, 0x80 | (index * 8));
+fn write_palette(gb: &mut Gb, spec: u16, index: u8, colours: &[u16; 4])
+    ensures {
+        gb.new ≡ record gb.old { ppu = gb.new.ppu }
+    }
+{
+    // Each byte's index is written: in compatibility mode it does not auto-increment.
+    let base = 0x80 | (index * 8);
     for i in 0..4usize {
+        let at = base + 2 * (i as u8);
+        gb.ppu.write(spec, at);
         gb.ppu.write(spec + 1, (colours[i] & 0xFF) as u8);
+        gb.ppu.write(spec, at + 1);
         gb.ppu.write(spec + 1, (colours[i] >> 8) as u8);
     }
 }
 
 /// Pan Docs "Power Up Sequence", CPU registers. DMG F = $B0 (header checksum non-zero). CGB in
 /// DMG mode with B = 0 (licensee check failed): HL = $007C. AGB: B = 1 and Z clear.
-pub fn post_boot_regs(model: Model, agb: bool, compat: bool) -> Regs {
+#[total]
+pub fn post_boot_regs(model: Model, agb: bool, compat: bool) -> Regs
+    ensures { specs.consoleabs.regs result ≡ specs.console.post_boot_regs (specs.dmaabs.cgb model) agb compat }
+{
     let mut r = Regs { a: 0x01, f: 0xB0, b: 0x00, c: 0x13, d: 0x00, e: 0xD8, h: 0x01, l: 0x4D, sp: 0xFFFE, pc: 0x0100, ime: false };
-    if model == Model::Cgb {
+    // A `match`, not `==`: the derived comparison has no contract (docs/lean.md).
+    let cgb = match model {
+        Model::Cgb => true,
+        Model::Dmg => false,
+    };
+    if cgb {
         r.a = 0x11;
         r.f = 0x80;
         r.b = 0;
@@ -250,7 +295,22 @@ pub fn post_boot_regs(model: Model, agb: bool, compat: bool) -> Regs {
 /// Acts on the power line at the start of an M-cycle. Returns whether the machine runs this
 /// M-cycle. With `cut_at_instruction`, a power-down waits for the next instruction boundary
 /// (docs/semantics-power.md "The cut is at an instruction boundary").
-pub fn settle(gb: &mut Gb, power: bool) -> bool {
+pub fn settle(gb: &mut Gb, power: bool) -> bool
+    ensures runs { result ≡ power }
+    ensures line { gb.new.powered ≡ power }
+    ensures stays { gb.old.powered ≡ true → power ≡ true → gb.new ≡ gb.old }
+    ensures off { gb.old.powered ≡ false → power ≡ false → gb.new ≡ gb.old }
+    ensures cut {
+        gb.old.powered ≡ true → power ≡ false →
+            gb.new ≡ record gb.old { powered = false; lcd_off_dots = 0; cart = gb.new.cart }
+    }
+    ensures rise {
+        gb.old.powered ≡ false → power ≡ true →
+            (gb.new.config ≡ gb.old.config) × (gb.new.boot ≡ gb.old.boot) × (gb.new.init ≡ gb.old.init)
+            × (gb.new.tick_phase ≡ gb.old.tick_phase) × (gb.new.blank_lcd ≡ gb.old.blank_lcd)
+            × (gb.new.counters.resets ≡ specs.console.resets_after gb.old.counters.resets)
+    }
+{
     if gb.powered {
         if power {
             return true;
@@ -268,7 +328,14 @@ pub fn settle(gb: &mut Gb, power: bool) -> bool {
 }
 
 /// A power cycle that takes no time (r717 `GB::reset`): the caller is at an instruction boundary.
-pub fn hard_reset(gb: &mut Gb) {
+pub fn hard_reset(gb: &mut Gb)
+    ensures {
+        (gb.new.config ≡ gb.old.config) × (gb.new.boot ≡ gb.old.boot) × (gb.new.init ≡ gb.old.init)
+        × (gb.new.tick_phase ≡ gb.old.tick_phase) × (gb.new.blank_lcd ≡ gb.old.blank_lcd)
+        × (gb.new.powered ≡ true) × (gb.new.stall ≡ 0)
+        × (gb.new.counters.resets ≡ specs.console.resets_after gb.old.counters.resets)
+    }
+{
     gb.powered = false;
     gb.cart.power_cycle();
     power_up(gb);
@@ -278,18 +345,33 @@ pub fn hard_reset(gb: &mut Gb) {
 /// Not a boundary where r717 handles an interrupt before its run can return: a halted CPU with
 /// an enabled interrupt pending (the wake-up, and the dispatch with IME set), and an opcode fetch
 /// with IME set and an interrupt pending (the dispatch; the boundary is at the vector).
-pub fn at_boundary(gb: &Gb) -> bool {
+#[total]
+pub fn at_boundary(gb: &Gb) -> bool
+    ensures { result ≡ specs.console.at_boundary gb.now.stall gb.now.ie gb.now.iflag (specs.consoleabs.phase gb.now.cpu.phase) gb.now.cpu.ime }
+{
+    // `matches!`, not the `Cpu` methods, which have no contracts.
+    let fetch = matches!(gb.cpu.phase, Phase::Fetch);
+    let halted = matches!(gb.cpu.phase, Phase::Halted);
     let pending = gb.stall == 0 && (gb.ie & gb.iflag & 0x1F) != 0;
-    if pending && (gb.cpu.halted() || (gb.cpu.at_fetch() && gb.cpu.ime)) {
+    if pending && (halted || (fetch && gb.cpu.ime)) {
         return false;
     }
-    gb.cpu.at_fetch() || gb.cpu.halted() || gb.cpu.stopped() || gb.cpu.locked() || gb.stall > 0
+    let stopped = matches!(gb.cpu.phase, Phase::Stopped);
+    let locked = matches!(gb.cpu.phase, Phase::Locked);
+    fetch || halted || stopped || locked || gb.stall > 0
 }
 
 /// Power comes back: everything but the cartridge's RAM and RTC returns to its power-on value
 /// (r717 `GB::reset`: `setInitState` without `setInitStateCart`), then the CPU is held for
 /// nothing more (a real console has no stall).
-fn power_up(gb: &mut Gb) {
+fn power_up(gb: &mut Gb)
+    ensures {
+        (gb.new.config ≡ gb.old.config) × (gb.new.boot ≡ gb.old.boot) × (gb.new.init ≡ gb.old.init)
+        × (gb.new.tick_phase ≡ gb.old.tick_phase) × (gb.new.blank_lcd ≡ gb.old.blank_lcd)
+        × (gb.new.powered ≡ true) × (gb.new.stall ≡ 0)
+        × (gb.new.counters.resets ≡ specs.console.resets_after gb.old.counters.resets)
+    }
+{
     gb.cart.power_cycle();
     let mut counters = gb.counters;
     counters.resets = counters.resets.wrapping_add(1);
@@ -301,16 +383,29 @@ fn power_up(gb: &mut Gb) {
 
 /// One M-cycle's worth of time (8 ticks) with the power off: only the cartridge's crystal runs.
 /// Frames keep their 70224-dot pace so that frame-based drivers go on.
-pub fn off_cycle(gb: &mut Gb) {
-    for _ in 0..8 {
-        gb.tick_phase = gb.tick_phase.wrapping_add(1);
-        if gb.tick_phase == 0 {
-            gb.cart.tick();
+#[total]
+pub fn off_cycle(gb: &mut Gb)
+    ensures {
+        gb.new ≡ record gb.old {
+            tick_phase = specs.console.off_tick_phase gb.old.tick_phase;
+            lcd_off_dots = specs.console.off_dots gb.old.lcd_off_dots;
+            counters = record gb.old.counters {
+                ticks = specs.console.off_ticks_count gb.old.counters.ticks;
+                cycles = specs.console.off_cycles gb.old.counters.cycles;
+                frames = specs.console.off_frames gb.old.lcd_off_dots gb.old.counters.frames;
+            };
+            cart = gb.new.cart;
         }
+    }
+{
+    // Eight ticks: the crystal's tick (phase 0) is among them exactly when the phase ends below 8.
+    gb.tick_phase = gb.tick_phase.wrapping_add(8);
+    if gb.tick_phase < 8 {
+        gb.cart.tick();
     }
     gb.counters.ticks = gb.counters.ticks.wrapping_add(8);
     gb.counters.cycles = gb.counters.cycles.wrapping_add(1);
-    gb.lcd_off_dots = gb.lcd_off_dots + 4;
+    gb.lcd_off_dots = gb.lcd_off_dots.wrapping_add(4);
     if gb.lcd_off_dots >= clock::FRAME_DOTS {
         gb.lcd_off_dots = gb.lcd_off_dots - clock::FRAME_DOTS;
         gb.counters.frames = gb.counters.frames.wrapping_add(1);

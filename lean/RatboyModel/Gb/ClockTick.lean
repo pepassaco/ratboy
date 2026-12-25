@@ -3,8 +3,9 @@
 -- Copyright (C) 2007 sinamas and contributors.
 import RatboyModel.Gb.Dma
 /-! The T-cycles of an M-cycle (`crates/gb/src/clock.rt`: `run_t`, `t_cycle`, `tick`, `dot`,
-`take_ppu_irqs`, `apply_edges`, the state part of `blit`). Not modelled: the painting of the frame
-buffer (`blit`'s pixels) and `set_render`, which only change output (`Output` has no video). -/
+`take_ppu_irqs`, `apply_edges`, `blit`). `blit` is that of `want_video = true` (`Output` has no
+video: the frame buffer is the PPU's, painted through `DmaPpu.paint`). Not modelled: `set_render`,
+which only turns the pixel output off. -/
 
 namespace Ratboy.Gb.Clock
 
@@ -39,8 +40,22 @@ def take_ppu_irqs (gb : Gb P A) : Gb P A :=
 def apply_edges (gb : Gb P A) (edges : Edges) : Gb P A :=
   if edges.irq then { gb with iflag := gb.iflag ||| 0x04 } else gb
 
-/-- `blit`: what the picture shows at a frame boundary; of the state only `blank_lcd`. -/
-def blit (gb : Gb P A) : Gb P A := { gb with blank_lcd := !DmaPpu.lcd_on gb.ppu }
+/-- The frame of a boundary at which the PPU drew nothing: black while the CPU is held by the
+reset stall or a speed switch's pause, white when the LCD was off at the last boundary too. -/
+def paint_blank (gb : Gb P A) : Gb P A :=
+  let held := gb.stall > 0 || (gb.cpu.phase == .stopped && decide (gb.switch_pause > 0))
+  if held || gb.blank_lcd then
+    let colour : UInt16 :=
+      if held then (if gb.config.is_cgb then 0x0000 else 3)
+      else if gb.config.is_cgb then 0x7FFF else 0
+    { gb with ppu := DmaPpu.paint gb.ppu colour }
+  else gb
+
+/-- `blit`: what the picture shows at a frame boundary, and `blank_lcd`. -/
+def blit (gb : Gb P A) : Gb P A :=
+  let lcden := DmaPpu.lcd_on gb.ppu
+  let gb := if lcden || gb.blank_lcd then paint_blank gb else gb
+  { gb with blank_lcd := !lcden }
 
 /-- The frame counters at the start of VBlank. -/
 def count_frame (gb : Gb P A) : Gb P A :=
@@ -53,7 +68,8 @@ def count_frame (gb : Gb P A) : Gb P A :=
 def dot (gb : Gb P A) : Gb P A :=
   let gb := take_ppu_irqs { gb with ppu := DmaPpu.dot gb.ppu }
   let gb := if DmaPpu.vblank_started gb.ppu then count_frame gb else gb
-  { gb with apu := ClockApu.tick gb.apu }
+  -- the sound unit stands still in STOP mode
+  if gb.stop_mode then gb else { gb with apu := ClockApu.tick gb.apu }
 
 /-- One tick: a PPU dot on every second one, the cartridge crystal on every 256th. -/
 def tick (gb : Gb P A) : Gb P A :=

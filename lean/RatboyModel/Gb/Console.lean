@@ -125,8 +125,9 @@ class PpuPort (P : Type) where
   read : P → UInt16 → P × UInt8
   peek : P → UInt16 → UInt8
   write : P → UInt16 → UInt8 → P
-  oam_read_blocked : P → Bool
-  oam_write_blocked : P → Bool
+  /-- `&mut self` in Rattle: the PPU catches up first, so the new PPU comes back too. -/
+  oam_read_blocked : P → P × Bool
+  oam_write_blocked : P → P × Bool
   vram : P → ByteArray
   set_vram : P → ByteArray → P
   oam : P → ByteArray
@@ -135,12 +136,17 @@ class PpuPort (P : Type) where
   load_palettes : P → ByteArray → ByteArray → P
   set_compat : P → Bool → P
   sync_ahead : P → UInt8 → P
+  /-- What a power cycle keeps of the old unit: the picture, which in Rattle is the host's
+  `Output`, not the PPU. A PPU without one keeps nothing. -/
+  carry_output : (fresh old : P) → P
 
 /-- The APU operations used by the bus and by power-on (`crates/apu`). -/
 class ApuPort (A : Type) where
   /-- `Apu::with_model(apu_model(config), wave)`. -/
   power_on : PowerOn → ByteArray → A
   post_boot : (cgb : Bool) → A
+  /-- `Apu::boot_handover`: from power-on to what the boot ROM hands over. -/
+  boot_handover : A → A
   read : A → UInt16 → UInt8
   write : A → UInt16 → UInt8 → A
   pcm12 : A → UInt8

@@ -6,18 +6,24 @@
 
 use crate::{Ppu, Video};
 
-pub fn bg_clear(p: &mut Ppu) {
+pub fn bg_clear(p: &mut Ppu)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.bg_clear (specs.ppu_abs.fifo p.old.fifo) } }
+{
     p.fifo.bg_read = 0;
     p.fifo.bg_size = 0;
 }
 
-pub fn ob_clear(p: &mut Ppu) {
+pub fn ob_clear(p: &mut Ppu)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.ob_clear (specs.ppu_abs.fifo p.old.fifo) } }
+{
     p.fifo.ob_read = 0;
     p.fifo.ob_size = 0;
 }
 
 /// A background row into the (empty) background FIFO: slots 0-7, as SameBoy fills them.
-pub fn push_bg_row(p: &mut Ppu, lo: u8, hi: u8, pal: u8, pri: bool, flip: bool) {
+pub fn push_bg_row(p: &mut Ppu, lo: u8, hi: u8, pal: u8, pri: bool, flip: bool)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.push_bg_row (specs.ppu_abs.fifo p.old.fifo) lo hi pal pri flip } }
+{
     p.fifo.bg_size = 8;
     p.fifo.bg_read = 0;
     let mut i: usize = 0;
@@ -32,7 +38,9 @@ pub fn push_bg_row(p: &mut Ppu, lo: u8, hi: u8, pal: u8, pri: bool, flip: bool) 
 
 /// The DMG window pixel-insertion glitch: one transparent pixel in front of the empty FIFO
 /// (SameBoy issue #278).
-pub fn insert_blank_bg(p: &mut Ppu) {
+pub fn insert_blank_bg(p: &mut Ppu)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.insert_blank_bg (specs.ppu_abs.fifo p.old.fifo) } }
+{
     p.fifo.bg_read = (p.fifo.bg_read + 7) & 7;
     let s = p.fifo.bg_read as usize;
     p.fifo.bg_px[s] = 0;
@@ -70,13 +78,17 @@ pub fn overlay_object_row(p: &mut Ppu, lo: u8, hi: u8, pal: u8, pri: bool, order
 }
 
 /// A colour of CGB palette RAM.
-fn ram_color(ram: &[u8; 64], pal: u8, px: u8) -> u16 {
+fn ram_color(ram: &[u8; 64], pal: u8, px: u8) -> u16
+    ensures { result ≡ specs.fifo_a.ram_color ram.now pal px }
+{
     let i = ((pal as usize) & 7) * 8 + (px as usize) * 2;
     ((ram[i] as u16) | ((ram[i + 1] as u16) << 8)) & 0x7FFF
 }
 
 /// The background colour of FIFO entry (palette `pal`, colour number `px`).
-fn bg_color(p: &Ppu, pal: u8, px: u8) -> u16 {
+fn bg_color(p: &Ppu, pal: u8, px: u8) -> u16
+    ensures { result ≡ specs.fifo_a.bg_color (specs.ppu_abs.core p.now) (specs.ppu_abs.fifo p.now.fifo) pal px }
+{
     if p.cgb && !p.cgb_dmg {
         return ram_color(&p.bg_pal, pal, px);
     }
@@ -84,7 +96,9 @@ fn bg_color(p: &Ppu, pal: u8, px: u8) -> u16 {
     if p.cgb { p.dmg_colors[shade as usize] } else { shade as u16 }
 }
 
-fn obj_color(p: &Ppu, pal: u8, px: u8) -> u16 {
+fn obj_color(p: &Ppu, pal: u8, px: u8) -> u16
+    ensures { result ≡ specs.fifo_a.obj_color (specs.ppu_abs.core p.now) (specs.ppu_abs.fifo p.now.fifo) pal px }
+{
     if p.cgb && !p.cgb_dmg {
         return ram_color(&p.obj_pal, pal, px);
     }
@@ -98,7 +112,9 @@ fn obj_color(p: &Ppu, pal: u8, px: u8) -> u16 {
 }
 
 /// The colour of the first pixel when the LCD repeats a line's start (DMG desync fill).
-pub fn bg_color0(p: &Ppu) -> u16 {
+pub fn bg_color0(p: &Ppu) -> u16
+    ensures { result ≡ specs.fifo_a.bg_color0 (specs.ppu_abs.core p.now) (specs.ppu_abs.fifo p.now.fifo) }
+{
     bg_color(p, 0, 0)
 }
 
@@ -173,7 +189,10 @@ pub fn render(p: &mut Ppu, video: &mut Video) {
 
 /// The fine-scroll adjustment at the line's start (positions -16..-9). Returns false when the
 /// pixel is swallowed.
-fn fine_scroll(p: &mut Ppu) -> bool {
+fn fine_scroll(p: &mut Ppu) -> bool
+    ensures keep { result ≡ specs.fifo_a.fine_scroll_result (specs.ppu_abs.fifo p.old.fifo) }
+    ensures pipeline { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_a.fine_scroll (specs.ppu_abs.fifo p.old.fifo) } }
+{
     let pos = p.fifo.position_in_line;
     if pos.wrapping_add(16) >= 8 {
         return true;

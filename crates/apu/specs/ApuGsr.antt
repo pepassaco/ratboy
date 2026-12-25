@@ -1,0 +1,630 @@
+-- Formal specification of the sound unit as a whole (crates/apu/src/gsr.rt and gsr/*.rt, derived
+-- from Gambatte-Speedrun r717 libgambatte/src/sound.cpp, sound/*.cpp and memory.cpp).
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleIntegers.Integer use modulo, neg_ℤ, pos, ℤ, ◌/ℤ◌, eqb_ℤ, leb_ℤ, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from Rattle.apu.specs.ApuState use
+    ApuCore, ApuEnvelope, ApuLength, ApuNoise, ApuSquare, ApuSweep, ApuWave
+from Rattle.apu.specs.ApuChannels use
+    apu_dac_on, apu_noise_output, apu_noise_quieten, apu_square_output, apu_wave_output, apu_noise_stop, apu_square_freq, apu_square_set_freq
+from Rattle.apu.specs.ApuUnits use
+    apu_dac_off, apu_due, apu_due_cd, apu_env_step, apu_env_trigger, apu_env_write_nr2,
+    apu_len_expired, apu_len_running, apu_len_step, apu_len_write_nr1, apu_len_write_nr4, apu_off, apu_wrap32
+from Rattle.apu.specs.ApuSquare use
+    apu_fresh, apu_noise_prescale, apu_noise_reset, apu_noise_shift, apu_noise_tap, apu_square_reset, apu_square_step_duty, apu_square_step_units,
+    apu_square_write_duty, apu_square_write_length, apu_square_write_nr1, apu_square_write_nr2,
+    apu_square_write_nr3, apu_wave_period, apu_wave_stop
+
+abbrev pub apu_byte : Option ℕ → ℕ
+apu_byte none = 0
+apu_byte (some v) = v
+
+abbrev pub apu_reg : ApuCore → ℕ → ℕ
+apu_reg g i = apu_byte (get_elem? g.regs i)
+
+abbrev pub apu_set_reg : ApuCore → ℕ → ℕ → ApuCore
+apu_set_reg g i v = record g { regs = set g.regs i v }
+
+abbrev pub apu_ch1_off : ApuCore → ApuCore
+apu_ch1_off g = record g { ch1 = record g.ch1 { master = false } }
+
+abbrev pub apu_shifted : ℤ → ℤ → ℤ
+apu_shifted cd delta = cond (eqb_ℤ cd apu_off) apu_off (apu_wrap32 (cd -ℤ delta))
+
+-- ---- Sweep
+
+abbrev pub apu_sweep_delta : ApuCore → ℕ
+apu_sweep_delta g = g.sweep.shadow / (2 ^ bit_and g.sweep.nr0 7)
+
+abbrev pub apu_sweep_next : ApuCore → ℕ
+apu_sweep_next g =
+    cond (eqb (bit_and g.sweep.nr0 8) 0)
+        ((g.sweep.shadow + apu_sweep_delta g) % 65536)
+        ((g.sweep.shadow + 65536 - apu_sweep_delta g) % 65536)
+
+abbrev pub apu_sweep_negated : ApuCore → ApuCore
+apu_sweep_negated g =
+    cond (eqb (bit_and g.sweep.nr0 8) 0) g (record g { sweep = record g.sweep { neg = true } })
+
+-- The unit after computing the next frequency: an overflow turns channel 1 off.
+abbrev pub apu_sweep_checked : ApuCore → ApuCore
+apu_sweep_checked g =
+    cond (eqb (bit_and (apu_sweep_next g) 2048) 0)
+        (apu_sweep_negated g)
+        (apu_ch1_off (apu_sweep_negated g))
+
+abbrev pub apu_sweep_cd : ApuCore → ℤ → ApuCore
+apu_sweep_cd g cd = record g { sweep = record g.sweep { cd = cd } }
+
+abbrev pub apu_sweep_store : ApuCore → ℕ → ApuCore
+apu_sweep_store g freq = record g {
+    sweep = record g.sweep { shadow = freq };
+    ch1 = apu_square_set_freq g.ch1 freq;
+}
+
+abbrev pub apu_sweep_apply : ApuCore → ℕ → ApuCore → ApuCore
+apu_sweep_apply before freq after =
+    cond (eqb (bit_and freq 2048) 0 && not (eqb (bit_and after.sweep.nr0 7) 0))
+        (apu_sweep_checked (apu_sweep_store after freq))
+        after
+
+abbrev pub apu_sweep_add_cd : ApuCore → ℕ → ApuCore
+apu_sweep_add_cd g steps = apu_sweep_cd g (apu_wrap32 (g.sweep.cd +ℤ pos (steps * 16384)))
+
+abbrev pub apu_sweep_period : ApuCore → ℕ
+apu_sweep_period g = bit_and (g.sweep.nr0 / 16) 7
+
+abbrev pub apu_sweep_event : ApuCore → ApuCore
+apu_sweep_event g =
+    cond (eqb (apu_sweep_period g) 0)
+        (apu_sweep_add_cd g 8)
+        (apu_sweep_add_cd
+            (apu_sweep_apply g (apu_sweep_next g) (apu_sweep_checked g))
+            (apu_sweep_period g))
+
+abbrev pub apu_step_sweep : ApuCore → ApuCore
+apu_step_sweep g =
+    cond (apu_due g.sweep.cd)
+        (apu_sweep_event (apu_sweep_cd g (apu_due_cd g.sweep.cd)))
+        (apu_sweep_cd g (apu_due_cd g.sweep.cd))
+
+abbrev pub apu_write_nr10 : ApuCore → ℕ → ApuCore
+apu_write_nr10 g value =
+    record (cond (g.sweep.neg && eqb (bit_and value 8) 0) (apu_ch1_off g) g) {
+        sweep = record g.sweep { nr0 = value };
+    }
+
+abbrev pub apu_trigger_time : ApuCore → ℕ → ℤ
+apu_trigger_time g period =
+    pos (((g.clk + 2 + cond g.cgb 2 0) / 16384 + period) * 16384 + 2) -ℤ pos g.clk
+
+abbrev pub apu_trigger_loaded : ApuCore → ApuCore
+apu_trigger_loaded g =
+    record g { sweep = record g.sweep { neg = false; shadow = apu_square_freq g.ch1.period } }
+
+abbrev pub apu_trigger_timed : ApuCore → ApuCore
+apu_trigger_timed g =
+    cond (eqb (apu_sweep_period g) 0 && eqb (bit_and g.sweep.nr0 7) 0)
+        (apu_sweep_cd g apu_off)
+        (apu_sweep_cd g
+            (apu_trigger_time g (cond (eqb (apu_sweep_period g) 0) 8 (apu_sweep_period g))))
+
+abbrev pub apu_trigger_checked : ApuCore → ApuCore
+apu_trigger_checked g = cond (eqb (bit_and g.sweep.nr0 7) 0) g (apu_sweep_checked g)
+
+abbrev pub apu_trigger_sweep : ApuCore → ApuCore
+apu_trigger_sweep g = apu_trigger_checked (apu_trigger_timed (apu_trigger_loaded g))
+
+-- ---- Steps
+
+abbrev pub apu_step_ch1 : ApuCore → ApuCore
+apu_step_ch1 g = record g { ch1 = apu_square_step_duty g.ch1 }
+
+abbrev pub apu_step_ch1_units : ApuCore → ApuCore
+apu_step_ch1_units g = record g { ch1 = apu_square_step_units g.ch1 }
+
+abbrev pub apu_step_square1 : ApuCore → ApuCore
+apu_step_square1 g = apu_step_ch1_units (apu_step_sweep (apu_step_ch1 g))
+
+abbrev pub apu_step_square2 : ApuCore → ApuCore
+apu_step_square2 g = record g { ch2 = apu_square_step_units (apu_square_step_duty g.ch2) }
+
+abbrev pub apu_wave_sampled : ApuCore → ApuWave → ℕ → ApuWave
+apu_wave_sampled g w at = record w {
+    cd = apu_wrap32 (w.cd +ℤ apu_wave_period w);
+    pos = at;
+    buf = apu_reg g (32 + at / 2);
+    just_read = true;
+}
+
+abbrev pub apu_wave_clock : ApuCore → ApuWave → ApuWave
+apu_wave_clock g w =
+    cond (apu_due w.cd)
+        (apu_wave_sampled g (record w { cd = apu_due_cd w.cd }) (bit_and ((w.pos + 1) % 256) 31))
+        (record w { cd = apu_due_cd w.cd })
+
+abbrev pub apu_wave_length : ApuWave → ApuWave
+apu_wave_length w =
+    cond (apu_due w.length.cd)
+        (apu_wave_stop (record w { length = apu_len_step w.length }))
+        (record w { length = apu_len_step w.length })
+
+abbrev pub apu_step_wave : ApuCore → ApuCore
+apu_step_wave g = record g {
+    ch3 = apu_wave_length (apu_wave_clock g (record g.ch3 { just_read = false }));
+}
+
+-- The counter's next step: the register is clocked when the selected bit rises.
+abbrev pub apu_noise_stepped : ApuNoise → ApuNoise
+apu_noise_stepped n = record n {
+    cd = apu_wrap32 (n.cd +ℤ apu_noise_prescale n.nr3);
+    counter = bit_and ((n.counter + 1) % 65536) 16383;
+}
+
+abbrev pub apu_noise_clocked : Bool → ApuNoise → ApuNoise
+apu_noise_clocked before n =
+    cond (not before && apu_noise_tap n.counter n.nr3 && (n.master || n.live))
+        (apu_noise_shift n)
+        n
+
+abbrev pub apu_noise_event : ApuNoise → ApuNoise
+apu_noise_event n =
+    apu_noise_clocked (apu_noise_tap n.counter n.nr3) (apu_noise_stepped n)
+
+abbrev pub apu_noise_counted : ApuNoise → ApuNoise
+apu_noise_counted n = record n { cd = apu_wrap32 (n.cd -ℤ pos 1) }
+
+abbrev pub apu_noise_clock : ApuNoise → ApuNoise
+apu_noise_clock n =
+    cond (leb_ℤ (apu_noise_counted n).cd (pos 0))
+        (apu_noise_event (apu_noise_counted n))
+        (apu_noise_counted n)
+
+abbrev pub apu_noise_units : ApuNoise → ApuNoise
+apu_noise_units n =
+    cond (apu_due n.length.cd)
+        (apu_noise_stop
+            (record n { env = apu_env_step n.env; length = apu_len_step n.length }))
+        (record n { env = apu_env_step n.env; length = apu_len_step n.length })
+
+abbrev pub apu_step_noise : ApuCore → ApuCore
+apu_step_noise g = record g { ch4 = apu_noise_units (apu_noise_clock g.ch4) }
+
+abbrev pub apu_advance_cc : ApuCore → ApuCore
+apu_advance_cc g = record g { clk = bit_and ((g.clk + 1) % 65536) 32767 }
+
+abbrev pub apu_step : ApuCore → ApuCore
+apu_step g =
+    apu_step_noise (apu_step_wave (apu_step_square2 (apu_step_square1 (apu_advance_cc g))))
+
+abbrev pub apu_phase : ApuCore → ApuCore
+apu_phase g = record g { dot_phase = not g.dot_phase }
+
+abbrev pub apu_tick_step : ApuCore → ApuCore
+apu_tick_step g =
+    cond (eqb g.skip 0) (apu_step g) (record g { skip = g.skip - 1 })
+
+abbrev pub apu_tick : ApuCore → ApuCore
+apu_tick g = cond g.dot_phase (apu_tick_step (apu_phase g)) (apu_phase g)
+
+-- ---- Register writes
+
+abbrev pub apu_trigger_phase : ApuCore → ℕ
+apu_trigger_phase g = cond (g.double_speed && g.lu_odd) 0 1
+
+abbrev pub apu_nr14_length : ApuCore → ℕ → ApuCore
+apu_nr14_length g value = record g { ch1 = apu_square_write_length g.ch1 value g.clk }
+
+abbrev pub apu_nr14_duty : ApuCore → ℕ → ApuCore
+apu_nr14_duty g value = record g {
+    ch1 = record (apu_square_write_duty g.ch1 value g.clk (apu_trigger_phase g) g.ch1.master) {
+        nr4 = bit_and value 127;
+    };
+}
+
+abbrev pub apu_nr14_env : ApuCore → ApuCore
+apu_nr14_env g = record g {
+    ch1 = record g.ch1 {
+        env = apu_env_trigger g.ch1.env g.clk;
+        master = not (apu_dac_off g.ch1.env.nr2);
+    };
+}
+
+abbrev pub apu_write_nr14 : ApuCore → ℕ → ApuCore
+apu_write_nr14 g value =
+    cond (eqb (bit_and value 128) 0)
+        (apu_nr14_duty (apu_nr14_length g value) value)
+        (apu_trigger_sweep (apu_nr14_env (apu_nr14_duty (apu_nr14_length g value) value)))
+
+abbrev pub apu_nr24_length : ApuCore → ℕ → ApuCore
+apu_nr24_length g value = record g {
+    ch2 = record (apu_square_write_length g.ch2 value g.clk) { nr4 = bit_and value 127 };
+}
+
+abbrev pub apu_nr24_env : ApuCore → ℕ → ApuCore
+apu_nr24_env g value =
+    cond (eqb (bit_and value 128) 0) g
+        (record g {
+            ch2 = record g.ch2 {
+                env = apu_env_trigger g.ch2.env g.clk;
+                master = not (apu_dac_off g.ch2.env.nr2);
+            };
+        })
+
+abbrev pub apu_nr24_duty : ApuCore → ℕ → ApuCore
+apu_nr24_duty g value = record g {
+    ch2 = apu_square_write_duty g.ch2 value g.clk (apu_trigger_phase g) g.ch2.master;
+}
+
+abbrev pub apu_write_nr24 : ApuCore → ℕ → ApuCore
+apu_write_nr24 g value = apu_nr24_duty (apu_nr24_env (apu_nr24_length g value) value) value
+
+abbrev pub apu_set_ch1 : ApuCore → ApuSquare → ApuCore
+apu_set_ch1 g s = record g { ch1 = s }
+
+abbrev pub apu_set_ch2 : ApuCore → ApuSquare → ApuCore
+apu_set_ch2 g s = record g { ch2 = s }
+
+abbrev pub apu_write_square : ApuCore → ℕ → ℕ → ApuCore
+apu_write_square g reg value =
+    cond (eqb reg 0) (apu_write_nr10 g value)
+    (cond (eqb reg 1) (apu_set_ch1 g (apu_square_write_nr1 g.ch1 value g.clk))
+    (cond (eqb reg 2) (apu_set_ch1 g (apu_square_write_nr2 g.ch1 value))
+    (cond (eqb reg 3) (apu_set_ch1 g (apu_square_write_nr3 g.ch1 value))
+    (cond (eqb reg 4) (apu_write_nr14 g value)
+    (cond (eqb reg 6) (apu_set_ch2 g (apu_square_write_nr1 g.ch2 value g.clk))
+    (cond (eqb reg 7) (apu_set_ch2 g (apu_square_write_nr2 g.ch2 value))
+    (cond (eqb reg 8) (apu_set_ch2 g (apu_square_write_nr3 g.ch2 value))
+    (cond (eqb reg 9) (apu_write_nr24 g value) g))))))))
+
+-- ---- The wave channel
+
+abbrev pub apu_copy_reg : ApuCore → ℕ → ℕ → ApuCore
+apu_copy_reg g dst src = apu_set_reg g dst (apu_reg g src)
+
+abbrev pub apu_corrupt_at : ApuCore → ℕ
+apu_corrupt_at g = bit_and (((g.ch3.pos + 1) % 256) / 2) 15
+
+abbrev pub apu_corrupt_block : ApuCore → ℕ → ApuCore
+apu_corrupt_block g block =
+    apu_copy_reg
+        (apu_copy_reg (apu_copy_reg (apu_copy_reg g 32 (32 + block)) 33 (33 + block)) 34 (34 + block))
+        35 (35 + block)
+
+abbrev pub apu_corrupt : ApuCore → ApuCore
+apu_corrupt g =
+    cond (ltb (apu_corrupt_at g) 4)
+        (apu_copy_reg g 32 (32 + apu_corrupt_at g))
+        (apu_corrupt_block g (bit_and (apu_corrupt_at g) 12))
+
+abbrev pub apu_set_ch3 : ApuCore → ApuWave → ApuCore
+apu_set_ch3 g w = record g { ch3 = w }
+
+abbrev pub apu_wave_nr4 : ApuWave → ℕ → ℕ → ApuWave
+apu_wave_nr4 w value clk =
+    record (cond (apu_len_expired w.length w.nr4 value clk)
+            (apu_wave_stop (record w { length = apu_len_write_nr4 w.length w.nr4 value 255 clk }))
+            (record w { length = apu_len_write_nr4 w.length w.nr4 value 255 clk })) {
+        nr4 = bit_and value 127;
+    }
+
+abbrev pub apu_wave_start : ApuCore → ℕ → ApuCore
+apu_wave_start g value = record g {
+    ch3 = record g.ch3 {
+        master = true;
+        pos = 0;
+        cd = apu_wrap32 (apu_wave_period g.ch3 +ℤ pos 3);
+    };
+}
+
+abbrev pub apu_wave_trigger : ApuCore → ℕ → ApuCore
+apu_wave_trigger g value =
+    apu_wave_start (cond (not g.cgb && eqb_ℤ g.ch3.cd (pos 1)) (apu_corrupt g) g) value
+
+abbrev pub apu_write_nr34_on : ApuCore → ℕ → ApuCore
+apu_write_nr34_on g value =
+    cond (eqb (bit_and value 128) 0 || not g.ch3.dac) g (apu_wave_trigger g value)
+
+abbrev pub apu_write_nr34 : ApuCore → ℕ → ApuCore
+apu_write_nr34 g value =
+    apu_write_nr34_on (apu_set_ch3 g (apu_wave_nr4 g.ch3 value g.clk)) value
+
+abbrev pub apu_wave_dac : ApuWave → ℕ → ApuWave
+apu_wave_dac w value =
+    cond (eqb (bit_and value 128) 0)
+        (apu_wave_stop (record w { dac = false }))
+        (record w { dac = true })
+
+abbrev pub apu_wave_shift : ℕ → ℕ
+apu_wave_shift code = cond (eqb code 0) 4 (code - 1)
+
+abbrev pub apu_write_wave : ApuCore → ℕ → ℕ → ApuCore
+apu_write_wave g reg value =
+    cond (eqb reg 10) (apu_set_ch3 g (apu_wave_dac g.ch3 value))
+    (cond (eqb reg 11)
+        (apu_set_ch3 g
+            (record g.ch3 { length = apu_len_write_nr1 value 255 g.ch3.nr4 g.clk }))
+    (cond (eqb reg 12)
+        (apu_set_ch3 g (record g.ch3 { shift = apu_wave_shift (bit_and (value / 32) 3) }))
+    (cond (eqb reg 13) (apu_set_ch3 g (record g.ch3 { nr3 = value }))
+    (cond (eqb reg 14) (apu_write_nr34 g value) g))))
+
+-- ---- The noise channel
+
+abbrev pub apu_set_ch4 : ApuCore → ApuNoise → ApuCore
+apu_set_ch4 g n = record g { ch4 = n }
+
+abbrev pub apu_noise_nr4 : ApuNoise → ℕ → ℕ → ApuNoise
+apu_noise_nr4 n value clk =
+    record (cond (apu_len_expired n.length n.nr4 value clk)
+            (apu_noise_stop (record n { length = apu_len_write_nr4 n.length n.nr4 value 63 clk }))
+            (record n { length = apu_len_write_nr4 n.length n.nr4 value 63 clk })) {
+        nr4 = bit_and value 127;
+    }
+
+abbrev pub apu_noise_enveloped : ApuNoise → ℕ → ApuNoise
+apu_noise_enveloped n clk =
+    record n { env = apu_env_trigger n.env clk; master = not (apu_dac_off n.env.nr2) }
+
+abbrev pub apu_noise_restart : ApuNoise → ApuNoise
+apu_noise_restart n =
+    cond n.master
+        (record n { reg = 32767; cd = apu_wrap32 (apu_noise_prescale n.nr3 +ℤ pos 4) })
+        n
+
+abbrev pub apu_noise_trigger : ApuNoise → ℕ → ApuNoise
+apu_noise_trigger n clk = apu_noise_quieten (apu_noise_restart (apu_noise_enveloped n clk))
+
+abbrev pub apu_write_nr44 : ApuCore → ℕ → ApuCore
+apu_write_nr44 g value =
+    cond (eqb (bit_and value 128) 0)
+        (apu_set_ch4 g (apu_noise_nr4 g.ch4 value g.clk))
+        (apu_set_ch4 g (apu_noise_trigger (apu_noise_nr4 g.ch4 value g.clk) g.clk))
+
+abbrev pub apu_noise_nr2 : ApuNoise → ℕ → ApuNoise
+apu_noise_nr2 n value =
+    cond (apu_dac_off value)
+        (apu_noise_stop (record n { env = apu_env_write_nr2 n.env value }))
+        (apu_noise_quieten (record n { env = apu_env_write_nr2 n.env value }))
+
+-- NR43: only the register changes, clocking the noise if the selected bit is higher.
+abbrev pub apu_noise_nr3 : ApuNoise → ℕ → ApuNoise
+apu_noise_nr3 n value =
+    apu_noise_clocked (apu_noise_tap n.counter n.nr3) (record n { nr3 = value })
+
+abbrev pub apu_write_noise : ApuCore → ℕ → ℕ → ApuCore
+apu_write_noise g reg value =
+    cond (eqb reg 16)
+        (apu_set_ch4 g
+            (record g.ch4 { length = apu_len_write_nr1 value 63 g.ch4.nr4 g.clk }))
+    (cond (eqb reg 17) (apu_set_ch4 g (apu_noise_nr2 g.ch4 value))
+    (cond (eqb reg 18) (apu_set_ch4 g (apu_noise_nr3 g.ch4 value))
+    (cond (eqb reg 19) (apu_write_nr44 g value) g)))
+
+-- ---- The CPU's view, NR52 power
+
+abbrev pub apu_write_channel : ApuCore → ℕ → ℕ → ApuCore
+apu_write_channel g reg value =
+    cond (ltb reg 10) (apu_write_square g reg value)
+        (cond (ltb reg 15) (apu_write_wave g reg value) (apu_write_noise g reg value))
+
+abbrev pub apu_write_on : ApuCore → ℕ → ℕ → ApuCore
+apu_write_on g reg value = apu_set_reg (apu_write_channel g reg value) reg value
+
+abbrev pub apu_write_off : ApuCore → ℕ → ℕ → ApuCore
+apu_write_off g reg value =
+    cond g.cgb g
+    (cond (eqb reg 1 || eqb reg 6)
+        (apu_set_reg (apu_write_square g reg (bit_and value 63)) reg (bit_and value 63))
+    (cond (eqb reg 11) (apu_write_wave g reg value)
+    (cond (eqb reg 16) (apu_write_noise g reg value) g)))
+
+-- NR52 off writes 0 to NR10-NR51, one register after the other.
+abbrev pub apu_zeros_0 : ApuCore → ApuCore
+apu_zeros_0 g =
+    apu_write_on (apu_write_on (apu_write_on (apu_write_on (apu_write_on (apu_write_on g 0 0) 1 0) 2 0) 3 0) 4 0) 5 0
+
+abbrev pub apu_zeros_1 : ApuCore → ApuCore
+apu_zeros_1 g =
+    apu_write_on (apu_write_on (apu_write_on (apu_write_on (apu_write_on (apu_write_on g 6 0) 7 0) 8 0) 9 0) 10 0) 11 0
+
+abbrev pub apu_zeros_2 : ApuCore → ApuCore
+apu_zeros_2 g =
+    apu_write_on (apu_write_on (apu_write_on (apu_write_on (apu_write_on (apu_write_on g 12 0) 13 0) 14 0) 15 0) 16 0) 17 0
+
+abbrev pub apu_zeros_3 : ApuCore → ApuCore
+apu_zeros_3 g =
+    apu_write_on (apu_write_on (apu_write_on (apu_write_on g 18 0) 19 0) 20 0) 21 0
+
+abbrev pub apu_write_zeros : ApuCore → ApuCore
+apu_write_zeros g = apu_zeros_3 (apu_zeros_2 (apu_zeros_1 (apu_zeros_0 g)))
+
+-- ---- The clock, DIV reset, speed switch, NR52
+
+abbrev pub apu_move_square : ApuSquare → ℤ → ApuSquare
+apu_move_square s delta = record s {
+    env = record s.env { cd = apu_shifted s.env.cd delta };
+    length = record s.length { cd = apu_shifted s.length.cd delta };
+}
+
+abbrev pub apu_move_clock : ApuCore → ℤ → ApuCore
+apu_move_clock g delta = record g {
+    clk = bit_and ((g.clk + modulo delta 65536) % 65536) 32767;
+    ch1 = apu_move_square g.ch1 delta;
+    ch2 = apu_move_square g.ch2 delta;
+    ch3 = record g.ch3 { length = record g.ch3.length { cd = apu_shifted g.ch3.length.cd delta } };
+    ch4 = record g.ch4 {
+        env = record g.ch4.env { cd = apu_shifted g.ch4.env.cd delta };
+        length = record g.ch4.length { cd = apu_shifted g.ch4.length.cd delta };
+    };
+    sweep = record g.sweep { cd = apu_shifted g.sweep.cd delta };
+}
+
+abbrev pub apu_late : ApuCore → ℕ
+apu_late g = cond (g.double_speed && g.lu_odd) 1 0
+
+abbrev pub apu_div_target : ApuCore → ℕ → ℤ
+apu_div_target g at =
+    pos (bit_and at 4294963200 + 2 * bit_and at 2048) -ℤ pos (apu_late g)
+
+abbrev pub apu_div_reset : ApuCore → ApuCore
+apu_div_reset g = apu_move_clock g (apu_div_target g (g.clk + apu_late g) -ℤ pos g.clk)
+
+abbrev pub apu_four_steps : ApuCore → ApuCore
+apu_four_steps g = apu_step (apu_step (apu_step (apu_step g)))
+
+abbrev pub apu_skipping : ApuCore → ApuCore
+apu_skipping g = record g { skip = 2 }
+
+abbrev pub apu_give_back : ApuCore → ApuCore
+apu_give_back g =
+    apu_move_clock g
+        (neg_ℤ (pos (bit_and g.clk 4095) /ℤ pos 2) -ℤ pos (cond g.lu_odd 1 0))
+
+abbrev pub apu_doubled : ApuCore → ApuCore
+apu_doubled g = record (apu_give_back (apu_skipping (apu_four_steps g))) { double_speed = true }
+
+abbrev pub apu_odd_step : ApuCore → ApuCore
+apu_odd_step g = cond g.lu_odd (apu_step g) g
+
+abbrev pub apu_halved : ApuCore → ApuCore
+apu_halved g =
+    record (apu_odd_step g) { lu_odd = not (apu_odd_step g).lu_odd; double_speed = false }
+
+abbrev pub apu_set_double_speed : ApuCore → Bool → ApuCore
+apu_set_double_speed g double_speed =
+    cond double_speed
+        (cond g.double_speed g (apu_doubled g))
+        (cond g.double_speed (apu_halved g) g)
+
+abbrev pub apu_reset_cc : ApuCore → ℕ → ℕ
+apu_reset_cc g at =
+    (bit_and at 4095
+        + 2 * bit_and (65535 - (at + 1 + cond g.double_speed 0 1) % 65536) 2048) % 65536
+
+abbrev pub apu_reset : ApuCore → ApuCore
+apu_reset g = record g {
+    clk = apu_reset_cc g ((g.clk + apu_late g) % 65536);
+    lu_odd = not g.double_speed;
+    ch1 = apu_square_reset g.ch1;
+    ch2 = apu_square_reset g.ch2;
+    sweep = record g.sweep { cd = apu_off };
+    ch3 = record g.ch3 { buf = 0 };
+    ch4 = apu_noise_reset g.ch4;
+}
+
+abbrev pub apu_powered : ApuCore → Bool → ApuCore
+apu_powered g on = record g { enabled = on }
+
+-- A length counter set back to the value `len` had.
+abbrev pub apu_kept : ApuLength → ApuLength → ℕ → ApuLength
+apu_kept now len clk = record now { count = apu_len_running len clk }
+
+-- On a DMG the four length counters keep the values they had before the writes of 0.
+abbrev pub apu_keep_lengths : ApuCore → ApuCore → ApuCore
+apu_keep_lengths before after = record after {
+    ch1 = record after.ch1 { length = apu_kept after.ch1.length before.ch1.length before.clk };
+    ch2 = record after.ch2 { length = apu_kept after.ch2.length before.ch2.length before.clk };
+    ch3 = record after.ch3 { length = apu_kept after.ch3.length before.ch3.length before.clk };
+    ch4 = record after.ch4 { length = apu_kept after.ch4.length before.ch4.length before.clk };
+}
+
+abbrev pub apu_no_count : ApuLength → ApuLength
+apu_no_count l = record l { count = 0 }
+
+-- On a CGB the four length counters are 0.
+abbrev pub apu_zero_lengths : ApuCore → ApuCore
+apu_zero_lengths g = record g {
+    ch1 = record g.ch1 { length = apu_no_count g.ch1.length };
+    ch2 = record g.ch2 { length = apu_no_count g.ch2.length };
+    ch3 = record g.ch3 { length = apu_no_count g.ch3.length };
+    ch4 = record g.ch4 { length = apu_no_count g.ch4.length };
+}
+
+abbrev pub apu_power_off : ApuCore → ApuCore
+apu_power_off g =
+    cond g.cgb
+        (apu_zero_lengths (apu_write_zeros g))
+        (apu_keep_lengths g (apu_write_zeros g))
+
+abbrev pub apu_write_power : ApuCore → Bool → ApuCore
+apu_write_power g true = cond g.enabled g (apu_powered (apu_reset g) true)
+apu_write_power g false = cond g.enabled (apu_powered (apu_power_off g) false) g
+
+-- ---- Reads
+
+abbrev pub apu_channel_on : ApuCore → ℕ → Bool
+apu_channel_on g i =
+    cond (eqb i 0) g.ch1.master
+        (cond (eqb i 1) g.ch2.master (cond (eqb i 2) g.ch3.master g.ch4.master))
+
+abbrev pub apu_status_bit : ApuCore → ℕ → ℕ → ℕ → ℕ
+apu_status_bit g i bit v = cond (apu_channel_on g i) (bit_or v bit) v
+
+abbrev pub apu_status : ApuCore → ℕ
+apu_status g =
+    apu_status_bit g 3 8 (apu_status_bit g 2 4 (apu_status_bit g 1 2 (apu_status_bit g 0 1 240)))
+
+abbrev pub apu_read_nr52 : ApuCore → ℕ
+apu_read_nr52 g = cond g.enabled (apu_status g) 112
+
+-- Bits that read as 1, $FF10-$FF2F.
+abbrev pub apu_read_mask : List ℕ
+apu_read_mask =
+    128 ∷ 63 ∷ 0 ∷ 255 ∷ 191 ∷ 255 ∷ 63 ∷ 0 ∷ 255 ∷ 191 ∷ 127 ∷ 255 ∷ 159 ∷ 255 ∷ 191 ∷ 255 ∷
+    255 ∷ 0 ∷ 0 ∷ 191 ∷ 0 ∷ 0 ∷ 112 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ 255 ∷ []
+
+abbrev pub apu_wave_at : ApuCore → ℕ → Option ℕ
+apu_wave_at g offset =
+    cond (not g.ch3.master) (some (32 + bit_and offset 15))
+        (cond (not g.cgb && not g.ch3.just_read) none (some (32 + bit_and (g.ch3.pos / 2) 15)))
+
+abbrev pub apu_read_wave : ApuCore → Option ℕ → ℕ
+apu_read_wave g none = 255
+apu_read_wave g (some at) = apu_reg g at
+
+abbrev pub apu_read_register : ApuCore → ℕ → ℕ
+apu_read_register g reg =
+    cond (leb 32 reg) (apu_read_wave g (apu_wave_at g (reg - 32)))
+        (cond (eqb reg 22) (apu_read_nr52 g)
+            (bit_or (apu_reg g reg) (apu_byte (get_elem? apu_read_mask reg))))
+
+abbrev pub apu_read : ApuCore → ℕ → ℕ
+apu_read g addr = cond (ltb addr 65296 || ltb 65343 addr) 255 (apu_read_register g (addr - 65296))
+
+-- ---- Writes by address
+
+abbrev pub apu_write_wave_at : ApuCore → Option ℕ → ℕ → ApuCore
+apu_write_wave_at g none value = g
+apu_write_wave_at g (some at) value = apu_set_reg g at value
+
+abbrev pub apu_write_register : ApuCore → ℕ → ℕ → ApuCore
+apu_write_register g reg value =
+    cond (leb 32 reg) (apu_write_wave_at g (apu_wave_at g (reg - 32)) value)
+    (cond (eqb reg 22) (apu_write_power g (not (eqb (bit_and value 128) 0)))
+    (cond g.enabled (apu_write_on g reg value) (apu_write_off g reg value)))
+
+abbrev pub apu_write : ApuCore → ℕ → ℕ → ApuCore
+apu_write g addr value =
+    cond (ltb addr 65296 || ltb 65343 addr) g (apu_write_register g (addr - 65296) value)
+
+-- ---- Outputs
+
+abbrev pub apu_rise : ℕ → ℕ
+apu_rise duty = cond (eqb (bit_and duty 3) 2) 5 (cond (eqb (bit_and duty 3) 3) 1 7)
+
+abbrev pub apu_square_pcm : ApuSquare → ℕ
+apu_square_pcm s =
+    cond (apu_fresh s (pos 2) && eqb s.pos (apu_rise s.duty)) 0 (apu_square_output s)
+
+abbrev pub apu_pcm12 : ApuCore → ℕ
+apu_pcm12 g = bit_or ((apu_square_pcm g.ch2 * 16) % 256) (apu_square_pcm g.ch1)
+
+abbrev pub apu_pcm34 : ApuCore → ℕ
+apu_pcm34 g = bit_or ((apu_noise_output g.ch4 * 16) % 256) (apu_wave_output g.ch3)

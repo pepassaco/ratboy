@@ -3,13 +3,15 @@ Joypad,Power}.lean) against crates/gb, through tools/consolecheck.
 
 Random bus reads and writes, joypad and serial activity, power cycles and hard resets go through
 the real crates/gb; the Lean model replays them and must print the same results and state hashes.
-The PPU and APU are not modelled: what they would answer, and HDMA's FF55, is taken from the Rattle run.
+The PPU and APU are not modelled: what they would answer is taken from the Rattle run. The DMA and HDMA
+functions are the model's own (Gb/Dma.lean, Gb/Hdma.lean).
 
     CONSOLECHECK       the Rattle tool (default as for timercheck)
     LEAN_CONSOLECHECK  the Lean executable (default lean/.lake/build/bin/ratboy-console-check)
     RATBOY_DIFF_CASES  cases (default 3000)
 
-The test is skipped if either executable is missing (the sandbox has no Lean).
+The test is skipped if either executable is missing (the sandbox has no Lean), and fails instead
+with RATBOY_REQUIRE_ROMS set.
 """
 import os
 import random
@@ -69,8 +71,17 @@ def serial_scene(rng):
             op(1, 0xFF01, 0), op(1, 0xFF0F, 0)]
 
 
+def hdma_scene(rng):
+    """HBlank or general DMA started with the LCD off or on, then the LCD switched."""
+    start = rng.choice((0x80, 0x80, 0x00)) | rng.randrange(0x80)
+    return [op(0, 0xFF40, rng.choice((0x00, 0x00, 0x91))), op(0, 0xFF51, rng.randrange(256)),
+            op(0, 0xFF53, rng.randrange(256)), op(0, 0xFF55, start), op(1, 0xFF55, 0),
+            op(0, 0xFF40, 0x91), op(1, 0xFF55, 0),
+            op(0, 0xFF55, rng.choice((0x00, 0x80, rng.randrange(256)))), op(1, 0xFF55, 0)]
+
+
 def operation(rng):
-    code = rng.choice((0,) * 10 + (1,) * 8 + (2, 2, 3, 3, 4, 4, 5, 6, 7, 8, 9, 9, 10, 10, 11))
+    code = rng.choice((0,) * 10 + (1,) * 8 + (2, 2, 3, 3, 4, 4, 5, 6, 7, 8, 9, 9, 10, 10, 11, 12, 12))
     a = address(rng)
     v = value(rng, a)
     if code == 4:
@@ -79,6 +90,9 @@ def operation(rng):
         v = rng.choice((1, 2, 3, 31, 32, 33, 255))
     elif code == 9:
         a = rng.randrange(0x10000) if rng.random() < 0.5 else rng.choice((0, 0x0101, 0x1F1F))
+        v = rng.randrange(256)
+    elif code == 12:
+        a = rng.randrange(162) | (rng.choice((0x00, 0x80, 0xC0, 0xD0, 0xE0, rng.randrange(256))) << 8)
         v = rng.randrange(256)
     elif code in (3, 5):
         v = rng.randrange(256)
@@ -97,7 +111,13 @@ def console_case(rng):
         ops += [op(0, 0xFF4C, 0x04), op(0, 0xFF50, 0x01), op(1, 0xFF6C, 0), op(1, 0xFF6B, 0)]
     count = rng.randrange(40, 160)
     while len(ops) < count:
-        ops += serial_scene(rng) if rng.random() < 0.03 else [operation(rng)]
+        pick = rng.random()
+        if pick < 0.03:
+            ops += serial_scene(rng)
+        elif pick < 0.05:
+            ops += hdma_scene(rng)
+        else:
+            ops.append(operation(rng))
     return head + struct.pack("<H", len(ops)), ops
 
 
@@ -108,12 +128,31 @@ def run(command, data):
     return done.stdout.decode("ascii").split("\n")[:-1]
 
 
+def same(rattle, model):
+    """Equal lines, where the Rattle side's "routes" may be ambiguous."""
+    a, b = rattle.split(" "), model.split(" ")
+    if len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        if x == y:
+            continue
+        # two characters, PPU then APU: X = either, O = changed some other way (not the write)
+        if len(x) == 2 and len(y) == 2 and set(x) <= set("WNXO") and set(y) <= set("WN"):
+            if all(p == q or p == "X" or (p == "O" and q == "N") for p, q in zip(x, y)):
+                continue
+        return False
+    return True
+
+
 class ConsoleDifferential(unittest.TestCase):
     def setUp(self):
         self.tool = tool_command("consolecheck")
         self.lean = lean_command("LEAN_CONSOLECHECK", "ratboy-console-check")
         if not self.tool or not self.lean:
-            self.skipTest("consolecheck or the Lean checker is not built")
+            missing = "consolecheck or the Lean checker is not built"
+            if os.environ.get("RATBOY_REQUIRE_ROMS"):
+                self.fail(missing)
+            self.skipTest(missing)
 
     def test_bus_power_joypad_serial(self):
         rng = random.Random(3)
@@ -129,7 +168,7 @@ class ConsoleDifferential(unittest.TestCase):
                 refused += 1
                 expected.append(real[line])
                 line += 1
-                replay += b"".join(op + bytes(7) for op in ops)
+                replay += b"".join(op + bytes(12) for op in ops)
                 continue
             expected.append(real[line].split("|", 1)[1])
             line += 1
@@ -141,7 +180,7 @@ class ConsoleDifferential(unittest.TestCase):
         self.assertEqual(line, len(real))
         model = run(self.lean, bytes(replay))
         for i, (a, b) in enumerate(zip(expected, model)):
-            if a != b:
+            if not same(a, b):
                 self.fail("line %d differs: rattle %r, lean %r" % (i, a, b))
         self.assertEqual(len(expected), len(model))
         self.assertLess(refused * 10, CASES + 10)

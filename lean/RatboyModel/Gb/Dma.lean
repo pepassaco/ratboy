@@ -28,6 +28,8 @@ class DmaPpu (P : Type) extends PpuPort P where
   oam_bug : P → UInt16 → UInt8 → P
   dot : P → P
   vblank_started : P → Bool
+  /-- Fills the frame buffer with one colour (`blit`). No default: a missing field is an error. -/
+  paint : P → UInt16 → P
   cc : P → UInt64
   irq_cc : P → UInt64
   irq_lines : P → P × UInt8
@@ -39,9 +41,10 @@ class ClockApu (A : Type) extends ApuPort A where
 
 variable {P A : Type}
 
-/-- r717 `intreq_.halted()`: HALT, or the CPU held by a speed switch's pause (`clock.rt` `held`). -/
+/-- r717 `intreq_.halted()`: HALT, a speed switch's pause, or STOP mode (`clock.rt` `held`). -/
 def held (gb : Gb P A) : Bool :=
-  gb.cpu.phase == .halted || (gb.cpu.phase == .stopped && decide (gb.switch_pause > 0))
+  gb.cpu.phase == .halted ||
+    (gb.cpu.phase == .stopped && (decide (gb.switch_pause > 0) || gb.stop_mode))
 
 namespace Dma
 

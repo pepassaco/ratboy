@@ -3,21 +3,92 @@
 //! The state after the boot ROM.
 #![dialect(Rust)]
 
-use super::Gsr;
+use super::units::OFF;
+use super::{Gsr, WAVE_RAM};
 
 impl Gsr {
-    /// For running without a boot ROM. r717 always runs one; see
-    /// docs/semantics-apu.md, "Post-boot state", for how these values were
-    /// obtained.
-    pub fn post_boot(cgb: bool) -> Gsr {
+    /// For running without a boot ROM: the unit as the boot ROM leaves it.
+    pub fn post_boot(cgb: bool) -> Gsr
+        ensures { specs.abs.core result ≡ specs.io.apu_post_boot cgb }
+    {
         let mut apu = Gsr::power_on(cgb, Gsr::default_wave_ram(cgb));
-        apu.write(0xFF26, 0x80);
-        apu.write(0xFF11, 0x80);
-        apu.write(0xFF12, 0xF3);
-        apu.write(0xFF25, 0xF3);
-        apu.write(0xFF24, 0x77);
-        apu.write(0xFF13, 0xC1);
-        apu.write(0xFF14, 0x87);
+        apu.boot_handover();
         apu
+    }
+
+    /// `n` calls of `tick` (a hand-over is at most a few thousand T-cycles).
+    fn ticks(&mut self, n: u32)
+        ensures { specs.abs.core self.new ≡ specs.io.apu_ticks n (specs.abs.core self.old) }
+    {
+        let mut left = n;
+        while left != 0 {
+            self.tick();
+            left = left.wrapping_sub(1);
+        }
+    }
+
+    /// `boot_handover`, then the time a boot with this cartridge header takes
+    /// longer (crates/gb/src/power.rt): `extra` T-cycles for the unit, of which
+    /// `chime` come after the chime's last trigger, all that channel 1's phase
+    /// sees.
+    pub fn boot_handover_after(&mut self, extra: u32, chime: u32)
+        ensures { specs.abs.core self.new ≡ specs.io.apu_handover_after (specs.abs.core self.old) extra chime }
+    {
+        self.boot_handover();
+        let mut early = *self;
+        self.ticks(extra);
+        early.ticks(chime);
+        self.ch1 = early.ch1;
+    }
+
+    /// Takes a unit fresh from power-on to the state the boot ROM hands over: its
+    /// register writes, then what has happened by $0100. The chime's envelope has
+    /// reached volume 0 (the channel stays on), and the clocks have moved on.
+    /// The values are those of a run of the DMG-B and CGB boot ROMs
+    /// (tests/test_apu_handover.py compares the two states); they agree with the
+    /// system counter the console starts from. A DMG boot ROM leaves wave RAM
+    /// as it powered up; the CGB's fills it with $00 $FF (cgb_boot.bin $0285).
+    pub fn boot_handover(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.io.apu_handover (specs.abs.core self.old) }
+    {
+        self.write(0xFF26, 0x80);
+        self.write(0xFF11, 0x80);
+        self.write(0xFF12, 0xF3);
+        self.write(0xFF25, 0xF3);
+        self.write(0xFF24, 0x77);
+        self.write(0xFF13, 0xC1);
+        self.write(0xFF14, 0x87);
+        self.ch1.env.cd = OFF;
+        self.ch1.env.volume = 0;
+        self.ch1.reloaded = true;
+        self.ch4.cd = 2;
+        self.ch4.counter = if self.cgb { 1930 } else { 2786 };
+        if self.cgb {
+            self.cc = 8016;
+            self.ch1.cd = 73;
+            self.ch1.pos = 6;
+            self.ch1.high = true;
+            self.regs[WAVE_RAM + 0] = 0x00;
+            self.regs[WAVE_RAM + 1] = 0xFF;
+            self.regs[WAVE_RAM + 2] = 0x00;
+            self.regs[WAVE_RAM + 3] = 0xFF;
+            self.regs[WAVE_RAM + 4] = 0x00;
+            self.regs[WAVE_RAM + 5] = 0xFF;
+            self.regs[WAVE_RAM + 6] = 0x00;
+            self.regs[WAVE_RAM + 7] = 0xFF;
+            self.regs[WAVE_RAM + 8] = 0x00;
+            self.regs[WAVE_RAM + 9] = 0xFF;
+            self.regs[WAVE_RAM + 10] = 0x00;
+            self.regs[WAVE_RAM + 11] = 0xFF;
+            self.regs[WAVE_RAM + 12] = 0x00;
+            self.regs[WAVE_RAM + 13] = 0xFF;
+            self.regs[WAVE_RAM + 14] = 0x00;
+            self.regs[WAVE_RAM + 15] = 0xFF;
+        } else {
+            self.cc = 9702;
+            self.ch1.cd = 11;
+            self.ch1.pos = 2;
+            self.ch1.high = false;
+        }
     }
 }

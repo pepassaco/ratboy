@@ -7,7 +7,7 @@
 //! (`--reference` against quick, state hashes) and `ratboy bench` ("same state") check them.
 
 use crate::render::{self, XPOS_END};
-use crate::Ppu;
+use crate::{PState, Ppu};
 
 /// `render::tile_word` by table.
 #[inline(always)]
@@ -46,8 +46,9 @@ pub fn whole_tiles(p: &mut Ppu) -> bool {
     let a = map_addr(p, last);
     p.reg1 = render::vram_at(p, a);
     p.nattrib = render::vram_at(p, a + 0x2000);
-    p.reg0 = render::tile_byte(p, false);
-    let r1 = render::tile_byte(p, true);
+    let t = render::tile_addr(p);
+    p.reg0 = render::vram_at(p, t);
+    let r1 = render::vram_at(p, t + 1);
     p.ntileword = tile_word(p.reg0, r1, p.nattrib);
     p.endx = (last + 8) as u8;
     // The pixels (from x0; `skip_pixels` moves `xpos` and shifts the sprite words).
@@ -58,45 +59,132 @@ pub fn whole_tiles(p: &mut Ppu) -> bool {
     true
 }
 
-/// The line's last tile (`xpos` 160 or more) when no sprite or window start falls in it and the
-/// budget covers it, at once, for a PPU that draws no pixels: `Tile::f0` (map fetch, latching
-/// the previous fetch), `f1`, `f2` (low byte), `f3`, `f4` (high byte, `ntileword`), `f5`, one
-/// pixel and one cycle each, cut short where `xpos` reaches 168 (`tile_inc`, `tile_f4` and
-/// `tile_f5` all end the line there, before taking that state's cycle), then `xpos_end`.
-/// Returns false (and changes nothing) when it does not apply.
-pub fn last_tile(p: &mut Ppu) -> bool {
-    let x0 = p.xpos as u32;
-    if x0 + 8 < XPOS_END || x0 >= XPOS_END || p.win_draw_state & render::WIN_DRAW_START != 0 {
+/// The fast path for the tile states, for a PPU that draws no pixels: from `Tile::f0`, a run of
+/// whole tiles (`whole_tiles`) or else the rest of the tile (`tile_steps`); from `Tile::f1` to
+/// `Tile::f5`, the rest of the tile. False (nothing changed) when neither applies; the state
+/// machine then runs the state itself.
+pub fn tile_state(p: &mut Ppu) -> bool {
+    let s: u32 = match p.state {
+        PState::Tile0 => 0,
+        PState::Tile1 => 1,
+        PState::Tile2 => 2,
+        PState::Tile3 => 3,
+        PState::Tile4 => 4,
+        PState::Tile5 => 5,
+        PState::Load0 => return sprite_load(p),
+        _ => return false,
+    };
+    if s == 5 && sprite_load(p) {
+        return true;
+    }
+    if s == 0 && p.win_draw_state & render::WIN_DRAW_START == 0 && whole_tiles(p) {
+        return true;
+    }
+    tile_steps(p, s)
+}
+
+/// A sprite fetch (`LoadSprites::f0` to `f5`) at once, from `Tile::f5` where the next sprite of
+/// the list starts at `xpos` (and sprites are on, or CGB), or from `LoadSprites::f0` itself.
+/// Every one of the six states takes one cycle and plots nothing: the sprite being fetched
+/// stands at `xpos` and `plot_pixel_if_no_sprite` waits for it; so `xpos` stays below `endx`
+/// and no window start can come up. `f0` reads the tile number from OAM, `f1` the attributes,
+/// `f2` and `f4` the row's two bytes, `f5` adds the sprite to those being drawn (the list entry
+/// is the one fetched: `current_sprite == next_sprite`). Needs the budget for all six states.
+pub fn sprite_load(p: &mut Ppu) -> bool {
+    let from_tile = p.state == PState::Tile5;
+    if p.win_draw_state & render::WIN_DRAW_START != 0 || p.cycles < 5 || p.xpos >= p.endx {
         return false;
     }
-    let r = XPOS_END - x0;
-    if p.cycles < (r as i64) - 1 || (p.sp_x[p.next_sprite as usize] as u32) < XPOS_END {
+    let next = p.next_sprite as usize;
+    if p.sp_x[next] != p.xpos || !(p.lcdc & 0x02 != 0 || p.cgb) {
+        return false;
+    }
+    if !from_tile && p.current_sprite as usize != next {
+        return false;
+    }
+    p.current_sprite = p.next_sprite;
+    let pos = p.sp_oampos[next] as usize;
+    p.reg1 = render::oam_at(p, pos + 2);
+    p.sp_attrib[next] = render::oam_at(p, pos + 3);
+    let a = render::sprite_row_addr(p);
+    p.reg0 = render::vram_at(p, a);
+    p.reg1 = render::vram_at(p, a + 1);
+    p.next_sprite = p.next_sprite + 1;
+    p.sp_word[next] = tile_word(p.reg0, p.reg1, p.sp_attrib[next]);
+    p.sp_x[next] = p.xpos;
+    p.cycles = p.cycles - 6;
+    p.state = PState::Tile5;
+    true
+}
+
+/// The tile states from `Tile::f<s>` on, as far as the budget and the tile go, at once, when no
+/// sprite or window start falls in the pixels they plot and no window start is pending. Each
+/// state plots one pixel and takes one cycle (`Tile::f5` loops, one pixel and cycle each):
+/// `f0` latches the previous fetch, sets `endx` and fetches the map entry, `f2` the low tile
+/// byte, `f4` the high byte (`ntileword`). A state runs while the budget is not negative, so
+/// with `c` cycles left, `c + 1` states run. The tile ends where `xpos` reaches `endx`: at 168
+/// the line ends there (`xpos_end`, before that state's cycle is taken), else `f5` goes on to
+/// `f0` (taking its cycle). `xpos` cannot reach `endx` before `f5` but at 168: a tile entered at
+/// `f<s>` holds at least `8 - s` pixels, or ends at 168. Returns false (nothing changed) when it
+/// does not apply.
+pub fn tile_steps(p: &mut Ppu, s: u32) -> bool {
+    if p.win_draw_state & render::WIN_DRAW_START != 0 || p.cycles < 0 {
+        return false;
+    }
+    let x = p.xpos as u32;
+    if x >= XPOS_END {
+        return false;
+    }
+    let e: u32 = if s == 0 { core::cmp::min(XPOS_END, x + 8) } else { p.endx as u32 };
+    if e <= x {
+        return false;
+    }
+    let pixels = e - x;
+    let room = (p.cycles as u64) + 1;
+    let n: u32 = if (pixels as u64) < room { pixels } else { room as u32 };
+    if (p.sp_x[p.next_sprite as usize] as u32) < x + n {
         return false;
     }
     let wx = p.wx as u32;
     let wy_hit = p.we_master || (p.wy2 == p.ly && p.lcdc & 0x20 != 0);
-    if wy_hit && wx < 167 && wx >= x0 {
+    if wy_hit && wx < 167 && wx >= x && wx < x + n {
         return false;
     }
-    // Tile::f0.
-    p.tileword = p.ntileword;
-    p.attrib = p.nattrib;
-    p.endx = XPOS_END as u8;
-    let a = map_addr(p, x0);
-    p.reg1 = render::vram_at(p, a);
-    p.nattrib = render::vram_at(p, a + 0x2000);
-    // Tile::f2 and Tile::f4, if the line lasts that long.
-    if r > 2 {
+    // The fetches of the states s .. s + n - 1.
+    let last = s + n - 1;
+    if s == 0 {
+        p.tileword = p.ntileword;
+        p.attrib = p.nattrib;
+        p.endx = e as u8;
+        let a = map_addr(p, x);
+        p.reg1 = render::vram_at(p, a);
+        p.nattrib = render::vram_at(p, a + 0x2000);
+    }
+    if s <= 2 && last >= 2 {
         p.reg0 = render::tile_byte(p, false);
     }
-    if r > 4 {
+    if s <= 4 && last >= 4 {
         let r1 = render::tile_byte(p, true);
         p.ntileword = tile_word(p.reg0, r1, p.nattrib);
     }
     // The pixels (`skip_pixels` moves `xpos`, shifts `tileword` and the sprite words).
-    render::skip_pixels(p, r);
-    p.cycles = p.cycles - ((r as i64) - 1);
-    render::xpos_end(p);
+    render::skip_pixels(p, n);
+    if n == pixels && e >= XPOS_END {
+        p.cycles = p.cycles - ((n as i64) - 1);
+        render::xpos_end(p);
+    } else if n == pixels {
+        p.cycles = p.cycles - (n as i64);
+        p.state = PState::Tile0;
+    } else {
+        p.cycles = p.cycles - (n as i64);
+        p.state = match core::cmp::min(s + n, 5) {
+            1 => PState::Tile1,
+            2 => PState::Tile2,
+            3 => PState::Tile3,
+            4 => PState::Tile4,
+            _ => PState::Tile5,
+        };
+    }
     true
 }
 

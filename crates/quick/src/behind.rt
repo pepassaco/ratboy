@@ -20,22 +20,65 @@ use crate::Quick;
 /// and draws at most one per dot (plus one left over), so 24 keeps every pixel.
 pub const CHUNK: u64 = 24;
 
+/// `x / m` for `m` a power of two (every divisor here is one: 1, 2, 256, a timer period), as a
+/// shift.
+#[inline(always)]
+#[total]
+pub fn div2(x: u64, m: u64) -> u64
+    requires { 1 ≤ m }
+    ensures { result ≡ specs.behind.div2 x m }
+{
+    // Callers pass constants or an M-cycle's or dot's length, so this is one shift.
+    match m {
+        1 => x,
+        2 => x >> 1,
+        4 => x >> 2,
+        8 => x >> 3,
+        16 => x >> 4,
+        64 => x >> 6,
+        256 => x >> 8,
+        1024 => x >> 10,
+        _ => x / m,
+    }
+}
+
+/// `x % m` for `m` a power of two.
+#[inline(always)]
+#[total]
+pub fn mod2(x: u64, m: u64) -> u64
+    requires { 1 ≤ m }
+    ensures { result ≡ specs.timer.mod2 x m }
+{
+    x & (m - 1)
+}
+
 /// The tick phase (ticks since power-on, modulo 256) at tick `t`.
-pub fn phase_at(gb: &Gb, q: &Quick, t: u64) -> u64 {
+#[total]
+pub fn phase_at(gb: &Gb, q: &Quick, t: u64) -> u64
+    ensures { result ≡ specs.behind.phase_at gb.now.tick_phase q.now.synced t }
+{
     ((gb.tick_phase as u64).wrapping_add(t.wrapping_sub(q.synced))) & 0xFF
 }
 
 /// How many ticks in `(a, a + len]` have a phase that is a multiple of `m` (2: dots, 256: the
 /// cartridge crystal), with `p` the phase at `a`.
-pub fn hits(p: u64, len: u64, m: u64) -> u64 {
-    let first = m - (p % m);
-    if len < first { 0 } else { 1 + (len - first) / m }
+#[total]
+pub fn hits(p: u64, len: u64, m: u64) -> u64
+    requires { 1 ≤ m }
+    ensures { result ≡ specs.behind.hits p len m }
+{
+    let first = m - mod2(p, m);
+    if len < first { 0 } else { 1 + div2(len - first, m) }
 }
 
-/// The tick of the `k`-th dot (k >= 1) after tick `now`, with `p` the phase at `now`.
-pub fn dot_tick(now: u64, p: u64, k: u64) -> u64 {
+/// The tick of the `k`-th dot (k >= 1) after tick `now`, with `p` the phase at `now`. Tick counts
+/// wrap, as the console's counter does.
+#[total]
+pub fn dot_tick(now: u64, p: u64, k: u64) -> u64
+    ensures { (1 ≤ k) → (now + 2 * k < 18446744073709551616) → result ≡ specs.behind.dot_tick now p k }
+{
     let first: u64 = if p & 1 == 0 { 2 } else { 1 };
-    now + first + 2 * (k - 1)
+    now.wrapping_add(first).wrapping_add(k.wrapping_sub(1).wrapping_mul(2))
 }
 
 /// Brings everything but the CPU and the APU to `counters.ticks`.
@@ -48,7 +91,7 @@ pub fn sync(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
     let len = now - q.synced;
     let p = gb.tick_phase as u64;
     let tpt: u64 = if gb.double_speed { 1 } else { 2 };
-    let nt = len / tpt;
+    let nt = div2(len, tpt);
     if !gb.stop_mode {
         if crate::timer::run(&mut gb.timer, nt) {
             gb.iflag = gb.iflag | 0x04;
@@ -57,11 +100,15 @@ pub fn sync(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
     }
     let dots = hits(p, len, 2);
     ppu_dots(q, gb, out, dots);
-    q.apu_owed = q.apu_owed + dots;
+    // STOP mode halts the clock the sound unit runs on (clock.rt `dot`).
+    if !gb.stop_mode {
+        q.apu_owed = q.apu_owed + dots;
+    }
     gb.tick_phase = ((p + len) & 0xFF) as u8;
     q.synced = now;
 }
 
+#[total]
 fn serial(gb: &mut Gb, nt: u64) {
     let mut i: u64 = 0;
     while i < nt && gb.serial.active {
@@ -73,13 +120,14 @@ fn serial(gb: &mut Gb, nt: u64) {
 }
 
 /// The cartridge crystal (once every 256 ticks) up to `counters.ticks`.
+#[total]
 pub fn cart_sync(q: &mut Quick, gb: &mut Gb) {
     let now = gb.counters.ticks;
     if now == q.cart_at {
         return;
     }
     let p = phase_at(gb, q, q.cart_at);
-    let n = hits(p, now - q.cart_at, 256);
+    let n = hits(p, now.wrapping_sub(q.cart_at), 256);
     let mut i: u64 = 0;
     while i < n {
         gb.cart.tick();
@@ -89,6 +137,7 @@ pub fn cart_sync(q: &mut Quick, gb: &mut Gb) {
 }
 
 /// The APU's owed dots.
+#[total]
 pub fn apu_flush(q: &mut Quick, gb: &mut Gb) {
     if q.apu_owed > 0 {
         gb.apu.run(q.apu_owed);
@@ -98,7 +147,10 @@ pub fn apu_flush(q: &mut Quick, gb: &mut Gb) {
 
 /// Dots until the PPU's next own event (an LCD event, the end of an LCD-off frame, or a held
 /// interrupt request coming due), at least 1.
-fn dots_to_event(gb: &Gb) -> u64 {
+#[total]
+fn dots_to_event(gb: &Gb) -> u64
+    ensures { 1 ≤ result }
+{
     let p = &gb.ppu;
     // Requests flagged since the last dot (by a register write) are taken at the next one.
     if p.irq != 0 {
@@ -108,7 +160,7 @@ fn dots_to_event(gb: &Gb) -> u64 {
     let mut best = DISABLED;
     if p.lcdc & 0x80 == 0 {
         let frame = if p.ds { FRAME_CYCLES * 2 } else { FRAME_CYCLES };
-        best = p.cc + frame.saturating_sub(p.off_cycles);
+        best = p.cc.wrapping_add(frame.saturating_sub(p.off_cycles));
     } else {
         let mut i: usize = 0;
         while i < NUM_EVENTS {
@@ -127,7 +179,8 @@ fn dots_to_event(gb: &Gb) -> u64 {
     if best <= p.cc {
         return 1;
     }
-    (best - p.cc + step - 1) / step
+    // `(best - cc) / step`, rounded up.
+    div2(best - p.cc - 1, step) + 1
 }
 
 /// `n` calls of `clock.rt`'s `dot` but for the APU tick, stepping straight to each PPU event.
@@ -166,15 +219,45 @@ pub fn after_dot(gb: &mut Gb, out: &mut Output) {
     }
 }
 
+/// The first LCD event at or after `ev` that can raise the STAT request, or move one that can.
+/// Requests come only from the events that call lcd.rt `flag_irq` (the one-shot STAT request,
+/// mode 1, LYC, mode 2, mode 0) and from register writes (caught up: `Ppu::irq`). The sprite map
+/// and WY2 events re-predict the mode-0 event (`mode3_cycles_change`), so they count while it is
+/// scheduled (or HBlank DMA's). The LY counter's own event (`ev_ly`) only moves LY, which a
+/// read sees caught up; HBlank DMA requests are not IF bits but count, to be safe.
+#[total]
+fn stat_event(pp: &ppu::Ppu, start: u64) -> u64 {
+    let mut ev = start;
+    let firing = [ppu::EV_ONESHOT_STATIRQ, ppu::EV_M1IRQ, ppu::EV_LYCIRQ, ppu::EV_M2IRQ, ppu::EV_M0IRQ, ppu::EV_HDMA];
+    let mut i: usize = 0;
+    while i < firing.len() {
+        if pp.ev[firing[i]] < ev {
+            ev = pp.ev[firing[i]];
+        }
+        i = i + 1;
+    }
+    if pp.ev[ppu::EV_M0IRQ] != DISABLED || pp.ev[ppu::EV_HDMA] != DISABLED {
+        if pp.ev[ppu::EV_SPRITEMAP] < ev {
+            ev = pp.ev[ppu::EV_SPRITEMAP];
+        }
+        if pp.ev[ppu::EV_ONESHOT_UPDATEWY2] < ev {
+            ev = pp.ev[ppu::EV_ONESHOT_UPDATEWY2];
+        }
+    }
+    ev
+}
+
 /// The first tick at or after which the CPU might see something new: an interrupt request in a
 /// source IE enables, a frame boundary, or a timer overflow sequence under way. Everything must be
 /// counted from `synced`, where the parts that are behind stand.
+#[total]
 pub fn next_event(gb: &Gb, q: &Quick) -> u64 {
     next_event_for(gb, q, gb.ie)
 }
 
 /// `next_event` as if IE were `ie`: with 0x1F, the first tick at or after which any IF bit may
 /// be set, so before it `iflag` is exact in every bit (it was at `synced`).
+#[total]
 pub fn next_event_for(gb: &Gb, q: &Quick, ie: u8) -> u64 {
     let now = q.synced;
     let p = gb.tick_phase as u64;
@@ -184,27 +267,18 @@ pub fn next_event_for(gb: &Gb, q: &Quick, ie: u8) -> u64 {
     let mut ev = DISABLED;
     if pp.lcdc & 0x80 == 0 {
         let frame = if pp.ds { FRAME_CYCLES * 2 } else { FRAME_CYCLES };
-        ev = pp.cc + frame.saturating_sub(pp.off_cycles);
+        ev = pp.cc.wrapping_add(frame.saturating_sub(pp.off_cycles));
     } else {
         ev = pp.ev[ppu::EV_M1IRQ];
         if ie & 0x02 != 0 {
-            let mut i: usize = 0;
-            while i < NUM_EVENTS {
-                if pp.ev[i] < ev {
-                    ev = pp.ev[i];
-                }
-                i = i + 1;
-            }
-            if pp.ev_ly < ev {
-                ev = pp.ev_ly;
-            }
+            ev = stat_event(pp, ev);
         }
     }
     if gb.ppu_irq_hold != 0 && gb.ppu_irq_due < ev {
         ev = gb.ppu_irq_due;
     }
     if ev != DISABLED {
-        let k = if ev <= pp.cc { 1 } else { (ev - pp.cc + step - 1) / step };
+        let k = if ev <= pp.cc { 1 } else { div2(ev - pp.cc - 1, step) + 1 };
         best = dot_tick(now, p, k);
     }
     // Requests flagged by a register write wait for the next dot's `take_ppu_irqs`.
@@ -214,18 +288,18 @@ pub fn next_event_for(gb: &Gb, q: &Quick, ie: u8) -> u64 {
     let tpt: u64 = if gb.double_speed { 1 } else { 2 };
     if ie & 0x04 != 0 && gb.timer.tac & 4 != 0 {
         let t = match crate::timer::until_overflow(&gb.timer) {
-            Some(n) => now + n * tpt,
-            None => now + 1,
+            Some(n) => now.wrapping_add(n.wrapping_mul(tpt)),
+            None => now.wrapping_add(1),
         };
         if t < best {
             best = t;
         }
     }
-    if gb.timer.reload != gb::timer::Reload::Idle && now + 1 < best {
-        best = now + 1;
+    if !matches!(gb.timer.reload, gb::timer::Reload::Idle) && now.wrapping_add(1) < best {
+        best = now.wrapping_add(1);
     }
     if ie & 0x08 != 0 && gb.serial.active {
-        let t = now + (gb.serial.left as u64) * tpt;
+        let t = now.wrapping_add((gb.serial.left as u64) * tpt);
         if t < best {
             best = t;
         }

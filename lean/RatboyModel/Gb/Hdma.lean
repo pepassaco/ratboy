@@ -133,15 +133,17 @@ def start (gb : Gb P A) (opcode : UInt8) : Gb P A :=
                            fetched := opcode, copying := true }
     ppu := DmaPpu.set_hdma_in_progress gb.ppu true }
 
-/-- The byte read from the source ($8000-$9FFF and $FE00-$FFFF read $FF). -/
-def source (gb : Gb P A) : UInt8 :=
-  if gb.hdma.src &&& 0xE000 == 0x8000 || decide (gb.hdma.src ≥ 0xFE00) then 0xFF
-  else read_other gb gb.hdma.src
+/-- `read_source`: what the DMA reads at `src`. Nothing drives VRAM's range, and $E000-$FFFF
+selects the cartridge RAM at $A000-$BFFF (TCAGBD 9.6.3). -/
+def read_source (gb : Gb P A) (src : UInt16) : UInt8 :=
+  if src &&& 0xE000 == 0x8000 then 0xFF
+  else if decide (src ≥ 0xE000) then gb.cart.read (src - 0x4000)
+  else read_other gb src
 
 /-- `copy_byte`. `bus::write_plain` of a VRAM address is the PPU's write. -/
 def copy_byte (gb : Gb P A) (oam_step : Bool) : Gb P A :=
   let src := gb.hdma.src
-  let v := source gb
+  let v := read_source gb src
   let gb := { gb with hdma := { gb.hdma with src := src + 1 } }
   let gb := if oam_step then Dma.step_during_hdma gb src v else gb
   let dst : UInt16 := 0x8000 ||| (gb.hdma.dst &&& 0x1FFF)

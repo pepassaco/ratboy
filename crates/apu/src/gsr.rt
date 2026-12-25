@@ -60,11 +60,16 @@ pub struct Gsr {
 impl Gsr {
     /// r717 `setInitState` with a boot ROM: APU off, registers clear, `cc` = 4
     /// when the CPU's counter reads 8 (initstate.cpp:1175, 1302).
-    pub fn power_on(cgb: bool, wave_ram: [u8; 16]) -> Gsr {
-        let mut regs = [0u8; 0x30];
-        for i in 0..16 {
-            regs[WAVE_RAM + i] = wave_ram[i];
-        }
+    pub fn power_on(cgb: bool, wave_ram: [u8; 16]) -> Gsr
+        ensures { specs.abs.core result ≡ specs.io.apu_power_on cgb wave_ram }
+    {
+        // 32 registers, then wave RAM (written out for the proofs).
+        let w = wave_ram;
+        let regs: [u8; 0x30] = [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11],
+            w[12], w[13], w[14], w[15],
+        ];
         Gsr {
             cgb,
             double_speed: false,
@@ -83,7 +88,9 @@ impl Gsr {
     }
 
     /// r717's power-on wave RAM (initstate.cpp, the $FF30 rows of `ffxxDump`).
-    pub fn default_wave_ram(cgb: bool) -> [u8; 16] {
+    pub fn default_wave_ram(cgb: bool) -> [u8; 16]
+        ensures { result ≡ specs.io.apu_wave_ram cgb }
+    {
         if cgb {
             [
                 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF,
@@ -98,7 +105,9 @@ impl Gsr {
     }
 
     /// Advances by one dot; the APU steps every second one.
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_tick (specs.abs.core self.old) }
+    {
         self.dot_phase = !self.dot_phase;
         if !self.dot_phase {
             if self.skip != 0 {
@@ -111,7 +120,9 @@ impl Gsr {
 
     /// One APU step: `cc` advances and everything due there happens. Within
     /// one channel the generator goes first, then sweep, envelope, length.
-    fn step(&mut self) {
+    fn step(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_step (specs.abs.core self.old) }
+    {
         self.cc = self.cc.wrapping_add(1) & 0x7FFF;
         self.step_square1();
         self.step_square2();
@@ -121,8 +132,11 @@ impl Gsr {
 
     /// Lengths, envelopes and the sweep are times on `cc`: moving `cc` by
     /// `delta` changes their distance. Generator phases move with `cc`.
-    fn move_clock(&mut self, delta: i32) {
-        self.cc = ((self.cc as i32).wrapping_add(delta) & 0x7FFF) as u16;
+    fn move_clock(&mut self, delta: i32)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_move_clock (specs.abs.core self.old) delta }
+    {
+        // Modulo $8000 only the low 16 bits of `delta` matter.
+        self.cc = self.cc.wrapping_add(delta as u16) & 0x7FFF;
         self.ch1.length.cd = shifted(self.ch1.length.cd, delta);
         self.ch2.length.cd = shifted(self.ch2.length.cd, delta);
         self.ch3.length.cd = shifted(self.ch3.length.cd, delta);
@@ -135,10 +149,12 @@ impl Gsr {
 
     /// r717 `PSG::divReset`: `cc` goes to the next multiple of $1000 if bit 11
     /// is set (the falling edge DIV's reset makes), else to the previous one.
-    pub fn div_reset(&mut self) {
-        let off: i32 = if self.double_speed && self.lu_odd { 1 } else { 0 };
-        let at = (self.cc as i32) + off;
-        let new = (at & !0xFFF) + 2 * (at & 0x800) - off;
+    pub fn div_reset(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_div_reset (specs.abs.core self.old) }
+    {
+        let off: u32 = if self.double_speed && self.lu_odd { 1 } else { 0 };
+        let at = (self.cc as u32) + off;
+        let new = (((at & 0xFFFF_F000) + 2 * (at & 0x800)) as i32) - (off as i32);
         self.move_clock(new - (self.cc as i32));
     }
 
@@ -151,14 +167,18 @@ impl Gsr {
     ///   half the steps since the last multiple of $1000, and `lastUpdate_ & 1`.
     /// - Leaving it, `lastUpdate_` goes back one cycle. From an odd value that
     ///   yields one more step.
-    pub fn set_double_speed(&mut self, double_speed: bool) {
+    pub fn set_double_speed(&mut self, double_speed: bool)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_set_double_speed (specs.abs.core self.old) double_speed }
+    {
         if double_speed == self.double_speed {
             return;
         }
         if double_speed {
-            for _ in 0..4 {
-                self.step();
-            }
+            // Four steps at once.
+            self.step();
+            self.step();
+            self.step();
+            self.step();
             self.skip = 2;
             let since = (self.cc & 0xFFF) as i32;
             let odd: i32 = if self.lu_odd { 1 } else { 0 };
@@ -173,7 +193,9 @@ impl Gsr {
     }
 
     /// r717 `PSG::reset`, at NR52 power-on.
-    fn reset(&mut self) {
+    fn reset(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_reset (specs.abs.core self.old) }
+    {
         let off: u16 = if self.double_speed && self.lu_odd { 1 } else { 0 };
         let at = self.cc.wrapping_add(off);
         let slow: u16 = if self.double_speed { 0 } else { 1 };
@@ -187,7 +209,9 @@ impl Gsr {
         self.ch4.reset();
     }
 
-    fn channel_on(&self, i: usize) -> bool {
+    fn channel_on(&self, i: usize) -> bool
+        ensures { result ≡ specs.gsr.apu_channel_on (specs.abs.core self.now) i }
+    {
         match i {
             0 => self.ch1.master,
             1 => self.ch2.master,
@@ -196,41 +220,54 @@ impl Gsr {
         }
     }
 
-    /// Digital output and DAC state of channel `i` (0-3).
-    fn output(&self, i: usize) -> (u8, bool) {
-        match i {
-            0 => (self.ch1.output(), self.ch1.env.dac_on()),
-            1 => (self.ch2.output(), self.ch2.env.dac_on()),
-            2 => (self.ch3.output(), self.ch3.dac),
-            _ => (self.ch4.output(), self.ch4.env.dac_on()),
-        }
-    }
-
-    pub fn levels(&self) -> Levels {
-        let mut ch = [0u8; 4];
+    /// The digital inputs of the four DACs (0 with a DAC off), NR50, NR51 and
+    /// which DACs are on.
+    pub fn levels(&self) -> Levels
+        ensures { specs.abs.levels result ≡ specs.io.apu_levels (specs.abs.core self.now) }
+    {
+        // Channel by channel (written out for the proofs).
+        let d1 = self.ch1.env.dac_on();
+        let d2 = self.ch2.env.dac_on();
+        let d3 = self.ch3.dac;
+        let d4 = self.ch4.env.dac_on();
+        let v1 = if d1 { self.ch1.output() } else { 0 };
+        let v2 = if d2 { self.ch2.output() } else { 0 };
+        let v3 = if d3 { self.ch3.output() } else { 0 };
+        let v4 = if d4 { self.ch4.output() } else { 0 };
         let mut dacs = 0u8;
-        for i in 0..4 {
-            let (value, dac) = self.output(i);
-            if dac {
-                ch[i] = value;
-                dacs |= 1u8 << i;
-            }
+        if d1 {
+            dacs |= 1;
         }
-        Levels { ch, nr50: self.regs[NR50], nr51: self.regs[NR51], dacs }
+        if d2 {
+            dacs |= 2;
+        }
+        if d3 {
+            dacs |= 4;
+        }
+        if d4 {
+            dacs |= 8;
+        }
+        Levels { ch: [v1, v2, v3, v4], nr50: self.regs[NR50], nr51: self.regs[NR51], dacs }
     }
 
     /// Channel 1 in the low nibble, channel 2 in the high one. r717 has no
     /// PCM registers; these are its generators' digital outputs.
-    pub fn pcm12(&self) -> u8 {
+    pub fn pcm12(&self) -> u8
+        ensures { result ≡ specs.gsr.apu_pcm12 (specs.abs.core self.now) }
+    {
         (self.ch2.pcm() << 4) | self.ch1.pcm()
     }
 
-    pub fn pcm34(&self) -> u8 {
+    pub fn pcm34(&self) -> u8
+        ensures { result ≡ specs.gsr.apu_pcm34 (specs.abs.core self.now) }
+    {
         (self.ch4.output() << 4) | self.ch3.output()
     }
 }
 
-fn shifted(cd: i32, delta: i32) -> i32 {
+fn shifted(cd: i32, delta: i32) -> i32
+    ensures { result ≡ specs.gsr.apu_shifted cd delta }
+{
     if cd == OFF {
         OFF
     } else {

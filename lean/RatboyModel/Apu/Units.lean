@@ -55,8 +55,9 @@ def Envelope.trigger (e : Envelope) (cc : UInt16) : Envelope × Bool :=
   let period : Int32 := i32u8 (e.nr2 &&& 7)
   let period := if period == 0 then 8 else period
   let period := if (cc + 2) &&& 0x7000 == 0 then period + 1 else period
-  let phase : Int32 := (i32u16 cc - 0x1000) &&& 0x7FFF
-  let e' := { e with cd := period * 0x8000 - phase, volume := e.nr2 >>> 4 }
+  let phase : Int32 := i32u16 ((cc - 0x1000) &&& 0x7FFF)
+  -- Every field written out: with `{ e with … }` the kernel recurses without end on an opaque `e`.
+  let e' : Envelope := { cd := period * 0x8000 - phase, nr2 := e.nr2, volume := e.nr2 >>> 4 }
   (e', !e'.dac_on)
 
 structure Length where
@@ -75,6 +76,10 @@ def Length.until_ (count cc : UInt16) : Int32 := (i32u16 count <<< 13) - i32u16 
 def Length.step (l : Length) : Length × Bool :=
   let (cd, d) := due l.cd
   if !d then ({ l with cd := cd }, false) else ({ l with cd := OFF, count := 0 }, true)
+
+/-- The counter's value at time `cc`, whether or not it is running. -/
+def Length.remaining (l : Length) (cc : UInt16) : UInt16 :=
+  if l.cd != OFF then ((l.cd + i32u16 (cc &&& 0x1FFF)) >>> 13).toInt16.toUInt16 else l.count
 
 /-- NRx1 write; `mask` is $3F, or $FF for the wave channel. -/
 def Length.write_nr1 (_l : Length) (value : UInt8) (mask : UInt16) (nr4 : UInt8) (cc : UInt16) : Length :=

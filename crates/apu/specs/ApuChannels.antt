@@ -1,0 +1,39 @@
+-- Formal specification of the sound channels' own small functions (crates/apu/src/gsr, derived from
+-- Gambatte-Speedrun r717 libgambatte/src/sound; sources cited there). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from Rattle.apu.specs.ApuState use ApuEnvelope, ApuNoise, ApuSquare, ApuWave
+
+-- NRx2 bits 3-7 power the channel's DAC.
+abbrev pub apu_dac_on : ℕ → Bool
+apu_dac_on nr2 = not (eqb (bit_and nr2 248) 0)
+
+abbrev pub apu_square_output : ApuSquare → ℕ
+apu_square_output s = cond (s.master && s.high) s.env.volume 0
+
+-- The frequency a pulse channel holds, from its period (2048 - frequency) * 2.
+abbrev pub apu_square_freq : ℕ → ℕ
+apu_square_freq period = (2048 + 65536 - period / 2) % 65536
+
+abbrev pub apu_square_period : ℕ → ℕ
+apu_square_period freq = (((2048 + 65536 - freq) % 65536) * 2) % 65536
+
+abbrev pub apu_square_set_freq : ApuSquare → ℕ → ApuSquare
+apu_square_set_freq s freq = record s { period = apu_square_period freq; reloaded = false }
+
+abbrev pub apu_wave_sample : ApuWave → ℕ
+apu_wave_sample w = cond (eqb (bit_and w.pos 1) 0) (w.buf / 16) (bit_and w.buf 15)
+
+abbrev pub apu_wave_output : ApuWave → ℕ
+apu_wave_output w = cond w.master (apu_wave_sample w / (2 ^ bit_and w.shift 7)) 0
+
+abbrev pub apu_noise_output : ApuNoise → ℕ
+apu_noise_output n = cond (eqb (bit_and n.reg 1) 0) n.env.volume 0
+
+abbrev pub apu_noise_stop : ApuNoise → ApuNoise
+apu_noise_stop n = record n { master = false; live = false; reg = 32767 }
+
+abbrev pub apu_noise_quieten : ApuNoise → ApuNoise
+apu_noise_quieten n = cond n.master n (record n { live = false })

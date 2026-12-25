@@ -26,6 +26,8 @@ structure Rtc where
   days_high : UInt8 := 0
   sub : UInt32 := 0
   latched : Latched := {}
+  /-- Whether the last write to $6000-$7FFF was $00. -/
+  armed : Bool := false
 deriving Repr, DecidableEq, Inhabited
 
 def Rtc.halted (r : Rtc) : Bool := r.days_high &&& 0x40 != 0

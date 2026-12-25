@@ -5,7 +5,7 @@ from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-�
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from Rattle.cart.specs.CartState use
-    CartWindow, Huc1, Mbc1, Mbc2, Mbc3, Mbc5, Mmm01, WIr, WNibble, WOpen, WRam, WRtc
+    CartWindow, Huc1, Mbc1, Mbc2, Mbc3, Mbc5, Mmm01, Rtc, WIr, WNibble, WOpen, WRam, WRtc
 from Rattle.cart.specs.CartRtc use latch
 
 -- The 8 KiB window at `bank` of a RAM of `len` bytes.
@@ -76,14 +76,21 @@ mbc2_window m addr = cond m.ram_enable (WNibble (bit_and addr 511)) WOpen
 -- ---- MBC3 and MBC30 ----
 
 abbrev pub mbc3_power_cycle : Mbc3 → Mbc3
-mbc3_power_cycle m = record m { ram_enable = false; bank = 1; select = 0 }
+mbc3_power_cycle m = record m {
+  ram_enable = false; bank = 1; select = 0; rtc = record m.rtc { armed = false };
+}
+
+-- A write to $6000-$7FFF: only $00 then $01 latches.
+abbrev pub mbc3_latch_write : Rtc → ℕ → Rtc
+mbc3_latch_write r v =
+    record (cond (r.armed && eqb v 1) (latch r) r) { armed = eqb v 0 }
 
 abbrev pub mbc3_write : Mbc3 → ℕ → ℕ → Mbc3
 mbc3_write m addr v =
     cond (eqb (addr / 8192) 0) (record m { ram_enable = eqb (bit_and v 15) 10 })
     (cond (eqb (addr / 8192) 1) (record m { bank = cond m.mbc30 v (bit_and v 127) })
     (cond (eqb (addr / 8192) 2) (record m { select = bit_and v 15 })
-    (cond m.has_rtc (record m { rtc = latch m.rtc }) m)))
+    (cond m.has_rtc (record m { rtc = mbc3_latch_write m.rtc v }) m)))
 
 abbrev pub mbc3_bank_high : Mbc3 → ℕ
 mbc3_bank_high m = cond (eqb m.bank 0) 1 m.bank

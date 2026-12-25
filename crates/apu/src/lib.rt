@@ -37,7 +37,9 @@ pub enum ApuModel {
 }
 
 impl ApuModel {
-    pub fn is_cgb(self) -> bool {
+    pub fn is_cgb(self) -> bool
+        ensures { result ≡ specs.abs.is_cgb self }
+    {
         match self {
             ApuModel::Dmg => false,
             _ => true,
@@ -117,21 +119,49 @@ pub enum Apu {
 
 impl Apu {
     /// The default core before anything ran. `cgb` picks CGB revision E.
-    pub fn power_on(cgb: bool) -> Apu {
+    pub fn power_on(cgb: bool) -> Apu
+        ensures { specs.abs.apu result ≡ specs.io.apu_power_on cgb (specs.io.apu_wave_ram cgb) }
+    {
         Apu::Gambatte(gsr::Gsr::power_on(cgb, gsr::Gsr::default_wave_ram(cgb)))
     }
 
     /// The default core with the given wave RAM (a property of the unit).
-    pub fn with_model(model: ApuModel, wave_ram: [u8; 16]) -> Apu {
+    pub fn with_model(model: ApuModel, wave_ram: [u8; 16]) -> Apu
+        ensures { specs.abs.apu result ≡ specs.io.apu_power_on (specs.abs.is_cgb model) wave_ram }
+    {
         Apu::Gambatte(gsr::Gsr::power_on(model.is_cgb(), wave_ram))
     }
 
+    /// Takes a unit fresh from power-on to the state the boot ROM hands over
+    /// (`Gsr::boot_handover`); the console's wave RAM is kept on a DMG.
+    pub fn boot_handover(&mut self)
+        ensures { specs.abs.apu self.new ≡ specs.io.apu_handover (specs.abs.apu self.old) }
+    {
+        match self {
+            Apu::Gambatte(a) => a.boot_handover(),
+        }
+    }
+
+    /// `boot_handover` for a cartridge whose boot takes longer
+    /// (`Gsr::boot_handover_after`).
+    pub fn boot_handover_after(&mut self, extra: u32, chime: u32)
+        ensures { specs.abs.apu self.new ≡ specs.io.apu_handover_after (specs.abs.apu self.old) extra chime }
+    {
+        match self {
+            Apu::Gambatte(a) => a.boot_handover_after(extra, chime),
+        }
+    }
+
     /// The default core as the boot ROM leaves it, for running without one.
-    pub fn post_boot(cgb: bool) -> Apu {
+    pub fn post_boot(cgb: bool) -> Apu
+        ensures { specs.abs.apu result ≡ specs.io.apu_post_boot cgb }
+    {
         Apu::Gambatte(gsr::Gsr::post_boot(cgb))
     }
 
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self)
+        ensures { specs.abs.apu self.new ≡ specs.gsr.apu_tick (specs.abs.apu self.old) }
+    {
         match self {
             Apu::Gambatte(a) => a.tick(),
         }
@@ -145,39 +175,51 @@ impl Apu {
         }
     }
 
-    pub fn div_reset(&mut self) {
+    pub fn div_reset(&mut self)
+        ensures { specs.abs.apu self.new ≡ specs.gsr.apu_div_reset (specs.abs.apu self.old) }
+    {
         match self {
             Apu::Gambatte(a) => a.div_reset(),
         }
     }
 
-    pub fn set_double_speed(&mut self, double_speed: bool) {
+    pub fn set_double_speed(&mut self, double_speed: bool)
+        ensures { specs.abs.apu self.new ≡ specs.gsr.apu_set_double_speed (specs.abs.apu self.old) double_speed }
+    {
         match self {
             Apu::Gambatte(a) => a.set_double_speed(double_speed),
         }
     }
 
-    pub fn read(&self, addr: u16) -> u8 {
+    pub fn read(&self, addr: u16) -> u8
+        ensures { result ≡ specs.gsr.apu_read (specs.abs.apu self.now) addr }
+    {
         match self {
             Apu::Gambatte(a) => a.read(addr),
         }
     }
 
-    pub fn write(&mut self, addr: u16, value: u8) {
+    pub fn write(&mut self, addr: u16, value: u8)
+        ensures { specs.abs.apu self.new ≡ specs.gsr.apu_write (specs.abs.apu self.old) addr value }
+    {
         match self {
             Apu::Gambatte(a) => a.write(addr, value),
         }
     }
 
     /// $FF76 on CGB hardware (r717 has no such register; the console decides).
-    pub fn pcm12(&self) -> u8 {
+    pub fn pcm12(&self) -> u8
+        ensures { result ≡ specs.gsr.apu_pcm12 (specs.abs.apu self.now) }
+    {
         match self {
             Apu::Gambatte(a) => a.pcm12(),
         }
     }
 
     /// $FF77.
-    pub fn pcm34(&self) -> u8 {
+    pub fn pcm34(&self) -> u8
+        ensures { result ≡ specs.gsr.apu_pcm34 (specs.abs.apu self.now) }
+    {
         match self {
             Apu::Gambatte(a) => a.pcm34(),
         }
@@ -187,9 +229,13 @@ impl Apu {
     /// (`levels` is computed only when asked for), and everything a tick
     /// updates is machine state that registers or PCM12/34 can show, so there
     /// is nothing to skip: behaviour and state are the same either way.
-    pub fn set_output(&mut self, _on: bool) {}
+    pub fn set_output(&mut self, _on: bool)
+        ensures { specs.abs.apu self.new ≡ specs.abs.apu self.old }
+    {}
 
-    pub fn levels(&self) -> Levels {
+    pub fn levels(&self) -> Levels
+        ensures { specs.abs.levels result ≡ specs.io.apu_levels (specs.abs.apu self.now) }
+    {
         match self {
             Apu::Gambatte(a) => a.levels(),
         }

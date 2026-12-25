@@ -38,11 +38,8 @@ structure Gsr where
 deriving DecidableEq
 
 def Gsr.power_on (cgb : Bool) (wave_ram : Vector UInt8 16) : Gsr :=
-  let regs : Vector UInt8 0x30 := Id.run do
-    let mut regs : Vector UInt8 0x30 := Vector.replicate 0x30 0
-    for i in [0:16] do
-      regs := regs.set! (WAVE_RAM + i) wave_ram[i]!
-    return regs
+  -- 32 registers, then wave RAM.
+  let regs : Vector UInt8 0x30 := Vector.replicate 32 (0 : UInt8) ++ wave_ram
   { cgb := cgb, double_speed := false, lu_odd := true, dot_phase := false, skip := 0, cc := 4,
     enabled := false, regs := regs, ch1 := Square.power_on, ch2 := Square.power_on,
     sweep := Sweep.power_on, ch3 := Wave.power_on, ch4 := Noise.power_on }
@@ -177,17 +174,17 @@ reading at that moment. -/
 def Gsr.wave_ram_index (g : Gsr) (offset : Nat) : Option Nat :=
   if !g.ch3.master then some (WAVE_RAM + (offset &&& 0x0F))
   else if !g.cgb && !g.ch3.just_read then none
-  else some (WAVE_RAM + (g.ch3.pos >>> 1).toNat)
+  else some (WAVE_RAM + ((g.ch3.pos >>> 1) &&& (0x0F : UInt8)).toNat)
 
 /-- DMG: retriggering one step before a read overwrites the start of wave RAM. -/
 def Gsr.corrupt_wave_ram (g : Gsr) : Gsr :=
   let at_ := (((g.ch3.pos + 1) >>> 1) &&& (0x0F : UInt8)).toNat
   if at_ < 4 then { g with regs := g.regs.set! WAVE_RAM g.regs[WAVE_RAM + at_]! }
   else
-    let block := at_ / 4 * 4   -- `at & !3`
+    let block := at_ &&& 12
     Id.run do
       let mut g := g
-      for k in [0:4] do
+      for k in [0, 1, 2, 3] do
         g := { g with regs := g.regs.set! (WAVE_RAM + k) g.regs[WAVE_RAM + block + k]! }
       return g
 
@@ -199,8 +196,7 @@ def Gsr.write_nr34 (g : Gsr) (value : UInt8) : Gsr :=
   if (value &&& 0x80 == 0) || !g.ch3.dac then g
   else
     let g := if !g.cgb && (g.ch3.cd == 1) then g.corrupt_wave_ram else g
-    let freq : Int32 := (i32u8 (value &&& 7) <<< 8) ||| i32u8 g.ch3.nr3
-    { g with ch3 := { g.ch3 with master := true, pos := 0, cd := 0x800 - freq + 3 } }
+    { g with ch3 := { g.ch3 with master := true, pos := 0, cd := g.ch3.period + 3 } }
 
 /-- NR30-NR34, by register index. -/
 def Gsr.write_wave (g : Gsr) (reg : Nat) (value : UInt8) : Gsr :=
@@ -222,8 +218,10 @@ def Gsr.step_noise (g : Gsr) : Gsr :=
   let n := { g.ch4 with cd := g.ch4.cd - 1 }
   let n :=
     if n.cd ≤ 0 then
-      let n := { n with cd := n.cd + period n.nr3 }
-      if n.master || n.live then n.shift else n
+      let n := { n with cd := n.cd + prescale n.nr3 }
+      let before := tap n.counter n.nr3
+      let n := { n with counter := (n.counter + 1) &&& 0x3FFF }
+      if !before && tap n.counter n.nr3 && (n.master || n.live) then n.shift else n
     else n
   let n := { n with env := n.env.step }
   let (len, expired) := n.length.step
@@ -239,7 +237,7 @@ def Gsr.write_nr44 (g : Gsr) (value : UInt8) : Gsr :=
   else
     let (env, off) := n.env.trigger g.cc
     let n := { n with env := env, master := !off }
-    let n := if n.master then { n with reg := 0x7FFF, cd := n.cd + 4 } else n
+    let n := if n.master then { n with reg := 0x7FFF, cd := prescale n.nr3 + 4 } else n
     { g with ch4 := n.quieten }
 
 /-- NR41-NR44, by register index. -/
@@ -250,7 +248,10 @@ def Gsr.write_noise (g : Gsr) (reg : Nat) (value : UInt8) : Gsr :=
     let (env, off) := g.ch4.env.write_nr2 value
     let n := { g.ch4 with env := env }
     { g with ch4 := if off then n.stop else n.quieten }
-  | 0x12 => { g with ch4 := { g.ch4 with nr3 := value, cd := 0, live := true } }
+  | 0x12 =>
+    let before := tap g.ch4.counter g.ch4.nr3
+    let n := { g.ch4 with nr3 := value }
+    { g with ch4 := if !before && tap n.counter value && (n.master || n.live) then n.shift else n }
   | 0x13 => g.write_nr44 value
   | _ => g
 
@@ -274,7 +275,7 @@ def shifted (cd delta : Int32) : Int32 := if cd == OFF then OFF else cd - delta
 distance. -/
 def Gsr.move_clock (g : Gsr) (delta : Int32) : Gsr :=
   { g with
-    cc := ((i32u16 g.cc + delta) &&& 0x7FFF).toInt16.toUInt16
+    cc := (g.cc + delta.toInt16.toUInt16) &&& 0x7FFF
     ch1 := { g.ch1 with length := { g.ch1.length with cd := shifted g.ch1.length.cd delta },
                         env := { g.ch1.env with cd := shifted g.ch1.env.cd delta } }
     ch2 := { g.ch2 with length := { g.ch2.length with cd := shifted g.ch2.length.cd delta },
@@ -286,9 +287,9 @@ def Gsr.move_clock (g : Gsr) (delta : Int32) : Gsr :=
 
 /-- r717 `PSG::divReset`. -/
 def Gsr.div_reset (g : Gsr) : Gsr :=
-  let off : Int32 := if g.double_speed && g.lu_odd then 1 else 0
-  let at_ := i32u16 g.cc + off
-  let new := (at_ &&& ~~~(0xFFF : Int32)) + 2 * (at_ &&& 0x800) - off
+  let off : UInt32 := if g.double_speed && g.lu_odd then 1 else 0
+  let at_ := g.cc.toUInt32 + off
+  let new := ((at_ &&& 0xFFFFF000) + 2 * (at_ &&& 0x800)).toInt32 - off.toInt32
   g.move_clock (new - i32u16 g.cc)
 
 /-- r717 `PSG::speedChange`. -/
@@ -328,23 +329,18 @@ def Gsr.channel_on (g : Gsr) (i : Nat) : Bool :=
   | 2 => g.ch3.master
   | _ => g.ch4.master
 
-/-- Digital output and DAC state of channel `i` (0-3). -/
-def Gsr.output (g : Gsr) (i : Nat) : UInt8 × Bool :=
-  match i with
-  | 0 => (g.ch1.output, g.ch1.env.dac_on)
-  | 1 => (g.ch2.output, g.ch2.env.dac_on)
-  | 2 => (g.ch3.output, g.ch3.dac)
-  | _ => (g.ch4.output, g.ch4.env.dac_on)
-
-def Gsr.levels (g : Gsr) : Levels := Id.run do
-  let mut ch : Vector UInt8 4 := Vector.replicate 4 0
-  let mut dacs : UInt8 := 0
-  for i in [0:4] do
-    let (value, dac) := g.output i
-    if dac then
-      ch := ch.set! i value
-      dacs := dacs ||| (1 <<< i.toUInt8)
-  return { ch := ch, nr50 := g.regs[NR50]!, nr51 := g.regs[NR51]!, dacs := dacs }
+def Gsr.levels (g : Gsr) : Levels :=
+  let d1 := g.ch1.env.dac_on
+  let d2 := g.ch2.env.dac_on
+  let d3 := g.ch3.dac
+  let d4 := g.ch4.env.dac_on
+  let v1 := if d1 then g.ch1.output else 0
+  let v2 := if d2 then g.ch2.output else 0
+  let v3 := if d3 then g.ch3.output else 0
+  let v4 := if d4 then g.ch4.output else 0
+  let dacs : UInt8 := (if d1 then 1 else 0) ||| (if d2 then 2 else 0) ||| (if d3 then 4 else 0)
+    ||| (if d4 then 8 else 0)
+  { ch := #v[v1, v2, v3, v4], nr50 := g.regs[NR50]!, nr51 := g.regs[NR51]!, dacs := dacs }
 
 /-- Channel 1 in the low nibble, channel 2 in the high one. -/
 def Gsr.pcm12 (g : Gsr) : UInt8 := (g.ch2.pcm <<< 4) ||| g.ch1.pcm

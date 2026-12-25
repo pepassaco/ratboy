@@ -45,15 +45,20 @@ No presets, no compatibility modes, no switches that change behaviour. It emulat
 **CGB = CPU CGB-C, DMG = DMG-B** (where the most hardware measurements exist). Test ROMs written for other
 revisions do not apply. Genuine hardware nondeterminism (power-on RAM contents and similar) is an explicit
 input with one documented default, not a mode.
-1. **Hardware evidence decides**: hardware test ROMs (Gambatte's hwtests measured on CGB-C/DMG-B, mooneye,
-   blargg, SameSuite, mealybug, acid2, AGE) and documented reverse engineering.
-2. **Gambatte-Speedrun r717 is the best available reference where hardware behaviour is unknown** (source
-   at `F:\ratboy-ref\gsr-r717`), and an outside comparison tool (the oracle) where it agrees with hardware.
+1. **Documented hardware behaviour is rule number one.** ratboy aims for a hardware-accurate design, so
+   hardware evidence decides: hardware test ROMs (Gambatte's hwtests measured on CGB-C/DMG-B, mooneye,
+   blargg, SameSuite, mealybug, acid2, AGE), documented hardware research and reverse engineering (Pan Docs
+   https://gbdev.io/pandocs/, Gekkio's gbctr https://gekkio.fi/files/gb-docs/gbctr.pdf, blargg's and
+   others' published hardware findings, the gbdev wiki). When hardware behaviour is documented, implement
+   it, even where no test ROM on disk checks it and even where Gambatte differs: write a directed test that
+   pins the documented behaviour, cite the source, and list the difference from r717 in `docs/oracle.md`.
+2. **Gambatte-Speedrun r717 is the reference only where hardware behaviour is unknown** (source at
+   `F:\ratboy-ref\gsr-r717`), and an outside comparison tool (the oracle) where it agrees with hardware.
    ratboy is GPL-2.0-only, so porting r717 code is allowed: every file that derives from it starts with a
    comment `// Derived from Gambatte-Speedrun r717 libgambatte/src/FILE (GPL-2.0-only), Copyright (C) 2007
    sinamas and contributors.` and `THIRD_PARTY_NOTICES.md` lists it.
-3. Pan Docs (https://gbdev.io/pandocs/) and Gekkio's gbctr (https://gekkio.fi/files/gb-docs/gbctr.pdf)
-   for explanations.
+3. If two hardware sources disagree, prefer a test measured on the target revision (CGB-C, DMG-B), then
+   the more specific and more recent research; record the disagreement in a comment.
 4. **Other emulators (SameBoy etc.) are not hardware evidence.** Use them only as hints; the optional
    hardware sound core (crates/apu src/hw*) came from SameBoy and is judged by hardware tests.
    If you port logic from SameBoy (MIT), say so in a comment and make sure `THIRD_PARTY_NOTICES.md`
@@ -90,6 +95,22 @@ Tests are Python `unittest` files `tests/test_*.py` that drive the built executa
 ROM or save file to the repository: it would be illegal to distribute. Games and boot ROMs live in WSL
 `~/rb/games` (`/games` in the sandbox), test ROMs in `F:\ratboy-roms`; a pre-commit hook
 (`tools/check-no-roms.py`) refuses binaries, ROM/save extensions and anything containing the Nintendo logo.
+
+## Working in the shared tree
+
+Many agents build the same tree at once, so one broken file blocks everyone.
+
+- Never leave an imported file broken. A new Lean module is imported from `lean/RatboyModel.lean` or
+  `lean/RatboyCheck.lean`, and a new spec module gets its `pub mod` line in `specs/Lib.antt`, only once it
+  builds and passes; keep work in progress in a file nothing imports, or in a private copy.
+- Lean: no global `macro`, `notation` or `syntax` (use `local`), and build structures with named fields
+  (`{ a := .., b := .. }`), not `⟨..⟩`, so a new field elsewhere does not break your proof.
+- Proofs use only the axioms `propext` and `Quot.sound`; CI rejects `Classical.choice` and `sorry`.
+  `beq_self_eq_true` on `UInt*` and `simp` on `if` conditions or `Bool` goals can pull in `Classical.choice`.
+- In `proofs/Invariants.antt`, every `from` line goes in the header block at the top (AnTT requires it), not next to
+  your new records; method invariants are named `impl-<Type>-<method>-given`.
+- Edit shared files (`lib.rt`, `Lib.antt`, `export.py`, `RatboyModel.lean`, docs) with targeted edits after
+  re-reading them, never by copying a whole file over the tree; merge private work back as a patch.
 
 ## Public wording
 

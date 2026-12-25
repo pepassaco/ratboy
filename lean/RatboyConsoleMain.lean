@@ -1,4 +1,5 @@
 /- ratboy formal model checks. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.Gb.Hdma
 import RatboyModel.Gb.Power
 import RatboyCheck.Trace
 /-! Replays `tools/consolecheck`'s operation streams on the Lean model of the console glue; the
@@ -17,8 +18,16 @@ structure OPpu where
   rd : UInt8 := 0
   rb : Bool := false
   wb : Bool := false
+  en : Bool := false
+  lcd : Bool := false
+  lcd_after : Bool := false
+  req : Bool := false
+  bank : UInt8 := 0
+  /-- The write of this operation reached `write`. -/
+  wrote : Bool := false
 
 structure OApu where
+  wrote : Bool := false
   rd : UInt8 := 0
   p12 : UInt8 := 0
   p34 : UInt8 := 0
@@ -31,9 +40,9 @@ instance : PpuPort OPpu where
   post_boot cgb _ _ _ := OPpu.new cgb
   read p _ := (p, p.rd)
   peek p _ := p.rd
-  write p _ _ := p
-  oam_read_blocked p := p.rb
-  oam_write_blocked p := p.wb
+  write p a _ := { p with wrote := true, lcd := if a == 0xFF40 then p.lcd_after else p.lcd }
+  oam_read_blocked p := (p, p.rb)
+  oam_write_blocked p := (p, p.wb)
   vram p := p.vram
   set_vram p v := { p with vram := v }
   oam p := p.oam
@@ -42,28 +51,50 @@ instance : PpuPort OPpu where
   load_palettes p _ _ := p
   set_compat p on := { p with compat := p.compat || (on && p.cgb) }
   sync_ahead p _ := p
+  carry_output fresh _ := fresh
 
 instance : ApuPort OApu where
   power_on _ _ := {}
   post_boot _ := {}
+  boot_handover a := a
   read a _ := a.rd
-  write a _ _ := a
+  write a _ _ := { a with wrote := true }
   pcm12 a := a.p12
   pcm34 a := a.p34
   div_reset a := a
 
+
+
+instance : DmaPpu OPpu where
+  take_hdma_request p := ({ p with req := false }, p.req)
+  enable_hdma p := { p with en := true }
+  disable_hdma p := { p with en := false }
+  hdma_enabled p := p.en
+  hdma_period p := (p, false)
+  lcd_on p := p.lcd
+  set_oam_dma p _ := p
+  dma_write p _ _ := p
+  vram_bank p := p.bank
+  set_hdma_in_progress p _ := p
+  set_halted p _ := p
+  set_stopped p _ := p
+  set_double_speed p _ := p
+  oam_bug p _ _ := p
+  dot p := p
+  vblank_started _ := false
+  cc _ := 0
+  irq_cc _ := 0
+  irq_lines p := (p, 0)
+  paint p _ := p
+
+instance : ClockApu OApu where
+  tick a := a
+  set_double_speed a _ := a
+
 abbrev M := Gb OPpu OApu
 
-/-- The DMA conflict paths are not reached (operation 10 stays in $FE00-$FEFF) and only `dma.reg`
-of the DMA state is compared; HDMA's FF55 comes with the oracle values. -/
-def hooks : BusHooks OPpu OApu where
-  in_conflict_area _ _ _ := false
-  conflict_read gb _ := (gb, 0xFF)
-  conflict_write gb _ _ := gb
-  dma_write gb v := { gb with dma := { gb.dma with reg := v } }
-  hdma_write gb _ _ := gb
-  lcd_turned_on gb := gb
-  take_ppu_irqs gb := gb
+/-- The real DMA and HDMA functions of the model. -/
+def hooks : BusHooks OPpu OApu := Hdma.hooks
 
 /-! ## The state as bytes (the same order as the tool) -/
 
@@ -100,13 +131,29 @@ def cpuBytes (gb : M) : ByteArray := Id.run do
 def reloadNo : Ratboy.Timer.Reload → UInt8
   | .Idle => 0 | .Overflowed => 1 | .Reloaded => 2
 
+def sourceNo : DmaSrc → UInt8
+  | .Off => 0 | .Rom => 1 | .Sram => 2 | .Vram => 3 | .Wram => 4 | .Invalid => 5
+
+def sourceOf (n : Nat) : DmaSrc :=
+  match n with
+  | 0 => .Off | 1 => .Rom | 2 => .Sram | 3 => .Vram | 4 => .Wram | _ => .Invalid
+
 def deviceBytes (gb : M) : ByteArray := Id.run do
   let t := gb.timer
   let mut o := putLe ByteArray.empty t.counter.toNat 2
   o := ⟨o.data ++ #[t.tima, t.tma, t.tac, reloadNo t.reload, t.reload_t]⟩
   o := putFlag o t.irq_sent
   let s := gb.serial
-  o := ⟨o.data ++ #[gb.dma.reg, s.sb, s.sc]⟩
+  let d := gb.dma
+  o := ⟨o.data ++ #[d.reg, d.pos, d.start_pos]⟩
+  o := putFlag o d.running
+  o := o.push (sourceNo d.src)
+  o := putFlag o d.halted_before
+  let h := gb.hdma
+  o := putLe (putLe o h.src.toNat 2) h.dst.toNat 2
+  o := (o.push h.ff55).push (match h.request with | .None => 0 | .Hblank => 1 | .General => 2)
+  o := putFlag o h.off_active
+  o := ⟨o.data ++ #[s.sb, s.sc]⟩
   o := putLe (putFlag o s.active) s.left.toNat 4
   o := putFlag (o.push s.cnt) s.fast
   return ⟨o.data ++ #[gb.joypad.select, gb.joypad.buttons, gb.joypad.lines]⟩
@@ -197,7 +244,10 @@ def consoleOp (gb : M) (code : Nat) (a : UInt16) (v : UInt8) : M × String :=
   | 8 => let (gb, ran) := settle gb true; (gb, s!" p{ran}")
   | 9 => (gb, boundary gb a v)
   | 10 => dmaAccess gb a v
-  | _ => ({ gb with double_speed := v &&& 1 != 0 }, "")
+  | 11 => ({ gb with double_speed := v &&& 1 != 0 }, "")
+  | _ => ({ gb with dma := { gb.dma with
+      pos := UInt8.ofNat ((a &&& 0xFF).toNat % 162), reg := (a >>> 8).toUInt8,
+      src := sourceOf (v.toNat % 6), running := v < 0xC0 } }, "")
 
 /-! ## Cases -/
 
@@ -212,6 +262,11 @@ def initData (seed : UInt8) : InitData :=
     io := pattern (seed + 3) 0x100, bg_pal := pattern (seed + 4) 0x40,
     obj_pal := pattern (seed + 5) 0x40 }
 
+def oamAt (gb : M) : UInt8 :=
+  if gb.dma.pos.toNat < 160 then gb.ppu.oam.get! gb.dma.pos.toNat else 0
+
+def routed (b : Bool) : String := if b then "W" else "N"
+
 def step (gb : M) : Read (M × String) := do
   let code ← u8
   let a ← u16
@@ -220,14 +275,24 @@ def step (gb : M) : Read (M × String) := do
   let apu : OApu := { rd := ← u8, p12 := ← u8, p34 := ← u8 }
   let rb ← u8
   let wb ← u8
-  let ff55 ← u8
-  let ppu : OPpu := { gb.ppu with rd := pread, rb := rb != 0, wb := wb != 0 }
-  let hdma : Hdma := { gb.hdma with ff55 := ff55 }
-  let gb : M := { gb with ppu := ppu, apu := apu, hdma := hdma }
+  let en ← u8
+  let lcd ← u8
+  let lcd_after ← u8
+  let req ← u8
+  let bank ← u8
+  let oam ← u8
+  let ppu : OPpu := { gb.ppu with
+    rd := pread, rb := rb != 0, wb := wb != 0, en := en != 0, lcd := lcd != 0,
+    lcd_after := lcd_after != 0, req := req != 0, bank := bank, wrote := false }
+  let ppu : OPpu :=
+    if gb.dma.pos.toNat < 160 then { ppu with oam := ppu.oam.set! gb.dma.pos.toNat oam } else ppu
+  let gb : M := { gb with ppu := ppu, apu := apu }
   let resets := gb.counters.resets
   let (gb, s) := consoleOp gb code.toNat a v
   let line := s ++ stateLine gb
-  pure (gb, if gb.counters.resets != resets then line ++ ppuLine gb else line)
+  let line := if gb.counters.resets != resets then line ++ ppuLine gb else line
+  let line := if code == 0 then line ++ s!" {routed gb.ppu.wrote}{routed gb.apu.wrote}" else line
+  pure (gb, if code.toNat ≤ 1 && gb.dma.busy then line ++ s!" o{(oamAt gb).toNat}" else line)
 
 def consoleCase : Read (Array String) := do
   let cgb ← u8
@@ -243,7 +308,7 @@ def consoleCase : Read (Array String) := do
   let config : PowerOn := { model := if cgb != 0 then .Cgb else .Dmg, counter := counter }
   match Ratboy.Cart.Cart.new (image cart_type ram_code cgb_flag rom_seed) with
   | .error _ =>
-    for _ in [0:count.toNat * 11] do
+    for _ in [0:count.toNat * 16] do
       let _ ← u8
     pure #["refused\n"]
   | .ok cart =>

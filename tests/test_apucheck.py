@@ -9,13 +9,15 @@ Every line holds the whole saved state, PCM12/34, the levels and the reads of $F
     LEAN_APUCHECK  the Lean executable (default lean/.lake/build/bin/ratboy-apu-check)
     RATBOY_DIFF_CASES  cases per stream (default 3000)
 
-The test is skipped if either executable is missing (the sandbox has no Lean).
+The test is skipped if either executable is missing (the sandbox has no Lean), and fails instead
+with RATBOY_REQUIRE_ROMS.
 """
 import os
 import random
 import struct
 import unittest
 
+from harness import missing
 from test_timercheck import compare, lean_command, tool_command
 
 CASES = int(os.environ.get("RATBOY_DIFF_CASES", "3000"))
@@ -132,7 +134,7 @@ class ApuDifferential(unittest.TestCase):
         self.tool = tool_command("apucheck")
         self.lean = lean_command("LEAN_APUCHECK", "ratboy-apu-check")
         if not self.tool or not self.lean:
-            self.skipTest("apucheck or the Lean checker is not built")
+            missing(self, "apucheck or the Lean checker is not built")
 
     def test_operations(self):
         data = apu_stream(random.Random(3), CASES)

@@ -58,7 +58,10 @@ pub fn parse_list(text: &str) -> Option<Vec<(u64, u64)>> {
     Some(out)
 }
 
-/// Between instructions, as the oracle samples: about to fetch, or halted, stopped, stalled.
+/// Between instructions, as the oracle samples: about to fetch, or halted, stopped, stalled, or
+/// locked by an illegal opcode (r717 `Memory::freeze` halts the CPU for good; no fetch would ever
+/// come again, so without this a run with `--dump` would not end, nor would a movie's events,
+/// a power cycle among them, be applied).
 pub fn boundary(gb: &Gb) -> bool {
     if !gb.powered {
         return false;
@@ -66,7 +69,7 @@ pub fn boundary(gb: &Gb) -> bool {
     if gb.hdma.copying {
         return gb.hdma.resume;
     }
-    gb::power::at_boundary(gb) && !gb.cpu.locked()
+    gb::power::at_boundary(gb)
 }
 
 /// At a fetch with an interrupt about to be dispatched, or an HDMA/GDMA request about to be

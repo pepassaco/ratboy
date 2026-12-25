@@ -124,6 +124,7 @@ def put_noise (out : List UInt8) (n : Noise) : List UInt8 :=
   let out := put_env out n.env
   let out := put_len out n.length
   let out := out ++ [n.nr3]
+  let out := u16_ out n.counter
   let out := u16_ out n.reg
   let out := i32_ out n.cd
   let out := b_ out n.live
@@ -133,12 +134,13 @@ def get_noise : R Noise := do
   let env ← get_env
   let length ← get_len
   let nr3 ← R.u8
+  let counter ← R.u16
   let reg ← R.u16
   let cd ← R.i32
   let live ← R.b
   let nr4 ← R.u8
   let master ← R.b
-  pure { env, length, nr3, reg, cd, live, nr4, master }
+  pure { env, length, nr3, counter, reg, cd, live, nr4, master }
 
 def put_gsr (out : List UInt8) (g : Gsr) : List UInt8 :=
   let out := b_ (b_ (b_ (b_ out g.cgb) g.double_speed) g.lu_odd) g.dot_phase

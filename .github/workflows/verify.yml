@@ -1,0 +1,184 @@
+name: Verify ratboy (Lean model, Rattle checks, differential tests)
+# The whole formal-verification pipeline, on every push to main. Builds the Lean model and its axiom
+# audits, runs the SM83 vector checker, builds every Rattle check tool with the pinned compiler, then
+# runs every differential test (tests/test_*check.py) against them. Pull requests are covered by
+# lean.yml (Lean only) and test.yml (Rattle only); this run is the cross-check of both.
+# A test that is skipped fails the job: each differential test must actually compare.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+# Pushes to main all run; a manual run never cancels another.
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    # Lean install and build (~10 min cold), Rattle toolchain and five tool builds (each one compile),
+    # the 500,000-case SM83 check, and the differential tests (3,000 cases per stream, several minutes).
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # ---- Lean: the same elan setup and cache as .github/workflows/lean.yml ----
+      - name: Cache elan and the Lake build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.elan
+            lean/.lake
+          key: lean-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}
+      - name: Install elan and the pinned toolchain
+        run: |
+          set -euo pipefail
+          if [[ ! -x "$HOME/.elan/bin/elan" ]]; then
+            curl -sSfL --retry 8 --retry-delay 5 --retry-all-errors \
+              https://raw.githubusercontent.com/leanprover/elan/36ddaff586712bd1b667caf5ee2a55137eb5a89a/elan-init.sh \
+              -o "$RUNNER_TEMP/elan-init.sh"
+            sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(tr -d '\r\n' < lean/lean-toolchain)"
+
+      # Every default target (RatboyModel, RatboyCheck with its four axiom audits imported, and the
+      # checkers), plus ratboy-console-check, which is not a default target but is the one
+      # tests/test_consolecheck.py runs.
+      - name: Build the Lean model, its axiom audits and every checker (lake build)
+        working-directory: lean
+        run: |
+          set -euo pipefail
+          "$HOME/.elan/bin/lake" build
+          "$HOME/.elan/bin/lake" build ratboy-console-check
+          for exe in ratboy-cpu-check ratboy-timer-check ratboy-cart-check ratboy-apu-check \
+                     ratboy-console-check ratboy-dma-check; do
+            test -x ".lake/build/bin/$exe"
+          done
+
+      # Each audit file is elaborated on its own so its #print output is in the log. The only axioms
+      # allowed are propext and Quot.sound: sorryAx, Classical.choice or any other axiom fails the job.
+      - name: Axiom audits (only propext and Quot.sound)
+        working-directory: lean
+        run: |
+          set -euo pipefail
+          audited=0
+          for f in RatboyCheck/Axioms*.lean; do
+            echo "== $f"
+            "$HOME/.elan/bin/lake" env lean "$f" 2>&1 | tee "$RUNNER_TEMP/audit.log"
+            python3 - "$f" "$RUNNER_TEMP/audit.log" <<'PY'
+          import re, sys
+          name, log = sys.argv[1], open(sys.argv[2]).read()
+          if "declaration uses 'sorry'" in log:
+              print(f"::error file=lean/{name}::a declaration uses sorry"); sys.exit(1)
+          bad = set()
+          for m in re.finditer(r"depends on axioms: \[([^\]]*)\]", log):
+              bad |= {a.strip() for a in m.group(1).split(",")} - {"propext", "Quot.sound", ""}
+          if bad:
+              print(f"::error file=lean/{name}::axioms other than propext/Quot.sound: {sorted(bad)}"); sys.exit(1)
+          if "axioms" not in log:
+              print(f"::error file=lean/{name}::the audit printed nothing"); sys.exit(1)
+          PY
+            audited=$((audited + 1))
+          done
+          test "$audited" -ge 4
+
+      # ---- The SM83 vector checker: the same data and command as lean.yml ----
+      - name: Cache the pinned test data
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/roms
+          key: test-roms-${{ hashFiles('tools/fetch-test-roms.sh') }}
+      - name: Fetch the pinned SingleStepTests sm83 vectors
+        run: bash tools/fetch-test-roms.sh "$RUNNER_TEMP/roms"
+      - name: Run the Lean SM83 vector checker (all 500,000 cases)
+        working-directory: lean
+        run: ./.lake/build/bin/ratboy-cpu-check "$RUNNER_TEMP/roms/sm83/v1"
+
+      # ---- Rattle: the pinned compiler, and the check tools built as tools/build.sh does ----
+      - name: Fetch pinned Rattle toolchain
+        run: |
+          grep -qw avx2 /proc/cpuinfo
+          bash tools/ci/preview-toolchain.sh "$RUNNER_TEMP/toolchain"
+          test -x "$RUNNER_TEMP/toolchain/rattle/build/rattle"
+      # The same rb_build and deps_of as .github/workflows/test.yml, with the sandbox removed.
+      # Each tool is built with the crates it links (tools/build.sh's arguments for it).
+      - name: Build cpucheck and the differential check tools
+        run: |
+          set -euo pipefail
+          R="$RUNNER_TEMP/toolchain/rattle"
+          libs="$R/library"
+          B="$RUNNER_TEMP/build"
+          mkdir -p "$B"
+          LIB="core=$libs/core/src/lib.rt os=$libs/os/src/lib.rt,core access=$libs/access/src/lib.rt,core,os heap=$libs/heap/src/lib.rt,core,access,os global=$libs/global/src/lib.rt,core alloc=$libs/alloc/src/lib.rt,core,global std=$libs/std/src/lib.rt,core,access,alloc,global,heap,os"
+
+          rb_build() { # OUTPUT NAME CRATE-SPECS..
+            local out=$1 name=$2
+            shift 2
+            mkdir -p "$(dirname "$out")"
+            "$R/build/rattle" build --unproved --library-crates core,os,access,heap,global,alloc,std \
+              --crate-name "$name" --output "$out" $LIB "$@"
+          }
+          deps_of() { # NAME: its spec and its dependencies' specs, dependencies first
+            python3 -I - tools/crates.txt "$1" <<'PY'
+          import sys
+          spec = {}
+          for line in open(sys.argv[1]):
+              line = line.strip()
+              if line and not line.startswith('#'):
+                  name, rest = line.split('=', 1)
+                  spec[name] = rest
+          out = []
+          def visit(n):
+              if n in out or n not in spec:
+                  return
+              for d in spec[n].split(',')[1:]:
+                  visit(d)
+              out.append(n)
+          visit(sys.argv[2])
+          print(' '.join('%s=%s' % (n, spec[n]) for n in out))
+          PY
+          }
+
+          # Each tool with the crates it links, as tools/build.sh arranges them.
+          build_tool() { # TOOL CRATE LINKED-CRATES-AFTER-CORE
+            local tool=$1 crate=$2 extra=$3
+            test -f "tools/$tool/src/main.rt"
+            rb_build "$B/$tool" "$tool" $(deps_of "$crate") "$tool=tools/$tool/src/main.rt,core,std,$extra"
+            test -x "$B/$tool"
+          }
+          build_tool cpucheck cpu cpu
+          build_tool timercheck gb cart,cpu,gb
+          build_tool cartcheck cart cart
+          build_tool dmacheck gb cart,cpu,gb
+          build_tool consolecheck gb cart,cpu,ppu,apu,gb
+          build_tool apucheck apu apu
+
+      # ---- The differential tests: every tests/test_*check.py, against the binaries above ----
+      # Each test takes the Rattle tool from its environment variable and the Lean checker from
+      # LEAN_<TOOL>. Lean's binaries are under lean/.lake/build/bin (Linux names, no .exe).
+      - name: Run every differential test (tests/test_*check.py)
+        env:
+          TIMERCHECK: ${{ runner.temp }}/build/timercheck
+          CARTCHECK: ${{ runner.temp }}/build/cartcheck
+          APUCHECK: ${{ runner.temp }}/build/apucheck
+          DMACHECK: ${{ runner.temp }}/build/dmacheck
+          CONSOLECHECK: ${{ runner.temp }}/build/consolecheck
+          LEAN_TIMERCHECK: ${{ github.workspace }}/lean/.lake/build/bin/ratboy-timer-check
+          LEAN_CARTCHECK: ${{ github.workspace }}/lean/.lake/build/bin/ratboy-cart-check
+          LEAN_APUCHECK: ${{ github.workspace }}/lean/.lake/build/bin/ratboy-apu-check
+          LEAN_DMACHECK: ${{ github.workspace }}/lean/.lake/build/bin/ratboy-dma-check
+          LEAN_CONSOLECHECK: ${{ github.workspace }}/lean/.lake/build/bin/ratboy-console-check
+        run: |
+          set -o pipefail
+          for exe in "$TIMERCHECK" "$CARTCHECK" "$APUCHECK" "$DMACHECK" "$CONSOLECHECK" \
+                     "$LEAN_TIMERCHECK" "$LEAN_CARTCHECK" "$LEAN_APUCHECK" "$LEAN_DMACHECK" "$LEAN_CONSOLECHECK"; do
+            test -x "$exe"
+          done
+          # unittest prints a bare "OK" only when every test passed and none was skipped.
+          python3 -B -m unittest discover -s tests -p 'test_*check.py' -v 2>&1 | tee "$RUNNER_TEMP/differential.log"
+          grep -qx 'OK' "$RUNNER_TEMP/differential.log"

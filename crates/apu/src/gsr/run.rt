@@ -12,6 +12,7 @@
 //! compares the two.
 #![dialect(Rust)]
 
+use super::noise::prescale;
 use super::square::Square;
 use super::units::OFF;
 use super::{Gsr, WAVE_RAM};
@@ -153,11 +154,27 @@ impl Gsr {
     }
 
     fn skip_noise(&mut self, k: u64) {
-        let (count, cd, _) = events(self.ch4.cd, self.ch4.period(), k);
+        let (count, cd, _) = events(self.ch4.cd, prescale(self.ch4.nr3), k);
         self.ch4.cd = cd;
-        if self.ch4.master || self.ch4.live {
+        if count == 0 {
+            return;
+        }
+        let old = (self.ch4.counter & 0x3FFF) as u64;
+        self.ch4.counter = (old.wrapping_add(count) & 0x3FFF) as u16;
+        let shift = self.ch4.nr3 >> 4;
+        if shift < 14 && (self.ch4.master || self.ch4.live) {
+            // Bit `shift` rises each time the counter passes 2^shift modulo
+            // 2^(shift + 1).
+            let half = 1u64 << (shift & 15);
+            let at = old.wrapping_add(half);
+            // At most 2^16, never 0; the wrapping forms need no proof of it.
+            let span = half.wrapping_mul(2);
+            if span == 0 {
+                return;
+            }
+            let rises = (at.wrapping_add(count) / span).wrapping_sub(at / span);
             let mut i: u64 = 0;
-            while i < count {
+            while i < rises {
                 self.ch4.shift();
                 i += 1;
             }

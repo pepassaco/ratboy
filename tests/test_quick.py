@@ -11,13 +11,15 @@ sample of the test ROMs the suites run.
     RATBOY_QUICK_GAME="ROM ARGS.."  also a game (with its run arguments, e.g. --boot FILE
                            --movie FILE), optional
 """
+import hashlib
 import os
+import sys
 import tempfile
 import unittest
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-from harness import SERIAL, missing, need_ratboy, ratboy, rom
+from harness import RATBOY, ROOT, SERIAL, missing, need_ratboy, ratboy, rom
 import suite
 
 SAMPLE = int(os.environ.get("RATBOY_QUICK_SAMPLE") or 6)
@@ -74,6 +76,26 @@ def report(diffs):
     return "\n".join("%s:\n%s\n%s" % d for d in diffs)
 
 
+# A picture with sprites over several lines, for programs that look at what the pixel pipeline
+# reads of OAM: CGB OBJ palettes black on white, 40 solid sprites on lines 64-79 (OAM, and a copy
+# at $C300 as a DMA source), sprites on.
+SPRITES = (
+    "ld sp,$c7f0\ndi\nwv: ldh a,($44)\ncp 144\njr nz,wv\nxor a\nldh ($40),a\n"
+    "ld a,$80\nldh ($6a),a\nld b,64\npa: xor a\nldh ($6b),a\ndec b\njr nz,pa\n"
+    "ld a,$80\nldh ($68),a\nld b,64\npb: ld a,$ff\nldh ($69),a\ndec b\njr nz,pb\n"
+    "ld hl,$8000\nld bc,$0300\nvf: ld a,$ff\nld (hl+),a\ndec bc\nld a,b\nor c\njr nz,vf\n"
+    "ld hl,$c300\nld b,40\nld c,8\nof: ld a,80\nld (hl+),a\nld a,c\nld (hl+),a\nadd a,4\nld c,a\n"
+    "ld a,b\nld (hl+),a\nxor a\nld (hl+),a\ndec b\njr nz,of\n"
+    "ld hl,$c300\nld de,$fe00\nld b,160\noc: ld a,(hl+)\nld (de),a\ninc de\ndec b\njr nz,oc\n"
+    "ld a,$93\nldh ($40),a\n")
+# Each frame: an OAM DMA started at line 66 after a delay that steps through 1..64 loops, then
+# `enter` (HALT or a speed switch, run from ROM with the DMA going) somewhere in the sprite scan.
+SCAN_SWEEP = (
+    SPRITES + "ld a,$04\nld ($ffff),a\nld a,$05\nldh ($07),a\nld c,{c}\n"
+    "ml: ldh a,($44)\ncp 66\njr nz,ml\nld a,$e0\nldh ($05),a\nld b,c\n{nops}ld a,$c3\nldh ($46),a\n"
+    "dl: dec b\njr nz,dl\n{enter}ld a,$40\ndw: dec a\njr nz,dw\nld a,c\nand 63\nld c,a\ninc c\njr ml")
+
+
 # Synthetic programs: (name, source, vectors, rom options, models).
 PUSH_INC = "push af\npush hl\nld hl,{0}\ninc (hl)\npop hl\npop af\nreti"
 PROGRAMS = [
@@ -123,6 +145,52 @@ PROGRAMS = [
     ("wram_banks_hram",
      "ld c,1\nloop: ld a,c\nldh ($70),a\nld ($d000),a\nld a,($d001)\nldh ($90),a\ninc c\n"
      "ld a,c\nand $07\nld c,a\nldh a,($90)\nld ($c000),a\njr loop",
+     {}, {"cgb": 0x80}, ("cgb",)),
+    # A HALT whose check falls in HBlank with HBlank DMA enabled leaves `hdma.halt_snapshot` set;
+    # a later HALT, with HDMA done, must reset it (quick once skipped `hdma::halt_check` there,
+    # and the stale snapshot raised a spurious HDMA request at the wake-up). Found by lean-qproof.
+    ("hdma_halt_snapshot",
+     "ld a,$c0\nldh ($51),a\nxor a\nldh ($52),a\nld a,$80\nldh ($53),a\nxor a\nldh ($54),a\n"
+     "ld a,$08\nldh ($41),a\nld a,$02\nld ($ffff),a\ndi\nxor a\nldh ($0f),a\nld a,$81\n"
+     "ldh ($55),a\nhalt\nnop\nhalt\nnop\nld b,0\nw: dec b\njr nz,w\nxor a\nldh ($41),a\n"
+     "ld a,$01\nld ($ffff),a\nxor a\nldh ($0f),a\nloop: halt\nnop\nxor a\nldh ($0f),a\n"
+     "ld a,($c000)\ninc a\nld ($c000),a\njr loop",
+     {}, {"cgb": 0x80}, ("cgb",)),
+    # The same stale snapshot, with the later HALT run in HRAM during an OAM DMA (quick's
+    # `dma_cycle` once skipped `hdma::halt_check` too). Found by lean-qproof.
+    ("dma_halt_snapshot",
+     "ld a,$c0\nldh ($51),a\nxor a\nldh ($52),a\nld a,$80\nldh ($53),a\nxor a\nldh ($54),a\n"
+     "ld a,$08\nldh ($41),a\nld a,$02\nld ($ffff),a\ndi\nxor a\nldh ($0f),a\nld a,$81\n"
+     "ldh ($55),a\nhalt\nnop\nhalt\nnop\nld b,0\nw: dec b\njr nz,w\nxor a\nldh ($41),a\n"
+     "ld hl,$ff80\nld de,routine\nld b,11\ncp: ld a,(de)\nld (hl+),a\ninc de\ndec b\njr nz,cp\n"
+     "ld a,$01\nld ($ffff),a\nxor a\nldh ($0f),a\nloop: call $ff80\nxor a\nldh ($0f),a\n"
+     "ld a,($c000)\ninc a\nld ($c000),a\njr loop\n"
+     "routine: db $3e,$c1,$e0,$46,$00,$00,$00,$00,$76,$00,$c9",
+     {}, {"cgb": 0x80}, ("cgb",)),
+    # The halt flag the sprite scan reads during OAM DMA changes at the end of an M-cycle, after
+    # that M-cycle's dots (quick once set it before running them, when HALT or a speed switch in
+    # ROM went behind with the DMA running). Found by quickfuzz's sweeps.
+    ("dma_scan_halt",
+     SCAN_SWEEP.format(c=1, nops="nop\nnop\n", enter="xor a\nldh ($0f),a\nhalt\nnop\n"),
+     {}, {"cgb": 0x80}, ("cgb",)),
+    ("dma_scan_wake",
+     SCAN_SWEEP.format(c=1, nops="nop\n", enter="ld a,$04\nldh ($0f),a\nxor a\nldh ($0f),a\nhalt\nnop\n"),
+     {}, {"cgb": 0x80}, ("cgb",)),
+    ("dma_scan_speed",
+     SCAN_SWEEP.format(c=1, nops="nop\nnop\nnop\n", enter="xor a\nldh ($0f),a\nld a,$01\nldh ($4d),a\ndb $10,$00\n"),
+     {}, {"cgb": 0x80}, ("cgb",)),
+    # A DMA frozen by a speed switch's pause, run on from HRAM: the pipeline's object fetch reads
+    # OAM at the byte the DMA would be at by its time, ahead of what is written, so quick may not
+    # step the DMA with the PPU behind when a picture is wanted (`dma_cycle` once did; the picture
+    # differed, the state did not). Found by quickfuzz (tools/fuzz/quickfuzz.py, seed 3341).
+    ("dma_frozen_speed",
+     "ld sp,$c7f0\nwv: ldh a,($44)\ncp 144\njr nz,wv\nxor a\nldh ($40),a\n"
+     "ld hl,$ff80\nld de,routines\nld b,22\ncp: ld a,(de)\nld (hl+),a\ninc de\ndec b\njr nz,cp\n"
+     "ld hl,$8000\nld bc,$0400\nvi: ld a,l\nxor h\nld (hl+),a\ndec bc\nld a,b\nor c\njr nz,vi\n"
+     "ld hl,$fe00\nld b,160\nld a,$10\noi: ld (hl+),a\nadd a,$0b\ndec b\njr nz,oi\n"
+     "ld a,$93\nldh ($40),a\nld a,$04\nld ($ffff),a\n"
+     "loop: ld a,$04\nldh ($0f),a\nld a,$0c\ncall $ff88\nld a,$80\ncall $ff80\njr loop\n"
+     "routines: db $e0,$46,$3e,$30,$3d,$20,$fd,$c9,$e0,$46,$3e,$01,$e0,$4d,$10,$00,$3e,$2a,$3d,$20,$fd,$c9",
      {}, {"cgb": 0x80}, ("cgb",)),
 ]
 
@@ -218,6 +286,23 @@ class QuickSuites(unittest.TestCase):
         self.assertEqual(bad, [], "\n".join("%s\n%s" % (i, report(d)) for i, d in bad[:20]))
 
 
+class QuickFuzz(unittest.TestCase):
+    """Random programs (tools/fuzz/quickfuzz.py) under both engines: seeds RATBOY_FUZZ_SEED (0)
+    to RATBOY_FUZZ_SEED + RATBOY_FUZZ_N (20). The tool run on its own also shrinks a mismatch."""
+
+    def setUp(self):
+        need_ratboy(self)
+
+    def test_random_programs(self):
+        sys.path.insert(0, os.path.join(ROOT, "tools", "fuzz"))
+        import quickfuzz
+        first = int(os.environ.get("RATBOY_FUZZ_SEED") or 0)
+        count = int(os.environ.get("RATBOY_FUZZ_N") or 20)
+        runner = quickfuzz.Runner(RATBOY, suite.GAMES)
+        bad = quickfuzz.fuzz(runner, range(first, first + count), JOBS)
+        self.assertEqual(bad, [], "\n".join("seed %d: %s" % b for b in bad))
+
+
 class QuickGame(unittest.TestCase):
     def test_game_movie(self):
         spec = os.environ.get("RATBOY_QUICK_GAME")
@@ -227,6 +312,35 @@ class QuickGame(unittest.TestCase):
         game, *args = spec.split()
         diffs = both(game, *args, *OUTPUTS)
         self.assertEqual(diffs, [], report(diffs))
+
+
+class QuickStopSound(unittest.TestCase):
+    """STOP mode (KEY1 not armed) with a sound playing, ended by a button press: the sound unit
+    stands still in STOP mode (clock.rt `dot`), which the quick engine has to owe it correctly."""
+
+    def setUp(self):
+        need_ratboy(self)
+
+    def test_stop_with_sound(self):
+        source = ("ld a,$80\nldh ($26),a\nld a,$77\nldh ($24),a\nld a,$ff\nldh ($25),a\n"
+                  "ld a,$36\nldh ($16),a\nld a,$f0\nldh ($17),a\nld a,$c0\nldh ($19),a\n"
+                  "ld a,$10\nldh ($00),a\nstop\nnop\nldh a,($26)\nld ($c000),a\n"
+                  "loop: ldh a,($26)\nld ($c001),a\njr loop")
+        image = rom(source)
+        frame = 70224 * 2
+        bad = []
+        for model in ("dmg", "cgb"):
+            with tempfile.TemporaryDirectory(prefix="ratboy_q_") as tmp:
+                movie = os.path.join(tmp, "t.rbm")
+                with open(movie, "w", newline="\n") as f:
+                    f.write("rbm 1\nmodel %s\nboot_rom no\nrom_sha256 %s\nstart power-on\n"
+                            "length %d\ni %d 01\n"
+                            % (model, hashlib.sha256(image).hexdigest(), 40 * frame, 10 * frame + 12345))
+                d = both_rom(image, "--model", model, "--movie", movie, "--frames", "40",
+                             "--dump-every", "4389", *OUTPUTS)
+            if d:
+                bad.append((model, report(d)))
+        self.assertEqual(bad, [], str(bad))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,45 @@
+-- Loop invariants of crates/quick. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌-◌
+from std.Path use ◌≡◌
+from std.Bool use false
+from Rattle.quick.crate.given use timer-run-given
+from Rattle.quick.specs.QuickTimer use done, run_loop
+from Rattle.gb.specs.GbAbs use timer
+
+from Rattle.quick.crate.given use behind-serial-given, behind-cart_sync-given, behind-dots_to_event-given, behind-stat_event-given
+
+abbrev pub timer-run {𝓁} : timer-run-given {𝓁, _}
+timer-run = record {
+  loop-left-measure = λ now. now.passes;
+  loop-left = λ now.
+      run_loop now.passes (timer now.t.old) now.left now.irq
+          ≡ run_loop now.args.n (timer now.args.t.old) now.args.n false;
+}
+
+-- The catch-up loops of behind.rt only count up to their ends.
+abbrev pub behind-serial {𝓁} : behind-serial-given {𝓁, _}
+behind-serial = record {
+  loop-i = λ now. now.i ≤ now.args.nt;
+  loop-i-measure = λ now. now.args.nt - now.i;
+}
+
+abbrev pub behind-cart_sync {𝓁} : behind-cart_sync-given {𝓁, _}
+behind-cart_sync = record {
+  loop-i = λ now. now.i ≤ now.n;
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub behind-dots_to_event {𝓁} : behind-dots_to_event-given {𝓁, _}
+behind-dots_to_event = record {
+  loop-i = λ now. now.i ≤ 8;
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub behind-stat_event {𝓁} : behind-stat_event-given {𝓁, _}
+behind-stat_event = record {
+  loop-i = λ now. now.i ≤ 6;
+  loop-i-measure = λ now. 6 - now.i;
+}

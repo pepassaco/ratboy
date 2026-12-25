@@ -1,0 +1,182 @@
+-- IE and IF: how requests arrive, are shown to the CPU and are acknowledged (crates/gb/src/
+-- clock.rt and bus.rt, derived from Gambatte-Speedrun r717 libgambatte/src/memory.cpp; sources
+-- cited there). SPDX-License-Identifier: GPL-2.0-only.
+--
+-- Only the timer's part of the latches is here; the serial port's and the PPU's requests are not.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.gb.specs.GbConsole use GbSerialCore, cnt_for, div_reset
+from Rattle.gb.specs.GbTimer use
+    TimerCore, div, div_marked, enabled, glitch_irq, overflowed, owed, read_tac, reload_irq,
+    selected, tick, write_div, write_tac, write_tac_irq, write_tima, write_tma
+
+abbrev pub request : ℕ → Bool → ℕ → ℕ
+request iflag irq bit = cond irq (bit_or iflag bit) iflag
+
+-- What the CPU is shown.
+abbrev pub pending : ℕ → ℕ → ℕ
+pending ie lines = bit_and (bit_and ie lines) 31
+
+abbrev pub read_if : ℕ → ℕ
+read_if iflag = bit_or 224 iflag
+
+-- A timer request that falls due within `lim` T-cycles and has not been requested.
+abbrev pub due : TimerCore → ℕ → Bool
+due t lim = overflowed t.reload && not t.irq_sent && leb t.reload_t lim
+
+abbrev pub mark_due : TimerCore → ℕ → TimerCore
+mark_due t lim = cond (due t lim) (record t { irq_sent = true }) t
+
+-- A write of IF counts such a request as sent, then stores over IF.
+abbrev pub write_if_lim : Bool → ℕ
+write_if_lim double_speed = cond double_speed 3 2
+
+abbrev pub write_if_timer : TimerCore → Bool → TimerCore
+write_if_timer t double_speed = mark_due t (write_if_lim double_speed)
+
+abbrev pub write_if_value : ℕ → ℕ
+write_if_value v = bit_and v 31
+
+-- An acknowledge latches such a request first, then clears the acknowledged bit.
+abbrev pub ack_lim : Bool → ℕ
+ack_lim cgb = cond cgb 4 3
+
+abbrev pub ack_timer : TimerCore → Bool → TimerCore
+ack_timer t cgb = mark_due t (ack_lim cgb)
+
+abbrev pub ack_latched : ℕ → TimerCore → Bool → ℕ
+ack_latched iflag t cgb = cond (due t (ack_lim cgb)) (bit_or iflag 4) iflag
+
+abbrev pub clear : ℕ → ℕ → ℕ
+clear iflag mask = bit_and iflag (255 - mask)
+
+-- ---- The serial port's requests (serial.rt `tick`, clock.rt `latch_serial`) ----
+
+-- `k` bits shifted out, ones shifted in.
+abbrev pub shifted : ℕ → ℕ → ℕ
+shifted zero sb = sb
+shifted (suc k) sb = shifted k (bit_or ((sb * 2) % 256) 1)
+
+abbrev pub low : ℕ → ℕ → ℕ
+low a b = cond (leb a b) a b
+
+-- The bits that should remain are sent.
+abbrev pub serial_shift : GbSerialCore → ℕ → GbSerialCore
+serial_shift s target =
+    record s { sb = shifted (s.cnt - target) s.sb; cnt = low s.cnt target }
+
+abbrev pub serial_step : GbSerialCore → GbSerialCore
+serial_step s = serial_shift (record s { left = s.left - 1 }) (cnt_for s (s.left - 1))
+
+abbrev pub serial_finish : GbSerialCore → GbSerialCore
+serial_finish s =
+    cond (eqb s.left 0) (record s { active = false; sc = bit_and s.sc 127 }) s
+
+-- One T-cycle of the serial port, and whether the transfer just ended.
+abbrev pub serial_tick : GbSerialCore → GbSerialCore
+serial_tick s = cond s.active (serial_finish (serial_step s)) s
+
+abbrev pub serial_done : GbSerialCore → Bool
+serial_done s = s.active && eqb (s.left - 1) 0
+
+-- A transfer due within `lim` T-cycles ends now.
+abbrev pub serial_due : GbSerialCore → ℕ → Bool
+serial_due s lim = s.active && leb s.left lim
+
+abbrev pub latch_serial : GbSerialCore → ℕ → GbSerialCore
+latch_serial s lim = cond (serial_due s lim) (serial_tick (record s { left = 1 })) s
+
+abbrev pub latch_serial_if : ℕ → GbSerialCore → ℕ → ℕ
+latch_serial_if iflag s lim =
+    request iflag (serial_due s lim && serial_done (record s { left = 1 })) 8
+
+abbrev pub write_if_ahead : Bool → ℕ
+write_if_ahead double_speed = cond double_speed 2 1
+
+-- ---- The PPU's requests (clock.rt `take_ppu_irqs`); what the PPU answers is an input ----
+
+pub record GbFlagsCore : Type 0 where
+  pub iflag : ℕ
+  pub hold : ℕ
+  pub hold_due : ℕ
+  pub irq_time : ℕ
+
+abbrev pub flags_of : ℕ → ℕ → ℕ → ℕ → GbFlagsCore
+flags_of iflag hold hold_due irq_time =
+    record { iflag = iflag; hold = hold; hold_due = hold_due; irq_time = irq_time }
+
+-- A request with a time (`due` is 0 or 2^64 - 1 when it has none).
+abbrev pub timed : ℕ → Bool
+timed due = not (eqb due 0) && not (eqb due 18446744073709551615)
+
+abbrev pub asked : GbFlagsCore → ℕ → ℕ → ℕ → GbFlagsCore
+asked g due bits now =
+    cond (not (eqb bits 0))
+        (cond (timed due && ltb now due)
+            (record g { hold = bit_or g.hold bits; hold_due = due })
+            (record g { iflag = bit_or g.iflag bits; irq_time = cond (timed due) due now }))
+        g
+
+abbrev pub matured : GbFlagsCore → ℕ → GbFlagsCore
+matured g now =
+    cond (not (eqb g.hold 0) && leb g.hold_due now)
+        (record g { iflag = bit_or g.iflag g.hold; hold = 0; irq_time = g.hold_due })
+        g
+
+abbrev pub ppu_irqs : GbFlagsCore → ℕ → ℕ → ℕ → GbFlagsCore
+ppu_irqs g due bits now = matured (asked g due bits now) now
+
+abbrev pub released : ℕ → ℕ → ℕ
+released iflag hold = cond (not (eqb hold 0)) (bit_or iflag hold) iflag
+
+-- ---- The counter's part of a T-cycle (clock.rt `counter_t`) ----
+
+abbrev pub counter_timer : TimerCore → Bool → TimerCore
+counter_timer t stopped = cond stopped t (tick t)
+
+abbrev pub counter_serial : GbSerialCore → Bool → GbSerialCore
+counter_serial s stopped = cond stopped s (serial_tick s)
+
+abbrev pub counter_if : ℕ → TimerCore → GbSerialCore → Bool → ℕ
+counter_if iflag t s stopped =
+    cond stopped iflag (request (request iflag (reload_irq t) 4) (serial_done s) 8)
+
+-- ---- The address decode (bus.rt): $FF04-$FF07, $FF0F, $FFFF ----
+
+abbrev pub written_timer : TimerCore → Bool → ℕ → ℕ → TimerCore
+written_timer t double_speed addr v =
+    cond (eqb addr 65284) (write_div t)
+    (cond (eqb addr 65285) (write_tima t v)
+    (cond (eqb addr 65286) (write_tma t v)
+    (cond (eqb addr 65287) (write_tac t v false)
+    (cond (eqb addr 65295) (write_if_timer t double_speed)
+    t))))
+
+abbrev pub written_serial : GbSerialCore → Bool → ℕ → GbSerialCore
+written_serial s double_speed addr =
+    cond (eqb addr 65284) (div_reset s)
+    (cond (eqb addr 65295) (latch_serial s (write_if_ahead double_speed))
+    s)
+
+-- IF after a write to a register other than IF itself: DIV and TAC writes can tick TIMA.
+abbrev pub written_if : ℕ → TimerCore → ℕ → ℕ → ℕ
+written_if iflag t addr v =
+    cond (eqb addr 65284)
+        (request iflag (enabled t && (owed t || (selected t t.tac && glitch_irq (div_marked t)))) 4)
+    (cond (eqb addr 65287) (request iflag (write_tac_irq t v) 4)
+    iflag)
+
+abbrev pub written_ie : ℕ → ℕ → ℕ → ℕ
+written_ie ie addr v = cond (eqb addr 65535) v ie
+
+abbrev pub register_read : TimerCore → ℕ → ℕ → ℕ → ℕ
+register_read t iflag ie addr =
+    cond (eqb addr 65284) (div t)
+    (cond (eqb addr 65285) t.tima
+    (cond (eqb addr 65286) t.tma
+    (cond (eqb addr 65287) (read_tac t)
+    (cond (eqb addr 65295) (read_if iflag)
+    (cond (eqb addr 65535) ie
+    255)))))

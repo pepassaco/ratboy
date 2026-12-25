@@ -22,6 +22,7 @@ pub struct Joypad {
 }
 
 impl Joypad {
+    #[total]
     pub fn power_on() -> Joypad
         ensures { specs.consoleabs.joypad result ≡ specs.console.joypad_power_on }
     {
@@ -29,6 +30,7 @@ impl Joypad {
     }
 
     /// P10-P13 now (1 = high = not pressed or not selected).
+    #[total]
     pub fn lines_now(&self) -> u8
         ensures { result ≡ specs.console.lines_now (specs.consoleabs.joypad self.now) }
     {
@@ -42,6 +44,7 @@ impl Joypad {
         low & 0x0F
     }
 
+    #[total]
     pub fn read(&self) -> u8
         ensures { result ≡ specs.console.joypad_read (specs.consoleabs.joypad self.now) }
     {
@@ -53,7 +56,16 @@ impl Joypad {
 /// when the lines go from all high to not all high (r717 `Memory::updateInput`; hardware requests
 /// it on any falling line, Pan Docs "Interrupt Sources" — the two differ only when one line falls
 /// while another is already low).
-pub fn update(gb: &mut Gb) {
+#[total]
+pub fn update(gb: &mut Gb)
+    ensures {
+        gb.new.iflag ≡ specs.console.joypad_if gb.old.iflag (specs.consoleabs.joypad gb.old.joypad)
+    }
+    ensures {
+        specs.consoleabs.joypad gb.new.joypad
+            ≡ specs.console.joypad_seen (specs.consoleabs.joypad gb.old.joypad)
+    }
+{
     let now = gb.joypad.lines_now();
     if gb.joypad.lines == 0x0F && now != 0x0F {
         gb.iflag = gb.iflag | 0x10;
@@ -63,7 +75,17 @@ pub fn update(gb: &mut Gb) {
     gb.cpu.set_joypad_held(now != 0x0F);
 }
 
-pub fn write(gb: &mut Gb, v: u8) {
+#[total]
+pub fn write(gb: &mut Gb, v: u8)
+    ensures {
+        gb.new.iflag
+            ≡ specs.console.joypad_if gb.old.iflag (specs.console.joypad_selected (specs.consoleabs.joypad gb.old.joypad) v)
+    }
+    ensures {
+        specs.consoleabs.joypad gb.new.joypad
+            ≡ specs.console.joypad_seen (specs.console.joypad_selected (specs.consoleabs.joypad gb.old.joypad) v)
+    }
+{
     gb.joypad.select = v & 0x30;
     update(gb);
 }

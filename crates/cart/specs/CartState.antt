@@ -55,6 +55,7 @@ pub record Rtc : Type 0 where
   pub days_high : ℕ
   pub sub : ℕ
   pub latched : List ℕ
+  pub armed : Bool
 
 pub record Mbc3 : Type 0 where
   pub ram_enable : Bool

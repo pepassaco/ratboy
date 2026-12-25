@@ -1,0 +1,105 @@
+-- The LY=LYC interrupt and the mode-interrupt blocking state (crates/ppu/src/irqs.rt;
+-- Gambatte-Speedrun r717 video/lyc_irq.cpp, video/mstat_irq.h, GPL-2.0-only, Copyright (C) 2007
+-- sinamas and contributors). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?
+from std.Option use Option, none, some
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.ppu.specs.PpuState use PpuCore
+from Rattle.ppu.specs.PpuLycnt use next_frame_cycle, w64
+
+abbrev pub disabled : ℕ
+disabled = 18446744073709551615
+
+abbrev pub opt_time : Option ℕ → ℕ
+opt_time (some v) = v
+opt_time none = disabled
+
+abbrev pub ev_at : PpuCore → ℕ → ℕ
+ev_at p i = opt_time (get_elem? p.ev i)
+
+abbrev pub schedule : PpuCore → ℕ → ℕ → ℕ → ℕ
+schedule p stat lyc t =
+    cond (not (eqb (bit_and stat 64) 0) && ltb lyc 154)
+        (next_frame_cycle p (cond (not (eqb lyc 0)) (lyc * 456 - 2) (153 * 456 + 6)) t)
+        disabled
+
+abbrev pub blocked_by_m2_or_m1 : ℕ → ℕ → Bool
+blocked_by_m2_or_m1 ly stat =
+    cond (leb ly 144 && ltb 0 ly) (not (eqb (bit_and stat 32) 0)) (not (eqb (bit_and stat 16) 0))
+
+abbrev pub lyc_reg_change : PpuCore → ℕ → ℕ → ℕ → PpuCore
+lyc_reg_change p stat lyc t =
+    let time_src = schedule p stat lyc t in
+    let lyc_time = cond (ltb time_src p.lyc_time) time_src p.lyc_time in
+    let ahead = w64 (lyc_time + 18446744073709551616 - t) in
+    let lyc_cur =
+        cond p.cgb
+            (cond (ltb (cond p.ds 10 6) ahead || (not (eqb time_src lyc_time) && ltb 2 ahead))
+                lyc p.lyc_cur)
+            (cond (ltb 4 ahead || not (eqb time_src lyc_time)) lyc p.lyc_cur) in
+    let lyc_stat_cur = cond p.cgb (cond (ltb 2 ahead) stat p.lyc_stat_cur) stat in
+    record p {
+        lyc_stat_src = stat; lyc_src = lyc; lyc_time = lyc_time; lyc_cur = lyc_cur;
+        lyc_stat_cur = lyc_stat_cur;
+    }
+
+abbrev pub lyc_stat_change : PpuCore → ℕ → ℕ → PpuCore
+lyc_stat_change p stat t = lyc_reg_change p stat p.lyc_src t
+
+abbrev pub lyc_lyc_change : PpuCore → ℕ → ℕ → PpuCore
+lyc_lyc_change p lyc t = lyc_reg_change p p.lyc_stat_src lyc t
+
+abbrev pub lyc_flag : PpuCore → Bool
+lyc_flag p =
+    not (eqb (bit_and (bit_or p.lyc_stat_cur p.lyc_stat_src) 64) 0)
+        && eqb p.lyc_cur (cond (eqb p.ly 153) 0 ((p.ly + 1) % 256))
+        && not (blocked_by_m2_or_m1 p.lyc_cur p.lyc_stat_cur)
+
+abbrev pub lyc_do_event_state : PpuCore → PpuCore
+lyc_do_event_state p =
+    let q = record p { lyc_cur = p.lyc_src; lyc_stat_cur = p.lyc_stat_src } in
+    record q { lyc_time = schedule q q.lyc_stat_cur q.lyc_cur p.lyc_time }
+
+abbrev pub lyc_reschedule : PpuCore → ℕ → PpuCore
+lyc_reschedule p t =
+    let a = schedule p p.lyc_stat_cur p.lyc_cur t in
+    let b = schedule p p.lyc_stat_src p.lyc_src t in
+    record p { lyc_time = cond (ltb a b) a b }
+
+abbrev pub lyc_lcd_reset : PpuCore → PpuCore
+lyc_lcd_reset p = record p { lyc_stat_cur = p.lyc_stat_src; lyc_cur = p.lyc_src }
+
+abbrev pub min2 : ℕ → ℕ → ℕ
+min2 a b = cond (ltb a b) a b
+
+abbrev pub min3 : ℕ → ℕ → ℕ → ℕ
+min3 a b c = min2 (min2 a b) c
+
+abbrev pub ms_lyc_change : PpuCore → ℕ → ℕ → PpuCore
+ms_lyc_change p lyc t =
+    let first = min2 (ev_at p 7) (ev_at p 6) in
+    cond (ltb (t + cond p.cgb 5 0 + 1 - cond p.ds 1 0) first) (record p { ms_lyc = lyc }) p
+
+abbrev pub ms_stat_change : PpuCore → ℕ → ℕ → PpuCore
+ms_stat_change p stat t =
+    cond (ltb (t + cond p.cgb 2 0) (min3 (ev_at p 7) (ev_at p 2) (ev_at p 6)))
+        (record p { ms_stat = stat }) p
+
+abbrev pub ms_do_m0_flag : PpuCore → ℕ → ℕ → Bool
+ms_do_m0_flag p ly stat =
+    not (eqb (bit_and (bit_or stat p.ms_stat) 8) 0)
+        && (eqb (bit_and p.ms_stat 64) 0 || not (eqb ly p.ms_lyc))
+
+abbrev pub ms_do_m1_flag : PpuCore → ℕ → Bool
+ms_do_m1_flag p stat = not (eqb (bit_and stat 16) 0) && eqb (bit_and p.ms_stat 40) 0
+
+abbrev pub ms_do_m2_flag : PpuCore → ℕ → Bool
+ms_do_m2_flag p ly =
+    not (eqb ly 0 && not (eqb (bit_and p.ms_stat 16) 0))
+        && not (not (eqb (bit_and p.ms_stat 64) 0) && eqb (cond (eqb ly 0) 0 (ly - 1)) p.ms_lyc)
+
+abbrev pub ms_set : PpuCore → ℕ → ℕ → PpuCore
+ms_set p lyc stat = record p { ms_lyc = lyc; ms_stat = stat }

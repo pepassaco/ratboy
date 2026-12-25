@@ -1,0 +1,80 @@
+-- The sound unit's parts as plain values (`u8`, `u16` are ℕ; `i32` countdowns are ℤ).
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use ℕ
+from RattleIntegers.Integer use ℤ
+from std.Bool use Bool
+from std.List use List
+
+pub record ApuEnvelope : Type 0 where
+  pub cd : ℤ
+  pub nr2 : ℕ
+  pub volume : ℕ
+
+pub record ApuLength : Type 0 where
+  pub cd : ℤ
+  pub count : ℕ
+
+pub record ApuSquare : Type 0 where
+  pub cd : ℤ
+  pub period : ℕ
+  pub pos : ℕ
+  pub duty : ℕ
+  pub high : Bool
+  pub env : ApuEnvelope
+  pub length : ApuLength
+  pub nr4 : ℕ
+  pub master : Bool
+  pub reloaded : Bool
+
+pub record ApuWave : Type 0 where
+  pub dac : Bool
+  pub nr3 : ℕ
+  pub nr4 : ℕ
+  pub length : ApuLength
+  pub cd : ℤ
+  pub just_read : Bool
+  pub pos : ℕ
+  pub shift : ℕ
+  pub buf : ℕ
+  pub master : Bool
+
+pub record ApuNoise : Type 0 where
+  pub env : ApuEnvelope
+  pub length : ApuLength
+  pub nr3 : ℕ
+  pub counter : ℕ
+  pub reg : ℕ
+  pub cd : ℤ
+  pub live : Bool
+  pub nr4 : ℕ
+  pub master : Bool
+
+pub record ApuSweep : Type 0 where
+  pub cd : ℤ
+  pub shadow : ℕ
+  pub nr0 : ℕ
+  pub neg : Bool
+
+-- The whole unit (`Gsr`); `regs` is $FF10-$FF3F.
+pub record ApuCore : Type 0 where
+  pub cgb : Bool
+  pub double_speed : Bool
+  pub lu_odd : Bool
+  pub dot_phase : Bool
+  pub skip : ℕ
+  pub clk : ℕ
+  pub enabled : Bool
+  pub regs : List ℕ
+  pub ch1 : ApuSquare
+  pub ch2 : ApuSquare
+  pub sweep : ApuSweep
+  pub ch3 : ApuWave
+  pub ch4 : ApuNoise
+
+-- What leaves the unit (`Levels`).
+pub record ApuLevels : Type 0 where
+  pub ch : List ℕ
+  pub nr50 : ℕ
+  pub nr51 : ℕ
+  pub dacs : ℕ

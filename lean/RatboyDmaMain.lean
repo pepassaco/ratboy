@@ -78,8 +78,8 @@ instance : PpuPort OPpu where
   read p a := (p, p.read a)
   peek p a := p.read a
   write p a v := p.write a v
-  oam_read_blocked _ := false
-  oam_write_blocked _ := false
+  oam_read_blocked p := (p, false)
+  oam_write_blocked p := (p, false)
   vram p := p.vram
   set_vram p v := { p with vram := v }
   oam p := p.oam
@@ -88,6 +88,7 @@ instance : PpuPort OPpu where
   load_palettes p _ _ := p
   set_compat p _ := p
   sync_ahead p _ := p
+  carry_output fresh _ := fresh
 
 instance : DmaPpu OPpu where
   take_hdma_request p := ({ p with request := false }, p.request)
@@ -109,10 +110,12 @@ instance : DmaPpu OPpu where
   cc p := p.now
   irq_cc _ := 0
   irq_lines p := (p, 0)
+  paint p _ := p
 
 instance : ClockApu Unit where
   power_on _ _ := ()
   post_boot _ := ()
+  boot_handover a := a
   read _ _ := 0xFF
   write a _ _ := a
   pcm12 _ := 0xFF
@@ -323,6 +326,18 @@ def diff (a b : W) : String := Id.run do
     if a[i]! != b[i]! then s := s ++ s!" word {i}: rattle {a[i]!} lean {b[i]!};"
   return s
 
+/-- The HDMA bytes of this M-cycle: the real VRAM holds what the model wrote, or, with the LCD
+on (mode 3), what was there before. The model takes the real byte. -/
+def sync_vram (old g : M) (bytes : Array UInt8) (lcd : Bool) : Option M := Id.run do
+  let mut p := g.ppu
+  for h : k in [0:bytes.size] do
+    let i := p.vram_at (old.hdma.dst + k.toUInt16)
+    let real := bytes[k]'h.upper
+    if real != p.vram.get! i && !(lcd && real == old.ppu.vram.get! i) then return none
+    p := { p with vram := p.vram.set! i real }
+  if bytes.size != (g.hdma.dst - old.hdma.dst).toNat && bytes.size != 0 then return none
+  return some { g with ppu := p }
+
 def runCase (number : Nat) (t : Totals) : P (Except String Totals) := do
   let cgb ← u8
   let lcd ← u8
@@ -336,17 +351,24 @@ def runCase (number : Nat) (t : Totals) : P (Except String Totals) := do
     let flags ← u8
     let pif ← u8
     let hold ← u8
+    let wrote ← u8
+    let mut bytes : Array UInt8 := #[]
+    for _ in [0:wrote.toNat] do
+      bytes := bytes.push (← u8)
     let want ← u64
     let expected ← if verbose != 0 then (do let n ← u32; wordsIn n.toNat) else pure #[]
     let old := g
     g := step g buttons flags pif hold
+    let some synced := sync_vram old g bytes (lcd != 0)
+      | return .error s!"case {number} (cgb {cgb}, lcd {lcd}) M-cycle {i}: VRAM write differs"
+    g := synced
     t := count t old g
     let got := words g
     if hashWords got != want then
       return .error s!"case {number} (cgb {cgb}, lcd {lcd}) M-cycle {i}: state differs {diff expected got} before: pc {old.cpu.pc} op {old.cpu.opcode} step {old.cpu.step} pins {repr old.cpu.next} dma {repr old.dma} hdma {repr old.hdma} lcd {old.ppu.lcd} period {g.ppu.period} ds {old.double_speed} pause {old.switch_pause}"
   let want ← u64
   let mut h := hashBytes (hashBytes HASH0 g.wram) g.cart.sram
-  if lcd == 0 then h := hashBytes h g.ppu.vram
+  h := hashBytes h g.ppu.vram
   if h != want then return .error s!"case {number} (cgb {cgb}, lcd {lcd}): memory differs at the end"
   return .ok t
 

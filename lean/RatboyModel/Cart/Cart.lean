@@ -268,7 +268,7 @@ def Cart.rumble (c : Cart) : Bool :=
 /-! ## The state as bytes (`key.rt`)
 
 The Rattle key also holds the fields only the unreachable r717 behaviour uses; they never leave
-their initial values, which are written here as constants. -/
+their initial values, which are written here as constants (`armed` is used by both). -/
 
 def put_flag (out : ByteArray) (v : Bool) : ByteArray := out.push (if v then 1 else 0)
 
@@ -280,7 +280,7 @@ def put_clock (out : ByteArray) (r : Rtc) : ByteArray :=
   let out := put_le out r.sub.toNat 4
   let l := r.latched
   let out := ((((out.push l.seconds).push l.minutes).push l.hours).push l.days_low).push l.days_high
-  put_flag (put_le (put_le out 0 8) 0 8) false
+  put_flag (put_le (put_le out 0 8) 0 8) r.armed
 
 def put_huc3 (out : ByteArray) (m : Huc3) : ByteArray :=
   let out := ((out.push m.mode).push m.bank).push m.ram_bank

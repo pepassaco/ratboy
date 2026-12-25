@@ -1,0 +1,632 @@
+-- The lower layer of the pixel pipeline: the register-write queue, the two pixel FIFOs and the
+-- fetcher (crates/ppu/src/fifo/{queue,pixel,fetch}.rt, and mode3::stop). Ported from SameBoy
+-- Core/display.c and Core/sm83_cpu.c (MIT, Copyright (c) 2015-2024 Lior Halphon), as the Rattle
+-- files are; see THIRD_PARTY_NOTICES.md. SPDX-License-Identifier: GPL-2.0-only.
+--
+-- A function takes the PPU core (read only) and the pipeline and returns the new pipeline.
+-- `u8` and `u64` sums that can wrap are written with their modulus.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Option use Option, none, some
+from Rattle.ppu.specs.PpuState use PpuCore, PpuFifo
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuRender use vram_at
+from Rattle.ppu.specs.PpuVideo use PpuVideo, video_put
+
+abbrev pub bit_value : Option Bool → Bool
+bit_value (some b) = b
+bit_value none = false
+
+abbrev pub atb : List Bool → ℕ → Bool
+atb l i = bit_value (get_elem? l i)
+
+abbrev pub set_in : ℕ → ℕ → Bool
+set_in x m = not (eqb (bit_and x m) 0)
+
+-- mode3::stop.
+abbrev pub stop : PpuFifo → PpuFifo
+stop f = record f { m3 = false; wait = 0; during_object_fetch = false; object_fetch_aborted = false }
+
+-- fifo/pixel.rt
+
+abbrev pub bg_clear : PpuFifo → PpuFifo
+bg_clear f = record f { bg_read = 0; bg_size = 0 }
+
+abbrev pub ob_clear : PpuFifo → PpuFifo
+ob_clear f = record f { ob_read = 0; ob_size = 0 }
+
+abbrev pub row_px : ℕ → ℕ → ℕ → ℕ
+row_px lo hi bit =
+    bit_or (bit_and (lo / 2 ^ bit) 1) (bit_and (hi / 2 ^ bit) 1 * 2 ^ 1 % 256)
+
+abbrev pub bg_row_entry : PpuFifo → ℕ → ℕ → ℕ → Bool → Bool → ℕ → PpuFifo
+bg_row_entry f lo hi pal pri flip i =
+    record f {
+        bg_px = set f.bg_px i (row_px lo hi (cond flip i (7 - i)));
+        bg_pal = set f.bg_pal i pal;
+        bg_pri = set f.bg_pri i pri;
+    }
+
+abbrev pub bg_row_upto : ℕ → PpuFifo → ℕ → ℕ → ℕ → Bool → Bool → PpuFifo
+bg_row_upto zero f lo hi pal pri flip = f
+bg_row_upto (suc k) f lo hi pal pri flip =
+    bg_row_entry (bg_row_upto k f lo hi pal pri flip) lo hi pal pri flip k
+
+abbrev pub push_bg_row : PpuFifo → ℕ → ℕ → ℕ → Bool → Bool → PpuFifo
+push_bg_row f lo hi pal pri flip =
+    bg_row_upto 8 (record f { bg_size = 8; bg_read = 0 }) lo hi pal pri flip
+
+abbrev pub insert_blank_at : PpuFifo → ℕ → PpuFifo
+insert_blank_at f s =
+    record f {
+        bg_read = s;
+        bg_px = set f.bg_px s 0;
+        bg_pal = set f.bg_pal s 0;
+        bg_pri = set f.bg_pri s false;
+        bg_size = 1;
+    }
+
+abbrev pub insert_blank_bg : PpuFifo → PpuFifo
+insert_blank_bg f = insert_blank_at f (bit_and ((f.bg_read + 7) % 256) 7)
+
+abbrev pub pad_entry : PpuFifo → ℕ → PpuFifo
+pad_entry f s =
+    record f {
+        ob_px = set f.ob_px s 0;
+        ob_pal = set f.ob_pal s 0;
+        ob_pri = set f.ob_pri s false;
+        ob_order = set f.ob_order s 0;
+        ob_size = (f.ob_size + 1) % 256;
+    }
+
+-- The padding loop of `overlay_object_row`: `k` bounds the entries still missing.
+abbrev pub overlay_pad : ℕ → PpuFifo → PpuFifo
+overlay_pad zero f = f
+overlay_pad (suc k) f =
+    cond (ltb f.ob_size 8)
+        (overlay_pad k (pad_entry f (bit_and ((f.ob_read + f.ob_size) % 256) 7)))
+        f
+
+abbrev pub overlay_put : PpuFifo → ℕ → ℕ → ℕ → Bool → ℕ → PpuFifo
+overlay_put f s px pal pri order =
+    cond (not (eqb px 0) && (eqb (at f.ob_px s) 0 || ltb order (at f.ob_order s)))
+        (record f {
+            ob_px = set f.ob_px s px;
+            ob_pal = set f.ob_pal s pal;
+            ob_pri = set f.ob_pri s pri;
+            ob_order = set f.ob_order s order;
+        })
+        f
+
+abbrev pub overlay_entry : PpuFifo → ℕ → ℕ → ℕ → Bool → ℕ → Bool → ℕ → PpuFifo
+overlay_entry f lo hi pal pri order flip i =
+    overlay_put f (bit_and ((f.ob_read + cond flip (7 - i) i) % 256) 7) (row_px lo hi (7 - i))
+        pal pri order
+
+abbrev pub overlay_upto : ℕ → PpuFifo → ℕ → ℕ → ℕ → Bool → ℕ → Bool → PpuFifo
+overlay_upto zero f lo hi pal pri order flip = f
+overlay_upto (suc k) f lo hi pal pri order flip =
+    overlay_entry (overlay_upto k f lo hi pal pri order flip) lo hi pal pri order flip k
+
+abbrev pub overlay_object_row : PpuFifo → ℕ → ℕ → ℕ → Bool → ℕ → Bool → PpuFifo
+overlay_object_row f lo hi pal pri order flip =
+    overlay_upto 8 (overlay_pad (8 - f.ob_size) f) lo hi pal pri order flip
+
+abbrev pub ram_color : List ℕ → ℕ → ℕ → ℕ
+ram_color ram pal px =
+    let i = bit_and pal 7 * 8 + px * 2 in
+    bit_and (bit_or (at ram i) (at ram (i + 1) * 2 ^ 8 % 65536)) 32767
+
+abbrev pub shade : ℕ → ℕ → ℕ
+shade reg px = bit_and (reg / 2 ^ (px * 2 ^ 1 % 256 % 8)) 3
+
+abbrev pub bg_color : PpuCore → PpuFifo → ℕ → ℕ → ℕ
+bg_color c f pal px =
+    cond (c.cgb && not c.cgb_dmg) (ram_color c.bg_pal pal px)
+        (cond c.cgb (at c.dmg_colors (shade f.bgp px)) (shade f.bgp px))
+
+abbrev pub obj_color : PpuCore → PpuFifo → ℕ → ℕ → ℕ
+obj_color c f pal px =
+    let s = shade (cond (not (eqb pal 0)) f.obp1 f.obp0) px in
+    cond (c.cgb && not c.cgb_dmg) (ram_color c.obj_pal pal px)
+        (cond c.cgb (at c.dmg_colors (4 + bit_and pal 1 * 4 + s)) s)
+
+abbrev pub bg_color0 : PpuCore → PpuFifo → ℕ
+bg_color0 c f = bg_color c f 0 0
+
+abbrev pub fine_scroll : PpuFifo → PpuFifo
+fine_scroll f =
+    let pos = f.position_in_line in
+    let scx = bit_and f.scx 7 in
+    cond (leb 8 ((pos + 16) % 256)) f
+    (cond (eqb pos 239) (record f { position_in_line = 240 })
+    (cond (eqb (bit_and pos 7) scx) (record f { position_in_line = 248 })
+    (cond (f.window_is_being_fetched && eqb (bit_and pos 7) 6 && eqb scx 7)
+        (record f { position_in_line = 248 })
+    (cond (eqb pos 247) (record f { position_in_line = 240 })
+        (record f { line_has_fractional_scrolling = true })))))
+
+-- Whether `fine_scroll` keeps the pixel.
+abbrev pub fine_scroll_result : PpuFifo → Bool
+fine_scroll_result f =
+    let pos = f.position_in_line in
+    let scx = bit_and f.scx 7 in
+    cond (leb 8 ((pos + 16) % 256)) true
+    (cond (eqb pos 239) true
+    (cond (eqb (bit_and pos 7) scx) true
+    (cond (f.window_is_being_fetched && eqb (bit_and pos 7) 6 && eqb scx 7) true
+    (not (eqb pos 247)))))
+
+-- Nothing comes out (an object at X = 0 is pending, or the background FIFO is empty).
+abbrev pub render_waits : PpuCore → PpuFifo → Bool
+render_waits c f =
+    (not (eqb f.n_vis 0) && (set_in f.lcdc 2 || c.cgb) && eqb (at f.vis_x (f.n_vis - 1)) 0)
+        || eqb f.bg_size 0
+
+abbrev pub pop_bg : PpuFifo → PpuFifo
+pop_bg f =
+    cond f.insert_bg_pixel (record f { insert_bg_pixel = false })
+        (record f { bg_read = bit_and ((f.bg_read + 1) % 256) 7; bg_size = f.bg_size - 1 })
+
+abbrev pub pop_ob : PpuFifo → PpuFifo
+pop_ob f =
+    cond (not (eqb f.ob_size 0))
+        (record f { ob_read = bit_and ((f.ob_read + 1) % 256) 7; ob_size = f.ob_size - 1 })
+        f
+
+-- Whether the popped object pixel is drawn (before the background's priority).
+abbrev pub take_ob : PpuFifo → Bool
+take_ob f = not (eqb f.ob_size 0) && not (eqb (at f.ob_px f.ob_read) 0) && set_in f.lcdc 2
+
+abbrev pub popped : PpuFifo → PpuFifo
+popped f = pop_ob (pop_bg f)
+
+abbrev pub scrolled : PpuFifo → PpuFifo
+scrolled f = record (fine_scroll (popped f)) { window_is_being_fetched = false }
+
+abbrev pub shown_bpx : PpuFifo → ℕ
+shown_bpx f = cond f.insert_bg_pixel 0 (at f.bg_px f.bg_read)
+
+abbrev pub shown_bpal : PpuFifo → ℕ
+shown_bpal f = cond f.insert_bg_pixel 0 (at f.bg_pal f.bg_read)
+
+abbrev pub shown_bpri : PpuFifo → Bool
+shown_bpri f =
+    let b = cond f.insert_bg_pixel false (atb f.bg_pri f.bg_read) in
+    cond (take_ob f) (b || atb f.ob_pri f.ob_read) b
+
+-- The colour of the pixel that leaves at `f` (the FIFOs before the pop).
+abbrev pub out_color : PpuCore → PpuFifo → ℕ
+out_color c f =
+    let g = scrolled f in
+    let bgoff = eqb (bit_and g.lcdc 1) 0 in
+    let cgbm = c.cgb && not c.cgb_dmg in
+    let bpri = cond (bgoff && cgbm) false (shown_bpri f) in
+    let px = cond (not (bgoff && not cgbm)) (shown_bpx f) 0 in
+    cond (cond (not (eqb px 0) && bpri) false (take_ob f))
+        (obj_color c g (at f.ob_pal f.ob_read) (at f.ob_px f.ob_read))
+        (bg_color c g (shown_bpal f) px)
+
+abbrev pub render : PpuCore → PpuFifo → PpuFifo
+render c f =
+    let g = scrolled f in
+    cond (render_waits c f) f
+    (cond (not (fine_scroll_result (popped f))) (fine_scroll (popped f))
+    (cond (leb 160 g.position_in_line)
+        (record g { position_in_line = (g.position_in_line + 1) % 256 })
+        (record g {
+            last_color = out_color c f;
+            position_in_line = (g.position_in_line + 1) % 256;
+            lcd_x = (g.lcd_x + 1) % 256;
+        })))
+
+abbrev pub render_picture : PpuCore → PpuFifo → PpuVideo → PpuVideo
+render_picture c f v =
+    let g = scrolled f in
+    cond (render_waits c f) v
+    (cond (not (fine_scroll_result (popped f))) v
+    (cond (leb 160 g.position_in_line) v
+        (video_put v g.lcd_x g.line (out_color c f))))
+
+-- fifo/fetch.rt
+
+abbrev pub vram_read : PpuCore → ℕ → ℕ
+vram_read c addr = vram_at c (bit_and addr 16383)
+
+abbrev pub fetcher_y : PpuFifo → ℕ
+fetcher_y f = cond f.wx_triggered f.window_y ((f.line + f.scy) % 256)
+
+abbrev pub update_wx_glitch : PpuCore → PpuFifo → PpuFifo
+update_wx_glitch c f =
+    let pos = f.position_in_line in
+    cond (not c.cgb) f
+    (cond (eqb (bit_and f.lcdc 32) 0 || not f.wy_triggered) (record f { cgb_wx_glitch = false })
+    (cond (eqb f.wx 0)
+        (record f {
+            cgb_wx_glitch =
+                leb ((pos + 16) % 256) 8 || (eqb pos 249 && f.line_has_fractional_scrolling);
+        })
+        (record f {
+            cgb_wx_glitch =
+                eqb (((pos + 7) % 256 + cond f.window_is_being_fetched 1 0) % 256) f.wx;
+        })))
+
+abbrev pub tile_column : PpuCore → PpuFifo → ℕ
+tile_column c f =
+    let pos = f.position_in_line in
+    let lag = cond (c.cgb && not f.during_object_fetch) 1 0 in
+    cond f.wx_triggered f.window_tile_x
+        (cond (ltb ((pos + 16) % 256) 8) (f.scx / 2 ^ 3)
+            (bit_and ((((f.scx + pos) % 256 + 8) % 256 + 256 - lag) % 256 / 2 ^ 3) 31))
+
+abbrev pub window_off : PpuFifo → PpuFifo
+window_off f = cond (eqb (bit_and f.lcdc 32) 0) (record f { wx_triggered = false }) f
+
+abbrev pub tile_at : PpuCore → PpuFifo → PpuFifo
+tile_at c f =
+    let map =
+        cond ((set_in f.lcdc 8 && not f.wx_triggered) || (set_in f.lcdc 64 && f.wx_triggered))
+            7168 6144 in
+    record f {
+        tile_index_addr = map + tile_column c f + fetcher_y f / 8 * 32;
+        fetcher_state = 1;
+    }
+
+abbrev pub get_tile_t1 : PpuCore → PpuFifo → PpuFifo
+get_tile_t1 c f = tile_at c (window_off (update_wx_glitch c f))
+
+abbrev pub get_tile_retry : PpuCore → PpuFifo → PpuFifo
+get_tile_retry c f =
+    cond (not c.cgb && f.wx_triggered && eqb (bit_and f.lcdc 32) 0) (get_tile_t1 c f) f
+
+abbrev pub read_tile : PpuCore → PpuFifo → PpuFifo
+read_tile c f =
+    cond (not f.cgb_wx_glitch)
+        (record f {
+            cur_tile = vram_read c f.tile_index_addr;
+            cur_attr =
+                cond (c.cgb && not c.cgb_dmg) (vram_read c ((f.tile_index_addr + 8192) % 65536)) 0;
+        })
+        f
+
+abbrev pub get_tile_t2 : PpuCore → PpuFifo → PpuFifo
+get_tile_t2 c f = record (read_tile c (get_tile_retry c f)) { fetcher_state = 2 }
+
+abbrev pub tile_addr : PpuFifo → Bool → ℕ
+tile_addr f high =
+    let t = f.cur_tile in
+    let addr0 = cond (set_in f.lcdc 16 || not (eqb (bit_and t 128) 0)) (t * 16) (4096 + t * 16) in
+    let addr = cond (set_in f.cur_attr 8) (addr0 + 8192) addr0 in
+    let flip = cond (set_in f.cur_attr 64) 7 0 in
+    addr + bit_xor (bit_and (fetcher_y f) 7) flip * 2 + cond high 1 0
+
+abbrev pub data_at : PpuFifo → Bool → PpuFifo
+data_at f high =
+    record f {
+        last_tileset = set_in f.lcdc 16;
+        tile_data_addr = tile_addr f high;
+        fetcher_state = cond high 5 3;
+    }
+
+abbrev pub data_t1 : PpuCore → PpuFifo → Bool → PpuFifo
+data_t1 c f high = data_at (update_wx_glitch c f) high
+
+abbrev pub tile_sel_glitch_data : PpuFifo → ℕ
+tile_sel_glitch_data f = cond f.last_tileset f.cur_tile f.data_for_sel_glitch
+
+abbrev pub tile_sel_glitch_use : PpuFifo → Bool
+tile_sel_glitch_use f = cond f.last_tileset (eqb (bit_and f.cur_tile 128) 0) true
+
+abbrev pub glitch_byte : PpuFifo → ℕ → PpuFifo
+glitch_byte f i =
+    cond f.tile_sel_glitch (record f { cur_data = set f.cur_data i (tile_sel_glitch_data f) }) f
+
+abbrev pub low_byte : PpuCore → PpuFifo → Bool → PpuFifo
+low_byte c f used =
+    cond (not used) (record f { cur_data = set f.cur_data 0 (vram_read c f.tile_data_addr) }) f
+
+abbrev pub sel_data : PpuCore → PpuFifo → PpuFifo
+sel_data c f =
+    cond (f.last_tileset && f.tile_sel_glitch)
+        (record f { data_for_sel_glitch = vram_read c f.tile_data_addr })
+        f
+
+abbrev pub low_read : PpuCore → PpuFifo → PpuFifo
+low_read c f =
+    sel_data c (low_byte c (glitch_byte f 0) (f.tile_sel_glitch && tile_sel_glitch_use f))
+
+abbrev pub low_t2 : PpuCore → PpuFifo → PpuFifo
+low_t2 c f =
+    let g = record f { fetcher_state = 4 } in
+    cond g.cgb_wx_glitch (record g { cur_data = set g.cur_data 0 (at g.cur_data 1) }) (low_read c g)
+
+abbrev pub push_row : PpuFifo → PpuFifo
+push_row f =
+    let a = f.cur_attr in
+    record
+        (push_bg_row f (at f.cur_data 0) (at f.cur_data 1) (bit_and a 7) (set_in a 128)
+            (set_in a 32))
+        { fetcher_state = 0 }
+
+abbrev pub blank_due : PpuCore → PpuFifo → Bool
+blank_due c f =
+    let l = (f.position_in_line + 7) % 256 in
+    f.wy_triggered && eqb (bit_and f.lcdc 32) 0 && not c.cgb
+        && not f.disable_window_pixel_insertion_glitch && eqb f.wx (cond (ltb 167 l) 0 l)
+
+abbrev pub push_at : PpuCore → PpuFifo → PpuFifo
+push_at c f =
+    cond (ltb 0 f.bg_size) f (cond (blank_due c f) (insert_blank_bg f) (push_row f))
+
+abbrev pub push : PpuCore → PpuFifo → PpuFifo
+push c f = push_at c (record f { fetcher_state = 6 })
+
+abbrev pub next_window_tile : PpuFifo → PpuFifo
+next_window_tile f =
+    cond f.wx_triggered
+        (record f { window_tile_x = bit_and ((f.window_tile_x + 1) % 256) 31 })
+        f
+
+abbrev pub high_byte : PpuCore → PpuFifo → Bool → PpuFifo
+high_byte c f used =
+    cond (not used)
+        (cond f.last_tileset
+            (record f {
+                cur_data = set f.cur_data 1 (vram_read c f.tile_data_addr);
+                data_for_sel_glitch = vram_read c f.tile_data_addr;
+            })
+            (record f { cur_data = set f.cur_data 1 (vram_read c f.tile_data_addr) }))
+        f
+
+abbrev pub high_read : PpuCore → PpuFifo → PpuFifo
+high_read c f =
+    next_window_tile
+        (sel_data c (high_byte c (glitch_byte f 1) (f.tile_sel_glitch && tile_sel_glitch_use f)))
+
+abbrev pub high_t2 : PpuCore → PpuFifo → PpuFifo
+high_t2 c f =
+    cond f.cgb_wx_glitch
+        (next_window_tile
+            (record f { cur_data = set f.cur_data 1 (at f.cur_data 0); fetcher_state = 6 }))
+        (push c (high_read c f))
+
+abbrev pub advance : PpuCore → PpuFifo → PpuFifo
+advance c f =
+    cond (eqb f.fetcher_state 0) (get_tile_t1 c f)
+    (cond (eqb f.fetcher_state 1) (get_tile_t2 c f)
+    (cond (eqb f.fetcher_state 2) (data_t1 c f false)
+    (cond (eqb f.fetcher_state 3) (low_t2 c f)
+    (cond (eqb f.fetcher_state 4) (data_t1 c f true)
+    (cond (eqb f.fetcher_state 5) (high_t2 c f)
+        (push c f))))))
+
+abbrev pub object_row : PpuFifo → ℕ → ℕ → ℕ
+object_row f y flags =
+    let mask = cond (set_in f.lcdc 4) 15 7 in
+    let row = bit_and ((f.line + 256 - y) % 256) mask in
+    cond (set_in flags 64) (bit_xor row mask) row
+
+abbrev pub object_line_address : PpuCore → PpuFifo → ℕ → ℕ → ℕ → ℕ
+object_line_address c f y tile flags =
+    let t = cond (set_in f.lcdc 4) (bit_and tile 254) tile in
+    let addr = t * 16 + object_row f y flags * 2 in
+    cond (c.cgb && not c.cgb_dmg && set_in flags 8) (addr + 8192) addr
+
+-- fifo/queue.rt
+
+abbrev pub lcd_on : PpuFifo → PpuFifo
+lcd_on f =
+    record
+        (stop (record f {
+            first_line = true;
+            window_y = 255;
+            wy_triggered = false;
+            wx_triggered = false;
+            n_vis = 0;
+            position_in_line = 240;
+            line_has_fractional_scrolling = false;
+        }))
+        { synced = false }
+
+abbrev pub lcd_edge : PpuFifo → ℕ → PpuFifo
+lcd_edge f v =
+    cond (set_in v 128 && eqb (bit_and f.lcdc 128) 0) (lcd_on f)
+        (cond (eqb (bit_and v 128) 0 && set_in f.lcdc 128)
+            (record f { m3 = false; wy_triggered = false; synced = false })
+            f)
+
+abbrev pub win_cancel : PpuCore → ℕ → ℕ → PpuFifo → PpuFifo
+win_cancel c old v f =
+    cond (not c.cgb && eqb (bit_and v 32) 0 && set_in old 32 && not f.m3)
+        (record f { wx_triggered = false })
+        f
+
+abbrev pub win_start : PpuCore → ℕ → ℕ → PpuFifo → PpuFifo
+win_start c old v f =
+    cond (not c.cgb && set_in v 32 && eqb (bit_and old 32) 0 && not (eqb f.win_pending 0)
+            && not f.wx_triggered)
+        (record f { wx_triggered = true; window_tile_x = 1; window_y = (f.window_y + 1) % 256 })
+        f
+
+abbrev pub obj_abort : PpuCore → ℕ → ℕ → PpuFifo → PpuFifo
+obj_abort c old v f =
+    cond (not c.cgb && set_in old 2 && eqb (bit_and v 2) 0 && f.during_object_fetch)
+        (record f { object_fetch_aborted = true })
+        f
+
+abbrev pub set_lcdc : PpuCore → PpuFifo → ℕ → PpuFifo
+set_lcdc c f v =
+    record (obj_abort c f.lcdc v (win_start c f.lcdc v (win_cancel c f.lcdc v (lcd_edge f v))))
+        { lcdc = v; wy_check_pending = true }
+
+abbrev pub dmg1_value : PpuFifo → ℕ → ℕ
+dmg1_value f v =
+    let o0 = bit_or (bit_and f.lcdc 163) (bit_and v 92) in
+    let o1 =
+        cond (eqb (bit_and v 2) 0 && (eqb f.position_in_line 0 || f.during_object_fetch))
+            (bit_and o0 253) o0 in
+    let o2 = cond (eqb (bit_and v 1) 0 && eqb f.position_in_line 0) (bit_and o1 254) o1 in
+    bit_or o2 (bit_and v 1)
+
+abbrev pub dmg2_glitch : PpuFifo → ℕ → PpuFifo
+dmg2_glitch f v =
+    cond (set_in f.lcdc_conflict_old 32 && eqb (bit_and v 32) 0 && f.window_is_being_fetched)
+        (record f { disable_window_pixel_insertion_glitch = true })
+        f
+
+abbrev pub lcdc_cgb : PpuCore → PpuFifo → ℕ → ℕ → PpuFifo
+lcdc_cgb c f kind v =
+    cond (eqb kind 15) (set_lcdc c f (bit_or (bit_and v 251) (bit_and f.lcdc 4)))
+    (cond (eqb kind 21) (set_lcdc c f (bit_or (bit_and f.lcdc 251) (bit_and v 4)))
+    (cond (eqb kind 16) (record f { tile_sel_glitch = false })
+    (cond (eqb kind 19)
+        (cond (not (eqb (bit_and (bit_xor v f.lcdc) 16) 0))
+            (record f { tile_sel_glitch = true }) f)
+    (cond (eqb kind 17)
+        (set_lcdc c (record f { tile_sel_glitch = not (eqb (bit_and (bit_xor v f.lcdc) 16) 0) })
+            (bit_or (bit_and v 126) (bit_and f.lcdc 129)))
+        (set_lcdc c (record f { tile_sel_glitch = false }) v)))))
+
+abbrev pub apply_lcdc_kind : PpuCore → PpuFifo → ℕ → ℕ → PpuFifo
+apply_lcdc_kind c f kind v =
+    cond (eqb kind 11)
+        (set_lcdc c (record f { lcdc_conflict_old = f.lcdc }) (dmg1_value f v))
+    (cond (eqb kind 12) (dmg2_glitch (set_lcdc c f v) v)
+        (lcdc_cgb c f kind v))
+
+abbrev pub apply : PpuCore → PpuFifo → ℕ → ℕ → PpuFifo
+apply c f kind v =
+    cond (eqb kind 0) (set_lcdc c f v)
+    (cond (eqb kind 1) (record f { scx = v })
+    (cond (eqb kind 20) (record f { scx = bit_or (bit_and f.scx 7) (bit_and v 248) })
+    (cond (eqb kind 2) (record f { scy = v })
+    (cond (eqb kind 3) (record f { bgp = v })
+    (cond (eqb kind 4) (record f { obp0 = v })
+    (cond (eqb kind 5) (record f { obp1 = v })
+    (cond (eqb kind 6) (record f { wy = v; wy_check_pending = true })
+    (cond (eqb kind 7) (update_wx_glitch c (record f { wx = v }))
+    (cond (eqb kind 13) (record f { wx = v; wx_just_changed = true })
+    (cond (eqb kind 14) (record f { wx_just_changed = false })
+        (apply_lcdc_kind c f kind v)))))))))))
+
+-- Entry `from` of the queue copied to entry `to`.
+abbrev pub q_move : PpuFifo → ℕ → ℕ → PpuFifo
+q_move f to from =
+    record f {
+        q_due = set f.q_due to (at f.q_due from);
+        q_kind = set f.q_kind to (at f.q_kind from);
+        q_val = set f.q_val to (at f.q_val from);
+    }
+
+-- The shifting loop of `pop_front`, from entry `i` while `i < n`.
+abbrev pub pop_shift : ℕ → ℕ → ℕ → PpuFifo → PpuFifo
+pop_shift zero n i f = f
+pop_shift (suc k) n i f =
+    cond (ltb i n) (pop_shift k n (i + 1) (q_move f (i - 1) i)) f
+
+abbrev pub pop_taken : PpuFifo → PpuFifo
+pop_taken f = record (pop_shift f.q_n f.q_n 1 f) { q_n = f.q_n - 1 }
+
+abbrev pub pop_front : PpuCore → PpuFifo → PpuFifo
+pop_front c f =
+    cond (eqb f.q_n 0) f (apply c (pop_taken f) (at f.q_kind 0) (at f.q_val 0))
+
+-- The shifting loop of `push`: moves the later entries up from position `i`.
+abbrev pub push_shift : ℕ → ℕ → PpuFifo → PpuFifo
+push_shift due zero f = f
+push_shift due (suc k) f =
+    cond (ltb due (at f.q_due k)) (push_shift due k (q_move f (suc k) k)) f
+
+-- Where `push_shift` stops.
+abbrev pub push_pos : ℕ → ℕ → PpuFifo → ℕ
+push_pos due zero f = 0
+push_pos due (suc k) f =
+    cond (ltb due (at f.q_due k)) (push_pos due k (q_move f (suc k) k)) (suc k)
+
+abbrev pub q_put : PpuFifo → ℕ → ℕ → ℕ → ℕ → ℕ → PpuFifo
+q_put f i due kind v n =
+    record f {
+        q_due = set f.q_due i due;
+        q_kind = set f.q_kind i kind;
+        q_val = set f.q_val i v;
+        q_n = n;
+    }
+
+abbrev pub push_room : PpuCore → PpuFifo → PpuFifo
+push_room c f = cond (eqb f.q_n 16) (pop_front c f) f
+
+abbrev pub push_sorted : PpuFifo → ℕ → ℕ → ℕ → PpuFifo
+push_sorted g due kind v =
+    q_put (push_shift due g.q_n g) (push_pos due g.q_n g) due kind v ((g.q_n + 1) % 256)
+
+abbrev pub q_push : PpuCore → Bool → PpuFifo → ℕ → ℕ → ℕ → PpuFifo
+q_push c render f due kind v =
+    cond (not render) (apply c f kind v) (push_sorted (push_room c f) due kind v)
+
+abbrev pub palette : PpuCore → Bool → PpuFifo → ℕ → ℕ → ℕ → PpuFifo
+palette c render f a which v =
+    cond (not c.cgb) (q_push c render f (a - 2) which v)
+    (cond (not c.ds) (q_push c render f (a - 1) which v)
+        (q_push c render f a which v))
+
+abbrev pub write_lcdc : PpuCore → Bool → PpuFifo → ℕ → PpuFifo
+write_lcdc c render f v =
+    let a = c.cc in
+    let next = (a + 1) % 18446744073709551616 in
+    cond (not c.cgb)
+        (q_push c render (q_push c render f (a - 2) 11 v) (a - 1) 12 v)
+    (cond (not c.ds)
+        (q_push c render
+            (q_push c render
+                (q_push c render (q_push c render f a 19 v) a 15 v) next 21 v)
+            next 16 0)
+        (q_push c render (q_push c render f (a - 2) 17 v) a 18 v))
+
+abbrev pub write_scx : PpuCore → Bool → PpuFifo → ℕ → PpuFifo
+write_scx c render f v =
+    let a = c.cc in
+    let due = cond (not c.cgb) (a - 1) (cond c.ds (a - 2) a) in
+    q_push c render (cond (not c.cgb) (q_push c render f (a - 2) 20 v) f) due 1 v
+
+abbrev pub write_wx : PpuCore → Bool → PpuFifo → ℕ → PpuFifo
+write_wx c render f v =
+    let a = c.cc in
+    let next = (a + 1) % 18446744073709551616 in
+    cond (not c.cgb)
+        (q_push c render (q_push c render f a 13 v) next 14 0)
+    (cond (not c.ds) (q_push c render f next 7 v) (q_push c render f a 7 v))
+
+abbrev pub cpu_write : PpuCore → Bool → PpuFifo → ℕ → ℕ → PpuFifo
+cpu_write c render f addr v =
+    let a = c.cc in
+    cond (eqb addr 65344) (write_lcdc c render f v)
+    (cond (eqb addr 65346)
+        (q_push c render f (cond (not c.cgb || c.ds) (a - 2) a) 2 v)
+    (cond (eqb addr 65347) (write_scx c render f v)
+    (cond (eqb addr 65351) (palette c render f a 3 v)
+    (cond (eqb addr 65352) (palette c render f a 4 v)
+    (cond (eqb addr 65353) (palette c render f a 5 v)
+    (cond (eqb addr 65354) (q_push c render f a 6 v)
+    (cond (eqb addr 65355) (write_wx c render f v)
+        f)))))))
+
+-- The loop of `apply_due`: `k` bounds the entries still queued.
+abbrev pub apply_due_loop : PpuCore → ℕ → ℕ → PpuFifo → PpuFifo
+apply_due_loop c t zero f = f
+apply_due_loop c t (suc k) f =
+    cond (not (eqb f.q_n 0) && leb (at f.q_due 0) t) (apply_due_loop c t k (pop_front c f)) f
+
+abbrev pub apply_due : PpuCore → PpuFifo → ℕ → PpuFifo
+apply_due c f t = apply_due_loop c t f.q_n f
+
+abbrev pub apply_all_loop : PpuCore → ℕ → PpuFifo → PpuFifo
+apply_all_loop c zero f = f
+apply_all_loop c (suc k) f =
+    cond (not (eqb f.q_n 0)) (apply_all_loop c k (pop_front c f)) f
+
+abbrev pub apply_all : PpuCore → PpuFifo → PpuFifo
+apply_all c f = apply_all_loop c f.q_n f

@@ -20,6 +20,10 @@ structure PpuLaws (P : Type) [DmaPpu P] : Prop where
   vram_flag : ∀ (p : P) b, PpuPort.vram (DmaPpu.set_oam_dma p b) = PpuPort.vram p
   bank_flag : ∀ (p : P) b, DmaPpu.vram_bank (DmaPpu.set_oam_dma p b) = DmaPpu.vram_bank p
 
+/-- As `beq_self_eq_true`, by the decidable equality (that lemma finds its instance through `Ord`,
+which brings in `Classical.choice`). -/
+theorem beq8 (a : UInt8) : (a == a) = true := decide_eq_true rfl
+
 /-- `n` M-cycles of `begin`. -/
 def cycles : Nat → Gb P A → Gb P A
   | 0, gb => gb
@@ -117,10 +121,10 @@ theorem running_step (laws : PpuLaws P) {g0 gb : Gb P A} {k : Nat} (hk : k < 160
       refine ⟨DmaPpu.set_oam_dma gb.ppu true, ?_, laws.oam_flag _ _, laws.vram_flag _ _,
         laws.bank_flag _ _⟩
       have z : (Nat.toUInt8 0) = 0 := rfl
-      simp [advance, hpos, h.start, z]
+      simp only [advance, hpos, h.start, z, beq8, if_true]
     · refine ⟨gb.ppu, ?_, rfl, rfl, rfl⟩
-      have := pos_ne_zero k (by omega) (by omega)
-      simp only [advance, hpos, h.start, beq_iff_eq, this, if_false]
+      have nz : (k.toUInt8 == 0) = false := beq_false_of_ne (pos_ne_zero k (by omega) (by omega))
+      simp only [advance, hpos, h.start, nz, Bool.false_eq_true, if_false]
   obtain ⟨p, ea, hoam, hvram, hbank⟩ := adv
   have lt := pos_lt k hk
   let g1 : Gb P A := { gb with dma := { gb.dma with pos := k.toUInt8 }, ppu := p }
@@ -172,13 +176,13 @@ theorem first_cycle {g0 : Gb P A} (h : Requested g0) : Running g0 (cycles 1 g0) 
     rw [begin_eq_step h.notheld h.notskip h.running]
     have a : advance g0 = { g0 with dma := { g0.dma with pos := 0xFF } } := by
       have p1 : g0.dma.pos + 1 = 0xFF := by rw [h.pos]; rfl
-      have n : (0xFF : UInt8) ≠ 0 := by decide
-      simp only [advance, p1, h.start, beq_iff_eq, n, if_false]
+      have n : ((0xFF : UInt8) == 0) = false := by decide
+      simp only [advance, p1, h.start, n, Bool.false_eq_true, if_false]
     unfold step
     rw [a]
     have n1 : ¬ ((0xFF : UInt8) < OAM_SIZE) := by decide
-    have n2 : (0xFF : UInt8) ≠ OAM_SIZE := by decide
-    simp only [n1, if_false, beq_iff_eq, n2]
+    have n2 : ((0xFF : UInt8) == OAM_SIZE) = false := by decide
+    simp only [n1, n2, Bool.false_eq_true, if_false]
   rw [e]
   exact
     { same := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, src := rfl, running := h.running, start := h.start
@@ -213,16 +217,16 @@ theorem ends_after (laws : PpuLaws P) {g0 : Gb P A} (h : Requested g0) (n : Nat)
     exact begin_eq_step r.notheld r.notskip r.running
   have p1 : (cycles (n + 1) g0).dma.pos + 1 = OAM_SIZE := by
     rw [r.pos, pos_add, pos_val n (by omega), hn]; decide
-  have n0 : OAM_SIZE ≠ (0 : UInt8) := by decide
+  have n0 : (OAM_SIZE == 0) = false := by decide
   have a : advance (cycles (n + 1) g0) =
       { cycles (n + 1) g0 with dma := { (cycles (n + 1) g0).dma with pos := OAM_SIZE } } := by
-    simp only [advance, p1, r.start, beq_iff_eq, n0, if_false]
+    simp only [advance, p1, r.start, n0, Bool.false_eq_true, if_false]
   have nlt : ¬ (OAM_SIZE < OAM_SIZE) := by decide
   have s : g = finish_dma
       { cycles (n + 1) g0 with dma := { (cycles (n + 1) g0).dma with pos := OAM_SIZE } } := by
-    rw [e]; unfold step; rw [a]; simp only [nlt, if_false, beq_self_eq_true, if_true]
+    rw [e]; unfold step; rw [a]; simp only [nlt, if_false, beq8, if_true]
   rw [s]
-  simp only [finish_dma, r.start, beq_self_eq_true, if_true]
+  simp only [finish_dma, r.start, beq8, if_true]
   refine ⟨trivial, trivial, trivial, ?_⟩
   rw [laws.oam_flag]
   exact r.oam

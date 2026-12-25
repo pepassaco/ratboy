@@ -1,0 +1,32 @@
+-- Formal specification of parts of the PPU (crates/ppu). SPDX-License-Identifier: GPL-2.0-only.
+--
+-- So far the methods of the console's port that only look at or change a few fields.
+-- tools/lean/export.py translates `PpuState` and `PpuPort` to Lean; `PpuAbs` names the
+-- compiler's types and is not exported.
+
+pub mod PpuLcd
+pub mod PpuAbs
+pub mod PpuIrqs
+pub mod PpuLycnt
+pub mod PpuPalette
+pub mod PpuRender
+pub mod PpuPort
+pub mod PpuFifoA
+pub mod PpuFifoB
+pub mod PpuSprites
+pub mod PpuState
+pub mod PpuVideo
+pub mod PpuVideoAbs
+
+pub use Rattle.ppu.specs.PpuPort as port
+pub use Rattle.ppu.specs.PpuAbs as ppu_abs
+pub use Rattle.ppu.specs.PpuLycnt as lycnt
+pub use Rattle.ppu.specs.PpuIrqs as irqs
+pub use Rattle.ppu.specs.PpuPalette as palette
+pub use Rattle.ppu.specs.PpuRender as render
+pub use Rattle.ppu.specs.PpuLcd as lcd
+pub use Rattle.ppu.specs.PpuVideo as video
+pub use Rattle.ppu.specs.PpuVideoAbs as video_abs
+pub use Rattle.ppu.specs.PpuFifoA as fifo_a
+pub use Rattle.ppu.specs.PpuFifoB as fifo_b
+pub use Rattle.ppu.specs.PpuSprites as sprites

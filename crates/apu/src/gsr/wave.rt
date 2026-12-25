@@ -25,7 +25,9 @@ pub struct Wave {
 }
 
 impl Wave {
-    pub fn power_on() -> Wave {
+    pub fn power_on() -> Wave
+        ensures { specs.abs.wave result ≡ specs.io.apu_wave_new }
+    {
         Wave {
             dac: false,
             nr3: 0,
@@ -40,16 +42,22 @@ impl Wave {
         }
     }
 
-    pub fn period(&self) -> i32 {
+    pub fn period(&self) -> i32
+        ensures { result ≡ specs.sq.apu_wave_period (specs.abs.wave self.now) }
+    {
         0x800 - ((((self.nr4 & 7) as i32) << 8) | (self.nr3 as i32))
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self)
+        ensures { specs.abs.wave self.new ≡ specs.sq.apu_wave_stop (specs.abs.wave self.old) }
+    {
         self.master = false;
         self.cd = OFF;
     }
 
-    pub fn output(&self) -> u8 {
+    pub fn output(&self) -> u8
+        ensures { result ≡ specs.ch.apu_wave_output (specs.abs.wave self.now) }
+    {
         if !self.master {
             return 0;
         }
@@ -60,7 +68,9 @@ impl Wave {
 }
 
 impl Gsr {
-    pub fn step_wave(&mut self) {
+    pub fn step_wave(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_step_wave (specs.abs.core self.old) }
+    {
         self.ch3.just_read = false;
         if due(&mut self.ch3.cd) {
             self.ch3.cd = self.ch3.cd.wrapping_add(self.ch3.period());
@@ -77,6 +87,7 @@ impl Gsr {
     /// DMG's channel is on and not reading at that moment.
     pub fn wave_ram_index(&self, offset: usize) -> Option<usize>
         ensures in_regs { specs.wave_at_fits result }
+        ensures value { result ≡ specs.gsr.apu_wave_at (specs.abs.core self.now) offset }
     {
         if !self.ch3.master {
             return Some(WAVE_RAM + (offset & 0x0F));
@@ -89,19 +100,25 @@ impl Gsr {
 
     /// DMG: retriggering one step before a read overwrites the start of wave
     /// RAM.
-    fn corrupt_wave_ram(&mut self) {
+    fn corrupt_wave_ram(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_corrupt (specs.abs.core self.old) }
+    {
         let at = ((self.ch3.pos.wrapping_add(1) >> 1) & 0x0F) as usize;
         if at < 4 {
             self.regs[WAVE_RAM] = self.regs[WAVE_RAM + at];
         } else {
             let block = at & 12usize;
-            for k in 0..4 {
-                self.regs[WAVE_RAM + k] = self.regs[WAVE_RAM + block + k];
-            }
+            // Four copies, in order (written out for the proofs).
+            self.regs[WAVE_RAM] = self.regs[WAVE_RAM + block];
+            self.regs[WAVE_RAM + 1] = self.regs[WAVE_RAM + block + 1];
+            self.regs[WAVE_RAM + 2] = self.regs[WAVE_RAM + block + 2];
+            self.regs[WAVE_RAM + 3] = self.regs[WAVE_RAM + block + 3];
         }
     }
 
-    fn write_nr34(&mut self, value: u8) {
+    fn write_nr34(&mut self, value: u8)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_write_nr34 (specs.abs.core self.old) value }
+    {
         if self.ch3.length.write_nr4(self.ch3.nr4, value, 0xFF, self.cc) {
             self.ch3.stop();
         }
@@ -114,12 +131,14 @@ impl Gsr {
         }
         self.ch3.master = true;
         self.ch3.pos = 0;
-        let freq = (((value & 7) as i32) << 8) | (self.ch3.nr3 as i32);
-        self.ch3.cd = 0x800 - freq + 3;
+        // `nr4` holds the frequency's high bits of `value`, so this is 0x800 - frequency + 3.
+        self.ch3.cd = self.ch3.period().wrapping_add(3);
     }
 
     /// NR30-NR34, by register index.
-    pub fn write_wave(&mut self, reg: usize, value: u8) {
+    pub fn write_wave(&mut self, reg: usize, value: u8)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_write_wave (specs.abs.core self.old) reg value }
+    {
         match reg {
             0x0A => {
                 self.ch3.dac = value & 0x80 != 0;

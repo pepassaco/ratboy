@@ -90,9 +90,9 @@ theorem Cart.power_cycle_mbc (c : Cart) : c.power_cycle.mbc = c.reset_registers.
   dsimp only
   split <;> rfl
 
-/-- The MBC3 clock survives, latch included. -/
+/-- The MBC3 clock survives, latched registers included; the latch sequence starts over. -/
 theorem Cart.power_cycle_keeps_mbc3_clock (c : Cart) (m : Mbc3) (h : c.mbc = .Mbc3 m) :
-    ∃ m', c.power_cycle.mbc = .Mbc3 m' ∧ m'.rtc = m.rtc ∧ m'.has_rtc = m.has_rtc := by
+    ∃ m', c.power_cycle.mbc = .Mbc3 m' ∧ m'.rtc = { m.rtc with armed := false } ∧ m'.has_rtc = m.has_rtc := by
   refine ⟨m.power_cycle, ?_, rfl, rfl⟩
   rw [Cart.power_cycle_mbc]
   simp [Cart.reset_registers, h]

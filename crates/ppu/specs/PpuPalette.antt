@@ -1,0 +1,116 @@
+-- Palettes as Gambatte-Speedrun r717 keeps them (crates/ppu/src/palette.rt; r717 video.cpp,
+-- video.h, GPL-2.0-only, Copyright (C) 2007 sinamas and contributors).
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb
+from native.List use get_elem?, set
+from std.Bool use Bool, cond, not, ◌&&◌
+from std.List use List
+from std.Option use Option, none, some
+from Rattle.ppu.specs.PpuState use PpuCore
+
+abbrev pub byte : Option ℕ → ℕ
+byte (some v) = v
+byte none = 0
+
+abbrev pub at : List ℕ → ℕ → ℕ
+at l i = byte (get_elem? l i)
+
+abbrev pub ram_color : List ℕ → ℕ → ℕ
+ram_color ram i = bit_and (bit_or (at ram (2 * i)) (at ram (2 * i + 1) * 256 % 65536)) 32767
+
+-- One entry of `set_dmg`: entry `i` of the palette `which` selects, from shade `i` of `d`.
+abbrev pub set_dmg_entry : PpuCore → ℕ → ℕ → ℕ → PpuCore
+set_dmg_entry p which d i =
+    let shade = bit_and (d / 2 ^ (2 * i)) 3 in
+    cond (eqb which 0) (record p { bg_palette = set p.bg_palette i (at p.dmg_colors shade) })
+    (cond (eqb which 1) (record p { sp_palette = set p.sp_palette i (at p.dmg_colors (4 + shade)) })
+        (record p { sp_palette = set p.sp_palette (4 + i) (at p.dmg_colors (8 + shade)) }))
+
+-- The first `k` entries of `set_dmg`.
+abbrev pub set_dmg_upto : ℕ → PpuCore → ℕ → ℕ → PpuCore
+set_dmg_upto zero p which d = p
+set_dmg_upto (suc k) p which d = set_dmg_entry (set_dmg_upto k p which d) which d k
+
+abbrev pub set_dmg : PpuCore → ℕ → ℕ → PpuCore
+set_dmg p which d = set_dmg_upto 4 p which d
+
+-- The first `k` colours of both CGB palettes.
+abbrev pub refresh_cgb_upto : ℕ → PpuCore → PpuCore
+refresh_cgb_upto zero p = p
+refresh_cgb_upto (suc k) p =
+    let q = refresh_cgb_upto k p in
+    record q {
+        bg_palette = set q.bg_palette k (ram_color q.bg_pal k);
+        sp_palette = set q.sp_palette k (ram_color q.obj_pal k);
+    }
+
+abbrev pub refresh_palettes : PpuCore → PpuCore
+refresh_palettes p =
+    cond (p.cgb && not p.cgb_dmg) (refresh_cgb_upto 32 p)
+        (set_dmg (set_dmg (set_dmg p 0 (at p.bg_pal 0)) 1 (at p.obj_pal 0)) 2 (at p.obj_pal 1))
+
+abbrev pub dmg_palette_change : PpuCore → ℕ → ℕ → PpuCore
+dmg_palette_change p which d =
+    set_dmg
+        (cond (eqb which 0) (record p { bg_pal = set p.bg_pal 0 d })
+            (cond (eqb which 1) (record p { obj_pal = set p.obj_pal 0 d })
+                (record p { obj_pal = set p.obj_pal 1 d })))
+        which d
+
+abbrev pub cgb_color_change : PpuCore → Bool → ℕ → ℕ → PpuCore
+cgb_color_change p bg index d =
+    let i = bit_and index 63 in
+    cond bg
+        (let q = record p { bg_pal = set p.bg_pal i d } in
+            record q { bg_palette = set q.bg_palette (i / 2) (ram_color q.bg_pal (i / 2)) })
+        (let q = record p { obj_pal = set p.obj_pal i d } in
+            record q { sp_palette = set q.sp_palette (i / 2) (ram_color q.obj_pal (i / 2)) })
+
+abbrev pub cgb_sp_color : PpuCore → ℕ → ℕ → ℕ
+cgb_sp_color p attrib spdata =
+    at p.sp_palette
+        (cond (not p.cgb_dmg) (bit_and attrib 7 * 4) (cond (eqb (bit_and attrib 16) 0) 0 4) + spdata)
+
+-- The first `k` bytes of BG palette RAM at power-on ($7FFF per colour).
+abbrev pub power_on_bg_upto : ℕ → List ℕ → List ℕ
+power_on_bg_upto zero l = l
+power_on_bg_upto (suc k) l = set (power_on_bg_upto k l) k (cond (eqb (bit_and k 1) 0) 255 127)
+
+-- The first `k` DMG colours at power-on: the identity shades.
+abbrev pub power_on_dmg_upto : ℕ → List ℕ → List ℕ
+power_on_dmg_upto zero l = l
+power_on_dmg_upto (suc k) l = set (power_on_dmg_upto k l) k (bit_and k 3)
+
+-- Palette RAM and the DMG colours at power-on; on DMG palette RAM holds the register values (r717
+-- keeps BGP/OBP0/OBP1 there).
+abbrev pub power_on_ram : PpuCore → PpuCore
+power_on_ram p =
+    record p {
+        bg_pal = cond (not p.cgb) (set (power_on_bg_upto 64 p.bg_pal) 0 p.io_bgp)
+            (power_on_bg_upto 64 p.bg_pal);
+        obj_pal = cond (not p.cgb) (set (set p.obj_pal 0 p.io_obp0) 1 p.io_obp1) p.obj_pal;
+        dmg_colors = power_on_dmg_upto 12 p.dmg_colors;
+    }
+
+abbrev pub power_on_palettes : PpuCore → PpuCore
+power_on_palettes p = refresh_palettes (power_on_ram p)
+
+-- The colour (little-endian 16 bits) at byte `2 i` of a palette RAM.
+abbrev pub word_at : List ℕ → ℕ → ℕ
+word_at ram i = bit_or (at ram (2 * i)) (at ram (2 * i + 1) * 256 % 65536)
+
+abbrev pub copy_bg_upto : ℕ → PpuCore → PpuCore
+copy_bg_upto zero p = p
+copy_bg_upto (suc k) p =
+    let q = copy_bg_upto k p in record q { dmg_colors = set q.dmg_colors k (word_at q.bg_pal k) }
+
+abbrev pub copy_obj_upto : ℕ → PpuCore → PpuCore
+copy_obj_upto zero p = p
+copy_obj_upto (suc k) p =
+    let q = copy_obj_upto k p in
+    record q { dmg_colors = set q.dmg_colors (k + 4) (word_at q.obj_pal k) }
+
+abbrev pub copy_cgb_palettes_to_dmg : PpuCore → PpuCore
+copy_cgb_palettes_to_dmg p = copy_obj_upto 8 (copy_bg_upto 4 p)

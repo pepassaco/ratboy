@@ -1,0 +1,76 @@
+-- The timer, many T-cycles at once (crates/quick/src/timer.rt, derived from Gambatte-Speedrun r717
+-- libgambatte/src/tima.cpp). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option, none, some
+from Rattle.gb.specs.GbTimer use TimerCore, overflowed, reload_irq, reloaded, tac_bit, tick
+
+-- `behind::mod2`: `x % m` for `m` a power of two, as a mask (the Lean link proves it is).
+abbrev pub mod2 : ℕ → ℕ → ℕ
+mod2 x m = bit_and x (m - 1)
+
+-- The period of the counter bit TIMA follows.
+abbrev pub period : ℕ → ℕ
+period tac = tac_bit tac * 2
+
+abbrev pub idle : TimerCore → Bool
+idle t = not (overflowed t.reload) && not (reloaded t.reload)
+
+-- T-cycles until the step at which TIMA next overflows.
+abbrev pub overflow_in : TimerCore → ℕ
+overflow_in t =
+    (period t.tac - mod2 t.counter (period t.tac)) + (256 - t.tima - 1) * period t.tac
+
+abbrev pub until_overflow : TimerCore → Option ℕ
+until_overflow t =
+    cond (eqb (bit_and t.tac 4) 0 || not (idle t)) none (some (overflow_in t))
+
+-- What `run` returns, with the timer it leaves.
+pub record Run : Type 0 where
+  pub timer : TimerCore
+  pub irq : Bool
+
+abbrev pub done : TimerCore → Bool → Run
+done t irq = record { timer = t; irq = irq; }
+
+-- The counter moved by `n` T-cycles with no falling edge to look at.
+abbrev pub skipped : TimerCore → ℕ → TimerCore
+skipped t n = record t { counter = (t.counter + bit_and n 65535 % 65536) % 65536 }
+
+-- T-cycles until the next edge of the watched bit.
+abbrev pub first_edge : TimerCore → ℕ
+first_edge t = period t.tac - mod2 t.counter (period t.tac)
+
+-- How many edges `left` T-cycles pass, `left` at least `first_edge`.
+abbrev pub edges : TimerCore → ℕ → ℕ
+edges t left = 1 + (left - first_edge t) / period t.tac
+
+-- TIMA after `k` increments without overflow, and the counter after `n` T-cycles.
+abbrev pub counted : TimerCore → ℕ → ℕ → TimerCore
+counted t k n = skipped (record t { tima = (t.tima + k % 256) % 256 }) n
+
+-- The T-cycles before the one that overflows TIMA.
+abbrev pub before_overflow : TimerCore → ℕ
+before_overflow t = first_edge t + (256 - t.tima - 1) * period t.tac - 1
+
+-- The state after those, from which `tick` overflows.
+abbrev pub at_overflow : TimerCore → TimerCore
+at_overflow t = counted t (256 - t.tima - 1) (before_overflow t)
+
+-- `run`'s loop: the first argument is what is left of its `passes < n` bound.
+abbrev pub run_loop : ℕ → TimerCore → ℕ → Bool → Run
+run_loop zero t left irq = done t irq
+run_loop (suc passes) t left irq =
+    cond (eqb left 0) (done t irq)
+    (cond (not (idle t))
+        (run_loop passes (tick t) (left - 1) (irq || reload_irq t))
+    (cond (eqb (bit_and t.tac 4) 0) (done (skipped t left) irq)
+    (cond (not (leb (first_edge t) left)) (done (skipped t left) irq)
+    (cond (not (leb (256 - t.tima) (edges t left))) (done (counted t (edges t left) left) irq)
+        (run_loop passes (tick (at_overflow t)) (left - before_overflow t - 1)
+            (irq || reload_irq (at_overflow t)))))))
+
+abbrev pub run : TimerCore → ℕ → Run
+run t n = run_loop n t n false

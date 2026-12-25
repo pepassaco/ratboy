@@ -11,7 +11,9 @@ use crate::{Ppu, DISABLED};
 
 /// When the LYC interrupt for (STAT, LYC) is next due: LYC * 456 - 2 into the frame (line 153's
 /// LYC=0 at 153 * 456 + 6), if enabled.
-fn schedule(p: &Ppu, stat: u8, lyc: u8, cc: u64) -> u64 {
+fn schedule(p: &Ppu, stat: u8, lyc: u8, cc: u64) -> u64
+    ensures { result ≡ specs.irqs.schedule (specs.ppu_abs.core p.now) stat lyc cc }
+{
     if stat & 0x40 != 0 && (lyc as u64) < crate::LINES_PER_FRAME {
         let fc = if lyc != 0 { (lyc as u64) * 456 - 2 } else { 153 * 456 + 6 };
         lycnt::next_frame_cycle(p, fc, cc)
@@ -20,7 +22,9 @@ fn schedule(p: &Ppu, stat: u8, lyc: u8, cc: u64) -> u64 {
     }
 }
 
-fn blocked_by_m2_or_m1(ly: u8, stat: u8) -> bool {
+fn blocked_by_m2_or_m1(ly: u8, stat: u8) -> bool
+    ensures { result ≡ specs.irqs.blocked_by_m2_or_m1 ly stat }
+{
     if ly <= 144 && ly > 0 {
         stat & 0x20 != 0
     } else {
@@ -29,7 +33,10 @@ fn blocked_by_m2_or_m1(ly: u8, stat: u8) -> bool {
 }
 
 /// `LycIrq::regChange`.
-fn lyc_reg_change(p: &mut Ppu, stat: u8, lyc: u8, cc: u64) {
+fn lyc_reg_change(p: &mut Ppu, stat: u8, lyc: u8, cc: u64)
+    ensures { specs.ppu_abs.core p.new ≡ specs.irqs.lyc_reg_change (specs.ppu_abs.core p.old) stat lyc cc }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let time_src = schedule(p, stat, lyc, cc);
     p.lyc_stat_src = stat;
     p.lyc_src = lyc;
@@ -53,18 +60,30 @@ fn lyc_reg_change(p: &mut Ppu, stat: u8, lyc: u8, cc: u64) {
     }
 }
 
-pub fn lyc_stat_change(p: &mut Ppu, stat: u8, cc: u64) {
+pub fn lyc_stat_change(p: &mut Ppu, stat: u8, cc: u64)
+    ensures { specs.ppu_abs.core p.new ≡ specs.irqs.lyc_stat_change (specs.ppu_abs.core p.old) stat cc }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let lyc = p.lyc_src;
     lyc_reg_change(p, stat, lyc, cc);
 }
 
-pub fn lyc_lyc_change(p: &mut Ppu, lyc: u8, cc: u64) {
+pub fn lyc_lyc_change(p: &mut Ppu, lyc: u8, cc: u64)
+    ensures { specs.ppu_abs.core p.new ≡ specs.irqs.lyc_lyc_change (specs.ppu_abs.core p.old) lyc cc }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let stat = p.lyc_stat_src;
     lyc_reg_change(p, stat, lyc, cc);
 }
 
 /// `LycIrq::doEvent`: whether the LYC interrupt fires now.
-pub fn lyc_do_event(p: &mut Ppu) -> bool {
+pub fn lyc_do_event(p: &mut Ppu) -> bool
+    ensures {
+        (specs.ppu_abs.core p.new ≡ specs.irqs.lyc_do_event_state (specs.ppu_abs.core p.old))
+        × (result ≡ specs.irqs.lyc_flag (specs.ppu_abs.core p.old))
+    }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let mut flag = false;
     if (p.lyc_stat_cur | p.lyc_stat_src) & 0x40 != 0 {
         let cmp: u8 = if (p.ly as u64) == crate::LINES_PER_FRAME - 1 { 0 } else { p.ly + 1 };
@@ -78,25 +97,36 @@ pub fn lyc_do_event(p: &mut Ppu) -> bool {
 }
 
 /// `LycIrq::reschedule`.
-pub fn lyc_reschedule(p: &mut Ppu, cc: u64) {
+pub fn lyc_reschedule(p: &mut Ppu, cc: u64)
+    ensures { specs.ppu_abs.core p.new ≡ specs.irqs.lyc_reschedule (specs.ppu_abs.core p.old) cc }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let a = schedule(p, p.lyc_stat_cur, p.lyc_cur, cc);
     let b = schedule(p, p.lyc_stat_src, p.lyc_src, cc);
     p.lyc_time = if a < b { a } else { b };
 }
 
 /// `LycIrq::lcdReset`.
-pub fn lyc_lcd_reset(p: &mut Ppu) {
+pub fn lyc_lcd_reset(p: &mut Ppu)
+    ensures { specs.ppu_abs.core p.new ≡ specs.irqs.lyc_lcd_reset (specs.ppu_abs.core p.old) }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     p.lyc_stat_cur = p.lyc_stat_src;
     p.lyc_cur = p.lyc_src;
 }
 
-fn min3(a: u64, b: u64, c: u64) -> u64 {
+fn min3(a: u64, b: u64, c: u64) -> u64
+    ensures { result ≡ specs.irqs.min3 a b c }
+{
     let m = if a < b { a } else { b };
     if m < c { m } else { c }
 }
 
 /// `MStatIrqEvent::lycRegChange`.
-pub fn ms_lyc_change(p: &mut Ppu, lyc: u8, cc: u64) {
+pub fn ms_lyc_change(p: &mut Ppu, lyc: u8, cc: u64)
+    ensures { specs.ppu_abs.core p.new ≡ specs.irqs.ms_lyc_change (specs.ppu_abs.core p.old) lyc cc }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let m0 = p.ev[crate::EV_M0IRQ];
     let m2 = p.ev[crate::EV_M2IRQ];
     let first = if m0 < m2 { m0 } else { m2 };
@@ -107,7 +137,10 @@ pub fn ms_lyc_change(p: &mut Ppu, lyc: u8, cc: u64) {
 }
 
 /// `MStatIrqEvent::statRegChange`.
-pub fn ms_stat_change(p: &mut Ppu, stat: u8, cc: u64) {
+pub fn ms_stat_change(p: &mut Ppu, stat: u8, cc: u64)
+    ensures { specs.ppu_abs.core p.new ≡ specs.irqs.ms_stat_change (specs.ppu_abs.core p.old) stat cc }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let first = min3(p.ev[crate::EV_M0IRQ], p.ev[crate::EV_M1IRQ], p.ev[crate::EV_M2IRQ]);
     let t = cc + (if p.cgb { 2 } else { 0 });
     if t < first {
@@ -116,7 +149,13 @@ pub fn ms_stat_change(p: &mut Ppu, stat: u8, cc: u64) {
 }
 
 /// `doM0Event`.
-pub fn ms_do_m0(p: &mut Ppu, ly: u8, stat: u8, lyc: u8) -> bool {
+pub fn ms_do_m0(p: &mut Ppu, ly: u8, stat: u8, lyc: u8) -> bool
+    ensures {
+        (specs.ppu_abs.core p.new ≡ specs.irqs.ms_set (specs.ppu_abs.core p.old) lyc stat)
+        × (result ≡ specs.irqs.ms_do_m0_flag (specs.ppu_abs.core p.old) ly stat)
+    }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let flag = (stat | p.ms_stat) & 0x08 != 0 && (p.ms_stat & 0x40 == 0 || ly != p.ms_lyc);
     p.ms_lyc = lyc;
     p.ms_stat = stat;
@@ -124,14 +163,26 @@ pub fn ms_do_m0(p: &mut Ppu, ly: u8, stat: u8, lyc: u8) -> bool {
 }
 
 /// `doM1Event`.
-pub fn ms_do_m1(p: &mut Ppu, stat: u8) -> bool {
+pub fn ms_do_m1(p: &mut Ppu, stat: u8) -> bool
+    ensures {
+        (specs.ppu_abs.core p.new ≡ specs.irqs.ms_set (specs.ppu_abs.core p.old) (specs.ppu_abs.core p.old).ms_lyc stat)
+        × (result ≡ specs.irqs.ms_do_m1_flag (specs.ppu_abs.core p.old) stat)
+    }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let flag = stat & 0x10 != 0 && p.ms_stat & (0x20 | 0x08) == 0;
     p.ms_stat = stat;
     flag
 }
 
 /// `doM2Event`.
-pub fn ms_do_m2(p: &mut Ppu, ly: u8, stat: u8, lyc: u8) -> bool {
+pub fn ms_do_m2(p: &mut Ppu, ly: u8, stat: u8, lyc: u8) -> bool
+    ensures {
+        (specs.ppu_abs.core p.new ≡ specs.irqs.ms_set (specs.ppu_abs.core p.old) lyc stat)
+        × (result ≡ specs.irqs.ms_do_m2_flag (specs.ppu_abs.core p.old) ly)
+    }
+    ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }
+{
     let blocked_m1 = ly == 0 && p.ms_stat & 0x10 != 0;
     let prev: u8 = if ly == 0 { 0 } else { ly - 1 };
     let blocked_lyc = p.ms_stat & 0x40 != 0 && prev == p.ms_lyc;

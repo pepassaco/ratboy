@@ -230,7 +230,9 @@ impl Fifo {
 
 /// Copies the registers the pipeline uses from the timing core (power-on, start without a boot
 /// ROM) and forgets any pending write.
-pub fn load_registers(p: &mut Ppu) {
+pub fn load_registers(p: &mut Ppu)
+    ensures { specs.ppu_abs.ppu p.new ≡ record (specs.ppu_abs.ppu p.old) { fifo = specs.fifo_b.load_registers (specs.ppu_abs.core p.old) (specs.ppu_abs.fifo p.old.fifo) } }
+{
     p.fifo.lcdc = p.io_lcdc;
     p.fifo.scx = p.io_scx;
     p.fifo.scy = p.io_scy;

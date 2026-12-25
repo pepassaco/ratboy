@@ -3,8 +3,9 @@
 //! glue (lean/RatboyConsoleMain.lean, tests/test_consolecheck.py, which generates the input).
 //!
 //! The PPU and APU are not modelled in Lean. Before each operation the tool asks a copy of them
-//! (and HDMA, not modelled by this replay, for its FF55) what the operation's address would answer and prints it ("oracle" values); the test hands
-//! those to the Lean side, which routes to them or not as its own decode says.
+//! what the operation's address would answer, and what HDMA would hear from the PPU, and prints
+//! it ("oracle" values); the test hands those to the Lean side, which routes to them or not as
+//! its own decode says. The DMA and HDMA functions are the Lean model's own.
 //!
 //! Input, little-endian: the magic "CON0", then cases until the end:
 //!   model: u8 (1 = CGB), counter: u16, header: { cart_type, ram_code, cgb_flag: u8 },
@@ -17,13 +18,21 @@
 //!    4 `addr` serial T-cycles   10 bus access during OAM DMA at $FE00 | (addr & $FF)
 //!      (the counter advances)      (value odd: write value, else read)
 //!    5 `value` timer T-cycles   11 set double_speed = value & 1
+//!   12 set the OAM DMA: position addr & $FF (mod 162), $FF46 = addr >> 8, source value % 6,
+//!      running unless value >= $C0; bus accesses then meet its conflicts
 //! Output: per case one line for power-on, then one per operation:
-//!   "pread apuread pcm12 pcm34 rblocked wblocked ff55 | result state".
+//!   "pread apuread pcm12 pcm34 rblocked wblocked hdma_enabled lcd lcd_after request vbank oam
+//!   | result state routes oam_after".
+//! `oam` is the OAM byte at the DMA position; `routes` (bus writes) says whether the operation
+//! left the PPU and the APU as a write of `value` to `addr` would ("W"), untouched ("N"), either
+//! ("X") or else ("O").
 #![dialect(Rust)]
 #![targets("x86_64-linux")]
 
 use cart::Cart;
 use cpu::{Access, Phase};
+use gb::dma::DmaSrc;
+use gb::hdma::Request;
 use gb::timer::Reload;
 use gb::{Gb, InitData, Input, Model, Output, PowerOn};
 use std::io::{self, Read, Write};
@@ -165,7 +174,12 @@ fn device_bytes(out: &mut Vec<u8>, gb: &Gb) {
     });
     out.push(t.reload_t);
     flag(out, t.irq_sent);
-    out.push(gb.dma.reg);
+    let dma: [u8; 3] = [gb.dma.reg, gb.dma.pos, gb.dma.start_pos];
+    append(out, &dma);
+    flag(out, gb.dma.running);
+    out.push(source_number(gb.dma.src));
+    flag(out, gb.dma.halted_before);
+    hdma_bytes(out, gb);
     let s = &gb.serial;
     out.push(s.sb);
     out.push(s.sc);
@@ -175,6 +189,41 @@ fn device_bytes(out: &mut Vec<u8>, gb: &Gb) {
     flag(out, s.fast);
     let joypad: [u8; 3] = [gb.joypad.select, gb.joypad.buttons, gb.joypad.lines];
     append(out, &joypad);
+}
+
+fn source_number(s: DmaSrc) -> u8 {
+    match s {
+        DmaSrc::Off => 0,
+        DmaSrc::Rom => 1,
+        DmaSrc::Sram => 2,
+        DmaSrc::Vram => 3,
+        DmaSrc::Wram => 4,
+        DmaSrc::Invalid => 5,
+    }
+}
+
+fn source_of_number(n: u8) -> DmaSrc {
+    match n {
+        0 => DmaSrc::Off,
+        1 => DmaSrc::Rom,
+        2 => DmaSrc::Sram,
+        3 => DmaSrc::Vram,
+        4 => DmaSrc::Wram,
+        _ => DmaSrc::Invalid,
+    }
+}
+
+fn hdma_bytes(out: &mut Vec<u8>, gb: &Gb) {
+    let h = &gb.hdma;
+    put(out, h.src as u64, 2);
+    put(out, h.dst as u64, 2);
+    out.push(h.ff55);
+    out.push(match h.request {
+        Request::None => 0,
+        Request::Hblank => 1,
+        Request::General => 2,
+    });
+    flag(out, h.off_active);
 }
 
 fn console_bytes(out: &mut Vec<u8>, gb: &Gb) {
@@ -232,7 +281,39 @@ fn ppu_line(out: &mut String, gb: &Gb) {
     out.push_str(&format!(" {} {} {}", fnv(&gb.ppu.vram), fnv(&gb.ppu.oam), gb.ppu.cgb_dmg));
 }
 
-fn oracle(out: &mut String, gb: &Gb, addr: u16) {
+fn number(v: bool) -> u8 {
+    if v { 1 } else { 0 }
+}
+
+/// The OAM byte at the DMA's position (0 past OAM).
+fn oam_at_dma(gb: &Gb) -> u8 {
+    let pos = gb.dma.pos as usize;
+    if pos < 160 { gb.ppu.oam[pos] } else { 0 }
+}
+
+/// What the PPU would answer HDMA around the operation's write (LCDC or $FF55).
+fn hdma_oracle(out: &mut String, gb: &Gb, addr: u16, v: u8) {
+    let enabled = gb.ppu.hdma_enabled();
+    let lcd = gb.ppu.lcd_on();
+    let mut after = gb.ppu.clone();
+    if addr == 0xFF40 {
+        after.write(addr, v);
+    }
+    let lcd_after = after.lcd_on();
+    after.enable_hdma();
+    let request = after.take_hdma_request();
+    out.push_str(&format!(
+        " {} {} {} {} {} {}",
+        number(enabled),
+        number(lcd),
+        number(lcd_after),
+        number(request),
+        gb.ppu.vram_bank,
+        oam_at_dma(gb)
+    ));
+}
+
+fn oracle(out: &mut String, gb: &Gb, addr: u16, v: u8) {
     let mut ppu = gb.ppu.clone();
     let pread = ppu.read(addr);
     let mut p2 = gb.ppu.clone();
@@ -240,15 +321,65 @@ fn oracle(out: &mut String, gb: &Gb, addr: u16) {
     let mut p3 = gb.ppu.clone();
     let wb = p3.oam_write_blocked();
     out.push_str(&format!(
-        "{} {} {} {} {} {} {} |",
+        "{} {} {} {} {} {}",
         pread,
         gb.apu.read(addr),
         gb.apu.pcm12(),
         gb.apu.pcm34(),
-        if rb { 1 } else { 0 },
-        if wb { 1 } else { 0 },
-        gb.hdma.ff55
+        number(rb),
+        number(wb)
     ));
+    hdma_oracle(out, gb, addr, v);
+    out.push_str(" |");
+}
+
+/// Where a write's effect shows: see the module comment.
+fn route(same_as_written: bool, untouched: bool) -> &'static str {
+    if same_as_written && untouched {
+        "X"
+    } else if same_as_written {
+        "W"
+    } else if untouched {
+        "N"
+    } else {
+        "O"
+    }
+}
+
+/// Runs the operation and prints its result, the state and where a write went.
+fn checked_op(out: &mut String, gb: &mut Gb, code: u8, a: u16, v: u8) {
+    let ppu = gb.ppu.clone();
+    let apu = gb.apu.clone();
+    let mut ppu_written = gb.ppu.clone();
+    ppu_written.write(a, v);
+    let mut apu_written = gb.apu.clone();
+    apu_written.write(a, v);
+    let resets = gb.counters.resets;
+    op(out, gb, code, a, v);
+    state_line(out, gb);
+    if gb.counters.resets != resets {
+        ppu_line(out, gb);
+    }
+    if code == 0 {
+        // LCDC may also hand HBlank DMA back to the PPU.
+        // $FEA0-$FEFF asks the PPU whether OAM is blocked, which catches it up as a write would.
+        let asks = a >= 0xFEA0 && a < 0xFF00;
+        let p = if a == 0xFF40 || asks { "X" } else { route(gb.ppu == ppu_written, gb.ppu == ppu) };
+        let q = route(gb.apu == apu_written, gb.apu == apu);
+        out.push_str(&format!(" {}{}", p, q));
+    }
+    // After a bus access during a DMA only: then OAM is the DMA's (a plain OAM write is the
+    // PPU's, whose effects are not compared), and other operations move the DMA's position.
+    if code <= 1 && gb.dma.busy() {
+        out.push_str(&format!(" o{}", oam_at_dma(gb)));
+    }
+}
+
+fn set_dma(gb: &mut Gb, a: u16, v: u8) {
+    gb.dma.pos = ((a & 0xFF) % 162) as u8;
+    gb.dma.reg = (a >> 8) as u8;
+    gb.dma.src = source_of_number(v % 6);
+    gb.dma.running = v < 0xC0;
 }
 
 fn bus_access(out: &mut String, gb: &mut Gb, addr: u16, v: u8, write: bool) {
@@ -350,7 +481,8 @@ fn op(out: &mut String, gb: &mut Gb, code: u8, a: u16, v: u8) {
         }
         9 => boundary(out, gb, a, v),
         10 => dma_access(out, gb, a, v),
-        _ => gb.double_speed = (v & 1) != 0,
+        11 => gb.double_speed = (v & 1) != 0,
+        _ => set_dma(gb, a, v),
     }
 }
 
@@ -384,13 +516,8 @@ fn case(cur: &mut Cursor, out: &mut String) {
                 let a = read_u16(cur);
                 let v = read_u8(cur);
                 let target = if code == 10 { 0xFE00 | (a & 0xFF) } else { a };
-                oracle(out, &gb, target);
-                let resets = gb.counters.resets;
-                op(out, &mut gb, code, a, v);
-                state_line(out, &gb);
-                if gb.counters.resets != resets {
-                    ppu_line(out, &gb);
-                }
+                oracle(out, &gb, target, v);
+                checked_op(out, &mut gb, code, a, v);
                 out.push('\n');
             }
         }

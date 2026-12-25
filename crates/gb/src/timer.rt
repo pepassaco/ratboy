@@ -41,6 +41,7 @@ pub struct Edges {
 }
 
 impl Edges {
+    #[total]
     pub fn none() -> Edges {
         Edges { irq: false, apu_fall: false, apu_rise: false, serial_fall: false }
     }
@@ -66,6 +67,7 @@ pub const RELOAD_T: u8 = 4;
 
 /// The counter bit TIMA follows for each TAC frequency: 00 → 4096 Hz (bit 9), 01 → 262144 Hz
 /// (bit 3), 10 → 65536 Hz (bit 5), 11 → 16384 Hz (bit 7). Pan Docs, "FF07 — TAC".
+#[total]
 pub fn tac_bit(tac: u8) -> u16
     ensures { result ≡ specs.timer.tac_bit tac }
 {
@@ -79,6 +81,7 @@ pub fn tac_bit(tac: u8) -> u16
 
 /// The DIV-APU bit: "DIV bit 4 (bit 5 in double speed)" i.e. counter bit 12 / 13.
 /// https://gbdev.io/pandocs/Audio_details.html#div-apu
+#[total]
 pub fn apu_bit(double_speed: bool) -> u16
     ensures { result ≡ specs.timer.apu_bit double_speed }
 {
@@ -90,6 +93,7 @@ pub fn apu_bit(double_speed: bool) -> u16
 /// The rates double at double speed because the counter does. Pan Docs, "Serial Data Transfer".
 /// UNPINNED: which bit and which edge (mooneye acceptance/serial/boot_sclk_align-dmgABCmgb pins
 /// the phase on DMG).
+#[total]
 pub fn serial_bit(fast: bool) -> u16
     ensures { result ≡ specs.timer.serial_bit fast }
 {
@@ -97,6 +101,7 @@ pub fn serial_bit(fast: bool) -> u16
 }
 
 impl Timer {
+    #[total]
     pub fn power_on(counter: u16) -> Timer
         ensures {
             specs.abs.timer result ≡ record {
@@ -108,6 +113,7 @@ impl Timer {
         Timer { counter, tima: 0, tma: 0, tac: 0, reload: Reload::Idle, reload_t: 0, irq_sent: false }
     }
 
+    #[total]
     pub fn div(&self) -> u8
         ensures { result ≡ specs.timer.div (specs.abs.timer self.now) }
     {
@@ -115,12 +121,14 @@ impl Timer {
     }
 
     /// The input of the timer's falling-edge detector.
+    #[total]
     fn signal(&self, counter: u16, tac: u8) -> bool
         ensures { result ≡ specs.timer.signal counter tac }
     {
         (tac & 4) != 0 && (counter & tac_bit(tac)) != 0
     }
 
+    #[total]
     fn increment(&mut self)
         ensures { specs.abs.timer self.new ≡ specs.timer.increment (specs.abs.timer self.old) }
     {
@@ -135,6 +143,7 @@ impl Timer {
     }
 
     /// The overflow sequence's part of one T-cycle; returns whether the interrupt is requested.
+    #[total]
     fn step_reload(&mut self) -> bool
         ensures {
             (specs.abs.timer self.new ≡ specs.timer.step_reload (specs.abs.timer self.old))
@@ -163,6 +172,7 @@ impl Timer {
     }
 
     /// The counter's part of one T-cycle: it advances and TIMA follows the falling edge.
+    #[total]
     fn step_count(&mut self)
         ensures { specs.abs.timer self.new ≡ specs.timer.step_count (specs.abs.timer self.old) }
     {
@@ -176,6 +186,7 @@ impl Timer {
 
     /// One CPU T-cycle: the overflow sequence moves on, then the counter advances by one.
     /// `apu_mask` and `serial_mask` are the counter bits whose edges the caller wants (0 for none).
+    #[total]
     pub fn tick(&mut self, apu_mask: u16, serial_mask: u16) -> Edges
         ensures {
             (specs.abs.timer self.new ≡ specs.timer.tick (specs.abs.timer self.old))
@@ -198,6 +209,7 @@ impl Timer {
     /// that the tick happens now, and an overflow then reloads TMA and requests the interrupt at
     /// once (`Tima::divReset`, `Tima::setTac`: `updateTima` with `tmatime` already past).
     /// Returns whether the interrupt was requested.
+    #[total]
     fn glitch_increment(&mut self) -> bool
         ensures {
             (specs.abs.timer self.new ≡ specs.timer.glitch (specs.abs.timer self.old))
@@ -214,6 +226,7 @@ impl Timer {
     }
 
     /// A DIV write requests an interrupt still due from an overflow. Returns whether it did.
+    #[total]
     fn div_mark(&mut self) -> bool
         ensures {
             (specs.abs.timer self.new ≡ specs.timer.div_marked (specs.abs.timer self.old))
@@ -232,6 +245,7 @@ impl Timer {
     /// 1, TIMA ticks now. An interrupt still due from an overflow (cycle A) is requested now; the
     /// TMA reload still happens at its time (r717 `Tima::divReset`). Pan Docs "Timer obscure
     /// behaviour"; mooneye div_write, tim*_div_trigger.
+    #[total]
     pub fn write_div(&mut self, apu_mask: u16, serial_mask: u16) -> Edges
         ensures {
             (specs.abs.timer self.new ≡ specs.timer.write_div (specs.abs.timer self.old))
@@ -253,6 +267,7 @@ impl Timer {
     /// The speed switch's DIV reset (r717 `Memory::stop`: `Tima::speedChange` moves the timer's
     /// phase 4 T-cycles back for TAC >= 5, then DIV is written, which ticks TIMA if the selected
     /// bit is 1 — or, after that move, if the counter is 4 T-cycles short of the bit rising).
+    #[total]
     pub fn speed_switch_reset(&mut self, apu_mask: u16, serial_mask: u16) -> Edges
         ensures {
             (specs.abs.timer self.new ≡ specs.timer.speed_switch_reset (specs.abs.timer self.old))
@@ -276,6 +291,7 @@ impl Timer {
     }
 
     /// The extra tick of a speed switch, if it is due. Returns whether it requested the interrupt.
+    #[total]
     fn switch_tick(&mut self, extra: bool) -> bool
         ensures {
             (specs.abs.timer self.new
@@ -288,6 +304,7 @@ impl Timer {
 
     /// Sets the counter to 0 as a DIV write does (STOP, the speed switch: r717 `Memory::stop`
     /// writes DIV).
+    #[total]
     pub fn reset_counter(&mut self, apu_mask: u16, serial_mask: u16) -> Edges
         ensures {
             (specs.abs.timer self.new ≡ specs.timer.write_div (specs.abs.timer self.old))
@@ -297,14 +314,17 @@ impl Timer {
         self.write_div(apu_mask, serial_mask)
     }
 
-    /// TAC ($FF07), as r717 `Tima::setTac` (no difference between DMG and CGB there; Pan Docs says
-    /// a CGB does not tick when the timer is disabled, a hardware difference r717 does not model).
+    /// TAC ($FF07), as r717 `Tima::setTac`, the same on DMG and CGB. Pan Docs says a CGB does
+    /// not tick TIMA when the timer is disabled, but hardware tests measured on CPU CGB C say it
+    /// does, and they win: Gambatte tima/*stop*, mooneye acceptance/timer/rapid_toggle. Do not
+    /// change this to follow Pan Docs.
     /// Only a changed value acts. With the timer enabled before: TIMA ticks now if the old selected
     /// bit is 1 and the new detector input (enable & new bit) is 0; an overflow still waiting for
     /// its reload (cycle A) requests the interrupt now and loses the reload; a pending cycle B
     /// ends. With the timer enabled after, in Game Boy Player mode (`agb`): TIMA also ticks (no
     /// overflow handling) if the old selected bit is 1 and the new one 0 (r717 "timer quirk").
     /// Returns whether the timer interrupt was requested.
+    #[total]
     pub fn write_tac(&mut self, v: u8, agb: bool) -> bool
         ensures {
             (specs.abs.timer self.new ≡ specs.timer.write_tac (specs.abs.timer self.old) v agb)
@@ -337,6 +357,7 @@ impl Timer {
 
     /// TIMA ($FF05). In cycle A the write cancels the reload and the interrupt; in cycle B it is
     /// ignored. Pan Docs; mooneye tima_write_reloading.
+    #[total]
     pub fn write_tima(&mut self, v: u8)
         ensures { specs.abs.timer self.new ≡ specs.timer.write_tima (specs.abs.timer self.old) v }
     {
@@ -351,6 +372,7 @@ impl Timer {
     }
 
     /// TMA ($FF06). In cycle B the new value also goes into TIMA. mooneye tma_write_reloading.
+    #[total]
     pub fn write_tma(&mut self, v: u8)
         ensures { specs.abs.timer self.new ≡ specs.timer.write_tma (specs.abs.timer self.old) v }
     {
@@ -360,6 +382,7 @@ impl Timer {
         }
     }
 
+    #[total]
     pub fn read_tac(&self) -> u8
         ensures { result ≡ specs.timer.read_tac (specs.abs.timer self.now) }
     {

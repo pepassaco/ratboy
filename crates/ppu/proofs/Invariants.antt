@@ -1,0 +1,220 @@
+-- Loop invariants of crates/ppu. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from std.Path use ◌≡◌
+from native.List use get_elem?, length
+from Rattle.ppu.crate.given use palette-set_dmg-given, palette-refresh_palettes-given,
+    palette-power_on_palettes-given, palette-copy_cgb_palettes_to_dmg-given
+from Rattle.ppu.crate.given use lcd-next_mem_event-given
+from Rattle.ppu.specs.PpuLcd use next_mem_event_upto
+from Rattle.ppu.specs.PpuAbs use core
+from Rattle.ppu.specs.PpuPalette use set_dmg_upto, refresh_cgb_upto, power_on_bg_upto,
+    power_on_dmg_upto, copy_bg_upto, copy_obj_upto
+
+from Rattle.ppu.crate.given use fifo-line-find_slot-given, fifo-line-shift_up-given
+from Rattle.ppu.specs.PpuAbs use fifo as abs_fifo, ppu as abs_ppu
+from Rattle.ppu.specs.PpuFifoB use slot_from, shifted
+from Rattle.ppu.crate.given use impl-Ppu-refresh_ev_next-given, impl-Ppu-load_extra_oam-given,
+    impl-Ppu-load_palettes-given, impl-Ppu-flush-given
+from Rattle.ppu.specs.PpuPort use ev_min_upto, extra_oam_upto, palettes_upto, flush_queue_upto,
+    flush_video_upto
+from Rattle.ppu.specs.PpuVideoAbs use video as abs_video
+from Prim.Native.Nat use ◌+◌
+from Rattle.ppu.crate.given use fifo-queue-apply_all-given, fifo-queue-pop_front-given, fifo-queue-push-given, fifo-pixel-push_bg_row-given
+from Rattle.ppu.specs.PpuAbs use ppu, fifo
+from Rattle.ppu.specs.PpuFifoA use pop_shift, apply_all, apply_all_loop, apply_due, apply_due_loop, push_shift, push_pos, push_room, bg_row_upto, overlay_pad, overlay_upto
+from native.List use replicate, set
+from Rattle.ppu.crate.given use
+    sprites-copy_scanned-given, sprites-map_sprites-given, sprites-map_lines-given,
+    sprites-ensure_sorted-given, sprites-sort_down-given
+from Rattle.ppu.specs.PpuSprites use copy_run, map_run, map_lines, sort_run, sort_shift, sort_down
+
+abbrev pub palette-set_dmg {𝓁} : palette-set_dmg-given {𝓁, _}
+palette-set_dmg = record {
+  loop-i = λ now.
+      (core now.p.old ≡ set_dmg_upto now.i (core now.args.p.old) now.args.which now.args.data)
+      × (now.i ≤ 4);
+}
+
+abbrev pub palette-refresh_palettes {𝓁} : palette-refresh_palettes-given {𝓁, _}
+palette-refresh_palettes = record {
+  loop-i = λ now.
+      (core now.p.old ≡ refresh_cgb_upto now.i (core now.args.p.old)) × (now.i ≤ 32);
+}
+
+abbrev pub lcd-next_mem_event {𝓁} : lcd-next_mem_event-given {𝓁, _}
+lcd-next_mem_event = record {
+  loop-i = λ now.
+      ((now.best, now.idx) ≡ next_mem_event_upto (core now.args.p.now) now.i) × (now.i ≤ 8);
+}
+
+abbrev pub palette-power_on_palettes {𝓁} : palette-power_on_palettes-given {𝓁, _}
+palette-power_on_palettes = record {
+  loop-i = λ now.
+      (core now.p.old ≡ record (core now.args.p.old) {
+          bg_pal = power_on_bg_upto now.i (core now.args.p.old).bg_pal })
+      × (now.i ≤ 64);
+  loop-k = λ now.
+      (core now.p.old ≡ record (core now.args.p.old) {
+          bg_pal = power_on_bg_upto 64 (core now.args.p.old).bg_pal;
+          dmg_colors = power_on_dmg_upto now.k (core now.args.p.old).dmg_colors })
+      × ((now.p.old.bg_pal ≡ power_on_bg_upto 64 now.args.p.old.bg_pal)
+      × ((now.p.old.dmg_colors ≡ power_on_dmg_upto now.k now.args.p.old.dmg_colors)
+      × (now.k ≤ 12)));
+}
+
+abbrev pub palette-copy_cgb_palettes_to_dmg {𝓁} : palette-copy_cgb_palettes_to_dmg-given {𝓁, _}
+palette-copy_cgb_palettes_to_dmg = record {
+  loop-i = λ now. (core now.p.old ≡ copy_bg_upto now.i (core now.args.p.old)) × (now.i ≤ 4);
+  loop-k = λ now.
+      (core now.p.old ≡ copy_obj_upto now.k (copy_bg_upto 4 (core now.args.p.old))) × (now.k ≤ 8);
+}
+
+-- The OAM scan's sorted insertion: the search for the slot, then the shifting.
+abbrev pub fifo-line-find_slot {𝓁} : fifo-line-find_slot-given {𝓁, _}
+fifo-line-find_slot = record {
+  loop-j = λ now.
+      (slot_from (now.n - now.j) now.x now.j now.p.now.fifo.vis_x
+          ≡ slot_from now.n now.x 0 now.p.now.fifo.vis_x)
+      × (now.j ≤ now.n);
+}
+
+abbrev pub fifo-line-shift_up {𝓁} : fifo-line-shift_up-given {𝓁, _}
+fifo-line-shift_up = record {
+  loop-k = λ now.
+      (abs_ppu now.p.old ≡ record (abs_ppu now.args.p.old) {
+          fifo = record (abs_fifo now.args.p.old.fifo) {
+              vis_idx = now.p.old.fifo.vis_idx;
+              vis_x = now.p.old.fifo.vis_x;
+              vis_y = now.p.old.fifo.vis_y;
+          } })
+      × (shifted (now.k - now.j) now.k now.p.old.fifo.vis_idx
+          ≡ shifted (now.n - now.j) now.n now.args.p.old.fifo.vis_idx)
+      × (shifted (now.k - now.j) now.k now.p.old.fifo.vis_x
+          ≡ shifted (now.n - now.j) now.n now.args.p.old.fifo.vis_x)
+      × (shifted (now.k - now.j) now.k now.p.old.fifo.vis_y
+          ≡ shifted (now.n - now.j) now.n now.args.p.old.fifo.vis_y)
+      × (now.k ≤ now.n);
+}
+
+-- lib.rt
+
+abbrev pub impl-Ppu-refresh_ev_next {𝓁} : impl-Ppu-refresh_ev_next-given {𝓁, _}
+impl-Ppu-refresh_ev_next = record {
+  loop-i = λ now.
+      (core now.self.old ≡ core now.args.self.old)
+      × (now.m ≡ ev_min_upto now.i (core now.args.self.old)) × (now.i ≤ 8);
+}
+
+abbrev pub impl-Ppu-load_extra_oam {𝓁} : impl-Ppu-load_extra_oam-given {𝓁, _}
+impl-Ppu-load_extra_oam = record {
+  loop-i = λ now.
+      (core now.self.old ≡ extra_oam_upto now.i (core now.args.self.old) now.args.bytes.now)
+      × (now.i ≤ 96) × (now.i ≤ length now.args.bytes.now);
+}
+
+abbrev pub impl-Ppu-load_palettes {𝓁} : impl-Ppu-load_palettes-given {𝓁, _}
+impl-Ppu-load_palettes = record {
+  loop-i = λ now.
+      (core now.self.old
+          ≡ palettes_upto now.i (core now.args.self.old) now.args.bg.now now.args.obj.now)
+      × (now.i ≤ 64);
+}
+
+abbrev pub impl-Ppu-flush {𝓁} : impl-Ppu-flush-given {𝓁, _}
+impl-Ppu-flush = record {
+  loop-i = λ now.
+      (core now.self.old ≡ flush_queue_upto now.i (core now.args.self.old))
+      × (abs_video now.video.old
+          ≡ flush_video_upto now.i (core now.args.self.old) (abs_video now.args.video.old))
+      × ((j : ℕ) → now.i ≤ j
+          → get_elem? now.self.old.pend_px j ≡ get_elem? now.args.self.old.pend_px j)
+      × (now.i ≤ now.args.self.old.pend_n);
+}
+
+-- fifo-a: the lower layer of the pixel pipeline (fifo/{queue,pixel}.rt).
+abbrev pub fifo-queue-apply_all {𝓁} : fifo-queue-apply_all-given {𝓁, _}
+fifo-queue-apply_all = record {
+  loop-p = λ now.
+      (ppu now.p.old ≡ record (ppu now.args.p.old) { fifo = fifo now.p.old.fifo })
+      × (apply_all_loop (core now.args.p.old) now.p.old.fifo.q_n (fifo now.p.old.fifo)
+          ≡ apply_all (core now.args.p.old) (fifo now.args.p.old.fifo));
+}
+
+abbrev pub fifo-queue-pop_front {𝓁} : fifo-queue-pop_front-given {𝓁, _}
+fifo-queue-pop_front = record {
+  loop-i = λ now.
+      (ppu now.p.old ≡ record (ppu now.args.p.old) { fifo = fifo now.p.old.fifo })
+      × (pop_shift (now.n + 1 - now.i) now.n now.i (fifo now.p.old.fifo)
+          ≡ pop_shift now.n now.n 1 (fifo now.args.p.old.fifo))
+      × (now.n ≡ now.args.p.old.fifo.q_n)
+      × (now.p.old.fifo.q_n ≡ now.args.p.old.fifo.q_n)
+      × (1 ≤ now.i) × (now.i ≤ now.n);
+}
+
+abbrev pub fifo-queue-push {𝓁} : fifo-queue-push-given {𝓁, _}
+fifo-queue-push = record {
+  loop-i = λ now.
+      (ppu now.p.old ≡ record (ppu now.args.p.old) { fifo = fifo now.p.old.fifo })
+      × (push_shift now.args.due now.i (fifo now.p.old.fifo)
+          ≡ push_shift now.args.due now.n (push_room (core now.args.p.old) (fifo now.args.p.old.fifo)))
+      × (push_pos now.args.due now.i (fifo now.p.old.fifo)
+          ≡ push_pos now.args.due now.n (push_room (core now.args.p.old) (fifo now.args.p.old.fifo)))
+      × (now.n ≡ (push_room (core now.args.p.old) (fifo now.args.p.old.fifo)).q_n)
+      × (now.p.old.fifo.q_n ≡ now.n)
+      × (now.i ≤ now.n);
+}
+
+abbrev pub fifo-pixel-push_bg_row {𝓁} : fifo-pixel-push_bg_row-given {𝓁, _}
+fifo-pixel-push_bg_row = record {
+  loop-i = λ now.
+      (ppu now.p.old ≡ record (ppu now.args.p.old) { fifo = fifo now.p.old.fifo })
+      × (fifo now.p.old.fifo
+          ≡ bg_row_upto now.i (record (fifo now.args.p.old.fifo) { bg_size = 8; bg_read = 0 })
+              now.args.lo now.args.hi now.args.pal now.args.pri now.args.flip)
+      × (now.i ≤ 8);
+}
+
+-- sprites.rt
+
+abbrev pub sprites-copy_scanned {𝓁} : sprites-copy_scanned-given {𝓁, _}
+sprites-copy_scanned = record {
+  copy = λ now.
+      copy_run now.left now.pos (core now.p.old)
+          ≡ copy_run now.args.distance now.args.start (core now.args.p.old);
+}
+
+abbrev pub sprites-map_sprites {𝓁} : sprites-map_sprites-given {𝓁, _}
+sprites-map_sprites = record {
+  entries = λ now.
+      (map_run now.left now.i (core now.p.old)
+          ≡ map_run 40 0 (record (core now.args.p.old) { sprite_num = replicate 144 128 }))
+      × (now.left + now.i ≡ 40);
+}
+
+abbrev pub sprites-map_lines {𝓁} : sprites-map_lines-given {𝓁, _}
+sprites-map_lines = record {
+  lines = λ now.
+      (map_lines (now.args.end - now.ly) now.args.i now.ly (core now.p.old)
+          ≡ map_lines (now.args.end - now.args.from) now.args.i now.args.from (core now.args.p.old))
+      × (now.ly ≤ now.args.end);
+}
+
+abbrev pub sprites-ensure_sorted {𝓁} : sprites-ensure_sorted-given {𝓁, _}
+sprites-ensure_sorted = record {
+  sort = λ now.
+      (sort_run (now.n - now.a) now.a now.ly (core now.p.old)
+          ≡ sort_run (now.n - 1) 1 now.ly
+              (record (core now.args.p.old) { sprite_num = set (core now.args.p.old).sprite_num now.ly now.n }))
+      × (1 ≤ now.a);
+}
+
+abbrev pub sprites-sort_down {𝓁} : sprites-sort_down-given {𝓁, _}
+sprites-sort_down = record {
+  shift = λ now.
+      (sort_shift now.args.ly now.e now.ex now.b (core now.p.old)
+          ≡ sort_down (core now.args.p.old) now.args.ly now.args.a)
+      × (now.b ≤ now.args.a);
+}

@@ -1,0 +1,189 @@
+-- The PPU's state as plain values (crates/ppu/src/lib.rt `Ppu`, fifo.rt `Fifo`), field for field:
+-- `u8` … `u64` and `usize` are ℕ, `i64` is ℤ, arrays and `Vec<u8>` are lists. `PpuCore` is every
+-- field the timing core reads or writes (the Lean model's `Ratboy.Ppu.Core`); `PpuState` adds the
+-- render switch and the pixel pipeline. SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use ℕ
+from RattleIntegers.Integer use ℤ
+from std.Bool use Bool
+from std.List use List
+
+pub data PpuChip : Type 0 where
+  ChipDmgB ChipCgbC ChipCgbD ChipCgbE : PpuChip
+
+pub data PpuPState : Type 0 where
+  PsM2Ly0 PsM2LyNon0F0 PsM2LyNon0F1 PsM3StartF0 PsM3StartF1 PsTile0 PsTile1 PsTile2 PsTile3 PsTile4 PsTile5 PsLoad0 PsLoad1 PsLoad2 PsLoad3 PsLoad4 PsLoad5 PsWin0 PsWin1 PsWin2 PsWin3 PsWin4 PsWin5 : PpuPState
+
+pub record PpuFifo : Type 0 where
+  pub cc : ℕ
+  pub line : ℕ
+  pub dot : ℕ
+  pub synced : Bool
+  pub lcdc : ℕ
+  pub scx : ℕ
+  pub scy : ℕ
+  pub bgp : ℕ
+  pub obp0 : ℕ
+  pub obp1 : ℕ
+  pub wy : ℕ
+  pub wx : ℕ
+  pub q_due : List ℕ
+  pub q_kind : List ℕ
+  pub q_val : List ℕ
+  pub q_n : ℕ
+  pub lcdc_conflict_old : ℕ
+  pub wx_just_changed : Bool
+  pub tile_sel_glitch : Bool
+  pub wy_check_pending : Bool
+  pub wy_just_checked : Bool
+  pub first_line : Bool
+  pub wy_triggered : Bool
+  pub wx_triggered : Bool
+  pub window_y : ℕ
+  pub window_tile_x : ℕ
+  pub window_is_being_fetched : Bool
+  pub cgb_wx_glitch : Bool
+  pub disable_window_pixel_insertion_glitch : Bool
+  pub insert_bg_pixel : Bool
+  pub win_pending : ℕ
+  pub win_start_req : Bool
+  pub n_vis : ℕ
+  pub vis_idx : List ℕ
+  pub vis_x : List ℕ
+  pub vis_y : List ℕ
+  pub obj_tile : ℕ
+  pub obj_flags : ℕ
+  pub obj_addr : ℕ
+  pub obj_data : List ℕ
+  pub during_object_fetch : Bool
+  pub object_fetch_aborted : Bool
+  pub fetcher_state : ℕ
+  pub tile_index_addr : ℕ
+  pub tile_data_addr : ℕ
+  pub cur_tile : ℕ
+  pub cur_attr : ℕ
+  pub cur_data : List ℕ
+  pub last_tileset : Bool
+  pub data_for_sel_glitch : ℕ
+  pub dma_t0 : ℕ
+  pub oam_old : List ℕ
+  pub scan_y : ℕ
+  pub scan_x : ℕ
+  pub bg_px : List ℕ
+  pub bg_pal : List ℕ
+  pub bg_pri : List Bool
+  pub bg_read : ℕ
+  pub bg_size : ℕ
+  pub ob_px : List ℕ
+  pub ob_pal : List ℕ
+  pub ob_pri : List Bool
+  pub ob_order : List ℕ
+  pub ob_read : ℕ
+  pub ob_size : ℕ
+  pub m3 : Bool
+  pub step : ℕ
+  pub wait : ℕ
+  pub position_in_line : ℕ
+  pub lcd_x : ℕ
+  pub line_has_fractional_scrolling : Bool
+  pub last_color : ℕ
+  pub m3_end : ℕ
+
+pub record PpuCore : Type 0 where
+  pub chip : PpuChip
+  pub cgb : Bool
+  pub cgb_dmg : Bool
+  pub cpu_halted : Bool
+  pub oam_dma : Bool
+  pub r717_pixels : Bool
+  pub accessed_oam_row : ℕ
+  pub cc : ℕ
+  pub vram : List ℕ
+  pub oam : List ℕ
+  pub extra_oam : List ℕ
+  pub bg_pal : List ℕ
+  pub obj_pal : List ℕ
+  pub dmg_colors : List ℕ
+  pub bg_palette : List ℕ
+  pub sp_palette : List ℕ
+  pub io_lcdc : ℕ
+  pub io_stat : ℕ
+  pub io_scy : ℕ
+  pub io_scx : ℕ
+  pub io_lyc : ℕ
+  pub io_dma : ℕ
+  pub io_bgp : ℕ
+  pub io_obp0 : ℕ
+  pub io_obp1 : ℕ
+  pub io_wy : ℕ
+  pub io_wx : ℕ
+  pub io_vbk : ℕ
+  pub io_bcps : ℕ
+  pub io_ocps : ℕ
+  pub io_opri : ℕ
+  pub vram_bank : ℕ
+  pub stat_reg : ℕ
+  pub ev : List ℕ
+  pub ev_ly : ℕ
+  pub ev_next : ℕ
+  pub next_m0_time : ℕ
+  pub ms_lyc : ℕ
+  pub ms_stat : ℕ
+  pub lyc_time : ℕ
+  pub lyc_src : ℕ
+  pub lyc_stat_src : ℕ
+  pub lyc_cur : ℕ
+  pub lyc_stat_cur : ℕ
+  pub ly : ℕ
+  pub ly_time : ℕ
+  pub ds : Bool
+  pub state : PpuPState
+  pub now : ℕ
+  pub last_m0_time : ℕ
+  pub cycles : ℤ
+  pub tileword : ℕ
+  pub ntileword : ℕ
+  pub lcdc : ℕ
+  pub scy : ℕ
+  pub scx : ℕ
+  pub wy : ℕ
+  pub wy2 : ℕ
+  pub wx : ℕ
+  pub win_draw_state : ℕ
+  pub wscx : ℕ
+  pub win_ypos : ℕ
+  pub reg0 : ℕ
+  pub reg1 : ℕ
+  pub attrib : ℕ
+  pub nattrib : ℕ
+  pub xpos : ℕ
+  pub endx : ℕ
+  pub we_master : Bool
+  pub sp_x : List ℕ
+  pub sp_oampos : List ℕ
+  pub sp_line : List ℕ
+  pub sp_attrib : List ℕ
+  pub sp_word : List ℕ
+  pub next_sprite : ℕ
+  pub current_sprite : ℕ
+  pub fb_line : ℕ
+  pub oam_buf : List ℕ
+  pub oam_lsbuf : List Bool
+  pub oam_lu : ℕ
+  pub oam_last_change : ℕ
+  pub large_sprites_src : Bool
+  pub sprite_map : List ℕ
+  pub sprite_num : List ℕ
+  pub irq : ℕ
+  pub irq_time : ℕ
+  pub hdma_request : Bool
+  pub hblank_edge : Bool
+  pub vblank_edge : Bool
+  pub off_cycles : ℕ
+  pub pend_px : List ℕ
+  pub pend_n : ℕ
+
+pub record PpuState : Type 0 where
+  pub core : PpuCore
+  pub render : Bool
+  pub fifo : PpuFifo

@@ -4,6 +4,9 @@
 
 from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
 from native.Bool use eqb, leb
+from native.List use get_elem?, set
+from std.List use List
+from std.Option use Option, none, some
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 
 pub record GbSerialCore : Type 0 where
@@ -107,3 +110,212 @@ ppu_owned addr =
 -- The byte of the 24 the CGB-C keeps at $FEA0-$FEFF: address bits 3 and 4 are ignored.
 abbrev pub unusable_index : ℕ → ℕ
 unusable_index addr = bit_and addr 65511 - 65184
+
+-- ---- The joypad interrupt (joypad.rt `update`, `write`) ----
+
+abbrev pub joypad_if : ℕ → GbJoypadCore → ℕ
+joypad_if iflag j =
+    cond (eqb j.lines 15 && not (eqb (lines_now j) 15)) (bit_or iflag 16) iflag
+
+abbrev pub joypad_seen : GbJoypadCore → GbJoypadCore
+joypad_seen j = record j { lines = lines_now j }
+
+abbrev pub joypad_selected : GbJoypadCore → ℕ → GbJoypadCore
+joypad_selected j v = record j { select = bit_and v 48 }
+
+-- ---- Bus decode over the console's latches (bus.rt) ----
+
+abbrev pub wram_bank : Bool → ℕ → ℕ → ℕ
+wram_bank cgb_mode svbk len =
+    cond (leb len (at_least_one (cond cgb_mode (bit_and svbk 7) 1) * 4096))
+        1
+        (at_least_one (cond cgb_mode (bit_and svbk 7) 1))
+
+abbrev pub wram_index : ℕ → Bool → ℕ → ℕ → ℕ
+wram_index addr cgb_mode svbk len =
+    cond (not (leb 4096 (bit_and addr 8191)))
+        (bit_and addr 8191)
+        (wram_bank cgb_mode svbk len * 4096 + (bit_and addr 8191 - 4096))
+
+-- OCPD and OPRI are hidden on a CGB in DMG compatibility mode.
+abbrev pub compat_hidden : ℕ → Bool → Bool → Bool → Bool
+compat_hidden addr cgb cgb_mode boot_mapped =
+    (eqb addr 65387 || eqb addr 65388) && cgb && not cgb_mode && not boot_mapped
+
+-- $FF50: bit 0 unmaps the boot ROM and latches the mode from KEY0 bit 2.
+abbrev pub ff50_acts : Bool → ℕ → Bool
+ff50_acts boot_mapped v = boot_mapped && not (eqb (bit_and v 1) 0)
+
+-- Whether the write enters DMG compatibility mode, for the PPU (`set_compat`).
+abbrev pub ff50_compat : Bool → ℕ → Bool
+ff50_compat cgb key0 = cgb && not (eqb (bit_and key0 4) 0)
+
+-- A byte of memory; 0 past the end.
+abbrev pub opt_byte : Option ℕ → ℕ
+opt_byte (some x) = x
+opt_byte none = 0
+
+abbrev pub byte_at : List ℕ → ℕ → ℕ
+byte_at l i = opt_byte (get_elem? l i)
+
+abbrev pub put_at : List ℕ → ℕ → ℕ → List ℕ
+put_at l i v = set l i v
+
+abbrev pub ff50_boot : Bool → ℕ → Bool
+ff50_boot boot_mapped v = cond (ff50_acts boot_mapped v) false boot_mapped
+
+abbrev pub ff50_mode : Bool → ℕ → Bool → ℕ → Bool → Bool
+ff50_mode boot_mapped v cgb key0 cgb_mode =
+    cond (ff50_acts boot_mapped v)
+        (cgb && not (cgb && not (eqb (bit_and key0 4) 0)))
+        cgb_mode
+
+-- ---- The registers a boot ROM leaves (power.rt `post_boot_regs`) ----
+
+pub record GbRegsCore : Type 0 where
+  pub a : ℕ
+  pub f : ℕ
+  pub b : ℕ
+  pub c : ℕ
+  pub d : ℕ
+  pub e : ℕ
+  pub h : ℕ
+  pub l : ℕ
+  pub sp : ℕ
+  pub pc : ℕ
+  pub ime : Bool
+
+abbrev pub dmg_regs : GbRegsCore
+dmg_regs = record {
+  a = 1; f = 176; b = 0; c = 19; d = 0; e = 216; h = 1; l = 77; sp = 65534; pc = 256; ime = false;
+}
+
+abbrev pub cgb_regs : Bool → GbRegsCore
+cgb_regs compat =
+    cond compat
+        (record dmg_regs { a = 17; f = 128; b = 0; c = 0; d = 0; e = 8; h = 0; l = 124 })
+        (record dmg_regs { a = 17; f = 128; b = 0; c = 0; d = 255; e = 86; h = 0; l = 13 })
+
+abbrev pub agb_regs : GbRegsCore → Bool → GbRegsCore
+agb_regs r agb = cond agb (record r { b = (r.b + 1) % 256; f = 0 }) r
+
+abbrev pub post_boot_regs : Bool → Bool → Bool → GbRegsCore
+post_boot_regs cgb agb compat = cond cgb (agb_regs (cgb_regs compat) agb) dmg_regs
+
+-- ---- Power (power.rt) ----
+
+-- About to fetch, or in HALT / STOP / locked, or stalled; not where an interrupt is about to be
+-- taken. Phases: 0 fetch, 1 exec, 2 interrupt, 3 halted, 4 stopped, 5 locked.
+abbrev pub interrupt_due : ℕ → ℕ → ℕ → ℕ → Bool → Bool
+interrupt_due stall ie iflag phase ime =
+    eqb stall 0 && not (eqb (bit_and (bit_and ie iflag) 31) 0)
+        && (eqb phase 3 || (eqb phase 0 && ime))
+
+abbrev pub resting : ℕ → ℕ → Bool
+resting stall phase =
+    eqb phase 0 || eqb phase 3 || eqb phase 4 || eqb phase 5 || not (leb stall 0)
+
+abbrev pub at_boundary : ℕ → ℕ → ℕ → ℕ → Bool → Bool
+at_boundary stall ie iflag phase ime =
+    cond (interrupt_due stall ie iflag phase ime) false (resting stall phase)
+
+-- One M-cycle with the power off: eight ticks; frames keep their 70224-dot pace.
+abbrev pub off_tick_phase : ℕ → ℕ
+off_tick_phase phase = (phase + 8) % 256
+
+abbrev pub off_ticks_count : ℕ → ℕ
+off_ticks_count ticks = (ticks + 8) % 18446744073709551616
+
+abbrev pub off_cycles : ℕ → ℕ
+off_cycles cycles = (cycles + 1) % 18446744073709551616
+
+abbrev pub off_dots_sum : ℕ → ℕ
+off_dots_sum dots = (dots + 4) % 4294967296
+
+abbrev pub off_dots : ℕ → ℕ
+off_dots dots = cond (leb 70224 (off_dots_sum dots)) (off_dots_sum dots - 70224) (off_dots_sum dots)
+
+abbrev pub off_frames : ℕ → ℕ → ℕ
+off_frames dots frames =
+    cond (leb 70224 (off_dots_sum dots)) ((frames + 1) % 18446744073709551616) frames
+
+abbrev pub resets_after : ℕ → ℕ
+resets_after resets = (resets + 1) % 18446744073709551616
+
+-- ---- The register latches of `write_io` (bus.rt) ----
+
+abbrev pub latched_key0 : Bool → ℕ → ℕ → ℕ → ℕ
+latched_key0 boot_mapped key0 addr v = cond (eqb addr 65356 && boot_mapped) v key0
+
+abbrev pub latched_armed : Bool → Bool → ℕ → ℕ → Bool
+latched_armed cgb_mode armed addr v =
+    cond (eqb addr 65357 && cgb_mode) (not (eqb (bit_and v 1) 0)) armed
+
+abbrev pub latched_rp : Bool → ℕ → ℕ → ℕ → ℕ
+latched_rp cgb_mode rp addr v = cond (eqb addr 65366 && cgb_mode) (bit_and v 193) rp
+
+abbrev pub latched_svbk : Bool → ℕ → ℕ → ℕ → ℕ
+latched_svbk cgb_mode svbk addr v = cond (eqb addr 65392 && cgb_mode) (bit_and v 7) svbk
+
+abbrev pub latched_plain : Bool → ℕ → ℕ → ℕ → ℕ → ℕ
+latched_plain enabled old reg addr v = cond (eqb addr reg && enabled) v old
+
+abbrev pub latched_ff75 : Bool → ℕ → ℕ → ℕ → ℕ
+latched_ff75 cgb ff75 addr v = cond (eqb addr 65397 && cgb) (bit_and v 112) ff75
+
+-- ---- The I/O registers as they read (bus.rt `read_high`, $FF00-$FF7F outside the APU) ----
+
+pub record GbIoCore : Type 0 where
+  pub cgb_hw : Bool
+  pub cgb_mode : Bool
+  pub joyp : ℕ
+  pub sb : ℕ
+  pub sc : ℕ
+  pub irq_reg : ℕ
+  pub dma_reg : ℕ
+  pub key0 : ℕ
+  pub key1 : ℕ
+  pub hdma5 : ℕ
+  pub rp : ℕ
+  pub svbk : ℕ
+  pub ff72 : ℕ
+  pub ff73 : ℕ
+  pub ff74 : ℕ
+  pub ff75 : ℕ
+  pub pcm12 : ℕ
+  pub pcm34 : ℕ
+
+abbrev pub cgb_only : Bool → ℕ → ℕ
+cgb_only on v = cond on v 255
+
+abbrev pub irq_address : ℕ → Bool
+irq_address addr =
+    eqb addr 65284 || eqb addr 65285 || eqb addr 65286 || eqb addr 65287 || eqb addr 65295
+
+abbrev pub read_io_high : GbIoCore → ℕ → ℕ
+read_io_high r addr =
+    cond (eqb addr 65394) (cgb_only r.cgb_hw r.ff72)
+    (cond (eqb addr 65395) (cgb_only r.cgb_hw r.ff73)
+    (cond (eqb addr 65396) (cgb_only r.cgb_mode r.ff74)
+    (cond (eqb addr 65397) (cgb_only r.cgb_hw (bit_or 143 r.ff75))
+    (cond (eqb addr 65398) (cgb_only r.cgb_hw r.pcm12)
+    (cond (eqb addr 65399) (cgb_only r.cgb_hw r.pcm34)
+    255)))))
+
+abbrev pub read_io_cgb : GbIoCore → ℕ → ℕ
+read_io_cgb r addr =
+    cond (eqb addr 65356) (cgb_only r.cgb_mode r.key0)
+    (cond (eqb addr 65357) (cgb_only r.cgb_mode r.key1)
+    (cond (eqb addr 65365) (cgb_only r.cgb_mode r.hdma5)
+    (cond (eqb addr 65366) (cgb_only r.cgb_mode (bit_or (bit_and r.rp 193) 62))
+    (cond (eqb addr 65392) (cgb_only r.cgb_mode (bit_or 248 r.svbk))
+    (read_io_high r addr)))))
+
+abbrev pub read_io : GbIoCore → ℕ → ℕ
+read_io r addr =
+    cond (eqb addr 65280) r.joyp
+    (cond (eqb addr 65281) r.sb
+    (cond (eqb addr 65282) r.sc
+    (cond (irq_address addr) r.irq_reg
+    (cond (eqb addr 65350) r.dma_reg
+    (read_io_cgb r addr)))))

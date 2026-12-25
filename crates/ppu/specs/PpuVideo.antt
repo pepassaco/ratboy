@@ -1,0 +1,22 @@
+-- The picture leaving the PPU (crates/ppu/src/lib.rt `Video`): the record and `Video::put`.
+-- `frame` is 160*144 entries, row-major; `pixels` counts puts and wraps modulo 2^64.
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌
+from native.Bool use ltb
+from native.List use set
+from std.Bool use cond, ◌&&◌
+from std.List use List
+
+pub record PpuVideo : Type 0 where
+  pub frame : List ℕ
+  pub pixels : ℕ
+
+abbrev pub video_put : PpuVideo → ℕ → ℕ → ℕ → PpuVideo
+video_put v x y color =
+    cond (ltb x 160 && ltb y 144)
+        (record v {
+            frame = set v.frame (y * 160 + x) color;
+            pixels = (v.pixels + 1) % 18446744073709551616;
+        })
+        v

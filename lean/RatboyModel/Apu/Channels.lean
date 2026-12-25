@@ -12,7 +12,7 @@ def DUTIES : UInt32 := 0x7EE18180
 
 /-- For each duty, the position at which the output goes from low to high. -/
 def RISE (duty : UInt8) : UInt8 :=
-  match duty.toNat with
+  match (duty &&& 3).toNat with
   | 0 => 7
   | 1 => 7
   | 2 => 5
@@ -66,7 +66,7 @@ def Square.pcm (s : Square) : UInt8 :=
 def Square.advance (s : Square) : Square :=
   let pos := (s.pos + 1) &&& 7
   { s with pos := pos,
-           high := (DUTIES >>> (s.duty.toUInt32 * 8 + pos.toUInt32)) &&& 1 != 0 }
+           high := (DUTIES >>> ((s.duty &&& 3).toUInt32 * 8 + pos.toUInt32)) &&& 1 != 0 }
 
 def Square.step_duty (s : Square) : Square :=
   let (cd, d) := due s.cd
@@ -135,12 +135,14 @@ def Wave.output (w : Wave) : UInt8 :=
   if !w.master then 0
   else
     let nibble := if w.pos &&& 1 != 0 then w.buf &&& 0x0F else w.buf >>> 4
-    nibble >>> w.shift
+    nibble >>> (w.shift &&& 7)
 
 structure Noise where
   env : Envelope
   length : Length
   nr3 : UInt8
+  /-- The ripple counter, 14 bits. -/
+  counter : UInt16
   /-- 15 bits; the output is high while bit 0 is clear. -/
   reg : UInt16
   cd : Int32
@@ -149,14 +151,18 @@ structure Noise where
   master : Bool
 deriving Repr, DecidableEq, Inhabited
 
-/-- `noise.rt` `period`. -/
-def period (nr3 : UInt8) : Int32 :=
-  let shift : Int32 := i32u8 (nr3 >>> 4) + 3
-  let ratio : Int32 := i32u8 (nr3 &&& 7)
-  if ratio == 0 then 1 <<< (shift - 1) else ratio <<< shift
+/-- APU steps between two steps of the noise counter (`noise.rt` `prescale`). -/
+def prescale (nr3 : UInt8) : Int32 :=
+  let ratio := nr3 &&& 7
+  if ratio == 0 then 2 else i32u8 ratio * 4
+
+/-- The counter bit NR43 selects to clock the register; none for shifts 14 and 15. -/
+def tap (counter : UInt16) (nr3 : UInt8) : Bool :=
+  let shift := nr3 >>> 4
+  decide (shift < 14) && ((counter >>> (shift &&& 15).toUInt16) &&& 1 != 0)
 
 def Noise.power_on : Noise :=
-  { env := Envelope.power_on, length := Length.power_on 0, nr3 := 0, reg := 0xFF, cd := 4,
+  { env := Envelope.power_on, length := Length.power_on 0, nr3 := 0, counter := 0, reg := 0xFF, cd := 4,
     live := true, nr4 := 0, master := false }
 
 /-- r717 `Lfsr::disableMaster`, with the channel flag. -/
@@ -164,11 +170,8 @@ def Noise.stop (n : Noise) : Noise := { n with master := false, live := false, r
 
 /-- At APU power-on. -/
 def Noise.reset (n : Noise) : Noise :=
-  let n := ({ n with nr3 := 0 }).stop
-  { n with cd := Ratboy.Apu.period 0, env := { n.env with cd := OFF } }
-
-/-- Steps between two clocks of the generator. -/
-def Noise.period (n : Noise) : Int32 := Ratboy.Apu.period n.nr3
+  let n := ({ n with nr3 := 0, counter := 0 }).stop
+  { n with cd := 4, env := { n.env with cd := OFF } }
 
 def Noise.shift (n : Noise) : Noise :=
   if n.nr3 ≥ 0xE0 then n

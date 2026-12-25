@@ -1,0 +1,34 @@
+-- $40-$BF of the block executor (block.rt `load`, `alu_r`). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, ℕ, ◌/◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, not
+from std.Option use Option
+from Rattle.cpu.specs.Alu use pair
+from Rattle.cpu.specs.Regs use get_r, set_r
+from Rattle.cpu.specs.State use Core
+from Rattle.cpu.specs.Step use arith
+from Rattle.quick.specs.QuickBlock use
+    BPlan, BRes, add_write, fail, took, with_rd, writable
+
+abbrev pub load_from : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+load_from rd c p dst =
+    with_rd (rd (pair c.h c.l)) (fail c p) (λ v. took (set_r c dst v) p 2)
+
+abbrev pub load_to : Core → BPlan → ℕ → BRes
+load_to c p src =
+    cond (not (writable p (pair c.h c.l))) (fail c p)
+        (took c (add_write p (pair c.h c.l) (get_r c src)) 2)
+
+abbrev pub load : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+load rd c p op =
+    cond (eqb op 118) (fail c p)
+    (cond (eqb (bit_and op 7) 6) (load_from rd c p (bit_and (op / 8) 7))
+    (cond (eqb (bit_and (op / 8) 7) 6) (load_to c p (bit_and op 7))
+    (took (set_r c (bit_and (op / 8) 7) (get_r c (bit_and op 7))) p 1)))
+
+abbrev pub alu_r : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+alu_r rd c p op =
+    cond (eqb (bit_and op 7) 6)
+        (with_rd (rd (pair c.h c.l)) (fail c p) (λ v. took (arith c (op / 8) v) p 2))
+        (took (arith c (op / 8) (get_r c (bit_and op 7))) p 1)

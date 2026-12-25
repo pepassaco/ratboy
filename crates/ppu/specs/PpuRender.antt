@@ -1,0 +1,97 @@
+-- The PPU proper (crates/ppu/src/render.rt; Gambatte-Speedrun r717 video/ppu.cpp, GPL-2.0-only,
+-- Copyright (C) 2007 sinamas and contributors): the memory accessors every module uses, the leaves
+-- of the renderer and its state functions. `shl_ds`, `w64` and `sub64` are in PpuLycnt. `i64` is ℤ.
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from RattleIntegers.Integer use modulo, pos, ℤ, eqb_ℤ, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.ppu.specs.PpuState use PpuCore, PpuPState
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuLycnt use w64, sub64, shl_ds, line_time
+
+-- What the PPU reads from VRAM (0 beyond its end).
+abbrev pub vram_at : PpuCore → ℕ → ℕ
+vram_at p i = cond (ltb i (length p.vram)) (at p.vram i) 0
+
+-- What the PPU reads from OAM: OAM, or r717's 0xFF page while OAM DMA runs.
+abbrev pub oam_at : PpuCore → ℕ → ℕ
+oam_at p i = cond (p.oam_dma || leb 160 i) 255 (at p.oam i)
+
+-- ---- Leaves ----
+
+-- Line cycle at which mode 3 starts: 83 DMG, 84 CGB.
+abbrev pub m3_start_line_cycle : PpuCore → ℤ
+m3_start_line_cycle p = cond p.cgb (pos 84) (pos 83)
+
+-- Line cycle of the WY check on line 0: 1 DMG, 2 CGB.
+abbrev pub we_master_check_ly0 : PpuCore → ℤ
+we_master_check_ly0 p = cond p.cgb (pos 2) (pos 1)
+
+-- Take `c` cycles from the budget and go to state `s`.
+abbrev pub next_call : PpuCore → ℤ → PpuPState → PpuCore
+next_call p c s = record p { cycles = p.cycles -ℤ c; state = s }
+
+abbrev pub win_en : PpuCore → Bool
+win_en p = not (eqb (bit_and p.lcdc 32) 0)
+
+abbrev pub obj_en : PpuCore → Bool
+obj_en p = not (eqb (bit_and p.lcdc 2) 0)
+
+-- The VRAM index of the low tile data byte for tile `reg1` with attributes `nattrib`.
+abbrev pub tile_addr : PpuCore → ℕ
+tile_addr p =
+    let yoffset = cond (not (eqb (bit_and p.win_draw_state 2) 0)) p.win_ypos (p.scy + p.ly) in
+    let flip = cond (not (eqb (bit_and p.nattrib 64) 0)) 7 0 in
+    let row = bit_xor (bit_and yoffset 7) flip in
+    let bank = cond (not (eqb (bit_and p.nattrib 8) 0)) 8192 0 in
+    let low_table = not (eqb (bit_and p.reg1 128) 0) || not (eqb (bit_and p.lcdc 16) 0) in
+    let base = cond low_table 0 4096 in
+    bank + base + p.reg1 * 16 + row * 2
+
+abbrev pub tile_byte : PpuCore → Bool → ℕ
+tile_byte p high = vram_at p (tile_addr p + cond high 1 0)
+
+-- Background map row base: 0x1800/0x1C00 + 32 * ((SCY + LY) / 8 % 32).
+abbrev pub bg_map_row : PpuCore → ℕ
+bg_map_row p = 6144 + cond (not (eqb (bit_and p.lcdc 8) 0)) 1024 0 + bit_and (p.scy + p.ly) 248 * 4
+
+-- Window map row base: 0x1800/0x1C00 + 32 * (window line / 8).
+abbrev pub win_map_row : PpuCore → ℕ
+win_map_row p = 6144 + cond (not (eqb (bit_and p.lcdc 64) 0)) 1024 0 + bit_and p.win_ypos 248 * 4
+
+-- Tile number and attributes at map address `a`.
+abbrev pub fetch_map : PpuCore → ℕ → PpuCore
+fetch_map p a = record p { reg1 = vram_at p a; nattrib = vram_at p (a + 8192) }
+
+-- The tile loop starts this many cycles later when the line's first object is at X = 0.
+abbrev pub x0_sprite_wait : PpuCore → ℕ → ℕ
+x0_sprite_wait p first_spx =
+    cond (not (eqb first_spx 0) || not (obj_en p || p.cgb)) 0
+        (let s = bit_and p.scx 7 in cond (ltb s 5) s 5)
+
+-- The time of the next line's M2 state (cycle 450 of this line, or line 0's).
+abbrev pub next_m2_time : PpuCore → ℕ
+next_m2_time p =
+    let nm2 = cond (ltb p.ly 143) 450
+        (456 * (154 - p.ly) + modulo (we_master_check_ly0 p) 18446744073709551616) in
+    w64 (sub64 p.ly_time (line_time p) + shl_ds p nm2)
+
+-- `handleWinDrawStartReq` at `xpos` with window state `wds`: the new `wds`.
+abbrev pub win_start_req : PpuCore → ℕ → ℕ → ℕ
+win_start_req p xpos wds =
+    let wds1 = cond (ltb xpos 167 || p.cgb) (bit_and wds 2) wds in
+    cond (not (win_en p)) (bit_and wds1 253) wds1
+
+-- … and whether the window starts.
+abbrev pub win_start_req_result : PpuCore → ℕ → ℕ → Bool
+win_start_req_result p xpos wds = cond (ltb xpos 167 || p.cgb) (not (eqb (bit_and wds 2) 0)) false
+
+-- The extra dot of a window started by WX = 0 with SCX & 7 != 0.
+abbrev pub wx0_extra : PpuCore → ℤ → ℕ → ℕ
+wx0_extra p xpos wds =
+    cond (eqb p.wx 0 && eqb_ℤ xpos (pos 1) && not (eqb (bit_and p.scx 7) 0)
+            && not (eqb (bit_and wds 2) 0) && win_en p)
+        1 0

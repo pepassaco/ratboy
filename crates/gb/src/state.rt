@@ -18,10 +18,12 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    #[total]
     pub fn new(bytes: &'a [u8]) -> Reader<'a> {
         Reader { bytes, at: 0 }
     }
 
+    #[total]
     pub fn u8(&mut self) -> Option<u8> {
         if self.at >= self.bytes.len() {
             return None;
@@ -31,24 +33,28 @@ impl<'a> Reader<'a> {
         Some(v)
     }
 
+    #[total]
     pub fn u16(&mut self) -> Option<u16> {
         let lo = self.u8()? as u16;
         let hi = self.u8()? as u16;
         Some(lo | (hi << 8))
     }
 
+    #[total]
     pub fn u32(&mut self) -> Option<u32> {
         let lo = self.u16()? as u32;
         let hi = self.u16()? as u32;
         Some(lo | (hi << 16))
     }
 
+    #[total]
     pub fn u64(&mut self) -> Option<u64> {
         let lo = self.u32()? as u64;
         let hi = self.u32()? as u64;
         Some(lo | (hi << 32))
     }
 
+    #[total]
     pub fn bool(&mut self) -> Option<bool> {
         match self.u8()? {
             0 => Some(false),
@@ -57,8 +63,9 @@ impl<'a> Reader<'a> {
         }
     }
 
+    #[total]
     pub fn into_slice(&mut self, dst: &mut [u8]) -> Option<()> {
-        if self.at + dst.len() > self.bytes.len() {
+        if dst.len() > self.bytes.len().saturating_sub(self.at) {
             return None;
         }
         for i in 0..dst.len() {
@@ -69,25 +76,30 @@ impl<'a> Reader<'a> {
     }
 }
 
+#[total]
 pub fn put_u16(out: &mut Vec<u8>, v: u16) {
     out.push(v as u8);
     out.push((v >> 8) as u8);
 }
 
+#[total]
 pub fn put_u32(out: &mut Vec<u8>, v: u32) {
     put_u16(out, v as u16);
     put_u16(out, (v >> 16) as u16);
 }
 
+#[total]
 pub fn put_u64(out: &mut Vec<u8>, v: u64) {
     put_u32(out, v as u32);
     put_u32(out, (v >> 32) as u32);
 }
 
+#[total]
 pub fn put_bool(out: &mut Vec<u8>, v: bool) {
     out.push(if v { 1 } else { 0 });
 }
 
+#[total]
 fn put_opt_u8(out: &mut Vec<u8>, v: Option<u8>) {
     match v {
         Some(x) => {
@@ -101,6 +113,7 @@ fn put_opt_u8(out: &mut Vec<u8>, v: Option<u8>) {
     }
 }
 
+#[total]
 fn put_opt_u16(out: &mut Vec<u8>, v: Option<u16>) {
     match v {
         Some(x) => {
@@ -114,18 +127,21 @@ fn put_opt_u16(out: &mut Vec<u8>, v: Option<u16>) {
     }
 }
 
+#[total]
 fn get_opt_u8(r: &mut Reader) -> Option<Option<u8>> {
     let tag = r.bool()?;
     let v = r.u8()?;
     Some(if tag { Some(v) } else { None })
 }
 
+#[total]
 fn get_opt_u16(r: &mut Reader) -> Option<Option<u16>> {
     let tag = r.bool()?;
     let v = r.u16()?;
     Some(if tag { Some(v) } else { None })
 }
 
+#[total]
 fn phase_code(p: Phase) -> u8 {
     match p {
         Phase::Fetch => 0,
@@ -137,6 +153,7 @@ fn phase_code(p: Phase) -> u8 {
     }
 }
 
+#[total]
 fn phase_of(c: u8) -> Option<Phase> {
     match c {
         0 => Some(Phase::Fetch),
@@ -149,6 +166,7 @@ fn phase_of(c: u8) -> Option<Phase> {
     }
 }
 
+#[total]
 fn put_access(out: &mut Vec<u8>, a: Access) {
     match a {
         Access::Read(addr) => {
@@ -169,6 +187,7 @@ fn put_access(out: &mut Vec<u8>, a: Access) {
     }
 }
 
+#[total]
 fn get_access(r: &mut Reader) -> Option<Access> {
     let tag = r.u8()?;
     let addr = r.u16()?;
@@ -182,6 +201,7 @@ fn get_access(r: &mut Reader) -> Option<Access> {
 }
 
 /// Every CPU field.
+#[total]
 pub fn put_cpu(out: &mut Vec<u8>, c: &Cpu) {
     let regs = [c.a, c.f, c.b, c.c, c.d, c.e, c.h, c.l];
     out.extend_from_slice(&regs);
@@ -200,6 +220,7 @@ pub fn put_cpu(out: &mut Vec<u8>, c: &Cpu) {
     put_bool(out, c.gambatte_halt);
 }
 
+#[total]
 pub fn get_cpu(r: &mut Reader, c: &mut Cpu) -> Option<()> {
     c.a = r.u8()?;
     c.f = r.u8()?;
@@ -229,6 +250,7 @@ pub fn get_cpu(r: &mut Reader, c: &mut Cpu) -> Option<()> {
     Some(())
 }
 
+#[total]
 fn put_timer(out: &mut Vec<u8>, t: &Timer) {
     put_u16(out, t.counter);
     out.push(t.tima);
@@ -243,6 +265,7 @@ fn put_timer(out: &mut Vec<u8>, t: &Timer) {
     put_bool(out, t.irq_sent);
 }
 
+#[total]
 fn get_timer(r: &mut Reader, t: &mut Timer) -> Option<()> {
     t.counter = r.u16()?;
     t.tima = r.u8()?;
@@ -259,6 +282,7 @@ fn get_timer(r: &mut Reader, t: &mut Timer) -> Option<()> {
     Some(())
 }
 
+#[total]
 fn src_code(s: DmaSrc) -> u8 {
     match s {
         DmaSrc::Off => 0,
@@ -270,6 +294,7 @@ fn src_code(s: DmaSrc) -> u8 {
     }
 }
 
+#[total]
 fn src_of(c: u8) -> Option<DmaSrc> {
     match c {
         0 => Some(DmaSrc::Off),
@@ -282,6 +307,7 @@ fn src_of(c: u8) -> Option<DmaSrc> {
     }
 }
 
+#[total]
 fn put_dma(out: &mut Vec<u8>, d: &OamDma) {
     out.push(d.reg);
     out.push(d.pos);
@@ -291,6 +317,7 @@ fn put_dma(out: &mut Vec<u8>, d: &OamDma) {
     put_bool(out, d.halted_before);
 }
 
+#[total]
 fn get_dma(r: &mut Reader, d: &mut OamDma) -> Option<()> {
     d.reg = r.u8()?;
     d.pos = r.u8()?;
@@ -301,6 +328,7 @@ fn get_dma(r: &mut Reader, d: &mut OamDma) -> Option<()> {
     Some(())
 }
 
+#[total]
 fn put_hdma(out: &mut Vec<u8>, h: &Hdma) {
     put_u16(out, h.src);
     put_u16(out, h.dst);
@@ -326,6 +354,7 @@ fn put_hdma(out: &mut Vec<u8>, h: &Hdma) {
     put_bool(out, h.off_active);
 }
 
+#[total]
 fn get_hdma(r: &mut Reader, h: &mut Hdma) -> Option<()> {
     h.src = r.u16()?;
     h.dst = r.u16()?;
@@ -353,6 +382,7 @@ fn get_hdma(r: &mut Reader, h: &mut Hdma) -> Option<()> {
     Some(())
 }
 
+#[total]
 fn put_serial_joypad(out: &mut Vec<u8>, s: &Serial, j: &Joypad) {
     out.push(s.sb);
     out.push(s.sc);
@@ -365,6 +395,7 @@ fn put_serial_joypad(out: &mut Vec<u8>, s: &Serial, j: &Joypad) {
     out.push(j.lines);
 }
 
+#[total]
 fn get_serial_joypad(r: &mut Reader, s: &mut Serial, j: &mut Joypad) -> Option<()> {
     s.sb = r.u8()?;
     s.sc = r.u8()?;
@@ -379,6 +410,7 @@ fn get_serial_joypad(r: &mut Reader, s: &mut Serial, j: &mut Joypad) -> Option<(
 }
 
 /// The console's own registers and latches (not the chips, not memory, not counters).
+#[total]
 fn put_regs(out: &mut Vec<u8>, gb: &Gb) {
     let bytes = [
         gb.ie, gb.iflag, gb.svbk, gb.key0, gb.ff72, gb.ff73, gb.ff74, gb.ff75, gb.rp,
@@ -399,6 +431,7 @@ fn put_regs(out: &mut Vec<u8>, gb: &Gb) {
     put_u32(out, gb.halt_cycles);
 }
 
+#[total]
 fn get_regs(r: &mut Reader, gb: &mut Gb) -> Option<()> {
     gb.ie = r.u8()?;
     gb.iflag = r.u8()?;
@@ -453,6 +486,7 @@ pub fn put_console(out: &mut Vec<u8>, gb: &Gb, absolute: bool) {
 }
 
 /// Reads what `put_console(.., absolute = true)` wrote. On None, `gb` may be partly changed.
+#[total]
 pub fn get_console(r: &mut Reader, gb: &mut Gb) -> Option<()> {
     get_cpu(r, &mut gb.cpu)?;
     get_regs(r, gb)?;
@@ -488,6 +522,7 @@ pub enum StateError {
     Trailing,
 }
 
+#[total]
 fn model_code(m: crate::Model) -> u8 {
     match m {
         crate::Model::Dmg => 0,

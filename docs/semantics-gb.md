@@ -73,8 +73,14 @@ KEY1 armed in CGB mode: speed toggles, DIV is written (r717 `Memory::stop`), the
 the switch, the counter reset comes `RESET_AFTER_WAKE_M` M-cycles after the wake-up instead (AGE
 `spsw-interrupts-cgbBC`, which r717 fails). An HBlank DMA served inside the pause takes its byte
 windows and extra M-cycle out of the pause, so the first fetch stays at r717's STOP + $20004
-(Gambatte `dma/hdma_late_m3speedchange_*`). Otherwise STOP mode: the counter stops,
-a selected joypad line going low wakes the CPU.
+(Gambatte `dma/hdma_late_m3speedchange_*`). Otherwise STOP mode, which a selected joypad line going low ends. The system clock stops (Pan Docs
+"Timer and Divider Registers": DIV is reset and ticks again only when STOP ends): the counter, the
+timer, the internal serial clock, OAM DMA, HBlank DMA and the sound unit (channels, length counters
+and frame sequencer, Pan Docs "Audio Details", DIV-APU) stand still (`tests/test_hw_apu.py`
+`FrameSequencerInStop`). The cartridge has its own crystal: its clock runs on. UNPINNED: the PPU
+keeps running here. Pan Docs "Reducing Power Consumption" describes only the picture (CGB with the
+LCD on: black, or the frame goes on if STOP came in mode 3; DMG: a dark line), which is not
+modelled either.
 
 ## Power (`power.rt`)
 

@@ -13,7 +13,9 @@ hwtests.
   including the parity of `lastUpdate_` (`lu_odd`). The console must call `div_reset` and then
   `set_double_speed` right after the access of STOP's second byte, before that M-cycle's ticks.
 - `Apu::run(dots)` (`gsr/run.rt`) equals `dots` calls of `tick`.
-- NR52 off writes 0 to NR10-NR51, so length counters end at their maximum, on the DMG too.
+- NR52 off writes 0 to NR10-NR51 (duty bits included). On a CGB the length counters end at their
+  maximum (r717). On a DMG they keep their values and can still be written while off (Pan Docs
+  NR52; gbdev wiki "Gameboy sound hardware"); this differs from r717 and no test ROM decides it.
   NR52 on resets `cc`'s upper bits and the generators (`PSG::reset`).
 - NR43 writes clock the noise generator at once (r717's "Mickey fix", PR 27). After such a write the
   register shifts even while the channel is off.

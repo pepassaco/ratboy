@@ -47,6 +47,7 @@ pub const ACCESS_T: u8 = 0;
 pub const IRQ_SAMPLE: u8 = 0;
 
 /// Ticks per CPU T-cycle.
+#[total]
 pub fn ticks_per_t(gb: &Gb) -> u8
     ensures { result ≡ specs.dma.ticks_per_t gb.now.double_speed }
 {
@@ -54,18 +55,31 @@ pub fn ticks_per_t(gb: &Gb) -> u8
 }
 
 /// Normal-speed T-cycles to M-cycles (the reset stall is given in T-cycles at single speed).
+#[total]
 pub fn stall_cycles(t: u32) -> u32
     ensures { result ≡ specs.dma.stall_cycles t }
 {
     t / (M_T as u32)
 }
 
-/// r717 `intreq_.halted()`: HALT, or the CPU held by a speed switch's pause.
-pub fn held(gb: &Gb) -> bool {
-    gb.cpu.halted() || (gb.cpu.stopped() && gb.switch_pause > 0)
+/// r717 `intreq_.halted()`: HALT, a speed switch's pause, or STOP mode (r717 `Memory::stop` halts
+/// for it too). While held, OAM DMA does not step and HBlank requests are dropped; in STOP mode
+/// the system clock that would run them is stopped.
+#[total]
+pub fn held(gb: &Gb) -> bool
+    ensures {
+        result
+            ≡ specs.hdma.held (specs.hdmaabs.halted gb.now.cpu.phase)
+                (specs.hdmaabs.stopped gb.now.cpu.phase) gb.now.switch_pause gb.now.stop_mode
+    }
+{
+    // `matches!` rather than `Cpu::halted`/`stopped`, which have no contract.
+    matches!(gb.cpu.phase, cpu::Phase::Halted)
+        || (matches!(gb.cpu.phase, cpu::Phase::Stopped) && (gb.switch_pause > 0 || gb.stop_mode))
 }
 
 /// One CPU M-cycle with the power on. See the module comment for the order.
+#[total]
 pub fn m_cycle(gb: &mut Gb, out: &mut Output) {
     if m_cycle_body(gb, out) {
         run_t(gb, M_T, out);
@@ -82,6 +96,7 @@ pub fn m_cycle(gb: &mut Gb, out: &mut Output) {
 /// service (one running, or an opcode fetch that starts one), whose byte windows interleave with
 /// the T-cycles: the caller then calls `m_cycle_hdma` instead of running the T-cycles. Either way
 /// `m_cycle_tail` ends the M-cycle.
+#[total]
 pub fn m_cycle_body(gb: &mut Gb, out: &mut Output) -> bool {
     gb.counters.cycles = gb.counters.cycles.wrapping_add(1);
     if gb.ppu.render != out.want_video {
@@ -94,12 +109,13 @@ pub fn m_cycle_body(gb: &mut Gb, out: &mut Output) -> bool {
         return false;
     }
     if gb.stall > 0 {
-        dma::begin(gb);
+        // Counted before the DMA's step, which does not look at it.
         gb.stall = gb.stall - 1;
+        dma::begin(gb);
         return true;
     }
     dmg_early_wake(gb);
-    if gb.hdma.request != hdma::Request::None && (gb.cpu.at_fetch() || halt_prefetch(gb) || (gb.cpu.stopped() && gb.switch_pause > 0)) {
+    if !matches!(gb.hdma.request, hdma::Request::None) && (gb.cpu.at_fetch() || halt_prefetch(gb) || (gb.cpu.stopped() && gb.switch_pause > 0)) {
         return false;
     }
     cpu_access(gb, out);
@@ -109,6 +125,7 @@ pub fn m_cycle_body(gb: &mut Gb, out: &mut Output) -> bool {
 /// HALT's second cycle when it will not halt (an interrupt is pending): r717 reads the next
 /// opcode there as a prefetch (cpu.cpp case $76), and that is an instruction boundary at which a
 /// waiting HDMA request is served before the opcode runs.
+#[total]
 fn halt_prefetch(gb: &Gb) -> bool {
     gb.cpu.phase == cpu::Phase::Exec
         && gb.cpu.opcode == 0x76
@@ -117,6 +134,7 @@ fn halt_prefetch(gb: &Gb) -> bool {
 }
 
 /// An M-cycle of an HDMA/GDMA service, T-cycles included (after `m_cycle_body` returned false).
+#[total]
 pub fn m_cycle_hdma(gb: &mut Gb, out: &mut Output) {
     if gb.hdma.copying {
         hdma_cycle(gb, out);
@@ -144,6 +162,7 @@ pub fn m_cycle_hdma(gb: &mut Gb, out: &mut Output) {
 }
 
 /// The end of every M-cycle: the PPU learns whether the CPU is halted; audio levels if wanted.
+#[total]
 pub fn m_cycle_tail(gb: &mut Gb, out: &mut Output) {
     gb.ppu.set_halted(held(gb));
     if out.want_audio {
@@ -154,6 +173,7 @@ pub fn m_cycle_tail(gb: &mut Gb, out: &mut Output) {
 /// An M-cycle in which the CPU is held by an HDMA/GDMA service (hdma.rt): byte windows, then
 /// one empty M-cycle (r717 `dma`'s `cc += 4`), then a zero-length step at which the CPU
 /// completes the interrupted opcode fetch (the instruction boundary: interrupt check, sampling).
+#[total]
 fn hdma_cycle(gb: &mut Gb, out: &mut Output) {
     if gb.hdma.resume {
         gb.hdma.resume = false;
@@ -183,14 +203,23 @@ fn hdma_cycle(gb: &mut Gb, out: &mut Output) {
     }
 }
 
-/// The last byte window is over: the extra M-cycle follows (r717 `dma`'s `cc += 4`), except
-/// for a request that waited through a HALT (`Hdma::short`: r717 `hdma_requested`, `cc -= 4`).
-fn bytes_done(gb: &mut Gb) {
-    // A transfer inside a speed switch's pause counts toward the pause (16 bytes at the old,
-    // single speed and the extra M-cycle: 17 M-cycles).
-    if gb.cpu.stopped() && gb.switch_pause > 17 {
+/// A transfer inside a speed switch's pause counts toward the pause (16 bytes at the old, single
+/// speed and the extra M-cycle: 17 M-cycles).
+#[total]
+fn shorten_pause(gb: &mut Gb, stopped: bool)
+    ensures { gb.new ≡ record gb.old { switch_pause = specs.hdma.shortened gb.old.switch_pause stopped } }
+{
+    if stopped && gb.switch_pause > 17 {
         gb.switch_pause = gb.switch_pause - 17;
     }
+}
+
+/// The last byte window is over: the extra M-cycle follows (r717 `dma`'s `cc += 4`), except
+/// for a request that waited through a HALT (`Hdma::short`: r717 `hdma_requested`, `cc -= 4`).
+#[total]
+fn bytes_done(gb: &mut Gb) {
+    let stopped = gb.cpu.stopped();
+    shorten_pause(gb, stopped);
     if gb.hdma.short {
         // r717 also sets the minimum interrupt time to the unshortened end
         // (`setMinIntTime(cc)`): no interrupt is taken at this boundary, so the opcode prefetched
@@ -206,6 +235,7 @@ fn bytes_done(gb: &mut Gb) {
 
 /// The CPU's part of an M-cycle without an HDMA/GDMA start: OAM DMA step, the access, the CPU
 /// completes the M-cycle (its four T-cycles follow in `m_cycle`).
+#[total]
 fn cpu_access(gb: &mut Gb, out: &mut Output) {
     let access = gb.cpu.pins();
     if gb.cpu.at_fetch() {
@@ -223,7 +253,7 @@ fn cpu_access(gb: &mut Gb, out: &mut Output) {
         Access::Write(addr, v) => bus::cpu_write(gb, addr, v, out),
         Access::Idle => {}
     }
-    if gb.config.model == crate::Model::Dmg {
+    if matches!(gb.config.model, crate::Model::Dmg) {
         oam_bug(gb, access);
     }
     complete_cpu(gb, data, out);
@@ -236,6 +266,7 @@ fn cpu_access(gb: &mut Gb, out: &mut Output) {
 /// one M-cycle (r717's first check is 12 T-cycles after the HALT fetch on DMG) fetches in this
 /// very M-cycle when an interrupt became pending in the previous one's first half. Only PPU
 /// interrupts can fall there (timer and serial requests land on the access grid or 1 T before).
+#[total]
 fn dmg_early_wake(gb: &mut Gb) {
     let halted = gb.cpu.halted();
     if !halted {
@@ -257,7 +288,16 @@ fn dmg_early_wake(gb: &mut Gb) {
     }
 }
 
+/// What the CPU is shown: `IE & IF`, five lines.
+#[total]
+fn shown(ie: u8, lines: u8) -> u8
+    ensures { result ≡ specs.irq.pending ie lines }
+{
+    ie & lines & 0x1F
+}
+
 /// The CPU completes its M-cycle with `IE & IF` as it stands (`IRQ_SAMPLE`).
+#[total]
 fn complete_cpu(gb: &mut Gb, data: u8, out: &mut Output) {
     let mut lines = gb.iflag;
     if gb.hdma.no_irq {
@@ -272,7 +312,7 @@ fn complete_cpu(gb: &mut Gb, data: u8, out: &mut Output) {
         lines = lines | gb.ppu_irq_hold;
         hdma::halt_check(gb);
     }
-    let irq = Irq { pending: gb.ie & lines & 0x1F };
+    let irq = Irq { pending: shown(gb.ie, lines) };
     gb.cpu.clock(data, irq);
     // r717 (cpu.cpp case $76): a HALT entered with an HBlank DMA request waiting keeps the opcode
     // it read as prefetched (`prefetched_ = mem_.halt(cc)`), without advancing PC: after the
@@ -290,30 +330,89 @@ fn complete_cpu(gb: &mut Gb, data: u8, out: &mut Output) {
 /// An interrupt is acknowledged (r717 `Memory::ackIrq`): requests due within the next few
 /// T-cycles are latched first (serial within 3 + CGB, timer within 2 + CGB, the LCD within 2),
 /// then the acknowledged bit clears.
-fn ack_irq(gb: &mut Gb, mask: u8, out: &mut Output) {
+#[total]
+fn ack_irq(gb: &mut Gb, mask: u8, out: &mut Output)
+    ensures {
+        (specs.abs.timer gb.new.timer
+            ≡ specs.irq.ack_timer (specs.abs.timer gb.old.timer) (specs.dmaabs.cgb gb.old.config.model))
+        × (gb.new.ie ≡ gb.old.ie)
+    }
+{
     let cgb: u32 = if gb.config.is_cgb() { 1 } else { 0 };
-    if gb.serial.active && gb.serial.left <= 3 + cgb {
+    latch_serial(gb, 3 + cgb);
+    ack_timer(gb, cgb);
+    gb.ppu.sync_ahead(2, &mut out.video);
+    take_ppu_irqs(gb);
+    release_held(gb);
+    clear_if(gb, mask);
+}
+
+/// The timer's part of an acknowledge: a request due within 3 + CGB T-cycles is latched.
+#[total]
+fn ack_timer(gb: &mut Gb, cgb: u32)
+    requires { cgb < 2 }
+    ensures {
+        (specs.abs.timer gb.new.timer
+            ≡ specs.irq.mark_due (specs.abs.timer gb.old.timer) (3 + cgb))
+        × (gb.new.iflag
+            ≡ specs.irq.request gb.old.iflag (specs.irq.due (specs.abs.timer gb.old.timer) (3 + cgb)) 4)
+        × (gb.new.ie ≡ gb.old.ie)
+    }
+{
+    let t = &mut gb.timer;
+    if matches!(t.reload, crate::timer::Reload::Overflowed) && !t.irq_sent && (t.reload_t as u32) <= 3 + cgb {
+        t.irq_sent = true;
+        gb.iflag = gb.iflag | 0x04;
+    }
+}
+
+/// A serial transfer due within `lim` T-cycles ends now and requests its interrupt.
+#[total]
+pub(crate) fn latch_serial(gb: &mut Gb, lim: u32)
+    ensures {
+        (specs.consoleabs.serial gb.new.serial
+            ≡ specs.irq.latch_serial (specs.consoleabs.serial gb.old.serial) lim)
+        × (gb.new.iflag
+            ≡ specs.irq.latch_serial_if gb.old.iflag (specs.consoleabs.serial gb.old.serial) lim)
+        × (gb.new.ie ≡ gb.old.ie) × (specs.abs.timer gb.new.timer ≡ specs.abs.timer gb.old.timer)
+        × (gb.new.double_speed ≡ gb.old.double_speed)
+    }
+{
+    if gb.serial.active && gb.serial.left <= lim {
         gb.serial.left = 1;
         if gb.serial.tick() {
             gb.iflag = gb.iflag | 0x08;
         }
     }
-    let t = &mut gb.timer;
-    if t.reload == crate::timer::Reload::Overflowed && !t.irq_sent && (t.reload_t as u32) <= 3 + cgb {
-        t.irq_sent = true;
-        gb.iflag = gb.iflag | 0x04;
+}
+
+/// PPU requests still held for their time go to IF now.
+#[total]
+fn release_held(gb: &mut Gb)
+    ensures {
+        gb.new ≡ record gb.old {
+            iflag = specs.irq.released gb.old.iflag gb.old.ppu_irq_hold;
+            ppu_irq_hold = 0;
+        }
     }
-    gb.ppu.sync_ahead(2, &mut out.video);
-    take_ppu_irqs(gb);
+{
     if gb.ppu_irq_hold != 0 {
         gb.iflag = gb.iflag | gb.ppu_irq_hold;
         gb.ppu_irq_hold = 0;
     }
+}
+
+/// The acknowledged bit leaves IF.
+#[total]
+fn clear_if(gb: &mut Gb, mask: u8)
+    ensures { gb.new ≡ record gb.old { iflag = specs.irq.clear gb.old.iflag mask } }
+{
     gb.iflag = gb.iflag & !mask;
 }
 
 /// The DMG OAM corruption bug's inputs: a CPU access or an IDU inc/dec of an address in
 /// $FE00-$FEFF. The PPU decides whether it is in the OAM scan. Pan Docs "OAM Corruption Bug".
+#[total]
 fn oam_bug(gb: &mut Gb, access: Access) {
     if gb.dma.busy() {
         return;
@@ -339,14 +438,27 @@ fn oam_bug(gb: &mut Gb, access: Access) {
 }
 
 /// Runs `n` CPU T-cycles of everything but the CPU.
+#[total]
 pub fn run_t(gb: &mut Gb, n: u8, out: &mut Output) {
     for _ in 0..n {
         t_cycle(gb, out);
     }
 }
 
-/// One CPU T-cycle: the system counter, then the ticks of absolute time it spans.
-fn t_cycle(gb: &mut Gb, out: &mut Output) {
+/// The system counter and the serial clock, unless STOP mode stands them still.
+#[total]
+fn counter_t(gb: &mut Gb, out: &mut Output)
+    ensures {
+        (specs.abs.timer gb.new.timer
+            ≡ specs.irq.counter_timer (specs.abs.timer gb.old.timer) gb.old.stop_mode)
+        × (specs.consoleabs.serial gb.new.serial
+            ≡ specs.irq.counter_serial (specs.consoleabs.serial gb.old.serial) gb.old.stop_mode)
+        × (gb.new.iflag
+            ≡ specs.irq.counter_if gb.old.iflag (specs.abs.timer gb.old.timer)
+                (specs.consoleabs.serial gb.old.serial) gb.old.stop_mode)
+        × (gb.new.ie ≡ gb.old.ie)
+    }
+{
     if !gb.stop_mode {
         let apu_mask = crate::timer::apu_bit(gb.double_speed);
         let edges = gb.timer.tick(apu_mask, 0);
@@ -355,6 +467,12 @@ fn t_cycle(gb: &mut Gb, out: &mut Output) {
             gb.iflag = gb.iflag | 0x08;
         }
     }
+}
+
+/// One CPU T-cycle: the system counter, then the ticks of absolute time it spans.
+#[total]
+fn t_cycle(gb: &mut Gb, out: &mut Output) {
+    counter_t(gb, out);
     let ticks = ticks_per_t(gb);
     for _ in 0..ticks {
         tick(gb, out);
@@ -362,7 +480,10 @@ fn t_cycle(gb: &mut Gb, out: &mut Output) {
 }
 
 /// Acts on the falling/rising edges of the system counter.
-pub fn apply_edges(gb: &mut Gb, edges: crate::timer::Edges, out: &mut Output) {
+#[total]
+pub fn apply_edges(gb: &mut Gb, edges: crate::timer::Edges, out: &mut Output)
+    ensures { gb.new ≡ record gb.old { iflag = specs.irq.request gb.old.iflag edges.irq 4 } }
+{
     if edges.irq {
         gb.iflag = gb.iflag | 0x04;
     }
@@ -371,6 +492,7 @@ pub fn apply_edges(gb: &mut Gb, edges: crate::timer::Edges, out: &mut Output) {
 
 /// One tick (1/2^23 s): a PPU dot and an APU tick on every second one, the cartridge crystal on
 /// every 256th.
+#[total]
 fn tick(gb: &mut Gb, out: &mut Output) {
     gb.tick_phase = gb.tick_phase.wrapping_add(1);
     gb.counters.ticks = gb.counters.ticks.wrapping_add(1);
@@ -384,11 +506,36 @@ fn tick(gb: &mut Gb, out: &mut Output) {
 
 /// The PPU's interrupt requests. One that r717 flags ahead of its time (`flagIrq(bit, cc)` with a
 /// later `cc`, e.g. after `sync_ahead`) waits until the PPU's clock reaches it (`irq_cc`).
-pub fn take_ppu_irqs(gb: &mut Gb) {
+#[total]
+pub fn take_ppu_irqs(gb: &mut Gb)
+    ensures {
+        (gb.new.timer ≡ gb.old.timer) × (gb.new.ie ≡ gb.old.ie)
+        × (gb.new.config ≡ gb.old.config) × (gb.new.serial ≡ gb.old.serial)
+        × (gb.new.double_speed ≡ gb.old.double_speed)
+    }
+{
     let due = gb.ppu.irq_cc();
     let bits = gb.ppu.irq_lines() & 0x03;
+    let now = gb.ppu.cc();
+    apply_ppu_irqs(gb, due, bits, now);
+}
+
+/// The PPU asked for `bits` of IF, due at `due` (0 or `u64::MAX` for no time), and its clock
+/// stands at `now`.
+#[total]
+fn apply_ppu_irqs(gb: &mut Gb, due: u64, bits: u8, now: u64)
+    ensures {
+        (specs.irq.flags_of gb.new.iflag gb.new.ppu_irq_hold gb.new.ppu_irq_due gb.new.irq_time
+            ≡ specs.irq.ppu_irqs
+                (specs.irq.flags_of gb.old.iflag gb.old.ppu_irq_hold gb.old.ppu_irq_due
+                    gb.old.irq_time)
+                due bits now)
+        × (gb.new.timer ≡ gb.old.timer) × (gb.new.ie ≡ gb.old.ie)
+        × (gb.new.config ≡ gb.old.config) × (gb.new.serial ≡ gb.old.serial)
+        × (gb.new.double_speed ≡ gb.old.double_speed)
+    }
+{
     if bits != 0 {
-        let now = gb.ppu.cc();
         if due != 0 && due != u64::MAX && due > now {
             gb.ppu_irq_hold = gb.ppu_irq_hold | bits;
             gb.ppu_irq_due = due;
@@ -397,7 +544,7 @@ pub fn take_ppu_irqs(gb: &mut Gb) {
             gb.irq_time = if due != 0 && due != u64::MAX { due } else { now };
         }
     }
-    if gb.ppu_irq_hold != 0 && gb.ppu.cc() >= gb.ppu_irq_due {
+    if gb.ppu_irq_hold != 0 && now >= gb.ppu_irq_due {
         gb.iflag = gb.iflag | gb.ppu_irq_hold;
         gb.ppu_irq_hold = 0;
         gb.irq_time = gb.ppu_irq_due;
@@ -408,20 +555,20 @@ pub fn take_ppu_irqs(gb: &mut Gb) {
 /// while the CPU is held by the reset stall or a speed-switch pause the frame is black; a frame
 /// that starts with the LCD off after one that ended with it off is white (CGB $7FFF, DMG shade
 /// 0). Output only.
+#[total]
 pub fn blit(gb: &mut Gb, out: &mut Output) {
     let lcden = gb.ppu.lcd_on();
     if out.want_video && (lcden || gb.blank_lcd) {
         let held = gb.stall > 0 || (gb.cpu.stopped() && gb.switch_pause > 0);
         if held || gb.blank_lcd {
             let colour: u16 = if held { if gb.config.is_cgb() { 0x0000 } else { 3 } } else if gb.config.is_cgb() { 0x7FFF } else { 0 };
-            for i in 0..out.video.frame.len() {
-                out.video.frame[i] = colour;
-            }
+            out.video.frame.fill(colour);
         }
     }
     gb.blank_lcd = !lcden;
 }
 
+#[total]
 fn dot(gb: &mut Gb, out: &mut Output) {
     gb.ppu.dot(&mut out.video);
     take_ppu_irqs(gb);
@@ -432,5 +579,16 @@ fn dot(gb: &mut Gb, out: &mut Output) {
             gb.counters.vblanks = gb.counters.vblanks.wrapping_add(1);
         }
     }
-    gb.apu.tick();
+    // STOP mode halts the system clock the sound unit runs on, and its frame sequencer is clocked
+    // by DIV, which does not tick until STOP ends (Pan Docs "Timer and Divider Registers", DIV;
+    // "Audio Details", DIV-APU): no channel and no length counter moves. A speed switch's pause
+    // is not STOP mode.
+    //
+    // The PPU keeps running in STOP mode: UNPINNED. Pan Docs "Reducing Power Consumption", "Using
+    // the STOP Instruction", describes only the picture (CGB with the LCD on: black, except that a
+    // STOP in mode 3 keeps drawing the current screen; DMG: a horizontal black line), and no
+    // documented source says whether its dots and interrupts go on.
+    if !gb.stop_mode {
+        gb.apu.tick();
+    }
 }

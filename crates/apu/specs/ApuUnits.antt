@@ -1,0 +1,135 @@
+-- Formal specification of the envelope and length units (crates/apu/src/gsr/units.rt, derived from
+-- Gambatte-Speedrun r717 libgambatte/src/sound/envelope_unit.cpp and length_counter.cpp).
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleIntegers.Integer use difference, floor_div, modulo, pos, ℤ, eqb_ℤ, leb_ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from Rattle.apu.specs.ApuState use ApuEnvelope, ApuLength
+from Rattle.apu.specs.ApuChannels use apu_dac_on
+
+-- An `i32` in two's complement: the value congruent to `n` modulo 2^32.
+abbrev pub apu_signed32 : ℕ → ℤ
+apu_signed32 m = cond (ltb m 2147483648) (pos m) (difference m 4294967296)
+
+abbrev pub apu_wrap32 : ℤ → ℤ
+apu_wrap32 n = apu_signed32 (modulo n 4294967296)
+
+-- No event pending.
+abbrev pub apu_off : ℤ
+apu_off = pos 2147483647
+
+-- A countdown one step later, and whether its event is due.
+abbrev pub apu_due_cd : ℤ → ℤ
+apu_due_cd cd = cond (eqb_ℤ cd apu_off) cd (apu_wrap32 (cd -ℤ pos 1))
+
+abbrev pub apu_due : ℤ → Bool
+apu_due cd = cond (eqb_ℤ cd apu_off) false (leb_ℤ (apu_wrap32 (cd -ℤ pos 1)) (pos 0))
+
+abbrev pub apu_env_next_volume : ApuEnvelope → ℕ
+apu_env_next_volume e =
+    cond (not (eqb (bit_and e.nr2 8) 0)) ((e.volume + 1) % 256) ((e.volume + 255) % 256)
+
+abbrev pub apu_env_after : ApuEnvelope → ℤ → ℕ → ApuEnvelope
+apu_env_after e cd period =
+    cond (eqb period 0)
+        (record e { cd = apu_wrap32 (cd +ℤ pos 262144) })
+        (cond (ltb (apu_env_next_volume e) 16)
+            (record e {
+                volume = apu_env_next_volume e;
+                cd = apu_wrap32 (cd +ℤ pos (period * 32768));
+            })
+            (record e { cd = apu_off }))
+
+abbrev pub apu_env_step : ApuEnvelope → ApuEnvelope
+apu_env_step e =
+    cond (apu_due e.cd)
+        (apu_env_after e (apu_due_cd e.cd) (bit_and e.nr2 7))
+        (record e { cd = apu_due_cd e.cd })
+
+abbrev pub apu_nr2_bumped : ApuEnvelope → ℕ
+apu_nr2_bumped e =
+    cond (eqb (bit_and e.nr2 7) 0 && not (eqb_ℤ e.cd apu_off))
+        ((e.volume + 1) % 256)
+        (cond (eqb (bit_and e.nr2 8) 0) ((e.volume + 2) % 256) e.volume)
+
+abbrev pub apu_nr2_flipped : ApuEnvelope → ℕ → ℕ → ℕ
+apu_nr2_flipped e value v =
+    cond (not (eqb (bit_and (bit_xor e.nr2 value) 8) 0)) ((272 - v) % 256) v
+
+abbrev pub apu_env_write_nr2 : ApuEnvelope → ℕ → ApuEnvelope
+apu_env_write_nr2 e value =
+    record e { volume = bit_and (apu_nr2_flipped e value (apu_nr2_bumped e)) 15; nr2 = value }
+
+abbrev pub apu_len_until : ℕ → ℕ → ℤ
+apu_len_until left clk = apu_wrap32 (pos (left * 8192)) -ℤ pos (bit_and clk 8191)
+
+abbrev pub apu_len_step : ApuLength → ApuLength
+apu_len_step l =
+    cond (apu_due l.cd)
+        (record l { cd = apu_off; count = 0 })
+        (record l { cd = apu_due_cd l.cd })
+
+abbrev pub apu_len_loaded : ℕ → ℕ → ℕ
+apu_len_loaded value mask = bit_and (65535 - value) mask + 1
+
+abbrev pub apu_len_write_nr1 : ℕ → ℕ → ℕ → ℕ → ApuLength
+apu_len_write_nr1 value mask nr4 clk = record {
+    count = apu_len_loaded value mask;
+    cd = cond (not (eqb (bit_and nr4 64) 0)) (apu_len_until (apu_len_loaded value mask) clk) apu_off;
+}
+
+abbrev pub apu_dac_off : ℕ → Bool
+apu_dac_off nr2 = not (apu_dac_on nr2)
+
+-- A period of 0 counts as 8; one more if the trigger is just before an envelope clock.
+abbrev pub apu_env_base : ℕ → ℕ
+apu_env_base nr2 = cond (eqb (bit_and nr2 7) 0) 8 (bit_and nr2 7)
+
+abbrev pub apu_env_period : ℕ → ℕ → ℕ
+apu_env_period nr2 clk =
+    cond (eqb (bit_and ((clk + 2) % 65536) 28672) 0) (apu_env_base nr2 + 1) (apu_env_base nr2)
+
+abbrev pub apu_env_trigger : ApuEnvelope → ℕ → ApuEnvelope
+apu_env_trigger e clk = record e {
+    cd = pos (apu_env_period e.nr2 clk * 32768) -ℤ pos (bit_and ((clk + 61440) % 65536) 32767);
+    volume = e.nr2 / 16;
+}
+
+abbrev pub apu_len_running : ApuLength → ℕ → ℕ
+apu_len_running l clk =
+    cond (eqb_ℤ l.cd apu_off) l.count
+        (modulo (floor_div (apu_wrap32 (l.cd +ℤ pos (bit_and clk 8191))) 8192) 65536)
+
+-- The extra length clock of an NRx4 write: 1 in the first half of a length period.
+abbrev pub apu_len_dec : ℕ → ℕ → ℕ
+apu_len_dec new clk = cond (eqb (bit_and new 64) 0) 0 (bit_and ((65535 - clk) / 4096) 1)
+
+abbrev pub apu_len_first : ApuLength → ℕ → ℕ → ℕ → Bool
+apu_len_first l old new clk =
+    not (eqb (bit_and new 64) 0) && eqb (bit_and old 64) 0 && not (eqb (apu_len_running l clk) 0)
+
+abbrev pub apu_len_clocked : ApuLength → ℕ → ℕ → ℕ → ℕ
+apu_len_clocked l old new clk =
+    cond (apu_len_first l old new clk)
+        ((apu_len_running l clk + 65536 - apu_len_dec new clk) % 65536)
+        (apu_len_running l clk)
+
+abbrev pub apu_len_expired : ApuLength → ℕ → ℕ → ℕ → Bool
+apu_len_expired l old new clk =
+    apu_len_first l old new clk && eqb (apu_len_clocked l old new clk) 0
+
+abbrev pub apu_len_reload : ℕ → ℕ → ℕ → ℕ → ℕ
+apu_len_reload count new mask clk =
+    cond (not (eqb (bit_and new 128) 0) && eqb count 0) (mask + 1 - apu_len_dec new clk) count
+
+abbrev pub apu_len_set : ℕ → ℕ → ℕ → ApuLength
+apu_len_set count new clk = record {
+    count = count;
+    cd = cond (not (eqb (bit_and new 64) 0) && not (eqb count 0)) (apu_len_until count clk) apu_off;
+}
+
+abbrev pub apu_len_write_nr4 : ApuLength → ℕ → ℕ → ℕ → ℕ → ApuLength
+apu_len_write_nr4 l old new mask clk =
+    apu_len_set (apu_len_reload (apu_len_clocked l old new clk) new mask clk) new clk

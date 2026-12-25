@@ -1,6 +1,6 @@
 name = "ratboy"
 version = "0.1.0"
-defaultTargets = ["RatboyModel", "RatboyCheck", "ratboy-cpu-check", "ratboy-timer-check", "ratboy-cart-check", "ratboy-apu-check", "ratboy-dma-check"]
+defaultTargets = ["RatboyModel", "RatboyCheck", "ratboy-cpu-check", "ratboy-timer-check", "ratboy-cart-check", "ratboy-apu-check", "ratboy-dma-check", "ratboy-machine", "ratboy-ppu-check"]
 
 [[lean_lib]]
 name = "RatboyModel"
@@ -31,3 +31,11 @@ root = "RatboyConsoleMain"
 [[lean_exe]]
 name = "ratboy-dma-check"
 root = "RatboyDmaMain"
+
+[[lean_exe]]
+name = "ratboy-machine"
+root = "RatboyMachineMain"
+
+[[lean_exe]]
+name = "ratboy-ppu-check"
+root = "RatboyPpuMain"

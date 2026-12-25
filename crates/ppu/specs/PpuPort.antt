@@ -1,0 +1,130 @@
+-- The console's port into the PPU, as far as it only looks at or changes a few fields
+-- (crates/ppu/src/lib.rt; behaviour derived from Gambatte-Speedrun r717 libgambatte/src/video.h
+-- and video.cpp, cited there). SPDX-License-Identifier: GPL-2.0-only.
+--
+-- The methods that run the timing core (catch-up) have no specification here.
+-- The second part is the loading and picture-output methods, and the event cache.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Option use Option, none, some
+from Rattle.ppu.specs.PpuState use PpuCore
+from Rattle.ppu.specs.PpuIrqs use ev_at
+from Rattle.ppu.specs.PpuPalette use at, copy_cgb_palettes_to_dmg, refresh_palettes
+from Rattle.ppu.specs.PpuVideo use PpuVideo, video_put
+
+-- Gambatte `disabled_time`.
+abbrev pub ppu_disabled : ℕ
+ppu_disabled = 18446744073709551615
+
+-- An event time; an index past the table reads as disabled.
+abbrev pub ppu_opt : Option ℕ → ℕ
+ppu_opt (some v) = v
+ppu_opt none = ppu_disabled
+
+abbrev pub ppu_lcd_on : PpuCore → Bool
+ppu_lcd_on p = not (eqb (bit_and p.lcdc 128) 0)
+
+-- Event 5 is the HBlank DMA request.
+abbrev pub ppu_hdma_enabled : PpuCore → Bool
+ppu_hdma_enabled p = not (eqb (ppu_opt (get_elem? p.ev 5)) ppu_disabled)
+
+abbrev pub ppu_hblank_started : PpuCore → Bool
+ppu_hblank_started p = p.hblank_edge || p.hdma_request
+
+abbrev pub ppu_irq_lines : PpuCore → PpuCore
+ppu_irq_lines p = record p { irq = 0; irq_time = ppu_disabled }
+
+abbrev pub ppu_take_hdma : PpuCore → PpuCore
+ppu_take_hdma p = record p { hdma_request = false }
+
+abbrev pub ppu_set_halted : PpuCore → Bool → PpuCore
+ppu_set_halted p on = record p { cpu_halted = on }
+
+-- OAM DMA writes OAM, ignoring blocking.
+abbrev pub ppu_dma_write : PpuCore → ℕ → ℕ → PpuCore
+ppu_dma_write p index v = cond (ltb index 160) (record p { oam = set p.oam index v }) p
+
+-- HDMA writes the VRAM bank that VBK selects.
+abbrev pub ppu_two_banks : PpuCore → Bool
+ppu_two_banks p = ltb 8192 (length p.vram)
+
+abbrev pub ppu_vram_index : PpuCore → ℕ → ℕ
+ppu_vram_index p offset =
+    cond (not (eqb p.vram_bank 0) && ppu_two_banks p) (8192 + bit_and offset 8191) (bit_and offset 8191)
+
+abbrev pub ppu_vram_write : PpuCore → ℕ → ℕ → PpuCore
+ppu_vram_write p offset v = record p { vram = set p.vram (ppu_vram_index p offset) v }
+
+-- `ev_next` is the earliest of the next line's time and the first `n` events.
+abbrev pub ev_min_upto : ℕ → PpuCore → ℕ
+ev_min_upto zero p = p.ev_ly
+ev_min_upto (suc k) p =
+    let m = ev_min_upto k p in cond (ltb (ev_at p k) m) (ev_at p k) m
+
+abbrev pub refresh_ev_next : PpuCore → PpuCore
+refresh_ev_next p = record p { ev_next = ev_min_upto 8 p }
+
+abbrev pub disable_hdma : PpuCore → PpuCore
+disable_hdma p = refresh_ev_next (record p { ev = set p.ev 5 ppu_disabled })
+
+-- FF50 on a CGB with KEY0 bit 2 set: DMG compatibility.
+abbrev pub set_compat : PpuCore → Bool → PpuCore
+set_compat p on =
+    cond (on && p.cgb) (record (copy_cgb_palettes_to_dmg p) { cgb_dmg = true }) p
+
+abbrev pub extra_oam_upto : ℕ → PpuCore → List ℕ → PpuCore
+extra_oam_upto zero p _ = p
+extra_oam_upto (suc k) p bytes =
+    let q = extra_oam_upto k p bytes in
+    record q { extra_oam = set q.extra_oam k (at bytes k) }
+
+-- FEA0-FEFF: as many of the 96 bytes as the caller gives.
+abbrev pub load_extra_oam : PpuCore → List ℕ → PpuCore
+load_extra_oam p bytes =
+    extra_oam_upto (cond (ltb (length bytes) 96) (length bytes) 96) p bytes
+
+abbrev pub palette_byte : List ℕ → List ℕ → ℕ → List ℕ
+palette_byte ram bytes k = cond (ltb k (length bytes)) (set ram k (at bytes k)) ram
+
+abbrev pub palettes_upto : ℕ → PpuCore → List ℕ → List ℕ → PpuCore
+palettes_upto zero p _ _ = p
+palettes_upto (suc k) p bg obj =
+    let q = palettes_upto k p bg obj in
+    record q { bg_pal = palette_byte q.bg_pal bg k; obj_pal = palette_byte q.obj_pal obj k }
+
+abbrev pub load_palettes : PpuCore → List ℕ → List ℕ → PpuCore
+load_palettes p bg obj = refresh_palettes (palettes_upto 64 p bg obj)
+
+-- A queued pixel: x, y and the colour in one word.
+abbrev pub pixel_word : ℕ → ℕ → ℕ → ℕ
+pixel_word x y color = bit_or (bit_or x (y * 256)) (color * 65536)
+
+abbrev pub push_pixel : PpuCore → ℕ → ℕ → ℕ → PpuCore
+push_pixel p x y color =
+    cond (ltb p.pend_n 32)
+        (record p { pend_px = set p.pend_px p.pend_n (pixel_word x y color); pend_n = p.pend_n + 1 })
+        p
+
+abbrev pub put_word : PpuVideo → ℕ → PpuVideo
+put_word v w =
+    video_put v (bit_and w 255) (bit_and (w / 256) 255) (bit_and (w / 65536) 65535)
+
+-- The queue as `flush` leaves it after `n` pixels, and the picture by then.
+abbrev pub flush_queue_upto : ℕ → PpuCore → PpuCore
+flush_queue_upto zero p = p
+flush_queue_upto (suc k) p =
+    let q = flush_queue_upto k p in record q { pend_px = set q.pend_px k 0 }
+
+abbrev pub flush_video_upto : ℕ → PpuCore → PpuVideo → PpuVideo
+flush_video_upto zero _ v = v
+flush_video_upto (suc k) p v = put_word (flush_video_upto k p v) (at p.pend_px k)
+
+abbrev pub flush : PpuCore → PpuCore
+flush p = record (flush_queue_upto p.pend_n p) { pend_n = 0 }
+
+abbrev pub flush_result : PpuCore → PpuVideo → PpuVideo
+flush_result p v = flush_video_upto p.pend_n p v

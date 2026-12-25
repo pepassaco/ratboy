@@ -28,31 +28,66 @@ use crate::Gb;
 /// after the STOP's own (the fetch follows the M-cycle in which it reaches 0).
 pub const SWITCH_PAUSE_M: u32 = 0x20000 / 4;
 
+/// The CPU runs again with the counter reset still to come: counts an M-cycle toward it (true
+/// when it is due now). Otherwise no pause is left.
+#[total]
+fn count_reset(gb: &mut Gb) -> bool
+    ensures {
+        (result ≡ specs.hdma.reset_now gb.old.switch_pause gb.old.counter_reset_due)
+        × (gb.new ≡ record gb.old {
+            switch_pause = specs.hdma.running_pause gb.old.switch_pause gb.old.counter_reset_due;
+            counter_reset_due = specs.hdma.due_left gb.old.counter_reset_due result;
+        })
+    }
+{
+    if gb.switch_pause > 0 && gb.counter_reset_due {
+        gb.switch_pause = gb.switch_pause - 1;
+        if gb.switch_pause == 0 {
+            gb.counter_reset_due = false;
+            return true;
+        }
+    } else {
+        gb.switch_pause = 0;
+    }
+    false
+}
+
+/// A pause M-cycle (true when it ends the pause). r717: `Memory::stop` returns 8 T-cycles after
+/// the second byte's access with the CPU halted; a pending interrupt wakes it from there (+4 on
+/// CGB), so the first pause M-cycle never ends it.
+#[total]
+fn pause_step(gb: &mut Gb, pending: u8) -> bool
+    requires running { 0 < gb.old.switch_pause }
+    ensures {
+        (result ≡ specs.hdma.pause_over gb.old.switch_pause pending)
+        × (gb.new ≡ record gb.old {
+            switch_pause = specs.hdma.paused_pause gb.old.switch_pause pending gb.old.counter_reset_due;
+        })
+    }
+{
+    let first = gb.switch_pause == SWITCH_PAUSE_M;
+    gb.switch_pause = gb.switch_pause - 1;
+    if (pending != 0 && !first) || gb.switch_pause == 0 {
+        gb.switch_pause = if gb.counter_reset_due { RESET_AFTER_WAKE_M } else { 0 };
+        return true;
+    }
+    false
+}
+
 /// After the CPU's `clock`: acts on a STOP that just executed, and runs a speed switch's pause.
+#[total]
 pub fn after_clock(gb: &mut Gb) {
     if !gb.cpu.stopped() {
-        if gb.switch_pause > 0 && gb.counter_reset_due {
-            // An interrupt pending at the switch: the counter reset comes M-cycles after the
-            // CPU resumed (see `switch_speed`).
-            gb.switch_pause = gb.switch_pause - 1;
-            if gb.switch_pause == 0 {
-                gb.counter_reset_due = false;
-                reset_counter(gb, true);
-            }
-        } else {
-            gb.switch_pause = 0;
+        // An interrupt pending at the switch: the counter reset comes M-cycles after the CPU
+        // resumed (see `switch_speed`).
+        if count_reset(gb) {
+            reset_counter(gb, true);
         }
         return;
     }
     if gb.switch_pause > 0 {
-        // r717: `Memory::stop` returns 8 T-cycles after the second byte's access with the CPU
-        // halted; a pending interrupt wakes it from there (+4 on CGB), so the first pause
-        // M-cycle never ends it.
         let pending = gb.ie & gb.iflag & 0x1F;
-        let first = gb.switch_pause == SWITCH_PAUSE_M;
-        gb.switch_pause = gb.switch_pause - 1;
-        if (pending != 0 && !first) || gb.switch_pause == 0 {
-            gb.switch_pause = if gb.counter_reset_due { RESET_AFTER_WAKE_M } else { 0 };
+        if pause_step(gb, pending) {
             gb.cpu.leave_stop();
         }
         return;
@@ -82,6 +117,7 @@ pub const RESET_AFTER_WAKE_M: u32 = 2;
 /// KEY1 armed in CGB mode: the speed flips and the pause begins (r717 `Memory::stop`). The DIV
 /// reset happens now, or after the wake-up when an interrupt is already pending
 /// (`RESET_AFTER_WAKE_M`).
+#[total]
 fn switch_speed(gb: &mut Gb) {
     if gb.ie & gb.iflag & 0x1F != 0 {
         gb.counter_reset_due = true;
@@ -89,6 +125,25 @@ fn switch_speed(gb: &mut Gb) {
         reset_counter(gb, true);
     }
     crate::hdma::speed_switch(gb);
+    flip_speed(gb);
+}
+
+/// KEY1's part of the switch: disarmed, the speed flipped for the sound unit and the PPU, and the
+/// pause started.
+#[total]
+fn flip_speed(gb: &mut Gb)
+    ensures {
+        (specs.apuabs.apu gb.new.apu
+            ≡ specs.apugsr.apu_set_double_speed (specs.apuabs.apu gb.old.apu) gb.new.double_speed)
+        × (gb.new ≡ record gb.old {
+            speed_armed = false;
+            double_speed = not gb.old.double_speed;
+            switch_pause = 32768;
+            apu = gb.new.apu;
+            ppu = gb.new.ppu;
+        })
+    }
+{
     gb.speed_armed = false;
     gb.double_speed = !gb.double_speed;
     gb.apu.set_double_speed(gb.double_speed);
@@ -98,7 +153,25 @@ fn switch_speed(gb: &mut Gb) {
 
 /// The system counter reset of STOP (r717 writes DIV) or of a speed switch (also r717's
 /// `Tima::speedChange`), with its edges.
-fn reset_counter(gb: &mut Gb, switching: bool) {
+#[total]
+fn reset_counter(gb: &mut Gb, switching: bool)
+    ensures {
+        (specs.abs.timer gb.new.timer
+            ≡ specs.hdma.reset_timer (specs.abs.timer gb.old.timer) switching)
+        × (specs.apuabs.apu gb.new.apu ≡ specs.apugsr.apu_div_reset (specs.apuabs.apu gb.old.apu))
+        × (specs.consoleabs.serial gb.new.serial
+            ≡ specs.console.div_reset (specs.consoleabs.serial gb.old.serial))
+        × (gb.new ≡ record gb.old {
+            timer = gb.new.timer;
+            apu = gb.new.apu;
+            serial = gb.new.serial;
+            iflag = specs.irq.request gb.old.iflag
+                (specs.hdma.reset_irq (specs.abs.timer gb.old.timer)
+                    (specs.timer.apu_bit gb.old.double_speed) switching)
+                4;
+        })
+    }
+{
     let apu_mask = crate::timer::apu_bit(gb.double_speed);
     let edges = if switching {
         gb.timer.speed_switch_reset(apu_mask, 0)
@@ -113,6 +186,7 @@ fn reset_counter(gb: &mut Gb, switching: bool) {
 }
 
 /// STOP mode ends when a selected joypad line is low (Pan Docs). Not with `stop_freezes`.
+#[total]
 pub fn stop_wake(gb: &mut Gb) {
     if gb.stop_mode && gb.joypad.lines != 0x0F {
         gb.stop_mode = false;
@@ -123,6 +197,7 @@ pub fn stop_wake(gb: &mut Gb) {
 
 /// KEY1 as read: bit 7 the speed, bit 0 armed, the rest 1 ($7E in DMG compatibility mode, where
 /// it cannot be armed: r717 keeps the stored byte); $FF on a DMG.
+#[total]
 pub fn read_key1(gb: &Gb) -> u8
     ensures {
         result

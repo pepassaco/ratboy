@@ -8,3 +8,14 @@ import RatboyCheck.AxiomsCpu
 import RatboyCheck.AxiomsCart
 import RatboyCheck.AxiomsConsole
 import RatboyCheck.AxiomsTimer
+import RatboyCheck.AxiomsIrq
+import RatboyCheck.AxiomsApu
+import RatboyCheck.AxiomsFlags
+import RatboyCheck.AxiomsDma
+import RatboyCheck.MachineDump
+import RatboyCheck.AxiomsMachine
+import RatboyCheck.AxiomsQuick
+import RatboyCheck.AxiomsBlockLink
+import RatboyCheck.AxiomsPpuPort
+import RatboyCheck.AxiomsPpu
+import RatboyCheck.PpuTrace

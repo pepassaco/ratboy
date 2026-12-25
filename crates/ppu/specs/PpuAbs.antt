@@ -1,0 +1,215 @@
+-- The implementation's PPU as the specification's records (PpuState.antt). Only renames
+-- constructors and fields. Not exported to Lean: it names the compiler's types.
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Rattle.ppu.types use Ppu, Chip, PState, fifo-Fifo as Fifo
+from Rattle.ppu.specs.PpuState use
+    PpuChip, PpuPState, PpuFifo, PpuCore, PpuState, ChipDmgB, ChipCgbC, ChipCgbD, ChipCgbE,
+    PsM2Ly0, PsM2LyNon0F0, PsM2LyNon0F1, PsM3StartF0, PsM3StartF1, PsTile0, PsTile1, PsTile2, PsTile3, PsTile4, PsTile5, PsLoad0, PsLoad1, PsLoad2, PsLoad3, PsLoad4, PsLoad5, PsWin0, PsWin1, PsWin2, PsWin3, PsWin4, PsWin5
+
+abbrev pub chip : Chip → PpuChip
+chip Chip.DmgB = ChipDmgB
+chip Chip.CgbC = ChipCgbC
+chip Chip.CgbD = ChipCgbD
+chip Chip.CgbE = ChipCgbE
+
+abbrev pub pstate : PState → PpuPState
+pstate PState.M2Ly0 = PsM2Ly0
+pstate PState.M2LyNon0F0 = PsM2LyNon0F0
+pstate PState.M2LyNon0F1 = PsM2LyNon0F1
+pstate PState.M3StartF0 = PsM3StartF0
+pstate PState.M3StartF1 = PsM3StartF1
+pstate PState.Tile0 = PsTile0
+pstate PState.Tile1 = PsTile1
+pstate PState.Tile2 = PsTile2
+pstate PState.Tile3 = PsTile3
+pstate PState.Tile4 = PsTile4
+pstate PState.Tile5 = PsTile5
+pstate PState.Load0 = PsLoad0
+pstate PState.Load1 = PsLoad1
+pstate PState.Load2 = PsLoad2
+pstate PState.Load3 = PsLoad3
+pstate PState.Load4 = PsLoad4
+pstate PState.Load5 = PsLoad5
+pstate PState.Win0 = PsWin0
+pstate PState.Win1 = PsWin1
+pstate PState.Win2 = PsWin2
+pstate PState.Win3 = PsWin3
+pstate PState.Win4 = PsWin4
+pstate PState.Win5 = PsWin5
+
+abbrev pub fifo : Fifo → PpuFifo
+fifo s = record {
+  cc = s.cc;
+  line = s.line;
+  dot = s.dot;
+  synced = s.synced;
+  lcdc = s.lcdc;
+  scx = s.scx;
+  scy = s.scy;
+  bgp = s.bgp;
+  obp0 = s.obp0;
+  obp1 = s.obp1;
+  wy = s.wy;
+  wx = s.wx;
+  q_due = s.q_due;
+  q_kind = s.q_kind;
+  q_val = s.q_val;
+  q_n = s.q_n;
+  lcdc_conflict_old = s.lcdc_conflict_old;
+  wx_just_changed = s.wx_just_changed;
+  tile_sel_glitch = s.tile_sel_glitch;
+  wy_check_pending = s.wy_check_pending;
+  wy_just_checked = s.wy_just_checked;
+  first_line = s.first_line;
+  wy_triggered = s.wy_triggered;
+  wx_triggered = s.wx_triggered;
+  window_y = s.window_y;
+  window_tile_x = s.window_tile_x;
+  window_is_being_fetched = s.window_is_being_fetched;
+  cgb_wx_glitch = s.cgb_wx_glitch;
+  disable_window_pixel_insertion_glitch = s.disable_window_pixel_insertion_glitch;
+  insert_bg_pixel = s.insert_bg_pixel;
+  win_pending = s.win_pending;
+  win_start_req = s.win_start_req;
+  n_vis = s.n_vis;
+  vis_idx = s.vis_idx;
+  vis_x = s.vis_x;
+  vis_y = s.vis_y;
+  obj_tile = s.obj_tile;
+  obj_flags = s.obj_flags;
+  obj_addr = s.obj_addr;
+  obj_data = s.obj_data;
+  during_object_fetch = s.during_object_fetch;
+  object_fetch_aborted = s.object_fetch_aborted;
+  fetcher_state = s.fetcher_state;
+  tile_index_addr = s.tile_index_addr;
+  tile_data_addr = s.tile_data_addr;
+  cur_tile = s.cur_tile;
+  cur_attr = s.cur_attr;
+  cur_data = s.cur_data;
+  last_tileset = s.last_tileset;
+  data_for_sel_glitch = s.data_for_sel_glitch;
+  dma_t0 = s.dma_t0;
+  oam_old = s.oam_old;
+  scan_y = s.scan_y;
+  scan_x = s.scan_x;
+  bg_px = s.bg_px;
+  bg_pal = s.bg_pal;
+  bg_pri = s.bg_pri;
+  bg_read = s.bg_read;
+  bg_size = s.bg_size;
+  ob_px = s.ob_px;
+  ob_pal = s.ob_pal;
+  ob_pri = s.ob_pri;
+  ob_order = s.ob_order;
+  ob_read = s.ob_read;
+  ob_size = s.ob_size;
+  m3 = s.m3;
+  step = s.step;
+  wait = s.wait;
+  position_in_line = s.position_in_line;
+  lcd_x = s.lcd_x;
+  line_has_fractional_scrolling = s.line_has_fractional_scrolling;
+  last_color = s.last_color;
+  m3_end = s.m3_end;
+}
+
+abbrev pub core : Ppu → PpuCore
+core s = record {
+  chip = chip s.chip;
+  cgb = s.cgb;
+  cgb_dmg = s.cgb_dmg;
+  cpu_halted = s.cpu_halted;
+  oam_dma = s.oam_dma;
+  r717_pixels = s.r717_pixels;
+  accessed_oam_row = s.accessed_oam_row;
+  cc = s.cc;
+  vram = s.vram;
+  oam = s.oam;
+  extra_oam = s.extra_oam;
+  bg_pal = s.bg_pal;
+  obj_pal = s.obj_pal;
+  dmg_colors = s.dmg_colors;
+  bg_palette = s.bg_palette;
+  sp_palette = s.sp_palette;
+  io_lcdc = s.io_lcdc;
+  io_stat = s.io_stat;
+  io_scy = s.io_scy;
+  io_scx = s.io_scx;
+  io_lyc = s.io_lyc;
+  io_dma = s.io_dma;
+  io_bgp = s.io_bgp;
+  io_obp0 = s.io_obp0;
+  io_obp1 = s.io_obp1;
+  io_wy = s.io_wy;
+  io_wx = s.io_wx;
+  io_vbk = s.io_vbk;
+  io_bcps = s.io_bcps;
+  io_ocps = s.io_ocps;
+  io_opri = s.io_opri;
+  vram_bank = s.vram_bank;
+  stat_reg = s.stat_reg;
+  ev = s.ev;
+  ev_ly = s.ev_ly;
+  ev_next = s.ev_next;
+  next_m0_time = s.next_m0_time;
+  ms_lyc = s.ms_lyc;
+  ms_stat = s.ms_stat;
+  lyc_time = s.lyc_time;
+  lyc_src = s.lyc_src;
+  lyc_stat_src = s.lyc_stat_src;
+  lyc_cur = s.lyc_cur;
+  lyc_stat_cur = s.lyc_stat_cur;
+  ly = s.ly;
+  ly_time = s.ly_time;
+  ds = s.ds;
+  state = pstate s.state;
+  now = s.now;
+  last_m0_time = s.last_m0_time;
+  cycles = s.cycles;
+  tileword = s.tileword;
+  ntileword = s.ntileword;
+  lcdc = s.lcdc;
+  scy = s.scy;
+  scx = s.scx;
+  wy = s.wy;
+  wy2 = s.wy2;
+  wx = s.wx;
+  win_draw_state = s.win_draw_state;
+  wscx = s.wscx;
+  win_ypos = s.win_ypos;
+  reg0 = s.reg0;
+  reg1 = s.reg1;
+  attrib = s.attrib;
+  nattrib = s.nattrib;
+  xpos = s.xpos;
+  endx = s.endx;
+  we_master = s.we_master;
+  sp_x = s.sp_x;
+  sp_oampos = s.sp_oampos;
+  sp_line = s.sp_line;
+  sp_attrib = s.sp_attrib;
+  sp_word = s.sp_word;
+  next_sprite = s.next_sprite;
+  current_sprite = s.current_sprite;
+  fb_line = s.fb_line;
+  oam_buf = s.oam_buf;
+  oam_lsbuf = s.oam_lsbuf;
+  oam_lu = s.oam_lu;
+  oam_last_change = s.oam_last_change;
+  large_sprites_src = s.large_sprites_src;
+  sprite_map = s.sprite_map;
+  sprite_num = s.sprite_num;
+  irq = s.irq;
+  irq_time = s.irq_time;
+  hdma_request = s.hdma_request;
+  hblank_edge = s.hblank_edge;
+  vblank_edge = s.vblank_edge;
+  off_cycles = s.off_cycles;
+  pend_px = s.pend_px;
+  pend_n = s.pend_n;
+}
+
+abbrev pub ppu : Ppu → PpuState
+ppu s = record { core = core s; render = s.render; fifo = fifo s.fifo }

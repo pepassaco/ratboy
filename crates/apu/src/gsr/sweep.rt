@@ -16,14 +16,19 @@ pub struct Sweep {
 }
 
 impl Sweep {
-    pub fn power_on() -> Sweep {
+    pub fn power_on() -> Sweep
+        ensures { specs.abs.sweep result ≡ specs.io.apu_sweep_new }
+    {
         Sweep { cd: OFF, shadow: 0, nr0: 0, neg: false }
     }
 }
 
 impl Gsr {
     /// The next frequency; an overflow (bit 11) turns the channel off.
-    fn sweep_frequency(&mut self) -> u16 {
+    fn sweep_frequency(&mut self) -> u16
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_sweep_checked (specs.abs.core self.old) }
+        ensures next { result ≡ specs.gsr.apu_sweep_next (specs.abs.core self.old) }
+    {
         let shadow = self.sweep.shadow;
         let delta = shadow >> (self.sweep.nr0 & 7);
         let freq = if self.sweep.nr0 & 8 != 0 {
@@ -38,7 +43,9 @@ impl Gsr {
         freq
     }
 
-    pub fn step_sweep(&mut self) {
+    pub fn step_sweep(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_step_sweep (specs.abs.core self.old) }
+    {
         if !due(&mut self.sweep.cd) {
             return;
         }
@@ -56,7 +63,9 @@ impl Gsr {
         self.sweep.cd = self.sweep.cd.wrapping_add(period << 14);
     }
 
-    pub fn write_nr10(&mut self, value: u8) {
+    pub fn write_nr10(&mut self, value: u8)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_write_nr10 (specs.abs.core self.old) value }
+    {
         if self.sweep.neg && value & 8 == 0 {
             self.ch1.master = false;
         }
@@ -64,7 +73,9 @@ impl Gsr {
     }
 
     /// The sweep part of a channel 1 trigger.
-    pub fn trigger_sweep(&mut self) {
+    pub fn trigger_sweep(&mut self)
+        ensures { specs.abs.core self.new ≡ specs.gsr.apu_trigger_sweep (specs.abs.core self.old) }
+    {
         self.sweep.neg = false;
         self.sweep.shadow = self.ch1.freq();
         let mut period = ((self.sweep.nr0 >> 4) & 7) as i32;

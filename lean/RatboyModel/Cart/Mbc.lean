@@ -71,14 +71,19 @@ structure Mbc3 where
   rtc : Rtc := {}
 deriving Repr, DecidableEq, Inhabited
 
-def Mbc3.power_cycle (m : Mbc3) : Mbc3 := { m with ram_enable := false, bank := 1, select := 0 }
+def Mbc3.power_cycle (m : Mbc3) : Mbc3 :=
+  { m with ram_enable := false, bank := 1, select := 0, rtc := { m.rtc with armed := false } }
+
+/-- A write to $6000-$7FFF: only $00 then $01 latches. -/
+def Mbc3.latch_write (r : Rtc) (v : UInt8) : Rtc :=
+  { (if r.armed && v == 1 then r.latch else r) with armed := v == 0 }
 
 def Mbc3.write (m : Mbc3) (addr : UInt16) (v : UInt8) : Mbc3 :=
   match (addr >>> 13).toNat with
   | 0 => { m with ram_enable := v &&& 0x0F == 0x0A }
   | 1 => { m with bank := if m.mbc30 then v else v &&& 0x7F }
   | 2 => { m with select := v &&& 0x0F }
-  | _ => if m.has_rtc then { m with rtc := m.rtc.latch } else m
+  | _ => if m.has_rtc then { m with rtc := Mbc3.latch_write m.rtc v } else m
 
 def Mbc3.bank_high (m : Mbc3) (_banks : Nat) : Nat := if m.bank == 0 then 1 else m.bank.toNat
 

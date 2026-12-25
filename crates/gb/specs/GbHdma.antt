@@ -1,0 +1,203 @@
+-- The HDMA registers and progress, the OAM DMA position and the speed switch's pause counter
+-- (crates/gb/src/hdma.rt, dma.rt, speed.rt, derived from Gambatte-Speedrun r717 libgambatte/src/
+-- memory.cpp; sources cited there). SPDX-License-Identifier: GPL-2.0-only.
+--
+-- What the PPU answers (its request flag, `lcd_on`, `hdma_enabled`, the HDMA period) comes in as
+-- arguments, so each function here is exact about the console's own state and says nothing about
+-- the PPU.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.gb.specs.GbDma use GbDmaCore, GbDmaSrc, SOff
+from Rattle.gb.specs.GbTimer use TimerCore, speed_switch_edges, speed_switch_reset, write_div, write_div_edges
+
+pub data GbReq : Type 0 where
+  RqNone RqHblank RqGeneral : GbReq
+
+pub record GbHdmaCore : Type 0 where
+  pub src : ℕ
+  pub dst : ℕ
+  pub ff55 : ℕ
+  pub request : GbReq
+  pub copying : Bool
+  pub bytes_left : ℕ
+  pub after_len : ℕ
+  pub tail : Bool
+  pub resume : Bool
+  pub fetched : ℕ
+  pub was_halted : Bool
+  pub halt_state : ℕ
+  pub halt_snapshot : ℕ
+  pub short : Bool
+  pub no_irq : Bool
+  pub halt_opcode : ℕ
+  pub prefetched : Bool
+  pub off_active : Bool
+
+abbrev pub waits_hblank : GbReq → Bool
+waits_hblank RqHblank = true
+waits_hblank RqNone = false
+waits_hblank RqGeneral = false
+
+-- $FF51-$FF54.
+abbrev pub address : GbHdmaCore → ℕ → ℕ → GbHdmaCore
+address h addr v =
+    cond (eqb addr 65361) (record h { src = bit_or (v * 256) (bit_and h.src 255) })
+    (cond (eqb addr 65362) (record h { src = bit_or (bit_and h.src 65280) (bit_and v 240) })
+    (cond (eqb addr 65363) (record h { dst = bit_or (v * 256) (bit_and h.dst 255) })
+    (cond (eqb addr 65364) (record h { dst = bit_or (bit_and h.dst 65280) (bit_and v 240) })
+    h)))
+
+-- r717 `intreq_.halted()`: HALT, a speed switch's pause, or STOP mode.
+abbrev pub held : Bool → Bool → ℕ → Bool → Bool
+held halted stopped pause stop_mode = halted || (stopped && (not (eqb pause 0) || stop_mode))
+
+-- The PPU raised its HBlank request: taken unless the CPU is or was held.
+abbrev pub flagged : GbHdmaCore → Bool → GbHdmaCore
+flagged h held = cond (not held && not h.was_halted) (record h { request = RqHblank }) h
+
+abbrev pub enter_halt : GbHdmaCore → GbHdmaCore
+enter_halt h =
+    record h {
+        halt_state = cond (waits_hblank h.request) 2 h.halt_snapshot;
+        request = RqNone;
+    }
+
+abbrev pub leave_halt : GbHdmaCore → Bool → GbHdmaCore
+leave_halt h period =
+    cond (period || eqb h.halt_state 2)
+        (record h { request = RqHblank; short = eqb h.halt_state 2; halt_state = 0 })
+        (record h { halt_state = 0 })
+
+abbrev pub checked : GbHdmaCore → Bool → GbHdmaCore
+checked h high =
+    record h { halt_snapshot = cond (waits_hblank h.request) 2 (cond high 1 0) }
+
+abbrev pub speed_noted : GbHdmaCore → Bool → Bool → GbHdmaCore
+speed_noted h high double_speed =
+    record h {
+        halt_state = cond (waits_hblank h.request && double_speed) 2 (cond high 1 0);
+        was_halted = true;
+    }
+
+abbrev pub speed_dropped : GbHdmaCore → Bool → Bool → GbHdmaCore
+speed_dropped h skip double_speed =
+    cond (not (skip && not double_speed) && waits_hblank h.request)
+        (record h { request = RqNone })
+        h
+
+-- A write of $FF55 with bit 7 clear while HBlank DMA is on stops it.
+abbrev pub stopped_by : GbHdmaCore → ℕ → GbHdmaCore
+stopped_by h v =
+    cond (eqb (bit_and v 128) 0)
+        (record h { ff55 = bit_or h.ff55 128; off_active = false })
+        h
+
+abbrev pub blocks_total : GbHdmaCore → ℕ
+blocks_total h = (bit_and h.ff55 127 + 1) * 16
+
+abbrev pub asked : GbHdmaCore → ℕ
+asked h = cond (waits_hblank h.request) 16 (blocks_total h)
+
+abbrev pub cut : GbHdmaCore → Bool
+cut h = leb 65536 (h.dst + asked h)
+
+abbrev pub length_now : GbHdmaCore → ℕ
+length_now h = cond (cut h) (65536 - h.dst) (asked h)
+
+abbrev pub begun : GbHdmaCore → ℕ → Bool → GbHdmaCore
+begun h opcode lcd_on =
+    record h {
+        ff55 = cond (cut h) (bit_or h.ff55 128) h.ff55;
+        bytes_left = length_now h;
+        after_len = cond (not lcd_on && not h.off_active) 0 (blocks_total h - length_now h);
+        fetched = opcode;
+        copying = true;
+    }
+
+abbrev pub source_taken : GbHdmaCore → GbHdmaCore
+source_taken h = record h { src = (h.src + 1) % 65536; bytes_left = h.bytes_left - 1 }
+
+-- The VRAM address of the next byte.
+abbrev pub dest_address : GbHdmaCore → ℕ
+dest_address h = bit_or 32768 (bit_and h.dst 8191)
+
+abbrev pub dest_taken : GbHdmaCore → GbHdmaCore
+dest_taken h = record h { dst = (h.dst + 1) % 65536 }
+
+abbrev pub ended : GbHdmaCore → GbHdmaCore
+ended h = record h { copying = false; tail = false; short = false; request = RqNone }
+
+-- (blocks left after the service) - 1, as a byte.
+abbrev pub blocks_after : GbHdmaCore → ℕ
+blocks_after h = ((h.after_len / 16) % 256 + 255) % 256
+
+abbrev pub final_ff55 : GbHdmaCore → Bool → GbHdmaCore
+final_ff55 h held =
+    cond held
+        (record h { ff55 = bit_or h.ff55 128 })
+        (record h { ff55 = bit_or (blocks_after h) (bit_and h.ff55 128) })
+
+-- The end of a service: the record, FF55, and HBlank DMA switched off once bit 7 is set.
+abbrev pub switched_off : GbHdmaCore → GbHdmaCore
+switched_off h = cond (eqb (bit_and h.ff55 128) 0) h (record h { off_active = false })
+
+abbrev pub finished : GbHdmaCore → Bool → GbHdmaCore
+finished h held = switched_off (final_ff55 (ended h) held)
+
+abbrev pub polled : GbHdmaCore → Bool → Bool → GbHdmaCore
+polled h raised held = cond raised (flagged h held) h
+
+-- VRAM's range drives nothing as a source.
+abbrev pub open_source : ℕ → Bool
+open_source src = eqb (bit_and src 57344) 32768
+
+-- OAM DMA: the position advances; at the requested start it becomes 0.
+abbrev pub starts_now : GbDmaCore → Bool
+starts_now d = eqb ((d.pos + 1) % 256) d.start_pos
+
+abbrev pub advanced_dma : GbDmaCore → GbDmaCore
+advanced_dma d =
+    cond (starts_now d)
+        (record d { pos = 0; start_pos = 0 })
+        (record d { pos = (d.pos + 1) % 256 })
+
+-- Position 160 ends the transfer unless a restart is pending.
+abbrev pub ended_dma : GbDmaCore → GbDmaCore
+ended_dma d =
+    cond (eqb d.start_pos 0) (record d { pos = 254; src = SOff; running = false }) d
+
+-- The speed switch's pause, after the CPU resumed: whether the late counter reset is due now.
+abbrev pub late_counting : ℕ → Bool → Bool
+late_counting pause due = not (eqb pause 0) && due
+
+abbrev pub running_pause : ℕ → Bool → ℕ
+running_pause pause due = cond (late_counting pause due) (pause - 1) 0
+
+abbrev pub reset_now : ℕ → Bool → Bool
+reset_now pause due = late_counting pause due && eqb (pause - 1) 0
+
+abbrev pub due_left : Bool → Bool → Bool
+due_left due reset = due && not reset
+
+-- A pause M-cycle: whether it ends the pause.
+abbrev pub pause_over : ℕ → ℕ → Bool
+pause_over pause pending =
+    (not (eqb pending 0) && not (eqb pause 32768)) || eqb (pause - 1) 0
+
+abbrev pub paused_pause : ℕ → ℕ → Bool → ℕ
+paused_pause pause pending due =
+    cond (pause_over pause pending) (cond due 2 0) (pause - 1)
+
+-- The system counter's reset at STOP (a DIV write) or at a speed switch.
+abbrev pub reset_timer : TimerCore → Bool → TimerCore
+reset_timer t switching = cond switching (speed_switch_reset t) (write_div t)
+
+abbrev pub reset_irq : TimerCore → ℕ → Bool → Bool
+reset_irq t apu_mask switching =
+    cond switching (speed_switch_edges t apu_mask 0).irq (write_div_edges t apu_mask 0).irq
+
+-- A transfer inside the pause counts toward it.
+abbrev pub shortened : ℕ → Bool → ℕ
+shortened pause stopped = cond (stopped && leb 18 pause) (pause - 17) pause

@@ -1,0 +1,15 @@
+-- The block executor's `Plan` and `Mem` as the specification's. SPDX-License-Identifier: GPL-2.0-only.
+-- Not exported to Lean: it names the compiler's types and only renames fields.
+
+from Rattle.quick.types use block-Mem as Mem, block-Plan as Plan
+from Rattle.quick.specs.QuickBlock use BMem, BPlan
+
+abbrev pub plan : Plan → BPlan
+plan p = record { n = p.n; wa = p.wa; wv = p.wv; count = p.count; vram = p.vram; }
+
+abbrev pub mem : Mem → BMem
+mem m = record {
+  rom = m.rom.now; rom_lo = m.rom_lo; rom_hi = m.rom_hi; boot = m.boot.now; boot_split = m.boot_split;
+  wram = m.wram.old; wram_hi = m.wram_hi; hram = m.hram.old; vram = m.vram.old; vram_base = m.vram_base;
+  ie = m.ie;
+}

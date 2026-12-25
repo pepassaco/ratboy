@@ -20,8 +20,8 @@ pub struct Rtc {
     pub days_high: u8,
     /// Ticks into the current second. Writing `seconds` clears it; halting keeps it.
     pub sub: u32,
-    /// The copy the program reads, filled by a write to $6000-$7FFF. In r717 it is also
-    /// where a register write shows.
+    /// The copy the program reads, filled by the latch sequence at $6000-$7FFF. In r717 it is
+    /// also where a register write shows.
     pub latched: [u8; 5],
     /// Follow r717 (rtc_r717.rt): the time is `total`, and the fields from `seconds` to
     /// `days_high` are unused.
@@ -30,7 +30,8 @@ pub struct Rtc {
     pub total: u64,
     /// r717: the time shown while halted.
     pub halt_total: u64,
-    /// r717: whether the last write to $6000-$7FFF was not 0.
+    /// The latch sequence at $6000-$7FFF. r717: whether the last write was not 0; otherwise
+    /// whether it was $00 (only then does $01 latch).
     pub armed: bool,
 }
 

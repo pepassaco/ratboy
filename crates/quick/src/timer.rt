@@ -9,17 +9,28 @@
 use gb::timer::{tac_bit, Reload, Timer};
 
 /// `n` T-cycles of `Timer::tick`. Returns whether the timer requested its interrupt.
-pub fn run(t: &mut Timer, n: u64) -> bool {
+#[total]
+pub fn run(t: &mut Timer, n: u64) -> bool
+    ensures {
+        (specs.gbabs.timer t.new ≡ (specs.timer.run (specs.gbabs.timer t.old) n).timer)
+        × (result ≡ (specs.timer.run (specs.gbabs.timer t.old) n).irq)
+    }
+{
     let mut irq = false;
     let mut left = n;
-    let mut guard: u32 = 0;
-    while left > 0 && guard < 100_000 {
-        guard = guard + 1;
-        if t.reload != Reload::Idle {
-            let e = t.tick(0, 0);
-            irq = irq || e.irq;
-            left = left - 1;
-            continue;
+    // Every pass takes at least one T-cycle from `left` or returns, so `left <= passes` and the
+    // bound `passes > 0` never ends the loop early: it is there for the prover.
+    let mut passes: u64 = n;
+    while left > 0 && passes > 0 {
+        passes = passes - 1;
+        match t.reload {
+            Reload::Idle => {}
+            _ => {
+                let e = t.tick(0, 0);
+                irq = irq || e.irq;
+                left = left - 1;
+                continue;
+            }
         }
         if t.tac & 4 == 0 {
             t.counter = t.counter.wrapping_add((left & 0xFFFF) as u16);
@@ -28,12 +39,19 @@ pub fn run(t: &mut Timer, n: u64) -> bool {
         let period = (tac_bit(t.tac) as u64) << 1;
         let c = t.counter as u64;
         // An edge comes at the step i (1-based) at which (c + i) is a multiple of the period.
-        let first = period - (c % period);
+        let first = period - crate::behind::mod2(c, period);
         if left < first {
             t.counter = t.counter.wrapping_add((left & 0xFFFF) as u16);
             return irq;
         }
-        let edges = 1 + (left - first) / period;
+        // `/ period`, as a shift by the period's exponent.
+        let span = left - first;
+        let edges = 1 + match t.tac & 3 {
+            0 => span >> 10,
+            1 => span >> 4,
+            2 => span >> 6,
+            _ => span >> 8,
+        };
         let need = 256 - (t.tima as u64);
         if edges < need {
             t.tima = t.tima.wrapping_add(edges as u8);
@@ -49,17 +67,28 @@ pub fn run(t: &mut Timer, n: u64) -> bool {
         irq = irq || e.irq;
         left = left - 1;
     }
+    // Two returns of the same value: the prover reads the specification's two ends.
+    if passes == 0 {
+        return irq;
+    }
     irq
 }
 
 /// T-cycles from now until the step at which TIMA next overflows, if the timer runs and no
 /// overflow sequence is under way (`None` otherwise: never, or soon).
-pub fn until_overflow(t: &Timer) -> Option<u64> {
-    if t.tac & 4 == 0 || t.reload != Reload::Idle {
+#[total]
+pub fn until_overflow(t: &Timer) -> Option<u64>
+    ensures { result ≡ specs.timer.until_overflow (specs.gbabs.timer t.now) }
+{
+    if t.tac & 4 == 0 {
         return None;
     }
+    match t.reload {
+        Reload::Idle => {}
+        _ => return None,
+    }
     let period = (tac_bit(t.tac) as u64) << 1;
-    let first = period - ((t.counter as u64) % period);
+    let first = period - crate::behind::mod2(t.counter as u64, period);
     let need = 256 - (t.tima as u64);
     Some(first + (need - 1) * period)
 }

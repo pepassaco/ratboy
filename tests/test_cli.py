@@ -1,4 +1,5 @@
 """The command line of docs/interfaces.md, on synthetic ROMs."""
+import hashlib
 import os
 import tempfile
 import unittest
@@ -45,6 +46,39 @@ class Cli(unittest.TestCase):
     def test_audio_silence(self):
         out = self.run_ok(rom("xor a\nldh ($26),a\nhang: jr hang"), "--frames", "3", "--audio-silence")
         self.assertEqual(fields(out).get("audio"), "constant")
+
+    def test_dump_ends_after_illegal_opcode(self):
+        # An illegal opcode locks the CPU for good: no instruction boundary comes again, and every
+        # M-cycle counts as one (as for HALT), so the samples go on and the run ends.
+        image = rom("ld a,1\ndb $d3")
+        for engine in ([], ["--reference"]):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "d.txt")
+                res = run_rom(image, "--ticks", "1000000", "--dump", path, "--dump-every", "100000",
+                              *engine, timeout=60)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                with open(path) as f:
+                    lines = f.read().splitlines()
+            self.assertEqual([line.split()[0] for line in lines], ["f"] * 10 + ["end"])
+            self.assertEqual([line.split()[1] for line in lines[:-1]], [str(k) for k in range(1, 11)])
+            for k, line in enumerate(lines[:-1], 1):
+                words = line.split()
+                self.assertEqual(len(words), 34, line)
+                self.assertIn(int(words[3]) - k * 100000, range(0, 8), line)
+
+    def test_movie_power_cycle_after_illegal_opcode(self):
+        # A movie's events still apply to a locked CPU: a power cycle starts the program again,
+        # which sends its byte a second time.
+        image = rom("ld a,$41\ncall send\ndb $d3\n" + SERIAL)
+        with tempfile.TemporaryDirectory() as tmp:
+            movie = os.path.join(tmp, "m.rbm")
+            with open(movie, "w", newline="\n") as f:
+                f.write("rbm 1\nmodel dmg\nboot_rom no\nrom_sha256 %s\nstart power-on\nlength 2000000\n"
+                        "p 1000000 0\np 1000001 1\n" % hashlib.sha256(image).hexdigest())
+            for engine in ([], ["--reference"]):
+                res = run_rom(image, "--model", "dmg", "--movie", movie, "--serial-out", *engine, timeout=60)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(fields(res.stdout)["serial"], "AA")
 
     def test_bad_argument(self):
         self.assertEqual(run_rom(rom(), "--no-such-flag").returncode, 2)

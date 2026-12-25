@@ -11,6 +11,7 @@ use crate::{dma, hdma, joypad, speed, Gb, Model, Output};
 
 /// The PPU's registers ($FF40-$FF4B but DMA $FF46, $FF4F, $FF68-$FF6C): writes to these may land
 /// at another T-cycle than the access point (`Ppu::write_offset`).
+#[total]
 pub fn is_ppu_register(addr: u16) -> bool
     ensures { result ≡ specs.console.is_ppu_register addr }
 {
@@ -45,6 +46,7 @@ pub fn cpu_write(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
     write_plain(gb, addr, v, out);
 }
 
+#[total]
 fn boot_read(gb: &Gb, addr: u16) -> Option<u8> {
     if !gb.boot_mapped {
         return None;
@@ -56,7 +58,11 @@ fn boot_read(gb: &Gb, addr: u16) -> Option<u8> {
 }
 
 /// The WRAM offset of $C000-$DFFF (after removing the echo).
-pub fn wram_index(gb: &Gb, addr: u16) -> usize {
+#[total]
+pub fn wram_index(gb: &Gb, addr: u16) -> usize
+    ensures { result ≡ specs.console.wram_index addr gb.now.cgb_mode gb.now.svbk (length gb.now.wram) }
+    ensures fits { result < length gb.now.wram }
+{
     let a = (addr & 0x1FFF) as usize;
     if a < 0x1000 {
         return a;
@@ -72,6 +78,7 @@ pub fn wram_index(gb: &Gb, addr: u16) -> usize {
 }
 
 /// Whether the PPU answers a read of `addr` (VRAM, OAM, its registers).
+#[total]
 fn ppu_owned(addr: u16) -> bool
     ensures { result ≡ specs.console.ppu_owned addr }
 {
@@ -95,7 +102,10 @@ pub fn read_plain(gb: &mut Gb, addr: u16) -> u8 {
 /// OCPD ($FF6B) and OPRI ($FF6C) read $FF on a CGB in DMG compatibility mode (mooneye
 /// misc/bits/unused_hwio-C, measured on CGB; r717 answers them). The PPU's registers; the console
 /// hides them here.
-fn compat_hidden(gb: &Gb, addr: u16) -> bool {
+#[total]
+fn compat_hidden(gb: &Gb, addr: u16) -> bool
+    ensures { result ≡ specs.console.compat_hidden addr (specs.dmaabs.cgb gb.now.config.model) gb.now.cgb_mode gb.now.boot_mapped }
+{
     (addr == 0xFF6B || addr == 0xFF6C) && gb.config.is_cgb() && !gb.cgb_mode && !gb.boot_mapped
 }
 
@@ -110,8 +120,32 @@ pub fn peek_plain(gb: &Gb, addr: u16) -> u8 {
     read_other(gb, addr)
 }
 
+/// `v[i]`, or 0 past the end (the callers' indices are in range).
+#[total]
+fn byte(v: &[u8], i: usize) -> u8
+    ensures { i < length v.now → result ≡ specs.console.byte_at v.now i }
+{
+    if i < v.len() { v[i] } else { 0 }
+}
+
+/// Stores `x` at `v[i]`, if there is such a byte.
+#[total]
+fn set_byte(v: &mut [u8], i: usize, x: u8)
+    ensures { i < length v.old → v.new ≡ specs.console.put_at v.old i x }
+{
+    if i < v.len() {
+        v[i] = x;
+    }
+}
+
 /// Everything the PPU does not answer.
-pub fn read_other(gb: &Gb, addr: u16) -> u8 {
+#[total]
+pub fn read_other(gb: &Gb, addr: u16) -> u8
+    ensures wram {
+        0xC000 ≤ addr → addr < 0xFE00 → result ≡ specs.console.byte_at gb.now.wram
+            (specs.console.wram_index addr gb.now.cgb_mode gb.now.svbk (length gb.now.wram))
+    }
+{
     if addr < 0x8000 {
         match boot_read(gb, addr) {
             Some(v) => v,
@@ -120,7 +154,8 @@ pub fn read_other(gb: &Gb, addr: u16) -> u8 {
     } else if addr < 0xC000 {
         gb.cart.read(addr)
     } else if addr < 0xFE00 {
-        gb.wram[wram_index(gb, addr)]
+        // Always in range: WRAM is 8 or 32 KiB.
+        byte(&gb.wram, wram_index(gb, addr))
     } else if addr < 0xFF00 {
         read_unusable(gb, addr)
     } else {
@@ -135,6 +170,7 @@ pub fn read_other(gb: &Gb, addr: u16) -> u8 {
 /// Pinned by cgb-acid-hell (writes $55 to $FEA0, then $44 to $FEB8, and expects the alias);
 /// SameBoy memory.c (`addr &= ~0x18` for CGB 0-C) agrees. Pan Docs "Memory Map", "FEA0-FEFF
 /// range". (The $FF while blocked is applied by `read_plain`.)
+#[total]
 fn read_unusable(gb: &Gb, addr: u16) -> u8 {
     match gb.config.model {
         Model::Dmg => 0x00,
@@ -143,62 +179,99 @@ fn read_unusable(gb: &Gb, addr: u16) -> u8 {
                 let n = (addr as u8) & 0xF0;
                 n | (n >> 4)
             } else {
-                gb.fea0[unusable_index(addr)]
+                byte(&gb.fea0, unusable_index(addr))
             }
         }
     }
 }
 
 /// The byte of `fea0` that a CGB-C access to `addr` in $FEA0-$FEFF reaches (bits 3-4 ignored).
+#[total]
 fn unusable_index(addr: u16) -> usize
     ensures { result ≡ specs.console.unusable_index addr }
 {
-    ((addr & 0xFFE7) - 0xFEA0) as usize
+    // Called for $FEA0-$FEFF only; `saturating_sub` keeps it total.
+    (addr & 0xFFE7).saturating_sub(0xFEA0) as usize
 }
 
-fn write_unusable(gb: &mut Gb, addr: u16, v: u8) {
+fn write_unusable(gb: &mut Gb, addr: u16, v: u8)
+    ensures frame { gb.new ≡ record gb.old { ppu = gb.new.ppu; fea0 = gb.new.fea0 } }
+{
     if gb.config.model == Model::Cgb && gb.config.revision() < 5 && !gb.ppu.oam_write_blocked() {
-        gb.fea0[unusable_index(addr)] = v;
+        set_byte(&mut gb.fea0, unusable_index(addr), v);
     }
 }
 
-fn read_high(gb: &Gb, addr: u16) -> u8 {
+#[total]
+fn read_high(gb: &Gb, addr: u16) -> u8
+    ensures apu_range { 0xFF10 ≤ addr → addr < 0xFF40 → result ≡ specs.apugsr.apu_read (specs.apuabs.apu gb.now.apu) addr }
+    ensures high {
+        (0xFF80 ≤ addr → addr < 0xFFFF → result ≡ specs.console.byte_at gb.now.hram (addr - 0xFF80))
+        × (0xFFFF ≤ addr → result ≡ gb.now.ie)
+    }
+    ensures registers {
+        (addr < 0xFF10 → 0xFF00 ≤ addr → result ≡ specs.console.read_io (specs.consoleabs.io gb.now addr) addr)
+        × (0xFF40 ≤ addr → addr < 0xFF80 → result ≡ specs.console.read_io (specs.consoleabs.io gb.now addr) addr)
+    }
+{
     if addr >= 0xFF80 && addr < 0xFFFF {
         return gb.hram[(addr - 0xFF80) as usize];
     }
     if addr == 0xFFFF {
-        return gb.ie;
+        return read_irq_register(gb, addr);
     }
     if addr >= 0xFF10 && addr < 0xFF40 {
         return gb.apu.read(addr);
     }
-    let cgb_hw = gb.config.is_cgb();
-    // In DMG compatibility mode the CGB-only registers KEY0, KEY1, HDMA5, RP, SVBK and $FF74 read
-    // $FF (mooneye misc/boot_hwio-C, misc/bits/unused_hwio-C, measured on CGB; r717 keeps some of
-    // them readable).
-    let cgb = gb.cgb_mode;
+    read_ports(gb, addr)
+}
+
+/// The I/O registers outside the APU's.
+#[total]
+fn read_ports(gb: &Gb, addr: u16) -> u8
+    ensures { result ≡ specs.console.read_io (specs.consoleabs.io gb.now addr) addr }
+{
     match addr {
         0xFF00 => gb.joypad.read(),
         0xFF01 => gb.serial.sb,
         // SC bit 1 (clock speed) exists in CGB mode only: in DMG compatibility mode it reads 1
         // (mooneye misc/bits/unused_hwio-C, misc/boot_hwio-C, measured on CGB; r717 uses the
-        // hardware model). Whether a compatibility-mode write can still select the fast clock is
-        // UNPINNED (kept as r717).
+        // hardware model), and a write of it selects no fast clock (Pan Docs).
         0xFF02 => gb.serial.read_sc(gb.cgb_mode),
-        0xFF04 => gb.timer.div(),
-        0xFF05 => gb.timer.tima,
-        0xFF06 => gb.timer.tma,
-        0xFF07 => gb.timer.read_tac(),
-        0xFF0F => 0xE0 | gb.iflag,
+        0xFF04 | 0xFF05 | 0xFF06 | 0xFF07 | 0xFF0F => read_irq_register(gb, addr),
         0xFF46 => gb.dma.reg,
+        _ => read_cgb(gb, addr),
+    }
+}
+
+/// KEY0, KEY1, HDMA5, RP and SVBK. In DMG compatibility mode these CGB-only registers and $FF74
+/// read $FF (mooneye misc/boot_hwio-C, misc/bits/unused_hwio-C, measured on CGB; r717 keeps some
+/// of them readable).
+#[total]
+fn read_cgb(gb: &Gb, addr: u16) -> u8
+    ensures { result ≡ specs.console.read_io_cgb (specs.consoleabs.io gb.now addr) addr }
+{
+    let cgb = gb.cgb_mode;
+    match addr {
         0xFF4C => if cgb { gb.key0 } else { 0xFF },
         0xFF4D => if cgb { speed::read_key1(gb) } else { 0xFF },
-        0xFF55 => if cgb { gb.hdma.read5() } else { 0xFF },
+        0xFF55 => if cgb { gb.hdma.ff55 } else { 0xFF },
         0xFF56 => if cgb { (gb.rp & 0xC1) | 0x3E } else { 0xFF },
         0xFF70 => if cgb { 0xF8 | gb.svbk } else { 0xFF },
+        _ => read_upper(gb, addr),
+    }
+}
+
+/// $FF72-$FF77.
+#[total]
+fn read_upper(gb: &Gb, addr: u16) -> u8
+    ensures { result ≡ specs.console.read_io_high (specs.consoleabs.io gb.now addr) addr }
+{
+    let cgb_hw = gb.config.is_cgb();
+    match addr {
         0xFF72 => if cgb_hw { gb.ff72 } else { 0xFF },
         0xFF73 => if cgb_hw { gb.ff73 } else { 0xFF },
-        0xFF74 => if cgb { gb.ff74 } else { 0xFF },
+        0xFF74 => if gb.cgb_mode { gb.ff74 } else { 0xFF },
         0xFF75 => if cgb_hw { 0x8F | gb.ff75 } else { 0xFF },
         0xFF76 => if cgb_hw { gb.apu.pcm12() } else { 0xFF },
         0xFF77 => if cgb_hw { gb.apu.pcm34() } else { 0xFF },
@@ -207,7 +280,22 @@ fn read_high(gb: &Gb, addr: u16) -> u8 {
 }
 
 /// A write with no DMA conflict.
-pub fn write_plain(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
+pub fn write_plain(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
+    ensures wram {
+        0xC000 ≤ addr → addr < 0xFE00 → gb.new ≡ record gb.old {
+            wram = specs.console.put_at gb.old.wram
+                (specs.console.wram_index addr gb.old.cgb_mode gb.old.svbk (length gb.old.wram)) v
+        }
+    }
+    ensures hram {
+        0xFF80 ≤ addr → addr < 0xFFFF → gb.new ≡ record gb.old { hram = specs.console.put_at gb.old.hram (addr - 0xFF80) v }
+    }
+    ensures rom { addr < 0x8000 → gb.new ≡ record gb.old { cart = gb.new.cart } }
+    ensures sram { 0xA000 ≤ addr → addr < 0xC000 → gb.new ≡ record gb.old { cart = gb.new.cart } }
+    ensures vram { 0x8000 ≤ addr → addr < 0xA000 → gb.new ≡ record gb.old { ppu = gb.new.ppu } }
+    ensures oam { 0xFE00 ≤ addr → addr < 0xFEA0 → gb.new ≡ record gb.old { ppu = gb.new.ppu } }
+    ensures sound { 0xFF10 ≤ addr → addr < 0xFF40 → gb.new ≡ record gb.old { apu = gb.new.apu } }
+{
     if addr < 0x8000 {
         gb.cart.write(addr, v);
     } else if addr < 0xA000 {
@@ -216,7 +304,7 @@ pub fn write_plain(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
         gb.cart.write(addr, v);
     } else if addr < 0xFE00 {
         let i = wram_index(gb, addr);
-        gb.wram[i] = v;
+        set_byte(&mut gb.wram, i, v);
     } else if addr < 0xFEA0 {
         gb.ppu.write(addr, v);
     } else if addr < 0xFF00 {
@@ -224,7 +312,7 @@ pub fn write_plain(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
     } else if addr >= 0xFF80 && addr < 0xFFFF {
         gb.hram[(addr - 0xFF80) as usize] = v;
     } else if addr == 0xFFFF {
-        gb.ie = v;
+        write_irq_register(gb, addr, v, out);
     } else if addr >= 0xFF10 && addr < 0xFF40 {
         gb.apu.write(addr, v);
     } else if is_ppu_register(addr) {
@@ -238,27 +326,50 @@ pub fn write_plain(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
 }
 
 fn write_io(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
-    let cgb_hw = gb.config.is_cgb();
     match addr {
         0xFF00 => joypad::write(gb, v),
         0xFF01 => gb.serial.sb = v,
         0xFF02 => {
             let counter = gb.timer.counter;
-            if let Some(b) = gb.serial.write_sc(v, cgb_hw, counter) {
+            // The mode, not the model: a CGB in DMG compatibility mode has the 8192 Hz clock only
+            // (Pan Docs "Serial Data Transfer", "Internal Clock").
+            if let Some(b) = gb.serial.write_sc(v, gb.cgb_mode, counter) {
                 out.serial.push(b);
             }
         }
-        0xFF04 => write_div(gb),
-        0xFF05 => gb.timer.write_tima(v),
-        0xFF06 => gb.timer.write_tma(v),
-        0xFF07 => {
-            let agb = false;
-            if gb.timer.write_tac(v, agb) {
-                gb.iflag = gb.iflag | 0x04;
+        0xFF04 | 0xFF05 | 0xFF06 | 0xFF07 | 0xFF0F => write_irq_register(gb, addr, v, out),
+        0xFF46 => dma::write(gb, v),
+        0xFF4C | 0xFF4D | 0xFF56 | 0xFF70 | 0xFF72 | 0xFF73 | 0xFF74 | 0xFF75 => write_latch(gb, addr, v),
+        0xFF50 => write_ff50(gb, v),
+        // HDMA, RP and $FF74 ignore writes in DMG compatibility mode (mooneye
+        // misc/bits/unused_hwio-C; r717 takes them).
+        0xFF51 | 0xFF52 | 0xFF53 | 0xFF54 | 0xFF55 => {
+            if gb.cgb_mode {
+                hdma::write(gb, addr, v);
             }
         }
-        0xFF0F => write_if(gb, v, out),
-        0xFF46 => dma::write(gb, v),
+        _ => {}
+    }
+}
+
+/// The registers that only store a byte: KEY0, KEY1, RP, SVBK, $FF72-$FF75.
+#[total]
+fn write_latch(gb: &mut Gb, addr: u16, v: u8)
+    ensures {
+        gb.new ≡ record gb.old {
+            key0 = specs.console.latched_key0 gb.old.boot_mapped gb.old.key0 addr v;
+            speed_armed = specs.console.latched_armed gb.old.cgb_mode gb.old.speed_armed addr v;
+            rp = specs.console.latched_rp gb.old.cgb_mode gb.old.rp addr v;
+            svbk = specs.console.latched_svbk gb.old.cgb_mode gb.old.svbk addr v;
+            ff72 = specs.console.latched_plain (specs.dmaabs.cgb gb.old.config.model) gb.old.ff72 0xFF72 addr v;
+            ff73 = specs.console.latched_plain (specs.dmaabs.cgb gb.old.config.model) gb.old.ff73 0xFF73 addr v;
+            ff74 = specs.console.latched_plain gb.old.cgb_mode gb.old.ff74 0xFF74 addr v;
+            ff75 = specs.console.latched_ff75 (specs.dmaabs.cgb gb.old.config.model) gb.old.ff75 addr v;
+        }
+    }
+{
+    let cgb_hw = gb.config.is_cgb();
+    match addr {
         0xFF4C => {
             if gb.boot_mapped {
                 gb.key0 = v;
@@ -267,14 +378,6 @@ fn write_io(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
         0xFF4D => {
             if gb.cgb_mode {
                 gb.speed_armed = (v & 1) != 0;
-            }
-        }
-        0xFF50 => write_ff50(gb, v),
-        // HDMA, RP and $FF74 ignore writes in DMG compatibility mode (mooneye
-        // misc/bits/unused_hwio-C; r717 takes them).
-        0xFF51 | 0xFF52 | 0xFF53 | 0xFF54 | 0xFF55 => {
-            if gb.cgb_mode {
-                hdma::write(gb, addr, v);
             }
         }
         0xFF56 => {
@@ -311,20 +414,81 @@ fn write_io(gb: &mut Gb, addr: u16, v: u8, out: &mut Output) {
     }
 }
 
+/// A write to the timer's registers, IF or IE ($FF04-$FF07, $FF0F, $FFFF).
+fn write_irq_register(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
+    ensures {
+        (specs.abs.timer gb.new.timer
+            ≡ specs.irq.written_timer (specs.abs.timer gb.old.timer) gb.old.double_speed addr v)
+        × (specs.consoleabs.serial gb.new.serial
+            ≡ specs.irq.written_serial (specs.consoleabs.serial gb.old.serial)
+                gb.old.double_speed addr)
+        × (addr ≢ 0xFF0F →
+            gb.new.iflag ≡ specs.irq.written_if gb.old.iflag (specs.abs.timer gb.old.timer) addr v)
+        × (addr ≡ 0xFF0F → gb.new.iflag ≡ specs.irq.write_if_value v)
+        × (gb.new.ie ≡ specs.irq.written_ie gb.old.ie addr v)
+    }
+{
+    match addr {
+        0xFF04 => write_div(gb),
+        0xFF05 => gb.timer.write_tima(v),
+        0xFF06 => gb.timer.write_tma(v),
+        0xFF07 => {
+            let agb = false;
+            if gb.timer.write_tac(v, agb) {
+                gb.iflag = gb.iflag | 0x04;
+            }
+        }
+        0xFF0F => write_if(gb, v, out),
+        0xFFFF => gb.ie = v,
+        _ => {}
+    }
+}
+
+/// The same registers as they read.
+#[total]
+fn read_irq_register(gb: &Gb, addr: u16) -> u8
+    ensures {
+        result ≡ specs.irq.register_read (specs.abs.timer gb.now.timer) gb.now.iflag gb.now.ie addr
+    }
+{
+    match addr {
+        0xFF04 => gb.timer.div(),
+        0xFF05 => gb.timer.tima,
+        0xFF06 => gb.timer.tma,
+        0xFF07 => gb.timer.read_tac(),
+        0xFF0F => if_read(gb.iflag),
+        0xFFFF => gb.ie,
+        _ => 0xFF,
+    }
+}
+
+/// IF as it reads: the three bits that are not wired read 1.
+#[total]
+fn if_read(iflag: u8) -> u8
+    ensures { result ≡ specs.irq.read_if iflag }
+{
+    0xE0 | iflag
+}
+
 /// IF write (r717 `nontrivial_ff_write` $0F: `updateIrqs(cc + 1 + isDoubleSpeed())`, then the
 /// store): requests due within the next 1 (2 at double speed) T-cycles are flagged first and then
 /// overwritten. Gambatte m2int_m0irq/*_ifw_* pin the LCD part; the serial and timer parts use
 /// `ack_irq`'s mapping of r717's offsets (UNPINNED).
-fn write_if(gb: &mut Gb, v: u8, out: &mut Output) {
-    let ahead: u32 = if gb.double_speed { 2 } else { 1 };
-    if gb.serial.active && gb.serial.left <= ahead {
-        gb.serial.left = 1;
-        if gb.serial.tick() {
-            gb.iflag = gb.iflag | 0x08;
-        }
+fn write_if(gb: &mut Gb, v: u8, out: &mut Output)
+    ensures {
+        (specs.abs.timer gb.new.timer
+            ≡ specs.irq.write_if_timer (specs.abs.timer gb.old.timer) gb.old.double_speed)
+        × (specs.consoleabs.serial gb.new.serial
+            ≡ specs.irq.latch_serial (specs.consoleabs.serial gb.old.serial)
+                (specs.irq.write_if_ahead gb.old.double_speed))
+        × (gb.new.iflag ≡ specs.irq.write_if_value v)
+        × (gb.new.ie ≡ gb.old.ie) × (gb.new.ppu_irq_hold ≡ 0)
     }
+{
+    let ahead: u32 = if gb.double_speed { 2 } else { 1 };
+    crate::clock::latch_serial(gb, ahead);
     let t = &mut gb.timer;
-    if t.reload == crate::timer::Reload::Overflowed && !t.irq_sent && (t.reload_t as u32) <= ahead + 1 {
+    if matches!(t.reload, crate::timer::Reload::Overflowed) && !t.irq_sent && (t.reload_t as u32) <= ahead + 1 {
         t.irq_sent = true;
     }
     gb.ppu.sync_ahead(ahead as u8, &mut out.video);
@@ -335,7 +499,17 @@ fn write_if(gb: &mut Gb, v: u8, out: &mut Output) {
 
 /// DIV write: the counter clears, which may clock TIMA, the APU frame sequencer and the serial
 /// clock (timer.rt).
-fn write_div(gb: &mut Gb) {
+#[total]
+fn write_div(gb: &mut Gb)
+    ensures {
+        (specs.abs.timer gb.new.timer ≡ specs.timer.write_div (specs.abs.timer gb.old.timer))
+        × (specs.consoleabs.serial gb.new.serial
+            ≡ specs.console.div_reset (specs.consoleabs.serial gb.old.serial))
+        × (gb.new.iflag
+            ≡ specs.irq.written_if gb.old.iflag (specs.abs.timer gb.old.timer) 0xFF04 0)
+        × (gb.new.ie ≡ gb.old.ie)
+    }
+{
     let apu_mask = crate::timer::apu_bit(gb.double_speed);
     let edges = gb.timer.write_div(apu_mask, 0);
     if edges.irq {
@@ -348,7 +522,22 @@ fn write_div(gb: &mut Gb) {
 /// $FF50 unmaps the boot ROM (r717: any value; GSE and hardware: bit 0). On a CGB, KEY0 bit 2
 /// as the boot ROM left it latches DMG compatibility mode then (docs/semantics-power.md; Pan
 /// Docs "CGB Registers", KEY0).
-fn write_ff50(gb: &mut Gb, v: u8) {
+fn write_ff50(gb: &mut Gb, v: u8)
+    ensures { gb.new.boot_mapped ≡ specs.console.ff50_boot gb.old.boot_mapped v }
+    ensures idle { specs.console.ff50_acts gb.old.boot_mapped v ≡ false → gb.new ≡ gb.old }
+    ensures frame {
+        gb.new ≡ record gb.old {
+            boot_mapped = gb.new.boot_mapped; cgb_mode = gb.new.cgb_mode; ppu = gb.new.ppu;
+        }
+    }
+    ensures picture {
+        specs.console.ff50_acts gb.old.boot_mapped v ≡ true →
+            specs.ppuabs.ppu gb.new.ppu ≡ record (specs.ppuabs.ppu gb.old.ppu) {
+                core = specs.ppuport.set_compat (specs.ppuabs.core gb.old.ppu)
+                    (specs.console.ff50_compat (specs.dmaabs.cgb gb.old.config.model) gb.old.key0) }
+    }
+    ensures { gb.new.cgb_mode ≡ specs.console.ff50_mode gb.old.boot_mapped v (specs.dmaabs.cgb gb.old.config.model) gb.old.key0 gb.old.cgb_mode }
+{
     if !gb.boot_mapped {
         return;
     }

@@ -70,10 +70,16 @@ def apply_io (gb : Gb P A) (init : InitData) : Gb P A :=
   apply_io_ppu gb init
 
 def write_palette (p : P) (spec : UInt16) (index : UInt8) (colours : List UInt16) : P :=
-  colours.foldl
-    (fun p (c : UInt16) => PpuPort.write (PpuPort.write p (spec + 1) (c &&& 0xFF).toUInt8) (spec + 1)
-      (c >>> 8).toUInt8)
-    (PpuPort.write p spec (0x80 ||| (index * 8)))
+  -- each byte's index is written: in compatibility mode it does not auto-increment
+  let base : UInt8 := 0x80 ||| (index * 8)
+  colours.zipIdx.foldl
+    (fun p (c : UInt16 × Nat) =>
+      let at_ : UInt8 := base + 2 * c.2.toUInt8
+      let p := PpuPort.write p spec at_
+      let p := PpuPort.write p (spec + 1) (c.1 &&& 0xFF).toUInt8
+      let p := PpuPort.write p spec (at_ + 1)
+      PpuPort.write p (spec + 1) (c.1 >>> 8).toUInt8)
+    p
 
 /-- The PPU of `post_boot`: the post-boot PPU with the power-on VRAM and OAM kept, and the DMG
 compatibility palettes. -/
@@ -104,7 +110,7 @@ def post_boot (gb : Gb P A) : Gb P A :=
     key0 := if compat then 0x04 else Cart_header_byte gb.cart 0x0143
     timer := { gb.timer with counter := counter }
     ppu := post_boot_ppu gb.ppu cgb compat ly dot
-    apu := ApuPort.post_boot cgb
+    apu := ApuPort.boot_handover gb.apu
     iflag := 0x01
     serial := { gb.serial with sc := if cgb then 0x01 else 0x00 }
     joypad := { gb.joypad with select := 0x00 }
@@ -142,12 +148,14 @@ def fresh (cart : Cart.Cart) (boot : ByteArray) (init : InitData) (config : Powe
   let gb := apply_io gb init
   if !has_boot then post_boot gb else gb
 
-/-- Power comes back: everything but the cartridge's RAM and RTC returns to its power-on value. -/
+/-- Power comes back: everything but the cartridge's RAM and RTC returns to its power-on value.
+Like the tick phase and `blank_lcd`, the picture (`carry_output`) stays. -/
 def power_up (gb : Gb P A) : Gb P A :=
   let cart := gb.cart.power_cycle
   let counters := { gb.counters with resets := gb.counters.resets + 1 }
   let next : Gb P A := fresh cart gb.boot gb.init gb.config counters
-  { next with tick_phase := gb.tick_phase, blank_lcd := gb.blank_lcd }
+  { next with tick_phase := gb.tick_phase, blank_lcd := gb.blank_lcd,
+              ppu := PpuPort.carry_output next.ppu gb.ppu }
 
 /-- Acts on the power line at the start of an M-cycle; true when the machine runs it. -/
 def settle (gb : Gb P A) (power : Bool) : Gb P A × Bool :=

@@ -7,9 +7,40 @@ namespace Ratboy.Apu
 set_option maxRecDepth 8000
 set_option maxHeartbeats 1000000
 
-def Gsr.ticks : Nat → Gsr → Gsr
-  | 0, g => g
-  | n + 1, g => Gsr.ticks n g.tick
+/-- `Nat.and_two_pow_sub_one_eq_mod` and `Int32.toInt_lt` without `Classical.choice`. -/
+theorem testBit_mask (n : Nat) : ∀ i, (2 ^ n - 1).testBit i = decide (i < n) := by
+  induction n with
+  | zero =>
+    intro i
+    rw [show 2 ^ 0 - 1 = 0 from rfl, Nat.zero_testBit]
+    exact (decide_eq_false (Nat.not_lt_zero i)).symm
+  | succ n ih =>
+    have p : 0 < 2 ^ n := Nat.pow_pos (by omega)
+    have e : 2 ^ (n + 1) = 2 * 2 ^ n := by rw [Nat.pow_succ]; omega
+    intro i
+    cases i with
+    | zero =>
+      rw [Nat.testBit_zero]
+      have : (2 ^ (n + 1) - 1) % 2 = 1 := by omega
+      rw [this]
+      exact (decide_eq_true (Nat.succ_pos n)).symm
+    | succ i =>
+      have d : (2 ^ (n + 1) - 1) / 2 = 2 ^ n - 1 := by omega
+      rw [Nat.testBit_succ, d, ih i]
+      exact decide_eq_decide.mpr ⟨Nat.succ_lt_succ, Nat.lt_of_succ_lt_succ⟩
+
+theorem and_mask (x n : Nat) : x &&& (2 ^ n - 1) = x % 2 ^ n := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  rw [Nat.testBit_and, testBit_mask, Nat.testBit_mod_two_pow, Bool.and_comm]
+
+theorem int32_bounds (x : Int32) : -2147483648 ≤ x.toInt ∧ x.toInt < 2147483648 := by
+  have h := x.toBitVec.isLt
+  have e : x.toInt = x.toBitVec.toInt := rfl
+  rw [e, BitVec.toInt_eq_toNat_cond]
+  by_cases c : 2 * x.toBitVec.toNat < 2 ^ 32
+  · rw [if_pos c]; constructor <;> omega
+  · rw [if_neg c]; constructor <;> omega
 
 /-- `n` APU steps. -/
 def Gsr.steps : Nat → Gsr → Gsr
@@ -283,16 +314,22 @@ structure Gsr.Quiet (g : Gsr) (k : Nat) : Prop where
   e4 : Far g.ch4.env.cd k
   l4 : Far g.ch4.length.cd k
 
+/-! `simp` closes these through `Int32`'s order instances, which use `Classical.choice`. -/
+theorem beq_off_false {x : Int32} (h : x ≠ OFF) : (x == OFF) = false := decide_eq_false h
+theorem beq_off_true {x : Int32} (h : x = OFF) : (x == OFF) = true := decide_eq_true h
+theorem bne_off_true {x : Int32} (h : x ≠ OFF) : (x != OFF) = true := by
+  unfold bne; rw [beq_off_false h]; rfl
+
 theorem toInt_OFF : OFF.toInt = 2147483647 := by decide
 
 theorem toInt_le_OFF (x : Int32) : x.toInt ≤ 2147483647 := by
-  have := x.toInt_lt; omega
+  have := int32_bounds x; omega
 
 theorem ne_OFF_of_toInt_lt {x : Int32} (h : x.toInt < 2147483647) : x ≠ OFF := by
   intro e; rw [e, toInt_OFF] at h; omega
 
 theorem toInt_pred {x : Int32} (h : 1 ≤ x.toInt) : (x - 1).toInt = x.toInt - 1 := by
-  have h2 := x.toInt_lt
+  have h2 := int32_bounds x
   rw [Int32.toInt_sub]
   have : (1 : Int32).toInt = 1 := by decide
   rw [this]
@@ -303,7 +340,7 @@ theorem le_zero_iff (x : Int32) : x ≤ 0 ↔ x.toInt ≤ 0 := by
 
 theorem ofNat_toNat_toInt {x : Int32} (h : 0 ≤ x.toInt) : Int32.ofNat x.toInt.toNat = x := by
   apply Int32.toInt_inj.mp
-  have h2 := x.toInt_lt
+  have h2 := int32_bounds x
   rw [Int32.toInt_ofNat_of_lt (by omega)]
   omega
 
@@ -322,14 +359,15 @@ theorem down_succ (cd : Int32) (k : Nat) (h : Far cd (k + 1)) :
     down (down cd 1) (Int32.ofNat (k % 0x80000000)) = down cd (Int32.ofNat ((k + 1) % 0x80000000)) := by
   unfold down
   by_cases hc : cd = OFF
-  · subst hc; simp
+  · have o : (cd != OFF) = false := by rw [hc]; decide
+    simp only [o, Bool.false_eq_true, if_false]
   have hk := h hc
   have hle := toInt_le_OFF cd
   have h1 : (cd - 1 : Int32) ≠ OFF := by
     apply ne_OFF_of_toInt_lt
     rw [toInt_pred (by omega)]; omega
-  have a : (cd != OFF) = true := by simpa using hc
-  have b : (cd - 1 != OFF) = true := by simpa using h1
+  have a : (cd != OFF) = true := bne_off_true hc
+  have b : (cd - 1 != OFF) = true := bne_off_true h1
   simp only [a, b, if_true]
   rw [sub_pred, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Int32.ofNat_add]
   rfl
@@ -346,17 +384,19 @@ theorem Far.down {cd : Int32} {k : Nat} (h : Far cd (k + 1)) : Far (Ratboy.Apu.d
   by_cases hc : cd = OFF
   · simp [hc] at hne
   have hk := h hc
-  have a : (cd != OFF) = true := by simpa using hc
+  have a : (cd != OFF) = true := bne_off_true hc
   simp only [a, if_true] at hne ⊢
   rw [toInt_pred (by omega)]; omega
 
 theorem due_quiet (cd : Int32) (k : Nat) (h : Far cd (k + 1)) : due cd = (down cd 1, false) := by
   unfold due down
   by_cases hc : cd = OFF
-  · subst hc; simp
+  · have o : (cd != OFF) = false := by rw [hc]; decide
+    have o' : (cd == OFF) = true := beq_off_true hc
+    simp only [o, o', Bool.false_eq_true, if_false, if_true]
   have hk := h hc
-  have a : (cd == OFF) = false := by simpa using hc
-  have b : (cd != OFF) = true := by simpa using hc
+  have a : (cd == OFF) = false := beq_off_false hc
+  have b : (cd != OFF) = true := bne_off_true hc
   simp only [a, b, if_true, Bool.false_eq_true, if_false]
   congr 1
   apply decide_eq_false
@@ -406,8 +446,13 @@ theorem events_now (cd p : Int32) (k : Nat) (h : cd.toInt = 1) (hp : 1 ≤ p.toI
       ((events p p k).1 + 1, (events p p k).2.1, if k = 0 then true else (events p p k).2.2) := by
   have c : cd.toInt.toNat = 1 := by omega
   have hp' : 0 < p.toInt.toNat := by omega
+  have p0 : (p == 0) = false := by
+    apply decide_eq_false
+    intro e
+    rw [e] at hp
+    exact absurd hp (by decide)
   unfold events
-  simp only [c]
+  simp only [c, p0, Bool.false_eq_true, if_false]
   have hk : ¬ k + 1 < 1 := by omega
   simp only [hk, if_false, Nat.add_sub_cancel]
   generalize p.toInt.toNat = q at hp' ⊢
@@ -419,7 +464,9 @@ theorem events_now (cd p : Int32) (k : Nat) (h : cd.toInt = 1) (hp : 1 ≤ p.toI
     · show Int32.ofNat (1 + (1 + 0) * q - (k + 1)) = Int32.ofNat (q - k)
       congr 1; omega
     · show (k == 0) = if k = 0 then true else false
-      by_cases hz : k = 0 <;> simp [hz]
+      cases k with
+      | zero => rfl
+      | succ k => rfl
   · have hq' : q ≤ k := by omega
     have d : k / q = (k - q) / q + 1 := Nat.div_eq_sub_div hp' hq'
     have m : k % q = (k - q) % q := Nat.mod_eq_sub_mod hq'
@@ -445,7 +492,7 @@ theorem pos_succ (x : UInt8) : (x + 1) &&& 7 = UInt8.ofNat ((x.toNat + 1) % 8) :
   apply UInt8.toNat_inj.mp
   have a : (7 : UInt8).toNat = 2 ^ 3 - 1 := rfl
   have b : (1 : UInt8).toNat = 1 := rfl
-  rw [UInt8.toNat_and, UInt8.toNat_add, a, b, Nat.and_two_pow_sub_one_eq_mod, UInt8.toNat_ofNat']
+  rw [UInt8.toNat_and, UInt8.toNat_add, a, b, and_mask, UInt8.toNat_ofNat']
   have := x.toNat_lt
   omega
 
@@ -456,7 +503,7 @@ theorem toNat_pos8 (n : Nat) : (UInt8.ofNat (n % 8)).toNat = n % 8 := by
 def Square.moved (s : Square) (n : Nat) : Square :=
   let pos := UInt8.ofNat ((s.pos.toNat + n) % 8)
   { s with pos := pos,
-           high := (DUTIES >>> (s.duty.toUInt32 * 8 + pos.toUInt32)) &&& 1 != 0,
+           high := (DUTIES >>> ((s.duty &&& 3).toUInt32 * 8 + pos.toUInt32)) &&& 1 != 0,
            reloaded := true }
 
 theorem Square.advance_moved (s : Square) :
@@ -483,7 +530,7 @@ theorem skip_duty_eq (s : Square) (k : Nat) (h : s.cd ≠ OFF) :
           (events s.cd (i32u16 s.period) k).1
       else { s with cd := (events s.cd (i32u16 s.period) k).2.1 } := by
   unfold skip_duty
-  have a : (s.cd == OFF) = false := by simpa using h
+  have a : (s.cd == OFF) = false := beq_off_false h
   simp only [a, Bool.false_eq_true, if_false]
   split
   · rename_i c
@@ -491,17 +538,17 @@ theorem skip_duty_eq (s : Square) (k : Nat) (h : s.cd ≠ OFF) :
   · rfl
 
 theorem skip_duty_off (s : Square) (k : Nat) (h : s.cd = OFF) : skip_duty s k = s := by
-  unfold skip_duty; simp [h]
+  unfold skip_duty; rw [if_pos (beq_off_true h)]
 
 theorem step_duty_off (s : Square) (h : s.cd = OFF) : s.step_duty = s := by
   unfold Square.step_duty due
-  have a : (s.cd == OFF) = true := by simpa using h
+  have a : (s.cd == OFF) = true := beq_off_true h
   simp [a]
 
 theorem step_duty_later (s : Square) (h : s.cd ≠ OFF) (c : 1 < s.cd.toInt) :
     s.step_duty = { s with cd := s.cd - 1 } := by
   unfold Square.step_duty due
-  have a : (s.cd == OFF) = false := by simpa using h
+  have a : (s.cd == OFF) = false := beq_off_false h
   have b : decide (s.cd - 1 ≤ 0) = false := by
     apply decide_eq_false
     rw [le_zero_iff, toInt_pred (by omega)]; omega
@@ -515,7 +562,7 @@ theorem step_duty_now (s : Square) (h : s.cd ≠ OFF) (c : s.cd.toInt = 1) :
   have zadd : (0 : Int32) + i32u16 s.period = i32u16 s.period := by
     apply Int32.toBitVec_inj.mp; simp
   unfold Square.step_duty due
-  have a : (s.cd == OFF) = false := by simpa using h
+  have a : (s.cd == OFF) = false := beq_off_false h
   have b : decide ((0 : Int32) ≤ 0) = true := by decide
   simp only [a, Bool.false_eq_true, if_false, z, b, Bool.not_true, zadd]
   exact Square.advance_moved { s with cd := i32u16 s.period }
@@ -671,7 +718,7 @@ theorem wpos_succ (x : UInt8) : (x + 1) &&& 0x1F = UInt8.ofNat ((x.toNat + 1) % 
   apply UInt8.toNat_inj.mp
   have a : (0x1F : UInt8).toNat = 2 ^ 5 - 1 := rfl
   have b : (1 : UInt8).toNat = 1 := rfl
-  rw [UInt8.toNat_and, UInt8.toNat_add, a, b, Nat.and_two_pow_sub_one_eq_mod, UInt8.toNat_ofNat']
+  rw [UInt8.toNat_and, UInt8.toNat_add, a, b, and_mask, UInt8.toNat_ofNat']
   have := x.toNat_lt
   omega
 
@@ -691,7 +738,7 @@ theorem Wave.period_pos (w : Wave) : 1 ≤ w.period.toInt ∧ w.period.toInt ≤
     have e : a &&& 7 = UInt8.ofNat (a.toNat % 8) := by
       apply UInt8.toNat_inj.mp
       have s : (7 : UInt8).toNat = 2 ^ 3 - 1 := rfl
-      rw [UInt8.toNat_and, s, Nat.and_two_pow_sub_one_eq_mod, UInt8.toNat_ofNat']
+      rw [UInt8.toNat_and, s, and_mask, UInt8.toNat_ofNat']
       omega
     rw [e]
     have h : ∀ i : Fin 8, ∀ b : Fin 256,
@@ -704,13 +751,13 @@ theorem Wave.period_pos (w : Wave) : 1 ≤ w.period.toInt ∧ w.period.toInt ≤
 theorem Wave.gen1_off (w : Wave) (regs : Vector UInt8 0x30) (h : w.cd = OFF) :
     w.gen1 regs = { w with just_read := false } := by
   unfold Wave.gen1 due
-  have a : (w.cd == OFF) = true := by simpa using h
+  have a : (w.cd == OFF) = true := beq_off_true h
   simp [a]
 
 theorem Wave.gen1_later (w : Wave) (regs : Vector UInt8 0x30) (h : w.cd ≠ OFF) (c : 1 < w.cd.toInt) :
     w.gen1 regs = { w with cd := w.cd - 1, just_read := false } := by
   unfold Wave.gen1 due
-  have a : (w.cd == OFF) = false := by simpa using h
+  have a : (w.cd == OFF) = false := beq_off_false h
   have b : decide (w.cd - 1 ≤ 0) = false := by
     apply decide_eq_false
     rw [le_zero_iff, toInt_pred (by omega)]; omega
@@ -724,7 +771,7 @@ theorem Wave.gen1_now (w : Wave) (regs : Vector UInt8 0x30) (h : w.cd ≠ OFF) (
   have zadd : ∀ x : Int32, (0 : Int32) + x = x := by
     intro x; apply Int32.toBitVec_inj.mp; simp
   unfold Wave.gen1 due Wave.moved
-  have a : (w.cd == OFF) = false := by simpa using h
+  have a : (w.cd == OFF) = false := beq_off_false h
   have b : decide ((0 : Int32) ≤ 0) = true := by decide
   simp only [a, Bool.false_eq_true, if_false, z, b, if_true, zadd, wpos_succ]
   rfl
@@ -743,9 +790,12 @@ theorem Wave.gen1_live (w : Wave) (regs : Vector UInt8 0x30) (hw : Live w.cd) : 
 
 theorem Wave.gen_one (w : Wave) (regs : Vector UInt8 0x30) (hw : Live w.cd) : w.gen regs 1 = w.gen1 regs := by
   by_cases h : w.cd = OFF
-  · rw [w.gen1_off regs h]; unfold Wave.gen; simp [h]
+  · rw [w.gen1_off regs h]; unfold Wave.gen
+    have a : (w.cd == OFF) = true := by rw [h]; rfl
+    have b : (({ w with just_read := false } : Wave).cd == OFF) = true := a
+    simp only [a, b, if_true]
   have c1 := hw h
-  have a : (w.cd == OFF) = false := by simpa using h
+  have a : (w.cd == OFF) = false := beq_off_false h
   unfold Wave.gen
   simp only [a, Bool.false_eq_true, if_false]
   by_cases c : w.cd.toInt = 1
@@ -763,7 +813,7 @@ theorem Wave.gen_on (w : Wave) (regs : Vector UInt8 0x30) (k : Nat) (h : w.cd �
           ({ w with cd := (events w.cd w.period k).2.1 } : Wave).moved regs (events w.cd w.period k).1
         else { w with cd := (events w.cd w.period k).2.1 })
         with just_read := (events w.cd w.period k).2.2 } := by
-  have a : (w.cd == OFF) = false := by simpa using h
+  have a : (w.cd == OFF) = false := beq_off_false h
   unfold Wave.gen
   simp only [a, Bool.false_eq_true, if_false]
 
@@ -800,7 +850,10 @@ theorem Wave.gen1_sampled (w : Wave) (regs : Vector UInt8 0x30) (h : w.cd ≠ OF
 theorem Wave.gen_succ (w : Wave) (regs : Vector UInt8 0x30) (k : Nat) (hk : 0 < k) (hw : Live w.cd) :
     w.gen regs (k + 1) = (w.gen1 regs).gen regs k := by
   by_cases h : w.cd = OFF
-  · rw [w.gen1_off regs h]; unfold Wave.gen; simp [h]
+  · rw [w.gen1_off regs h]; unfold Wave.gen
+    have a : (w.cd == OFF) = true := by rw [h]; rfl
+    have b : (({ w with just_read := false } : Wave).cd == OFF) = true := a
+    simp only [a, b, if_true]
   have c1 := hw h
   rw [w.gen_on regs _ h]
   by_cases c : w.cd.toInt = 1
@@ -871,123 +924,379 @@ theorem Wave.skipped_succ (w : Wave) (regs : Vector UInt8 0x30) (k : Nat) (hk : 
 
 theorem Noise.shift_keeps (n : Noise) :
     n.shift.nr3 = n.nr3 ∧ n.shift.master = n.master ∧ n.shift.live = n.live
-      ∧ n.shift.cd = n.cd ∧ n.shift.env = n.env ∧ n.shift.length = n.length := by
+      ∧ n.shift.cd = n.cd ∧ n.shift.env = n.env ∧ n.shift.length = n.length
+      ∧ n.shift.counter = n.counter := by
   unfold Noise.shift
-  split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem shift_times_keeps (k : Nat) (n : Noise) :
     (shift_times n k).nr3 = n.nr3 ∧ (shift_times n k).master = n.master
       ∧ (shift_times n k).live = n.live ∧ (shift_times n k).cd = n.cd
-      ∧ (shift_times n k).env = n.env ∧ (shift_times n k).length = n.length := by
+      ∧ (shift_times n k).env = n.env ∧ (shift_times n k).length = n.length
+      ∧ (shift_times n k).counter = n.counter := by
   induction k generalizing n with
-  | zero => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | zero => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   | succ k ih =>
     have a := ih n.shift
     have b := n.shift_keeps
     exact ⟨a.1.trans b.1, a.2.1.trans b.2.1, a.2.2.1.trans b.2.2.1, a.2.2.2.1.trans b.2.2.2.1,
-      a.2.2.2.2.1.trans b.2.2.2.2.1, a.2.2.2.2.2.trans b.2.2.2.2.2⟩
+      a.2.2.2.2.1.trans b.2.2.2.2.1, a.2.2.2.2.2.1.trans b.2.2.2.2.2.1,
+      a.2.2.2.2.2.2.trans b.2.2.2.2.2.2⟩
 
-theorem shift_times_set (k : Nat) (n : Noise) (cd : Int32) (e : Envelope) (l : Length) :
-    shift_times { n with cd := cd, env := e, length := l } k
-      = { shift_times n k with cd := cd, env := e, length := l } := by
-  induction k generalizing n with
-  | zero => rfl
-  | succ k ih =>
-    have s : ({ n with cd := cd, env := e, length := l } : Noise).shift
-        = { n.shift with cd := cd, env := e, length := l } := by
-      unfold Noise.shift
-      dsimp only
-      split <;> rfl
-    show shift_times ({ n with cd := cd, env := e, length := l } : Noise).shift k = _
-    rw [s, ih n.shift]
-    rfl
-
-def Noise.gen (n : Noise) (k : Nat) : Noise :=
-  let ev := events n.cd n.period k
-  let v := { n with cd := ev.2.1 }
-  if v.master || v.live then shift_times v ev.1 else v
-
-theorem Gsr.skip_noise_eq (g : Gsr) (k : Nat) : g.skip_noise k = { g with ch4 := g.ch4.gen k } := rfl
-
-def Noise.gen1 (n : Noise) : Noise :=
-  let n := { n with cd := n.cd - 1 }
-  if n.cd ≤ 0 then
-    let n := { n with cd := n.cd + Ratboy.Apu.period n.nr3 }
-    if n.master || n.live then n.shift else n
-  else n
-
-theorem noise_period_pos (nr3 : UInt8) : 1 ≤ (Ratboy.Apu.period nr3).toInt := by
-  have h : ∀ i : Fin 256, 1 ≤ (Ratboy.Apu.period (UInt8.ofNat i.val)).toInt := by decide +kernel
-  simpa using h ⟨nr3.toNat, nr3.toNat_lt⟩
-
-theorem Noise.gen1_later (n : Noise) (c : 1 < n.cd.toInt) : n.gen1 = { n with cd := n.cd - 1 } := by
-  unfold Noise.gen1
-  have b : ¬ (n.cd - 1 ≤ 0) := by
-    rw [le_zero_iff, toInt_pred (by omega)]; omega
-  simp [b]
-
-theorem Noise.gen1_now (n : Noise) (c : n.cd.toInt = 1) :
-    n.gen1 = if n.master || n.live then ({ n with cd := n.period } : Noise).shift
-      else ({ n with cd := n.period } : Noise) := by
-  have z : n.cd - 1 = 0 := by
-    apply Int32.toInt_inj.mp
-    rw [toInt_pred (by omega), c]; rfl
-  have zadd : ∀ x : Int32, (0 : Int32) + x = x := by
-    intro x; apply Int32.toBitVec_inj.mp; simp
-  have b : (0 : Int32) ≤ 0 := by decide
-  unfold Noise.gen1 Noise.period
-  simp only [z, b, if_true, zadd]
-
-theorem Noise.gen1_cd (n : Noise) (hn : 1 ≤ n.cd.toInt) : 1 ≤ n.gen1.cd.toInt := by
-  by_cases c : n.cd.toInt = 1
-  · rw [n.gen1_now c]
-    split
-    · rw [(Noise.shift_keeps _).2.2.2.1]; exact noise_period_pos _
-    · exact noise_period_pos _
-  · rw [n.gen1_later (by omega)]
-    show 1 ≤ (n.cd - 1).toInt
-    rw [toInt_pred hn]; omega
-
-theorem Noise.gen_zero (n : Noise) (hn : 1 ≤ n.cd.toInt) : n.gen 0 = n := by
-  unfold Noise.gen
-  rw [events_zero _ _ hn]
+/-- `shift` does not look at the other units' fields. -/
+theorem Noise.shift_set (n : Noise) (cd : Int32) (e : Envelope) (l : Length) (c : UInt16) :
+    ({ n with cd := cd, env := e, length := l, counter := c } : Noise).shift
+      = { n.shift with cd := cd, env := e, length := l, counter := c } := by
+  unfold Noise.shift
   dsimp only
   split <;> rfl
 
-theorem Noise.gen_succ (n : Noise) (k : Nat) (hn : 1 ≤ n.cd.toInt) : n.gen (k + 1) = n.gen1.gen k := by
-  by_cases c : n.cd.toInt = 1
-  · rw [n.gen1_now c]
-    have hp : 1 ≤ n.period.toInt := noise_period_pos _
-    unfold Noise.gen
-    rw [events_now _ _ k c hp]
-    by_cases m : (n.master || n.live) = true
-    · simp only [m, if_true]
-      have s := Noise.shift_keeps ({ n with cd := n.period } : Noise)
-      have p : (({ n with cd := n.period } : Noise).shift).period = n.period := by
-        exact congrArg Ratboy.Apu.period s.1
-      have q : (({ n with cd := n.period } : Noise).shift).cd = n.period := s.2.2.2.1
-      rw [p, q]
-      generalize events n.period n.period k = ev
-      have m' : ({ ({ n with cd := n.period } : Noise).shift with cd := ev.2.1 } : Noise).master
-          = n.master := s.2.1
-      have l' : ({ ({ n with cd := n.period } : Noise).shift with cd := ev.2.1 } : Noise).live
-          = n.live := s.2.2.1
-      try simp only [m', l', m, if_true]
-      have t : ({ ({ n with cd := n.period } : Noise).shift with cd := ev.2.1 } : Noise)
-          = ({ n with cd := ev.2.1 } : Noise).shift := by
-        unfold Noise.shift
-        dsimp only
-        split <;> rfl
-      rw [t]
-      have s2 := Noise.shift_keeps ({ n with cd := ev.2.1 } : Noise)
-      simp only [s.2.1, s.2.2.1, s2.2.1, s2.2.2.1, m, if_true]
+theorem shift_times_set (k : Nat) (n : Noise) (cd : Int32) (e : Envelope) (l : Length) (c : UInt16) :
+    shift_times { n with cd := cd, env := e, length := l, counter := c } k
+      = { shift_times n k with cd := cd, env := e, length := l, counter := c } := by
+  induction k generalizing n with
+  | zero => rfl
+  | succ k ih =>
+    show shift_times ({ n with cd := cd, env := e, length := l, counter := c } : Noise).shift k = _
+    rw [n.shift_set, ih n.shift]
+    rfl
+
+theorem shift_times_add (a b : Nat) (n : Noise) :
+    shift_times n (a + b) = shift_times (shift_times n a) b := by
+  induction a generalizing n with
+  | zero => simp only [Nat.zero_add]; rfl
+  | succ a ih => rw [Nat.succ_add]; exact ih n.shift
+
+/-- How often bit `s` of a counter rises in `count` steps from `old`. -/
+def rises (old count s : Nat) : Nat :=
+  (old + 2 ^ s + count) / (2 * 2 ^ s) - (old + 2 ^ s) / (2 * 2 ^ s)
+
+theorem rises_succ (old count s : Nat) (ho : old < 16384) (hs : s < 14) :
+    rises old (count + 1) s = rises old 1 s + rises ((old + 1) % 16384) count s := by
+  have key : ∀ h : Nat, 2 * h = 2 ^ (s + 1) → 0 < h → ∃ m : Nat, 0 < m ∧ 16384 = m * (2 * h) := by
+    intro h e p
+    refine ⟨2 ^ (13 - s), Nat.pow_pos (by omega), ?_⟩
+    rw [e, ← Nat.pow_add]
+    have : 13 - s + (s + 1) = 14 := by omega
+    rw [this]
+  have p : 0 < 2 ^ s := Nat.pow_pos (by omega)
+  have e : 2 * 2 ^ s = 2 ^ (s + 1) := by rw [Nat.pow_succ]; omega
+  obtain ⟨m, _, hm⟩ := key (2 ^ s) e p
+  unfold rises
+  have mono : ∀ x y : Nat, x ≤ y → x / (2 * 2 ^ s) ≤ y / (2 * 2 ^ s) :=
+    fun x y h => Nat.div_le_div_right h
+  have q : 0 < 2 * 2 ^ s := by omega
+  have wrap : ∀ x, (16384 + x) / (2 * 2 ^ s) = m + x / (2 * 2 ^ s) := by
+    intro x
+    rw [hm, Nat.add_comm, Nat.add_mul_div_right _ _ q, Nat.add_comm]
+  have a := mono (old + 2 ^ s) (old + 2 ^ s + 1) (by omega)
+  have b := mono (old + 2 ^ s + 1) (old + 2 ^ s + (count + 1)) (by omega)
+  by_cases w : old + 1 = 16384
+  · have z : (old + 1) % 16384 = 0 := by rw [w]
+    have x1 : old + 2 ^ s + 1 = 16384 + 2 ^ s := by omega
+    have x2 : old + 2 ^ s + (count + 1) = 16384 + (2 ^ s + count) := by omega
+    have c := mono (2 ^ s) (2 ^ s + count) (by omega)
+    rw [z, Nat.zero_add]
+    rw [x1] at a b ⊢
+    rw [x2] at b ⊢
+    rw [wrap] at a b ⊢
+    rw [wrap] at b ⊢
+    omega
+  · have z : (old + 1) % 16384 = old + 1 := Nat.mod_eq_of_lt (by omega)
+    have x1 : old + 1 + 2 ^ s = old + 2 ^ s + 1 := by omega
+    have x2 : old + 1 + 2 ^ s + count = old + 2 ^ s + (count + 1) := by omega
+    rw [z, x2, x1]
+    omega
+
+theorem tap_table : ∀ s : Fin 14, ∀ c : Fin 2, True := fun _ _ => trivial
+
+theorem tap_toNat (c : UInt16) (nr3 : UInt8) :
+    tap c nr3 = (decide (nr3.toNat / 16 < 14) && decide (c.toNat / 2 ^ (nr3.toNat / 16) % 2 = 1)) := by
+  have sh : (nr3 >>> (4 : UInt8)).toNat = nr3.toNat / 16 := by
+    have a : (4 : UInt8).toNat % 8 = 4 := rfl
+    rw [UInt8.toNat_shiftRight, a, Nat.shiftRight_eq_div_pow]
+  have lt : decide (nr3 >>> (4 : UInt8) < (14 : UInt8)) = decide (nr3.toNat / 16 < 14) := by
+    apply decide_eq_decide.mpr
+    rw [UInt8.lt_iff_toNat_lt, sh]
+    exact Iff.rfl
+  unfold tap
+  dsimp only
+  rw [lt]
+  by_cases h : nr3.toNat / 16 < 14
+  · rw [decide_eq_true h, Bool.true_and, Bool.true_and]
+    have k : ((nr3 >>> (4 : UInt8)) &&& (15 : UInt8)).toUInt16.toNat % 16 = nr3.toNat / 16 := by
+      have f : (15 : UInt8).toNat = 2 ^ 4 - 1 := rfl
+      rw [UInt8.toNat_toUInt16, UInt8.toNat_and, f, and_mask, sh]
+      omega
+    have v : ((c >>> ((nr3 >>> (4 : UInt8)) &&& (15 : UInt8)).toUInt16) &&& 1).toNat
+        = c.toNat / 2 ^ (nr3.toNat / 16) % 2 := by
+      have one : (1 : UInt16).toNat = 2 ^ 1 - 1 := rfl
+      rw [UInt16.toNat_and, one, and_mask, UInt16.toNat_shiftRight, k, Nat.shiftRight_eq_div_pow]
+    by_cases b : c.toNat / 2 ^ (nr3.toNat / 16) % 2 = 1
+    · rw [decide_eq_true b]
+      have n : (c >>> ((nr3 >>> (4 : UInt8)) &&& (15 : UInt8)).toUInt16) &&& 1 ≠ 0 := by
+        intro e
+        have t := congrArg UInt16.toNat e
+        rw [v, b] at t
+        exact absurd t (by decide)
+      unfold bne
+      rw [beq_eq_false_iff_ne.mpr n]
       rfl
-    · simp only [m, Bool.false_eq_true, if_false]
+    · rw [decide_eq_false b]
+      have z : (c >>> ((nr3 >>> (4 : UInt8)) &&& (15 : UInt8)).toUInt16) &&& 1 = 0 := by
+        apply UInt16.toNat_inj.mp
+        rw [v]
+        show _ = 0
+        omega
+      unfold bne
+      rw [beq_iff_eq.mpr z]
       rfl
-  · have c2 : 1 < n.cd.toInt := by omega
-    rw [n.gen1_later c2]
-    unfold Noise.gen
-    rw [events_later _ _ k c2]
+  · rw [decide_eq_false h]
+    rfl
+
+/-- Reducing by `a * b` with `b` even keeps the parity of `x / a`. -/
+theorem mod_div_parity (x a b m : Nat) (ha : 0 < a) (hb : b = 2 * m) :
+    x % (a * b) / a % 2 = x / a % 2 := by
+  have d : x / a = x % (a * b) / a + b * (x / (a * b)) := by
+    have h := Nat.add_mul_div_left (x % (a * b)) (b * (x / (a * b))) ha
+    rw [← Nat.mul_assoc, Nat.mod_add_div] at h
+    exact h
+  rw [d, hb, Nat.mul_assoc, Nat.add_mul_mod_self_left]
+
+/-- One step of the counter rises the selected bit iff `tap` goes from low to high. -/
+theorem rises_one (old : Nat) (s : Nat) (ho : old < 16384) (hs : s < 14) :
+    rises old 1 s =
+      if old / 2 ^ s % 2 ≠ 1 ∧ (old + 1) % 16384 / 2 ^ s % 2 = 1 then 1 else 0 := by
+  have q : rises old 1 s = if old / 2 ^ s % 2 = 1 then 0
+      else if (old + 1) % 16384 / 2 ^ s % 2 = 1 then 1 else 0 := by
+    unfold rises
+    match s, hs with
+    | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ | 8, _ | 9, _ | 10, _ | 11, _ | 12, _
+    | 13, _ =>
+      simp only [Nat.reducePow, Nat.reduceMul]
+      repeat' split
+      all_goals omega
+    | n + 14, h => exact absurd h (Nat.not_lt.mpr (Nat.le_add_left 14 n))
+  rw [q]
+  refine Decidable.byCases (p := old / 2 ^ s % 2 = 1) (fun x => ?_) (fun x => ?_)
+  · rw [if_pos x, if_neg (fun c => c.1 x)]
+  · rw [if_neg x]
+    refine Decidable.byCases (p := (old + 1) % 16384 / 2 ^ s % 2 = 1) (fun y => ?_) (fun y => ?_)
+    · rw [if_pos y, if_pos ⟨x, y⟩]
+    · rw [if_neg y, if_neg (fun c => y c.2)]
+
+/-- The counter's part of `skip_noise`, after the countdown. -/
+def Noise.counted (n : Noise) (count : Nat) : Noise :=
+  if count = 0 then n else
+  let old := (n.counter &&& 0x3FFF).toNat
+  let n := { n with counter := UInt16.ofNat ((old + count) % 0x4000) }
+  if (decide (n.nr3 >>> (4 : UInt8) < (14 : UInt8)) && (n.master || n.live)) = true then
+    let half : Nat := 2 ^ ((n.nr3 >>> (4 : UInt8)) &&& (15 : UInt8)).toNat
+    let at_ := old + half
+    shift_times n ((at_ + count) / (2 * half) - at_ / (2 * half))
+  else n
+
+def Noise.gen (n : Noise) (k : Nat) : Noise :=
+  let ev := events n.cd (prescale n.nr3) k
+  ({ n with cd := ev.2.1 } : Noise).counted ev.1
+
+theorem Gsr.skip_noise_eq (g : Gsr) (k : Nat) : g.skip_noise k = { g with ch4 := g.ch4.gen k } := by
+  unfold Gsr.skip_noise Noise.gen Noise.counted
+  dsimp only
+  generalize events g.ch4.cd (prescale g.ch4.nr3) k = ev
+  by_cases c : ev.1 = 0
+  · rw [if_pos c, if_pos c]
+  · rw [if_neg c, if_neg c]
+    split <;> rfl
+
+/-- One step of the counter, the register clocked on a rise. -/
+def Noise.bumped (n : Noise) : Noise :=
+  let m := { n with counter := (n.counter + 1) &&& 0x3FFF }
+  if (!tap n.counter n.nr3 && tap m.counter m.nr3 && (m.master || m.live)) = true then m.shift
+  else m
+
+def Noise.gen1 (n : Noise) : Noise :=
+  let n := { n with cd := n.cd - 1 }
+  if n.cd ≤ 0 then ({ n with cd := n.cd + prescale n.nr3 } : Noise).bumped else n
+
+theorem noise_prescale_pos (nr3 : UInt8) : 1 ≤ (prescale nr3).toInt := by
+  have h : ∀ i : Fin 256, 1 ≤ (prescale (UInt8.ofNat i.val)).toInt := by decide +kernel
+  simpa only [UInt8.ofNat_toNat] using h ⟨nr3.toNat, nr3.toNat_lt⟩
+
+theorem low14 (c : UInt16) : (c &&& 0x3FFF).toNat = c.toNat % 16384 := by
+  have m : (0x3FFF : UInt16).toNat = 2 ^ 14 - 1 := rfl
+  rw [UInt16.toNat_and, m, and_mask]
+
+/-- Fields a register shift keeps may be written back. -/
+theorem Noise.with_same (x : Noise) (cd : Int32) (e : Envelope) (l : Length) (c : UInt16)
+    (he : x.env = e) (hl : x.length = l) (hc : x.counter = c) :
+    ({ x with cd := cd, env := e, length := l, counter := c } : Noise) = { x with cd := cd } := by
+  subst he hl hc; rfl
+
+theorem Noise.counted_zero (n : Noise) : n.counted 0 = n := by
+  unfold Noise.counted; rw [if_pos rfl]
+
+theorem Noise.counted_cd (n : Noise) (cd : Int32) (count : Nat) :
+    ({ n with cd := cd } : Noise).counted count = { n.counted count with cd := cd } := by
+  unfold Noise.counted
+  dsimp only
+  split
+  · rfl
+  split
+  · have k := fun m => shift_times_keeps m
+      ({ n with counter := UInt16.ofNat (((n.counter &&& 0x3FFF).toNat + count) % 0x4000) } : Noise)
+    have h := fun m => shift_times_set m
+      ({ n with counter := UInt16.ofNat (((n.counter &&& 0x3FFF).toNat + count) % 0x4000) } : Noise)
+      cd n.env n.length (UInt16.ofNat (((n.counter &&& 0x3FFF).toNat + count) % 0x4000))
+    exact (h _).trans (Noise.with_same _ _ _ _ _ (k _).2.2.2.2.1 (k _).2.2.2.2.2.1 (k _).2.2.2.2.2.2)
+  · rfl
+
+theorem Noise.bumped_cd (n : Noise) (cd : Int32) :
+    ({ n with cd := cd } : Noise).bumped = { n.bumped with cd := cd } := by
+  have h := Noise.shift_set ({ n with counter := (n.counter + 1) &&& 0x3FFF } : Noise) cd n.env
+    n.length ((n.counter + 1) &&& 0x3FFF)
+  have k := Noise.shift_keeps ({ n with counter := (n.counter + 1) &&& 0x3FFF } : Noise)
+  unfold Noise.bumped
+  dsimp only
+  split
+  · exact h.trans (Noise.with_same _ _ _ _ _ k.2.2.2.2.1 k.2.2.2.2.2.1 k.2.2.2.2.2.2)
+  · rfl
+
+/-- One more counter step folded into the closed form. -/
+theorem Noise.counted_succ (n : Noise) (count : Nat) :
+    n.counted (count + 1) = n.bumped.counted count := by
+  have ho : (n.counter &&& 0x3FFF).toNat < 16384 := by rw [low14]; omega
+  have c1 : ((n.counter + 1) &&& 0x3FFF).toNat = ((n.counter &&& 0x3FFF).toNat + 1) % 16384 := by
+    rw [low14, low14, UInt16.toNat_add]
+    have one : (1 : UInt16).toNat = 1 := rfl
+    rw [one]; omega
+  have old1 : (((n.counter + 1) &&& 0x3FFF) &&& 0x3FFF).toNat
+      = ((n.counter &&& 0x3FFF).toNat + 1) % 16384 := by
+    rw [low14, c1]; omega
+  have total : (((n.counter &&& 0x3FFF).toNat + 1) % 16384 + count) % 0x4000
+      = ((n.counter &&& 0x3FFF).toNat + (count + 1)) % 0x4000 := by omega
+  have value : ((n.counter + 1) &&& 0x3FFF) = UInt16.ofNat (((n.counter &&& 0x3FFF).toNat + 1) % 0x4000) := by
+    apply UInt16.toNat_inj.mp
+    rw [c1, UInt16.toNat_ofNat']; omega
+  have sh : ((n.nr3 >>> (4 : UInt8)) &&& (15 : UInt8)).toNat = n.nr3.toNat / 16 := by
+    have a : (4 : UInt8).toNat % 8 = 4 := rfl
+    have f : (15 : UInt8).toNat = 2 ^ 4 - 1 := rfl
+    rw [UInt8.toNat_and, f, and_mask, UInt8.toNat_shiftRight, a, Nat.shiftRight_eq_div_pow]
+    have := n.nr3.toNat_lt
+    omega
+  have lt14 : decide (n.nr3 >>> (4 : UInt8) < (14 : UInt8)) = decide (n.nr3.toNat / 16 < 14) := by
+    apply decide_eq_decide.mpr
+    have a : (4 : UInt8).toNat % 8 = 4 := rfl
+    rw [UInt8.lt_iff_toNat_lt, UInt8.toNat_shiftRight, a, Nat.shiftRight_eq_div_pow]
+    exact Iff.rfl
+  -- The fields `bumped` keeps.
+  have keeps : n.bumped.nr3 = n.nr3 ∧ n.bumped.master = n.master ∧ n.bumped.live = n.live
+      ∧ n.bumped.counter = (n.counter + 1) &&& 0x3FFF := by
+    unfold Noise.bumped
+    dsimp only
+    split
+    · have k := Noise.shift_keeps ({ n with counter := (n.counter + 1) &&& 0x3FFF } : Noise)
+      exact ⟨k.1, k.2.1, k.2.2.1, k.2.2.2.2.2.2⟩
+    · exact ⟨rfl, rfl, rfl, rfl⟩
+  -- What `bumped` does to the register: as many shifts as rises.
+  have bumped_eq : n.bumped =
+      if (decide (n.nr3.toNat / 16 < 14) && (n.master || n.live)) = true then
+        shift_times ({ n with counter := (n.counter + 1) &&& 0x3FFF } : Noise)
+          (rises (n.counter &&& 0x3FFF).toNat 1 (n.nr3.toNat / 16))
+      else { n with counter := (n.counter + 1) &&& 0x3FFF } := by
+    have t0 : tap n.counter n.nr3 = tap (n.counter &&& 0x3FFF) n.nr3 := by
+      rw [tap_toNat, tap_toNat, low14]
+      by_cases s : n.nr3.toNat / 16 < 14
+      · have e : n.counter.toNat % 16384 / 2 ^ (n.nr3.toNat / 16) % 2
+            = n.counter.toNat / 2 ^ (n.nr3.toNat / 16) % 2 := by
+          have split : (16384 : Nat) = 2 ^ (n.nr3.toNat / 16) * 2 ^ (14 - n.nr3.toNat / 16) := by
+            rw [← Nat.pow_add]
+            have : n.nr3.toNat / 16 + (14 - n.nr3.toNat / 16) = 14 := by omega
+            rw [this]
+          have even : 2 ^ (14 - n.nr3.toNat / 16) = 2 * 2 ^ (13 - n.nr3.toNat / 16) := by
+            have : 14 - n.nr3.toNat / 16 = (13 - n.nr3.toNat / 16) + 1 := by omega
+            rw [this, Nat.pow_succ, Nat.mul_comm]
+          rw [split]
+          exact mod_div_parity _ _ _ (2 ^ (13 - n.nr3.toNat / 16)) (Nat.two_pow_pos _) even
+        rw [e]
+      · rw [decide_eq_false s]
+        rfl
+    show (if (!tap n.counter n.nr3 && tap ((n.counter + 1) &&& 0x3FFF) n.nr3
+          && (n.master || n.live)) = true then
+        ({ n with counter := (n.counter + 1) &&& 0x3FFF } : Noise).shift
+      else { n with counter := (n.counter + 1) &&& 0x3FFF }) = _
+    by_cases s : n.nr3.toNat / 16 < 14
+    · have before : tap n.counter n.nr3
+          = decide ((n.counter &&& 0x3FFF).toNat / 2 ^ (n.nr3.toNat / 16) % 2 = 1) := by
+        rw [t0, tap_toNat, decide_eq_true s, Bool.true_and]
+      have after : tap ((n.counter + 1) &&& 0x3FFF) n.nr3
+          = decide (((n.counter &&& 0x3FFF).toNat + 1) % 16384 / 2 ^ (n.nr3.toNat / 16) % 2 = 1) := by
+        rw [tap_toNat, decide_eq_true s, Bool.true_and, c1]
+      have r : rises (n.counter &&& 0x3FFF).toNat 1 (n.nr3.toNat / 16)
+          = if (!(decide ((n.counter &&& 0x3FFF).toNat / 2 ^ (n.nr3.toNat / 16) % 2 = 1))
+              && decide (((n.counter &&& 0x3FFF).toNat + 1) % 16384 / 2 ^ (n.nr3.toNat / 16) % 2 = 1))
+              = true then 1 else 0 := by
+        rw [rises_one _ _ ho s]
+        by_cases x : (n.counter &&& 0x3FFF).toNat / 2 ^ (n.nr3.toNat / 16) % 2 = 1
+        · rw [decide_eq_true x, if_neg (fun c => c.1 x)]; rfl
+        · by_cases y : ((n.counter &&& 0x3FFF).toNat + 1) % 16384 / 2 ^ (n.nr3.toNat / 16) % 2 = 1
+          · rw [decide_eq_false x, decide_eq_true y, if_pos ⟨x, y⟩]; rfl
+          · rw [decide_eq_false x, decide_eq_false y, if_neg (fun c => y c.2)]; rfl
+      rw [before, after, decide_eq_true s, Bool.true_and, r]
+      generalize decide ((n.counter &&& 0x3FFF).toNat / 2 ^ (n.nr3.toNat / 16) % 2 = 1) = a
+      generalize decide (((n.counter &&& 0x3FFF).toNat + 1) % 16384 / 2 ^ (n.nr3.toNat / 16) % 2 = 1) = b
+      generalize (n.master || n.live) = c
+      cases a <;> cases b <;> cases c <;> rfl
+    · have off : tap ((n.counter + 1) &&& 0x3FFF) n.nr3 = false := by
+        rw [tap_toNat, decide_eq_false s]; rfl
+      rw [off, decide_eq_false s]
+      simp only [Bool.and_false, Bool.false_and, Bool.false_eq_true, if_false]
+  unfold Noise.counted
+  dsimp only
+  rw [if_neg (Nat.succ_ne_zero count), keeps.1, keeps.2.1, keeps.2.2.1, keeps.2.2.2, old1, total]
+  rw [lt14, sh]
+  by_cases z : count = 0
+  · subst z
+    rw [if_pos rfl, bumped_eq, value]
+    have v : ((n.counter &&& 0x3FFF).toNat + (0 + 1)) % 0x4000
+        = ((n.counter &&& 0x3FFF).toNat + 1) % 0x4000 := by rw [Nat.zero_add]
+    rw [v]
+    rfl
+  rw [if_neg z, bumped_eq]
+  cases a : decide (n.nr3.toNat / 16 < 14) && (n.master || n.live)
+  · simp only [Bool.false_eq_true, if_false]
+  · simp only [if_true]
+    have s : n.nr3.toNat / 16 < 14 := by
+      rw [Bool.and_eq_true_iff] at a
+      exact of_decide_eq_true a.1
+    have add := rises_succ (n.counter &&& 0x3FFF).toNat count (n.nr3.toNat / 16) ho s
+    unfold rises at add ⊢
+    rw [add, shift_times_add]
+    have set := shift_times_set
+      (rises (n.counter &&& 0x3FFF).toNat 1 (n.nr3.toNat / 16))
+      ({ n with counter := (n.counter + 1) &&& 0x3FFF } : Noise)
+      n.cd n.env n.length (UInt16.ofNat (((n.counter &&& 0x3FFF).toNat + (count + 1)) % 0x4000))
+    unfold rises at set
+    have k := shift_times_keeps
+      (rises (n.counter &&& 0x3FFF).toNat 1 (n.nr3.toNat / 16))
+      ({ n with counter := (n.counter + 1) &&& 0x3FFF } : Noise)
+    unfold rises at k
+    have lhs := Noise.with_same
+      (shift_times ({ n with counter := (n.counter + 1) &&& 0x3FFF } : Noise)
+        (((n.counter &&& 0x3FFF).toNat + 2 ^ (n.nr3.toNat / 16) + 1) / (2 * 2 ^ (n.nr3.toNat / 16))
+          - ((n.counter &&& 0x3FFF).toNat + 2 ^ (n.nr3.toNat / 16)) / (2 * 2 ^ (n.nr3.toNat / 16))))
+    have w : ∀ (y : Noise) (c : UInt16), y.cd = n.cd → y.env = n.env → y.length = n.length →
+        ({ y with cd := n.cd, env := n.env, length := n.length, counter := c } : Noise)
+          = { y with counter := c } := by
+      intro y c a b d
+      rw [← a, ← b, ← d]
+    refine congrArg (fun x => shift_times x _) ?_
+    refine (set.trans (w _ _ k.2.2.2.1 k.2.2.2.2.1 k.2.2.2.2.2.1)).trans ?_
+    generalize shift_times ({ n with counter := (n.counter + 1) &&& 0x3FFF } : Noise) _ = y at k ⊢
+    obtain ⟨env, len, nr3, counter, reg, cd, live, nr4, master⟩ := y
+    obtain ⟨k1, k2, k3, _⟩ := k
+    dsimp only at k1 k2 k3 ⊢
+    subst k1 k2 k3
     rfl
 
 def Noise.skipped (n : Noise) (k : Nat) : Noise :=
@@ -1001,40 +1310,133 @@ def Noise.stepped (n : Noise) : Noise :=
   { t with env := { t.env with cd := down t.env.cd 1 },
            length := { t.length with cd := down t.length.cd 1 } }
 
+theorem Noise.counted_keeps (n : Noise) (count : Nat) :
+    (n.counted count).env = n.env ∧ (n.counted count).length = n.length
+      ∧ (n.counted count).cd = n.cd := by
+  unfold Noise.counted
+  dsimp only
+  split
+  · exact ⟨rfl, rfl, rfl⟩
+  split
+  · have s := shift_times_keeps
+      (((n.counter &&& 0x3FFF).toNat + 2 ^ ((n.nr3 >>> (4 : UInt8)) &&& (15 : UInt8)).toNat + count)
+          / (2 * 2 ^ ((n.nr3 >>> (4 : UInt8)) &&& (15 : UInt8)).toNat)
+        - ((n.counter &&& 0x3FFF).toNat + 2 ^ ((n.nr3 >>> (4 : UInt8)) &&& (15 : UInt8)).toNat)
+          / (2 * 2 ^ ((n.nr3 >>> (4 : UInt8)) &&& (15 : UInt8)).toNat))
+      ({ n with counter := UInt16.ofNat (((n.counter &&& 0x3FFF).toNat + count) % 0x4000) } : Noise)
+    exact ⟨s.2.2.2.2.1, s.2.2.2.2.2.1, s.2.2.2.1⟩
+  · exact ⟨rfl, rfl, rfl⟩
+
 theorem Noise.gen_keeps (n : Noise) (k : Nat) : (n.gen k).env = n.env ∧ (n.gen k).length = n.length := by
   unfold Noise.gen
   dsimp only
-  split
-  · have s := shift_times_keeps (events n.cd n.period k).1
-      ({ n with cd := (events n.cd n.period k).2.1 } : Noise)
-    exact ⟨s.2.2.2.2.1, s.2.2.2.2.2⟩
-  · exact ⟨rfl, rfl⟩
+  have h := Noise.counted_keeps ({ n with cd := (events n.cd (prescale n.nr3) k).2.1 } : Noise)
+    (events n.cd (prescale n.nr3) k).1
+  exact ⟨h.1, h.2.1⟩
 
-theorem Noise.gen1_keeps (n : Noise) : n.gen1.env = n.env ∧ n.gen1.length = n.length := by
+theorem Noise.bumped_keeps (n : Noise) :
+    n.bumped.env = n.env ∧ n.bumped.length = n.length ∧ n.bumped.cd = n.cd
+      ∧ n.bumped.nr3 = n.nr3 ∧ n.bumped.master = n.master := by
+  unfold Noise.bumped
+  dsimp only
+  split
+  · have k := Noise.shift_keeps ({ n with counter := (n.counter + 1) &&& 0x3FFF } : Noise)
+    exact ⟨k.2.2.2.2.1, k.2.2.2.2.2.1, k.2.2.2.1, k.1, k.2.1⟩
+  · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+theorem Noise.gen1_keeps (n : Noise) : n.gen1.env = n.env ∧ n.gen1.length = n.length
+    ∧ n.gen1.master = n.master := by
   unfold Noise.gen1
   dsimp only
   split
-  · split
-    · have s := Noise.shift_keeps
-        ({ n with cd := n.cd - 1 + Ratboy.Apu.period n.nr3 } : Noise)
-      exact ⟨s.2.2.2.2.1, s.2.2.2.2.2⟩
-    · exact ⟨rfl, rfl⟩
-  · exact ⟨rfl, rfl⟩
+  · have k := Noise.bumped_keeps ({ n with cd := n.cd - 1 + prescale n.nr3 } : Noise)
+    exact ⟨k.1, k.2.1, k.2.2.2.2⟩
+  · exact ⟨rfl, rfl, rfl⟩
+
+theorem Noise.gen1_later (n : Noise) (c : 1 < n.cd.toInt) : n.gen1 = { n with cd := n.cd - 1 } := by
+  unfold Noise.gen1
+  have b : ¬ (n.cd - 1 ≤ 0) := by
+    rw [le_zero_iff, toInt_pred (by omega)]; omega
+  dsimp only
+  rw [if_neg b]
+
+theorem Noise.gen1_now (n : Noise) (c : n.cd.toInt = 1) :
+    n.gen1 = ({ n with cd := prescale n.nr3 } : Noise).bumped := by
+  have z : n.cd - 1 = 0 := by
+    apply Int32.toInt_inj.mp
+    rw [toInt_pred (by omega), c]; rfl
+  have zadd : (0 : Int32) + prescale n.nr3 = prescale n.nr3 := by
+    apply Int32.toBitVec_inj.mp; simp
+  have b : (0 : Int32) ≤ 0 := by decide
+  unfold Noise.gen1
+  dsimp only
+  rw [z, if_pos b, zadd]
+
+theorem Noise.gen1_cd (n : Noise) (hn : 1 ≤ n.cd.toInt) : 1 ≤ n.gen1.cd.toInt := by
+  by_cases c : n.cd.toInt = 1
+  · rw [n.gen1_now c, (Noise.bumped_keeps _).2.2.1]
+    exact noise_prescale_pos _
+  · rw [n.gen1_later (by omega)]
+    show 1 ≤ (n.cd - 1).toInt
+    rw [toInt_pred hn]; omega
+
+theorem Noise.gen_zero (n : Noise) (hn : 1 ≤ n.cd.toInt) : n.gen 0 = n := by
+  unfold Noise.gen
+  rw [events_zero _ _ hn]
+  dsimp only
+  rw [Noise.counted_zero]
+
+theorem Noise.gen_succ (n : Noise) (k : Nat) (hn : 1 ≤ n.cd.toInt) : n.gen (k + 1) = n.gen1.gen k := by
+  by_cases c : n.cd.toInt = 1
+  · rw [n.gen1_now c]
+    have hp : 1 ≤ (prescale n.nr3).toInt := noise_prescale_pos _
+    have b := Noise.bumped_keeps ({ n with cd := prescale n.nr3 } : Noise)
+    unfold Noise.gen
+    dsimp only
+    rw [events_now _ _ k c hp, b.2.2.1, b.2.2.2.1]
+    dsimp only
+    generalize events (prescale n.nr3) (prescale n.nr3) k = ev
+    rw [Noise.counted_succ]
+    have e : ({ n with cd := ev.2.1 } : Noise).bumped
+        = { ({ n with cd := prescale n.nr3 } : Noise).bumped with cd := ev.2.1 } := by
+      rw [Noise.bumped_cd n ev.2.1, Noise.bumped_cd n (prescale n.nr3)]
+    rw [e]
+    simp only [b.2.2.2.1]
+  · have c2 : 1 < n.cd.toInt := by omega
+    rw [n.gen1_later c2]
+    unfold Noise.gen
+    dsimp only
+    rw [events_later _ _ k c2]
 
 theorem Noise.gen_set (n : Noise) (e : Envelope) (l : Length) (k : Nat) :
     ({ n with env := e, length := l } : Noise).gen k = { n.gen k with env := e, length := l } := by
-  have p : ({ n with env := e, length := l } : Noise).period = n.period := rfl
+  have h : ∀ (m : Noise) (count : Nat),
+      ({ m with env := e, length := l } : Noise).counted count
+        = { m.counted count with env := e, length := l } := by
+    intro m count
+    unfold Noise.counted
+    dsimp only
+    split
+    · rfl
+    split
+    · have k := fun j => shift_times_keeps j
+        ({ m with counter := UInt16.ofNat (((m.counter &&& 0x3FFF).toNat + count) % 0x4000) } : Noise)
+      have h := fun j => shift_times_set j
+        ({ m with counter := UInt16.ofNat (((m.counter &&& 0x3FFF).toNat + count) % 0x4000) } : Noise)
+        m.cd e l (UInt16.ofNat (((m.counter &&& 0x3FFF).toNat + count) % 0x4000))
+      have w : ∀ (y : Noise), y.cd = m.cd → y.counter
+            = UInt16.ofNat (((m.counter &&& 0x3FFF).toNat + count) % 0x4000) →
+          ({ y with cd := m.cd, env := e, length := l,
+                    counter := UInt16.ofNat (((m.counter &&& 0x3FFF).toNat + count) % 0x4000) } : Noise)
+            = { y with env := e, length := l } := by
+        intro y a b
+        rw [← a, ← b]
+      exact (h _).trans (w _ (k _).2.2.2.1 (k _).2.2.2.2.2.2)
+    · rfl
   unfold Noise.gen
-  simp only [p]
-  generalize events n.cd n.period k = ev
-  split
-  · have h := shift_times_set ev.1 n ev.2.1 e l
-    have h' := shift_times_set ev.1 n ev.2.1 n.env n.length
-    have r : ({ n with cd := ev.2.1, env := n.env, length := n.length } : Noise)
-        = { n with cd := ev.2.1 } := rfl
-    rw [r] at h'
-    rw [h, h']
-  · rfl
+  dsimp only
+  exact h ({ n with cd := (events n.cd (prescale n.nr3) k).2.1 } : Noise)
+    (events n.cd (prescale n.nr3) k).1
 
 theorem Noise.skipped_succ (n : Noise) (k : Nat) (hn : 1 ≤ n.cd.toInt)
     (he : Far n.env.cd (k + 1)) (hl : Far n.length.cd (k + 1)) :
@@ -1044,7 +1446,7 @@ theorem Noise.skipped_succ (n : Noise) (k : Nat) (hn : 1 ≤ n.cd.toInt)
   unfold Noise.skipped Noise.stepped
   dsimp only
   rw [Noise.gen_set n.gen1, ← n.gen_succ k hn]
-  simp only [a.1, a.2, d.1, d.2, down_succ _ k he, down_succ _ k hl]
+  simp only [a.1, a.2, d.1, d.2.1, down_succ _ k he, down_succ _ k hl]
 
 theorem Noise.skipped_zero (n : Noise) (hn : 1 ≤ n.cd.toInt) : n.skipped 0 = n := by
   unfold Noise.skipped
@@ -1072,7 +1474,7 @@ theorem cc_step (c : UInt16) : (c + 1) &&& 0x7FFF = UInt16.ofNat ((c.toNat + 1) 
   apply UInt16.toNat_inj.mp
   have a : (0x7FFF : UInt16).toNat = 2 ^ 15 - 1 := rfl
   have b : (1 : UInt16).toNat = 1 := rfl
-  rw [UInt16.toNat_and, UInt16.toNat_add, a, b, Nat.and_two_pow_sub_one_eq_mod, UInt16.toNat_ofNat']
+  rw [UInt16.toNat_and, UInt16.toNat_add, a, b, and_mask, UInt16.toNat_ofNat']
   have := c.toNat_lt
   omega
 
@@ -1132,10 +1534,10 @@ theorem Gsr.step_quiet (g : Gsr) (k : Nat) (q : g.Quiet (k + 1)) :
       rw [(Noise.gen1_keeps _).1]; exact Envelope.step_quiet _ k q.e4
     have l : g.ch4.gen1.length.step
         = ({ g.ch4.length with cd := down g.ch4.length.cd 1 }, false) := by
-      rw [(Noise.gen1_keeps _).2]; exact Length.step_quiet _ k q.l4
+      rw [(Noise.gen1_keeps _).2.1]; exact Length.step_quiet _ k q.l4
     simp only [v, l, Bool.false_eq_true, if_false]
     unfold Noise.stepped
-    simp only [(Noise.gen1_keeps _).1, (Noise.gen1_keeps _).2]
+    simp only [(Noise.gen1_keeps _).1, (Noise.gen1_keeps _).2.1]
   unfold Gsr.step
   dsimp only
   rw [h1, h2, h3, h4] <;> rfl
@@ -1161,7 +1563,7 @@ theorem Gsr.quiet_step {g : Gsr} {k : Nat} (hk : 0 < k) (w : g.WF) (q : g.Quiet 
   · show Far (down g.ch4.gen1.env.cd 1) k
     rw [n.1]; exact q.e4.down
   · show Far (down g.ch4.gen1.length.cd 1) k
-    rw [n.2]; exact q.l4.down
+    rw [n.2.1]; exact q.l4.down
 
 theorem Gsr.skip_quiet_one (g : Gsr) (w : g.WF) (q : g.Quiet 1) : g.skip_quiet 1 = g.step := by
   have a1 := Square.skipped_succ g.ch1 0 q.g1 w.1 q.e1 q.l1
@@ -1216,7 +1618,7 @@ theorem foldl_min_le (l : List Int32) (init : Nat) :
 theorem far_of_until (cd : Int32) (k : Nat) (hk : 0 < k) (h : k < until_ cd) : Far cd k := by
   intro hne
   unfold until_ at h
-  have a : (cd == OFF) = false := by simpa using hne
+  have a : (cd == OFF) = false := beq_off_false hne
   simp only [a, Bool.false_eq_true, if_false] at h
   split at h
   · omega
@@ -1224,7 +1626,7 @@ theorem far_of_until (cd : Int32) (k : Nat) (hk : 0 < k) (h : k < until_ cd) : F
 
 theorem live_of_not {cd : Int32} (h : (cd != OFF && decide (cd < 1)) = false) : Live cd := by
   intro hne
-  have a : (cd != OFF) = true := by simpa using hne
+  have a : (cd != OFF) = true := bne_off_true hne
   rw [a, Bool.true_and, decide_eq_false_iff_not, Int32.lt_iff_toInt_lt] at h
   have : (1 : Int32).toInt = 1 := by decide
   omega
@@ -1233,10 +1635,10 @@ theorem Gsr.quiet_steps_spec (g : Gsr) (most : Nat) (h : 0 < g.quiet_steps most)
     g.Quiet (g.quiet_steps most) ∧ g.quiet_steps most ≤ most := by
   unfold Gsr.quiet_steps at h ⊢
   split at h
-  · omega
+  · exact absurd h (Nat.lt_irrefl 0)
   rename_i c1
   split at h
-  · omega
+  · exact absurd h (Nat.lt_irrefl 0)
   rename_i c2
   rw [if_neg c1, if_neg c2]
   rw [Bool.not_eq_true, Bool.or_eq_false_iff] at c1 c2

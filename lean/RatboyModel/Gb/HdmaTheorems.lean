@@ -40,47 +40,97 @@ theorem Ticked.trans {a b c : Gb P A} (x : Ticked a b) (y : Ticked b c) : Ticked
 
 namespace Clock
 
+open Ratboy.Timer
+
+theorem ticked_ite {g a b : Gb P A} {c : Prop} [Decidable c] (x : Ticked g a) (y : Ticked g b) :
+    Ticked g (if c then a else b) := by
+  split
+  · exact x
+  · exact y
+
+/-- A record update that leaves the fields of `Ticked` alone. -/
+local macro "hdma_same_tac" : term => `(⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
+
 theorem ticked_take_ppu_irqs (g : Gb P A) : Ticked g (take_ppu_irqs g) := by
   unfold take_ppu_irqs
-  simp only
-  repeat' split
-  all_goals exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  generalize DmaPpu.irq_lines g.ppu = r
+  generalize DmaPpu.irq_cc g.ppu = due
+  obtain ⟨p, lines⟩ := r
+  dsimp only
+  have h : ∀ x : Gb P A, Ticked g x → Ticked g
+      (if x.ppu_irq_hold != 0 && decide (DmaPpu.cc x.ppu ≥ x.ppu_irq_due) then
+        { x with iflag := x.iflag ||| x.ppu_irq_hold, ppu_irq_hold := 0, irq_time := x.ppu_irq_due }
+      else x) :=
+    fun x t => ticked_ite (t.trans hdma_same_tac) t
+  apply h
+  have p0 : Ticked g { g with ppu := p } := hdma_same_tac
+  exact ticked_ite (ticked_ite (p0.trans hdma_same_tac) (p0.trans hdma_same_tac)) p0
+
+theorem ticked_paint_blank (g : Gb P A) : Ticked g (paint_blank g) := by
+  unfold paint_blank
+  exact ticked_ite hdma_same_tac (Ticked.refl g)
+
+theorem ticked_blit (g : Gb P A) : Ticked g (blit g) := by
+  unfold blit
+  have a : Ticked g (if (DmaPpu.lcd_on g.ppu || g.blank_lcd) = true then paint_blank g else g) :=
+    ticked_ite (ticked_paint_blank g) (Ticked.refl g)
+  exact ⟨a.cpu, a.hdma, a.dma, a.double_speed, a.switch_pause, a.ie, a.config, a.stop_mode,
+    a.speed_armed, a.cgb_mode, a.stall, a.counter_reset_due, a.wram, a.joypad⟩
 
 theorem ticked_count_frame (g : Gb P A) : Ticked g (count_frame g) := by
-  unfold count_frame blit
-  simp only
-  split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  unfold count_frame
+  have b := ticked_blit g
+  generalize blit g = x at b ⊢
+  dsimp only
+  exact b.trans (ticked_ite hdma_same_tac hdma_same_tac)
+
+/-- `dot`'s last two steps, for any state. -/
+theorem ticked_after_irqs (x : Gb P A) :
+    Ticked x (let gb := if DmaPpu.vblank_started x.ppu then count_frame x else x
+              if gb.stop_mode then gb else { gb with apu := ClockApu.tick gb.apu }) := by
+  dsimp only
+  have c : Ticked x (if DmaPpu.vblank_started x.ppu then count_frame x else x) :=
+    ticked_ite (ticked_count_frame x) (Ticked.refl x)
+  exact ticked_ite c ⟨c.cpu, c.hdma, c.dma, c.double_speed, c.switch_pause, c.ie, c.config,
+    c.stop_mode, c.speed_armed, c.cgb_mode, c.stall, c.counter_reset_due, c.wram, c.joypad⟩
 
 theorem ticked_dot (g : Gb P A) : Ticked g (dot g) := by
-  unfold dot
-  simp only
-  have a : Ticked g (take_ppu_irqs { g with ppu := DmaPpu.dot g.ppu }) :=
-    Ticked.trans (b := { g with ppu := DmaPpu.dot g.ppu })
-      ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-      (ticked_take_ppu_irqs _)
-  split
-  · exact Ticked.trans (Ticked.trans a (ticked_count_frame _))
-      ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact Ticked.trans a ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have p0 : Ticked g { g with ppu := DmaPpu.dot g.ppu } := hdma_same_tac
+  exact (p0.trans (ticked_take_ppu_irqs _)).trans (ticked_after_irqs _)
+
+/-- `tick`'s steps after the counters, for any state. -/
+theorem ticked_after_count (x : Gb P A) :
+    Ticked x (let gb := if x.tick_phase &&& 1 == 0 then dot x else x
+              if gb.tick_phase == 0 then { gb with cart := gb.cart.tick } else gb) := by
+  dsimp only
+  have c : Ticked x (if x.tick_phase &&& 1 == 0 then dot x else x) :=
+    ticked_ite (ticked_dot x) (Ticked.refl x)
+  exact ticked_ite ⟨c.cpu, c.hdma, c.dma, c.double_speed, c.switch_pause, c.ie, c.config,
+    c.stop_mode, c.speed_armed, c.cgb_mode, c.stall, c.counter_reset_due, c.wram, c.joypad⟩ c
 
 theorem ticked_tick (g : Gb P A) : Ticked g (tick g) := by
-  unfold tick
-  simp only
-  let g1 : Gb P A := { g with tick_phase := g.tick_phase + 1,
-                              counters := { g.counters with ticks := g.counters.ticks + 1 } }
-  have a : Ticked g g1 := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  split <;> split
-  · exact Ticked.trans (Ticked.trans a (ticked_dot g1))
-      ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact Ticked.trans a (ticked_dot g1)
-  · exact Ticked.trans a ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact a
+  have a : Ticked g { g with tick_phase := g.tick_phase + 1,
+                              counters := { g.counters with ticks := g.counters.ticks + 1 } } := hdma_same_tac
+  exact a.trans (ticked_after_count _)
+
+theorem ticked_serial (x : Gb P A) :
+    Ticked x (let (s, done) := x.serial.tick
+              let gb := { x with serial := s }
+              if done then { gb with iflag := gb.iflag ||| 0x08 } else gb) := by
+  generalize x.serial.tick = q
+  obtain ⟨sr, done⟩ := q
+  dsimp only
+  exact ticked_ite hdma_same_tac hdma_same_tac
 
 theorem ticked_counter_t (g : Gb P A) : Ticked g (counter_t g) := by
-  unfold counter_t apply_edges
-  simp only
-  repeat' split
-  all_goals exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  unfold counter_t
+  apply ticked_ite (Ticked.refl g)
+  generalize g.timer.tick (apu_bit g.double_speed) 0 = r
+  obtain ⟨t, edges⟩ := r
+  have a : Ticked g (apply_edges { g with timer := t } edges) := by
+    unfold apply_edges
+    exact ticked_ite hdma_same_tac hdma_same_tac
+  exact a.trans (ticked_serial _)
 
 theorem ticked_ticks_n (n : Nat) : ∀ g : Gb P A, Ticked g (ticks_n n g) := by
   induction n with
@@ -101,15 +151,45 @@ namespace Hdma
 
 /-! ## One byte -/
 
-/-- What an OAM DMA step during a transfer leaves alone. -/
+/-- Equal in what an OAM DMA step leaves alone. -/
+structure Kept (g g' : Gb P A) : Prop where
+  hdma : g'.hdma = g.hdma
+  cpu : g'.cpu = g.cpu
+  double_speed : g'.double_speed = g.double_speed
+  switch_pause : g'.switch_pause = g.switch_pause
+
+theorem Kept.refl (g : Gb P A) : Kept g g := ⟨rfl, rfl, rfl, rfl⟩
+theorem Kept.trans {a b c : Gb P A} (x : Kept a b) (y : Kept b c) : Kept a c :=
+  ⟨y.hdma.trans x.hdma, y.cpu.trans x.cpu, y.double_speed.trans x.double_speed,
+   y.switch_pause.trans x.switch_pause⟩
+
+theorem kept_ite {g a b : Gb P A} {c : Prop} [Decidable c] (x : Kept g a) (y : Kept g b) :
+    Kept g (if c then a else b) := by
+  split
+  · exact x
+  · exact y
+
+theorem kept_advance (g : Gb P A) : Kept g (Dma.advance g) := by
+  unfold Dma.advance
+  exact kept_ite ⟨rfl, rfl, rfl, rfl⟩ ⟨rfl, rfl, rfl, rfl⟩
+
+theorem kept_finish_dma (g : Gb P A) : Kept g (Dma.finish_dma g) := by
+  unfold Dma.finish_dma
+  exact kept_ite ⟨rfl, rfl, rfl, rfl⟩ ⟨rfl, rfl, rfl, rfl⟩
+
+theorem kept_hdma_oam_write (g : Gb P A) (src : UInt16) (v : UInt8) :
+    Kept g (Dma.hdma_oam_write g src v) := by
+  unfold Dma.hdma_oam_write
+  exact kept_ite ⟨rfl, rfl, rfl, rfl⟩ ⟨rfl, rfl, rfl, rfl⟩
+
 theorem step_during_hdma_frame (g : Gb P A) (src : UInt16) (v : UInt8) :
-    let g' := Dma.step_during_hdma g src v
-    g'.hdma = g.hdma ∧ g'.cpu = g.cpu ∧ g'.double_speed = g.double_speed ∧
-      g'.switch_pause = g.switch_pause := by
-  unfold Dma.step_during_hdma Dma.hdma_oam_write Dma.advance Dma.finish_dma
-  simp only
-  repeat' split
-  all_goals exact ⟨rfl, rfl, rfl, rfl⟩
+    Kept g (Dma.step_during_hdma g src v) := by
+  unfold Dma.step_during_hdma
+  refine kept_ite (Kept.refl g) ?_
+  have a := kept_advance g
+  generalize Dma.advance g = x at a ⊢
+  exact kept_ite (a.trans (kept_hdma_oam_write x src v))
+    (kept_ite (a.trans (kept_finish_dma x)) a)
 
 /-- What moving bytes changes: the source and destination counters and the bytes left. -/
 structure Moved (g g' : Gb P A) (k : Nat) : Prop where
@@ -148,15 +228,24 @@ theorem moved_copy_byte (g : Gb P A) (s : Bool) (h : 0 < g.hdma.bytes_left.toNat
   | false => exact ⟨rfl, rfl, sub, rfl, rfl, rfl, rfl⟩
   | true =>
     have f := step_during_hdma_frame
-      { g with hdma := { g.hdma with src := g.hdma.src + 1 } } g.hdma.src (source g)
-    obtain ⟨hh, hc, hd, hp⟩ := f
+      { g with hdma := { g.hdma with src := g.hdma.src + 1 } } g.hdma.src (read_source g g.hdma.src)
     unfold copy_byte
     simp only [if_true]
-    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    all_goals simp only [hh, hc, hd, hp]
-    · rfl
-    · rfl
-    · exact sub
+    generalize Dma.step_during_hdma { g with hdma := { g.hdma with src := g.hdma.src + 1 } }
+      g.hdma.src (read_source g g.hdma.src) = x at f ⊢
+    obtain ⟨hh, hc, hd, hp⟩ := f
+    refine ⟨?_, ?_, ?_, ?_, hc, hd, hp⟩
+    · show x.hdma.src = _
+      rw [hh]
+      rfl
+    · show x.hdma.dst + 1 = _
+      rw [hh]
+      rfl
+    · show (x.hdma.bytes_left - 1).toNat = _
+      rw [hh]
+      exact sub
+    · show ({ x.hdma with dst := x.hdma.dst + 1, bytes_left := x.hdma.bytes_left - 1 } : Ratboy.Gb.Hdma) = _
+      rw [hh]
 
 theorem moved_copy_if (g : Gb P A) (s : Bool) :
     Moved g (copy_if g s) (min 1 g.hdma.bytes_left.toNat) := by
@@ -267,8 +356,10 @@ theorem lengths_general (h : Hdma) (hr : h.request = .General)
     (hfit : h.dst.toNat + ((h.ff55 &&& 0x7F).toNat + 1) * 16 < 0x10000) :
     lengths h = (((h.ff55 &&& 0x7F).toNat + 1) * 16, 0, h.ff55) := by
   unfold lengths
-  have nc : ¬ (h.dst.toNat + ((h.ff55 &&& 0x7F).toNat + 1) * 16 ≥ 65536) := by omega
-  simp [hr, nc]
+  have nc : decide (h.dst.toNat + ((h.ff55 &&& 0x7F).toNat + 1) * 16 ≥ 65536) = false :=
+    decide_eq_false (by omega)
+  have hn : (h.request == Request.Hblank) = false := by rw [hr]; rfl
+  simp only [hn, Bool.false_eq_true, if_false, nc, Nat.sub_self]
 
 theorem lengths_hblank_le (h : Hdma) (hr : h.request = .Hblank) : (lengths h).1 ≤ 16 := by
   unfold lengths
@@ -316,37 +407,40 @@ theorem gdma_start (g : Gb P A) (op : UInt8) (hr : g.hdma.request = .General)
   · show UInt16.ofNat _ = 0
     split <;> rfl
 
+/-- `switch_off` with FF55 = $FF. -/
+theorem switch_off_done (x : Gb P A) (h : x.hdma.ff55 = 0xFF) :
+    (switch_off x).hdma = { x.hdma with off_active := false } := by
+  unfold switch_off
+  have n : (x.hdma.ff55 &&& 0x80 != 0) = true := by rw [h]; rfl
+  rw [if_pos n]
+  dsimp only
+  split <;> rfl
+
 theorem finish_hdma_ff55 (g : Gb P A) (nh : held g = false) (z : g.hdma.after_len = 0)
     (b7 : g.hdma.ff55 &&& 0x80 = 0) :
     (finish g).hdma.ff55 = 0xFF ∧ (finish g).hdma.request = .None ∧
       (finish g).hdma.copying = false ∧ (finish g).hdma.src = g.hdma.src ∧
       (finish g).hdma.dst = g.hdma.dst := by
-  have v : finish_ff55 ((fun h : Gb P A =>
-      { h with ppu := DmaPpu.set_hdma_in_progress h.ppu false })
-      (take_request { g with hdma := { g.hdma with copying := false, tail := false,
-                                                    short := false, request := .None } }).1)
-      = 0xFF := by
-    unfold finish_ff55 take_request
-    have nh' : held ((fun h : Gb P A =>
-        { h with ppu := DmaPpu.set_hdma_in_progress h.ppu false })
-        (take_request { g with hdma := { g.hdma with copying := false, tail := false,
-                                                      short := false, request := .None } }).1)
-        = false := nh
-    unfold take_request at nh'
-    simp only at nh' ⊢
-    rw [nh']
+  unfold finish take_request
+  dsimp only
+  generalize (DmaPpu.take_hdma_request g.ppu) = r
+  generalize hy : ({ g with
+      ppu := DmaPpu.set_hdma_in_progress r.1 false
+      hdma := { g.hdma with copying := false, tail := false, short := false, request := .None } }
+    : Gb P A) = y
+  have yh : y.hdma = { g.hdma with copying := false, tail := false, short := false,
+                                    request := .None } := by rw [← hy]
+  have yn : held y = false := by rw [← hy]; exact nh
+  have v : finish_ff55 y = 0xFF := by
+    unfold finish_ff55
+    rw [yn, yh]
     simp only [Bool.false_eq_true, if_false, z, b7]
     decide
-  unfold finish
-  simp only
-  unfold switch_off
-  simp only at v ⊢
-  rw [v]
-  have n : ((0xFF : UInt8) &&& 0x80 != 0) = true := by decide
-  simp only [n, if_true]
-  unfold take_request
-  simp only
-  split <;> exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  rw [switch_off_done _ v]
+  dsimp only
+  try simp only [v, yh]
+
+  all_goals exact ⟨trivial, trivial, trivial, trivial, trivial⟩
 
 /-- **A GDMA of `n` blocks moves `16 n` bytes and FF55 ends at $FF.** From the start of the
 service, any number of byte windows that is enough at the current speed (`16 n / 2` at single,
@@ -385,15 +479,25 @@ theorem gdma_moves (g : Gb P A) (op : UInt8) (hr : g.hdma.request = .General)
 
 /-! ## Requests -/
 
-/-- `finish` takes the PPU's flag and clears the request: without a new one, nothing more moves. -/
-theorem finish_clears (g : Gb P A)
-    (law : ∀ p : P, (DmaPpu.take_hdma_request (DmaPpu.take_hdma_request p).1).2 = false) :
+theorem switch_off_kept (x : Gb P A) :
+    (switch_off x).hdma.request = x.hdma.request ∧ (switch_off x).hdma.copying = x.hdma.copying ∧
+      (switch_off x).hdma.tail = x.hdma.tail := by
+  unfold switch_off
+  generalize (x.hdma.ff55 &&& 0x80 != 0) = c
+  cases c
+  · exact ⟨rfl, rfl, rfl⟩
+  · dsimp only [if_true]
+    generalize DmaPpu.hdma_enabled x.ppu = e
+    cases e <;> exact ⟨rfl, rfl, rfl⟩
+
+/-- **`finish` leaves no request and no transfer running**: without a new request from the PPU, a
+register write or a HALT exit, nothing more moves (`no_request_no_service`). -/
+theorem finish_clears (g : Gb P A) :
     (finish g).hdma.request = .None ∧ (finish g).hdma.copying = false ∧
       (finish g).hdma.tail = false := by
-  unfold finish switch_off take_request
-  simp only
-  repeat' split
-  all_goals exact ⟨rfl, rfl, rfl⟩
+  unfold finish take_request
+  dsimp only
+  exact switch_off_kept _
 
 end Hdma
 
@@ -402,17 +506,23 @@ namespace Clock
 /-- **No request, no bytes.** With no HDMA request and no transfer running, the M-cycle is the
 CPU's (or a stall's), not a service. -/
 theorem no_request_no_service (g : Gb P A) (out : Output)
-    (hc : (prologue g).hdma.copying = false) (hr : (prologue g).hdma.request = .None)
+    (hc : (prologue g).hdma.copying = false)
     (hw : (dmg_early_wake (prologue g)).hdma.request = .None) :
     (m_cycle_body g out).2.2 = true := by
+  have s : serves (dmg_early_wake (prologue g)) = false := by
+    unfold serves
+    generalize dmg_early_wake (prologue g) = x at hw ⊢
+    have n : (x.hdma.request != Request.None) = false := by rw [hw]; rfl
+    rw [n, Bool.false_and]
   unfold m_cycle_body
-  simp only [hc, Bool.false_eq_true, if_false]
+  dsimp only
+  generalize prologue g = x at hc s ⊢
+  rw [hc]
+  simp only [Bool.false_eq_true, if_false]
   split
   · rfl
-  · have s : serves (dmg_early_wake (prologue g)) = false := by
-      unfold serves
-      rw [hw]; rfl
-    simp only [s, Bool.false_eq_true, if_false]
+  · rw [s]
+    simp only [Bool.false_eq_true, if_false]
 
 end Clock
 end Ratboy.Gb

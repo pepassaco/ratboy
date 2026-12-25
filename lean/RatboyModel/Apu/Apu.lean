@@ -67,11 +67,30 @@ def Gsr.write_zeros (g : Gsr) (reg : Nat) : Nat → Gsr
   | 0 => g
   | n + 1 => (g.write_on reg 0).write_zeros (reg + 1) n
 
+/-- The registers go to 0; the four length counters keep their values on a DMG and are 0 on a CGB
+(gbdev wiki, "Gameboy sound hardware", "Differences"). -/
+def Gsr.power_off (g : Gsr) : Gsr :=
+  let len1 := g.ch1.length.remaining g.cc
+  let len2 := g.ch2.length.remaining g.cc
+  let len3 := g.ch3.length.remaining g.cc
+  let len4 := g.ch4.length.remaining g.cc
+  let g := g.write_zeros 0 NR52
+  if g.cgb then
+    { g with ch1 := { g.ch1 with length := { g.ch1.length with count := 0 } },
+             ch2 := { g.ch2 with length := { g.ch2.length with count := 0 } },
+             ch3 := { g.ch3 with length := { g.ch3.length with count := 0 } },
+             ch4 := { g.ch4 with length := { g.ch4.length with count := 0 } } }
+  else
+    { g with ch1 := { g.ch1 with length := { g.ch1.length with count := len1 } },
+             ch2 := { g.ch2 with length := { g.ch2.length with count := len2 } },
+             ch3 := { g.ch3 with length := { g.ch3.length with count := len3 } },
+             ch4 := { g.ch4 with length := { g.ch4.length with count := len4 } } }
+
 /-- NR52 bit 7 changed. -/
 def Gsr.write_power (g : Gsr) (on : Bool) : Gsr :=
   if on == g.enabled then g
   else
-    let g := if on then g.reset else g.write_zeros 0 NR52
+    let g := if on then g.reset else g.power_off
     { g with enabled := on }
 
 /-- Writes $FF10-$FF3F; other addresses are ignored. -/
@@ -101,7 +120,8 @@ def events (cd period : Int32) (k : Nat) : Nat × Int32 × Bool :=
   let c := cd.toInt.toNat
   if k < c then (0, Int32.ofNat (c - k), false)
   else
-    let p := period.toInt.toNat
+    -- A period is never 0 (a forged state could say so).
+    let p := if period == 0 then 1 else period.toInt.toNat
     let count := 1 + (k - c) / p
     let rest := c + count * p - k
     (count, Int32.ofNat rest, (k - c) % p == 0)
@@ -134,9 +154,18 @@ def Gsr.skip_wave (g : Gsr) (k : Nat) : Gsr :=
     { g with ch3 := { w with just_read := last } }
 
 def Gsr.skip_noise (g : Gsr) (k : Nat) : Gsr :=
-  let (count, cd, _) := events g.ch4.cd g.ch4.period k
+  let (count, cd, _) := events g.ch4.cd (prescale g.ch4.nr3) k
   let n := { g.ch4 with cd := cd }
-  { g with ch4 := if n.master || n.live then shift_times n count else n }
+  if count = 0 then { g with ch4 := n } else
+  let old := (n.counter &&& 0x3FFF).toNat
+  let n := { n with counter := UInt16.ofNat ((old + count) % 0x4000) }
+  let shift : UInt8 := n.nr3 >>> (4 : UInt8)
+  if decide (shift < (14 : UInt8)) && (n.master || n.live) then
+    -- Bit `shift` rises each time the counter passes 2^shift modulo 2^(shift + 1).
+    let half : Nat := 2 ^ (shift &&& (15 : UInt8)).toNat
+    let at_ := old + half
+    { g with ch4 := shift_times n ((at_ + count) / (2 * half) - at_ / (2 * half)) }
+  else { g with ch4 := n }
 
 /-- The units whose events `quiet_steps` waits for. -/
 def Gsr.rare (g : Gsr) : List Int32 :=
@@ -185,15 +214,44 @@ termination_by left
 
 /-! ## `boot.rt` -/
 
+/-- The CGB boot ROM's wave RAM: $00 $FF. -/
+def Gsr.boot_wave (g : Gsr) : Gsr :=
+  { g with regs :=
+      ((((((((((((((((g.regs.set! 32 0x00).set! 33 0xFF).set! 34 0x00).set! 35 0xFF).set! 36 0x00
+      ).set! 37 0xFF).set! 38 0x00).set! 39 0xFF).set! 40 0x00).set! 41 0xFF).set! 42 0x00
+      ).set! 43 0xFF).set! 44 0x00).set! 45 0xFF).set! 46 0x00).set! 47 0xFF) }
+
+/-- From power-on to the state the boot ROM hands over. -/
+def Gsr.boot_handover (g : Gsr) : Gsr :=
+  let g := g.write 0xFF26 0x80
+  let g := g.write 0xFF11 0x80
+  let g := g.write 0xFF12 0xF3
+  let g := g.write 0xFF25 0xF3
+  let g := g.write 0xFF24 0x77
+  let g := g.write 0xFF13 0xC1
+  let g := g.write 0xFF14 0x87
+  let g := { g with ch1 := { g.ch1 with env := { g.ch1.env with cd := OFF, volume := 0 },
+                                         reloaded := true },
+                    ch4 := { g.ch4 with cd := 2 } }
+  let g := { g with ch4 := { g.ch4 with counter := if g.cgb then 1930 else 2786 } }
+  if g.cgb then
+    ({ g with cc := 8016, ch1 := { g.ch1 with cd := 73, pos := 6, high := true } } : Gsr).boot_wave
+  else
+    { g with cc := 9702, ch1 := { g.ch1 with cd := 11, pos := 2, high := false } }
+
+/-- `n` calls of `tick` (`boot.rt` `ticks`). -/
+def Gsr.ticks : Nat → Gsr → Gsr
+  | 0, g => g
+  | n + 1, g => Gsr.ticks n g.tick
+
+/-- `boot_handover`, then `extra` T-cycles, channel 1 as `chime` of them leave it. -/
+def Gsr.boot_handover_after (g : Gsr) (extra chime : UInt32) : Gsr :=
+  let g := g.boot_handover
+  let early := Gsr.ticks chime.toNat g
+  { Gsr.ticks extra.toNat g with ch1 := early.ch1 }
+
 def Gsr.post_boot (cgb : Bool) : Gsr :=
-  let apu := Gsr.power_on cgb (Gsr.default_wave_ram cgb)
-  let apu := apu.write 0xFF26 0x80
-  let apu := apu.write 0xFF11 0x80
-  let apu := apu.write 0xFF12 0xF3
-  let apu := apu.write 0xFF25 0xF3
-  let apu := apu.write 0xFF24 0x77
-  let apu := apu.write 0xFF13 0xC1
-  apu.write 0xFF14 0x87
+  (Gsr.power_on cgb (Gsr.default_wave_ram cgb)).boot_handover
 
 /-! ## `lib.rt` -/
 
@@ -228,6 +286,10 @@ def Apu.power_on (cgb : Bool) : Apu := .Gambatte (Gsr.power_on cgb (Gsr.default_
 def Apu.with_model (model : ApuModel) (wave_ram : Vector UInt8 16) : Apu :=
   .Gambatte (Gsr.power_on model.is_cgb wave_ram)
 def Apu.post_boot (cgb : Bool) : Apu := .Gambatte (Gsr.post_boot cgb)
+def Apu.boot_handover : Apu → Apu
+  | .Gambatte a => .Gambatte a.boot_handover
+def Apu.boot_handover_after : Apu → UInt32 → UInt32 → Apu
+  | .Gambatte a, e, c => .Gambatte (a.boot_handover_after e c)
 def Apu.tick : Apu → Apu
   | .Gambatte a => .Gambatte a.tick
 def Apu.run : Apu → Nat → Apu

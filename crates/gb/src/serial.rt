@@ -32,12 +32,14 @@ pub struct Serial {
 }
 
 impl Serial {
+    #[total]
     pub fn idle() -> Serial
         ensures { specs.consoleabs.serial result ≡ specs.console.serial_idle }
     {
         Serial { sb: 0, sc: 0, active: false, left: 0, cnt: 8, fast: false }
     }
 
+    #[total]
     fn period(&self) -> u32
         ensures { result ≡ specs.console.period (specs.consoleabs.serial self.now) }
     {
@@ -45,19 +47,29 @@ impl Serial {
     }
 
     /// Bits that should remain with `left` T-cycles to go (r717 `serialCntFrom`).
+    #[total]
     fn cnt_for(&self, left: u32) -> u8
         ensures { result ≡ specs.console.cnt_for (specs.consoleabs.serial self.now) left }
     {
-        let p = self.period();
-        ((left + p - 1) / p) as u8
+        // In `u64`: the sum cannot overflow.
+        let p = self.period() as u64;
+        (((left as u64) + p - 1) / p) as u8
     }
 
     /// One CPU T-cycle. Returns true when the transfer just ended (request IF bit 3).
-    pub fn tick(&mut self) -> bool {
+    #[total]
+    pub fn tick(&mut self) -> bool
+        ensures {
+            (specs.consoleabs.serial self.new
+                ≡ specs.irq.serial_tick (specs.consoleabs.serial self.old))
+            × (result ≡ specs.irq.serial_done (specs.consoleabs.serial self.old))
+        }
+    {
         if !self.active {
             return false;
         }
-        self.left = self.left - 1;
+        // `left` is at least 1 while a transfer runs; `saturating_sub` keeps the function total.
+        self.left = self.left.saturating_sub(1);
         let target = self.cnt_for(self.left);
         while self.cnt > target {
             self.sb = (self.sb << 1) | 1;
@@ -72,6 +84,7 @@ impl Serial {
     }
 
     /// SC as read.
+    #[total]
     pub fn read_sc(&self, cgb: bool) -> u8
         ensures { result ≡ specs.console.read_sc (specs.consoleabs.serial self.now) cgb }
     {
@@ -80,6 +93,7 @@ impl Serial {
 
     /// A write to SC with the system counter at `counter`. Returns the byte sent when an
     /// internal-clock transfer starts (for the host's capture).
+    #[total]
     pub fn write_sc(&mut self, v: u8, cgb: bool, counter: u16) -> Option<u8>
         ensures { specs.consoleabs.serial self.new ≡ specs.console.write_sc (specs.consoleabs.serial self.old) v cgb counter }
     {
@@ -98,6 +112,7 @@ impl Serial {
     }
 
     /// The system counter was cleared by a DIV write (r717 `case 0x04`).
+    #[total]
     pub fn div_reset(&mut self)
         ensures { specs.consoleabs.serial self.new ≡ specs.console.div_reset (specs.consoleabs.serial self.old) }
     {
@@ -107,7 +122,7 @@ impl Serial {
         let align: u32 = if self.fast { 8 } else { 0x100 };
         let half: u32 = align / 2;
         let m = (align - (self.left % align)) % align;
-        let n: i64 = if m < half { (self.left + m) as i64 } else { (self.left as i64) + (m as i64) - (align as i64) };
+        let n: i64 = if m < half { self.left.wrapping_add(m) as i64 } else { (self.left as i64) + (m as i64) - (align as i64) };
         self.left = if n < 0 { 0 } else { n as u32 };
         if self.left == 0 {
             self.left = 1;

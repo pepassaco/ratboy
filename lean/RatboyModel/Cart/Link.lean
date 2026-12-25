@@ -31,7 +31,7 @@ def absLatched (l : Latched) : List Nat :=
 def absRtc (r : Rtc) : CartState.Rtc :=
   { seconds := r.seconds.toNat, minutes := r.minutes.toNat, hours := r.hours.toNat,
     days_low := r.days_low.toNat, days_high := r.days_high.toNat, sub := r.sub.toNat,
-    latched := absLatched r.latched }
+    latched := absLatched r.latched, armed := r.armed }
 
 def absMbc3 (m : Mbc3) : CartState.Mbc3 :=
   { ram_enable := m.ram_enable, bank := m.bank.toNat, select := m.select.toNat, mbc30 := m.mbc30,
@@ -474,6 +474,17 @@ theorem rtc_write_abs (r : Rtc) (reg v : UInt8) :
   | 3 => rfl
   | _ + 4 => show _ = { absRtc r with days_high := Nat.land v.toNat 193 }; rw [← c]; rfl
 
+theorem latch_write_abs (r : Rtc) (v : UInt8) :
+    absRtc (Mbc3.latch_write r v) = CartMbc.mbc3_latch_write (absRtc r) v.toNat := by
+  have one : (v == 1) = Nat.beq v.toNat 1 := by rw [beq8]; rfl
+  have zero : (v == 0) = Nat.beq v.toNat 0 := by rw [beq8]; rfl
+  unfold Mbc3.latch_write CartMbc.mbc3_latch_write
+  rw [one, zero]
+  show _ = { (match r.armed && Nat.beq v.toNat 1 with
+    | true => CartRtc.latch (absRtc r)
+    | false => absRtc r) with armed := Nat.beq v.toNat 0 }
+  cases r.armed && Nat.beq v.toNat 1 <;> rfl
+
 theorem mbc3_power_cycle_abs (m : Mbc3) :
     absMbc3 m.power_cycle = CartMbc.mbc3_power_cycle (absMbc3 m) := rfl
 
@@ -492,7 +503,14 @@ theorem mbc3_write_abs (m : Mbc3) (addr : UInt16) (v : UInt8) :
   | 0, _ => simp [absMbc3, en'] <;> kernel_rfl
   | 1, _ => cases m30 <;> simp [absMbc3, b7] <;> kernel_rfl
   | 2, _ => simp [absMbc3, b15] <;> kernel_rfl
-  | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => cases rtc <;> rfl
+  | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ =>
+    cases rtc
+    · rfl
+    · show absMbc3 ⟨en, bank, sel, m30, true, Mbc3.latch_write clk v⟩ =
+        { absMbc3 ⟨en, bank, sel, m30, true, clk⟩ with
+          rtc := CartMbc.mbc3_latch_write (absRtc clk) v.toNat }
+      rw [← latch_write_abs]
+      rfl
 
 theorem mbc3_bank_high_abs (m : Mbc3) (banks : Nat) :
     m.bank_high banks = CartMbc.mbc3_bank_high (absMbc3 m) := by

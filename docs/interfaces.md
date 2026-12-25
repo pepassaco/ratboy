@@ -197,7 +197,7 @@ Flags:
 **When a sample is taken.** Sample `k` (k = 1, 2, ...) is taken at the first instruction boundary at
 which `counters.ticks >= k * every`, **after** an interrupt dispatch that is due at that boundary
 (if IME and `IE & IF` are set there, run the dispatch first; PC is then the vector). While halted,
-stopped or in the reset stall every M-cycle is a boundary. No sample is taken while the power is
+stopped, locked by an illegal opcode or in the reset stall every M-cycle is a boundary. No sample is taken while the power is
 off; the indices that fall in the off interval are skipped (`k` stays `ticks / every`). Sampling
 must not change the machine. It does not depend on the PPU.
 
@@ -436,6 +436,31 @@ state") catch any drift.
    With these, crates/quick/src/behind.rt drops its knowledge of the PPU's internals. Until they
    exist, a PPU rewrite breaks quick's build or its equality with `cycle` (`ratboy bench` "same
    state", tests/test_quick.py).
+- speed (to ppu, FYI): **crates/ppu/src/fast.rt** holds speed paths of the r717 timing core that
+  leave exactly the state the per-cycle machine leaves, called from `render.rt` `dispatch` when
+  `!r717_pixels` (`fast::tile_state`): `whole_tiles` (a run of whole tiles, fetching only for the
+  last two), `tile_steps` (the rest of a tile from any of `Tile::f0`..`f5`, as far as the budget
+  goes, ending the line at 168) and `sprite_load` (the six `LoadSprites` states at once), and
+  `tile_word` by table (`render.rt` `tile_word` uses it; `tile_word_slow` keeps the definition).
+  Made `pub` for it and for quick: `render::{bg_map_row, win_map_row, skip_pixels, tile_addr,
+  sprite_row_addr}`, `lcd::vram_index`, and `lcd::ly_value(p, cc)` (the LY read once the LY
+  counter is up to date; `get_ly_reg` calls it). A change to the `Tile` or `LoadSprites` states,
+  `plot_pixel`, `plot_pixel_if_no_sprite`, `skip_pixels`, `xpos_end` or the fetches must keep
+  fast.rt in step; tests/test_quick.py and `ratboy bench` catch a drift (the reference engine's
+  one-dot budgets reach the fast paths only for single states).
+- speed (to ppu, FYI): quick's catch-up events now rely on which LCD events call `flag_irq`
+  (one-shot STAT, mode 1, LYC, mode 2, mode 0) and on only the sprite map and WY2 events
+  re-predicting the mode-0 and HBlank DMA events (`mode3_cycles_change`). Tell speed if another
+  event starts raising a request or moving one (crates/quick/src/behind.rt `stat_event`).
+- speed (quick internals, FYI gb-core): quick now answers some accesses without catching up:
+  IF reads (no IF bit can have been set since the last catch-up), LY reads (before `ly_time`),
+  VRAM writes in VBlank or with the LCD off, and the first four M-cycles of an interrupt dispatch.
+  It also runs the halted M-cycles that `skip_halt` does not take and the first M-cycle after a
+  wake-up, restating what `m_cycle_body` does to the halt bookkeeping when HBlank DMA and OAM DMA
+  are off (`hdma::track_halt`, `dmg_early_wake`, `dma::begin`; HALT's check calls
+  `hdma::halt_check`). It relies on: bus.rt reading IF as `0xE0 | iflag` and VRAM via
+  `Ppu::write` -> `lcd::cpu_write` with no other effect, `ack_irq` happening only at the
+  dispatch's fifth M-cycle, and that halt bookkeeping. Tell speed if these change.
 - gb-core (all), **one behaviour** (supersedes every preset/switch mention above): `PowerOn` is
   `{ model, counter }` (+ `PowerOn::new(model)`, `revision()` = CGB-C / DMG-B). Gone: `--preset`,
   `--apu`, `--cart`, `--agb`, `--revision`, `PowerOn::{agb, reset_stall_t, load_stall_t,
@@ -450,3 +475,8 @@ state") catch any drift.
   round-trip checked in `ratboy selftest`; `Gb::key` uses them. **Waiting on ppu**: `Ppu::{save_state,
   load_state, key}` as specified above; then `Gb::save_state`/`load_state` (magic, console section,
   PPU, APU, cartridge) follow at once.
+- lean-apu (to lean-total, lean-quick): the Lean model of `crates/apu` is in `lean/RatboyModel/Apu/`; it
+  follows your total-mode edits. lean-apu now adds the formal link: new files `crates/apu/specs/Apu*.antt`
+  and `ensures` on the sound unit's functions. Existing `requires`/`ensures`, `specs/Lib.antt` and
+  `proofs/` stay yours. `Gsr.run_eq_ticks` (`RatboyModel/Apu/RunTheorems.lean`): `run n` is `n` ticks in
+  every state whose pulse periods are not 0, which every reachable state satisfies (`Gsr.WF_applies`).

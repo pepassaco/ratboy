@@ -72,7 +72,7 @@ theorem Gsr.read_write_only (g : Gsr) (i : Fin 32) (h : READ_MASK[i.val]! = 0xFF
     intro x
     apply UInt8.toNat_inj.mp
     have e : (0xFF : UInt8).toNat = 2 ^ 8 - 1 := rfl
-    rw [UInt8.toNat_and, e, Nat.and_two_pow_sub_one_eq_mod]
+    rw [UInt8.toNat_and, e, and_mask]
     exact Nat.mod_eq_of_lt x.toNat_lt
   rwa [all] at m
 
@@ -83,7 +83,7 @@ theorem Gsr.read_write_only (g : Gsr) (i : Fin 32) (h : READ_MASK[i.val]! = 0xFF
 theorem Gsr.write_on_zero_cc (g : Gsr) (r : Nat) (hr : r < 22) : (g.write_on r 0).cc = g.cc := by
   obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
   match r, hr with
-  | 0, _ => unfold Gsr.write_on; simp [Gsr.write_square, Gsr.write_nr10]; split <;> rfl
+  | 0, _ => obtain ⟨scd, shadow, nr0, neg⟩ := sw; cases neg <;> rfl
   | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ | 8, _ | 9, _ => rfl
   | 10, _ | 11, _ | 12, _ | 13, _ | 14, _ | 15, _ => rfl
   | 16, _ | 17, _ | 18, _ | 19, _ | 20, _ | 21, _ => rfl
@@ -93,7 +93,7 @@ theorem Gsr.write_on_zero_regs (g : Gsr) (r : Nat) (hr : r < 22) :
     (g.write_on r 0).regs = g.regs.set! r 0 := by
   obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
   match r, hr with
-  | 0, _ => unfold Gsr.write_on; simp [Gsr.write_square, Gsr.write_nr10]; split <;> rfl
+  | 0, _ => obtain ⟨scd, shadow, nr0, neg⟩ := sw; cases neg <;> rfl
   | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ | 8, _ | 9, _ => rfl
   | 10, _ | 11, _ | 12, _ | 13, _ | 14, _ | 15, _ => rfl
   | 16, _ | 17, _ | 18, _ | 19, _ | 20, _ | 21, _ => rfl
@@ -130,7 +130,7 @@ theorem Gsr.write_on_zero_channels (g : Gsr) (r : Nat) (hr : r < 22) :
   match r, hr with
   | 0, _ =>
     refine ⟨rfl, ?_, ?_, ?_⟩ <;>
-      (unfold Gsr.write_on; simp [Gsr.write_square, Gsr.write_nr10, zero2, zero3, zero4]; split <;> rfl)
+      (obtain ⟨scd, shadow, nr0, neg⟩ := sw; cases neg <;> rfl)
   | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ | 8, _ | 9, _ => exact ⟨rfl, rfl, rfl, rfl⟩
   | 10, _ | 11, _ | 12, _ | 13, _ | 14, _ | 15, _ => exact ⟨rfl, rfl, rfl, rfl⟩
   | 16, _ | 17, _ | 18, _ | 19, _ | 20, _ | 21, _ => exact ⟨rfl, rfl, rfl, rfl⟩
@@ -242,7 +242,8 @@ theorem Gsr.write_zeros_regs (n : Nat) : ∀ (g : Gsr) (a i : Nat) (hi : i < 0x3
   induction n with
   | zero =>
     intro g a i hi _
-    rw [if_neg (by omega)]
+    have c : ¬ (a ≤ i ∧ i < a + 0) := fun ⟨c1, c2⟩ => Nat.lt_irrefl i (Nat.lt_of_lt_of_le c2 c1)
+    rw [if_neg c]
     rfl
   | succ n ih =>
     intro g a i hi h
@@ -256,10 +257,14 @@ theorem Gsr.write_zeros_regs (n : Nat) : ∀ (g : Gsr) (a i : Nat) (hi : i < 0x3
     rw [ih _ (a + 1) i hi (by omega), one]
     by_cases c : a = i
     · subst c
-      rw [if_neg (by omega), if_pos rfl, if_pos (by omega)]
+      have c1 : ¬ (a + 1 ≤ a ∧ a < a + 1 + n) := fun ⟨x, _⟩ => Nat.not_succ_le_self a x
+      rw [if_neg c1, if_pos rfl, if_pos ⟨Nat.le_refl a, by omega⟩]
     · by_cases d : a + 1 ≤ i ∧ i < a + 1 + n
-      · rw [if_pos d, if_pos (by omega)]
-      · rw [if_neg d, if_neg c, if_neg (by omega)]
+      · rw [if_pos d, if_pos ⟨by have := d.1; omega, by have := d.2; omega⟩]
+      · have e : ¬ (a ≤ i ∧ i < a + (n + 1)) := by
+          intro ⟨x, y⟩
+          exact d ⟨Nat.lt_of_le_of_ne x c, by rw [Nat.add_right_comm]; exact y⟩
+        rw [if_neg d, if_neg c, if_neg e]
 
 /-- NR52 = 0 on a powered unit: the writes of 0 to NR10-NR51. -/
 theorem Gsr.write_zeros_spec (g : Gsr) :
@@ -448,7 +453,19 @@ theorem Gsr.write_zeros_spec (g : Gsr) :
       exact ⟨rfl, o.2, rfl, rfl⟩
     have a4 : g4.ch4.master = g3.ch4.master ∧ g4.ch4.env = g3.ch4.env
         ∧ g4.ch4.length = g3.ch4.length ∧ g4.ch4.nr4 = g3.ch4.nr4 := by
-      rw [← h4, (c g3 18 (by decide)).2.2.2]; exact ⟨rfl, rfl, rfl, rfl⟩
+      rw [← h4, (c g3 18 (by decide)).2.2.2]
+      show (g3.write_noise 18 0).ch4.master = _ ∧ (g3.write_noise 18 0).ch4.env = _
+        ∧ (g3.write_noise 18 0).ch4.length = _ ∧ (g3.write_noise 18 0).ch4.nr4 = _
+      have keep : ∀ x : Noise, x.shift.master = x.master ∧ x.shift.env = x.env
+          ∧ x.shift.length = x.length ∧ x.shift.nr4 = x.nr4 := by
+        intro x
+        unfold Noise.shift
+        split <;> exact ⟨rfl, rfl, rfl, rfl⟩
+      unfold Gsr.write_noise
+      dsimp only
+      split
+      · exact ⟨(keep _).1, (keep _).2.1, (keep _).2.2.1, (keep _).2.2.2⟩
+      · exact ⟨rfl, rfl, rfl, rfl⟩
     have c2 : g2.cc = g1.cc := by rw [← h2]; exact cc g1 16 (by decide)
     have c3 : g3.cc = g1.cc := by rw [← h3, ← c2]; exact cc g2 17 (by decide)
     have c4 : g4.cc = g1.cc := by rw [← h4, ← c3]; exact cc g3 18 (by decide)
@@ -467,7 +484,9 @@ theorem Gsr.write_zeros_spec (g : Gsr) :
     · show g4.ch4.env.nr2 = 0
       rw [a4.2.1]; exact a3.2.1
     · show (g4.ch4.length.write_nr4 g4.ch4.nr4 0 0x3F g4.cc).1 = { cd := OFF, count := 64 }
-      rw [a4.2.2.1, a3.2.2.1, a2, c4]
+      have l : g4.ch4.length = g1.ch4.length.write_nr1 0 0x3F g1.ch4.nr4 g1.cc := by
+        rw [a4.2.2.1, a3.2.2.1, a2]
+      rw [l, c4]
       exact Length.filled _ _ _ _ _ (Or.inl rfl)
   refine ⟨s1, s2, s3, s4, fun i hi => ?_⟩
   have h := Gsr.write_zeros_regs NR52 g 0 i hi (by decide)
@@ -476,17 +495,82 @@ theorem Gsr.write_zeros_spec (g : Gsr) :
   rw [n]
   by_cases c : i < 22
   · rw [if_pos ⟨by omega, by omega⟩, if_pos c]
-  · rw [if_neg (by omega), if_neg c]
+  · have e : ¬ (0 ≤ i ∧ i < 0 + 22) := fun ⟨_, y⟩ => c (by omega)
+    rw [if_neg e, if_neg c]
+
+theorem Gsr.write_on_zero_cgb (g : Gsr) (r : Nat) (hr : r < 22) : (g.write_on r 0).cgb = g.cgb := by
+  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
+  match r, hr with
+  | 0, _ => obtain ⟨scd, shadow, nr0, neg⟩ := sw; cases neg <;> rfl
+  | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ | 8, _ | 9, _ => rfl
+  | 10, _ | 11, _ | 12, _ | 13, _ | 14, _ | 15, _ => rfl
+  | 16, _ | 17, _ | 18, _ | 19, _ | 20, _ | 21, _ => rfl
+  | n + 22, h => exact absurd h (by omega)
+
+theorem Gsr.write_zeros_cgb (n : Nat) : ∀ (g : Gsr) (a : Nat), a + n ≤ 22 →
+    (g.write_zeros a n).cgb = g.cgb := by
+  induction n with
+  | zero => intro g a _; rfl
+  | succ n ih =>
+    intro g a h
+    show ((g.write_on a 0).write_zeros (a + 1) n).cgb = _
+    rw [ih _ (a + 1) (by omega), Gsr.write_on_zero_cgb g a (by omega)]
+
+/-- A silenced channel's counter after `power_off`: 0 on a CGB, what it held on a DMG. -/
+def kept (cgb : Bool) (now : UInt16) : Length := { cd := OFF, count := if cgb then 0 else now }
+
+theorem Gsr.power_off_spec (g : Gsr) :
+    let g' := g.power_off
+    (g'.ch1.master = false ∧ g'.ch1.env.nr2 = 0
+        ∧ g'.ch1.length = kept g.cgb (g.ch1.length.remaining g.cc))
+      ∧ (g'.ch2.master = false ∧ g'.ch2.env.nr2 = 0
+        ∧ g'.ch2.length = kept g.cgb (g.ch2.length.remaining g.cc))
+      ∧ (g'.ch3.master = false ∧ g'.ch3.dac = false
+        ∧ g'.ch3.length = kept g.cgb (g.ch3.length.remaining g.cc))
+      ∧ (g'.ch4.master = false ∧ g'.ch4.env.nr2 = 0
+        ∧ g'.ch4.length = kept g.cgb (g.ch4.length.remaining g.cc))
+      ∧ g'.regs = (g.write_zeros 0 NR52).regs := by
+  have s := g.write_zeros_spec
+  have c : (g.write_zeros 0 NR52).cgb = g.cgb := Gsr.write_zeros_cgb NR52 g 0 (by decide)
+  dsimp only at s ⊢
+  unfold Gsr.power_off kept
+  dsimp only
+  generalize g.ch1.length.remaining g.cc = l1
+  generalize g.ch2.length.remaining g.cc = l2
+  generalize g.ch3.length.remaining g.cc = l3
+  generalize g.ch4.length.remaining g.cc = l4
+  generalize g.write_zeros 0 NR52 = z at s c ⊢
+  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ⟨cd1, p1, po1, du1, hi1, e1, ⟨lc1, ln1⟩, n41, m1, r1⟩,
+    ⟨cd2, p2, po2, du2, hi2, e2, ⟨lc2, ln2⟩, n42, m2, r2⟩, sw,
+    ⟨d3, n33, n43, ⟨lc3, ln3⟩, cd3, j3, po3, sh3, b3, m3⟩,
+    ⟨e4, ⟨lc4, ln4⟩, n34, rg4, cd4, lv4, n44, m4⟩⟩ := z
+  obtain ⟨⟨a1, b1, c1⟩, ⟨a2, b2, c2⟩, ⟨a3, b3', c3⟩, ⟨a4, b4, c4⟩, _⟩ := s
+  dsimp only at c a1 b1 c1 a2 b2 c2 a3 b3' c3 a4 b4 c4
+  injection c1 with x1 y1
+  injection c2 with x2 y2
+  injection c3 with x3 y3
+  injection c4 with x4 y4
+  subst c x1 y1 x2 y2 x3 y3 x4 y4
+  cases hc : g.cgb
+  · exact ⟨⟨a1, b1, rfl⟩, ⟨a2, b2, rfl⟩, ⟨a3, b3', rfl⟩, ⟨a4, b4, rfl⟩, rfl⟩
+  · exact ⟨⟨a1, b1, rfl⟩, ⟨a2, b2, rfl⟩, ⟨a3, b3', rfl⟩, ⟨a4, b4, rfl⟩, rfl⟩
 
 /-- **NR52 power-off.** Every channel stops with its DAC off, NR10-NR51 are 0, NR52 reads $70 and
-wave RAM is untouched. The length counters end at their maximum, **on the DMG too** (r717 writes
-0 to NRx1): they are not preserved across a power-off. -/
-theorem Gsr.power_off (g : Gsr) (v : UInt8) (hv : v &&& 0x80 = 0) (on : g.enabled = true) :
+wave RAM is untouched. A CGB's length counters are 0; a DMG's keep their values (gbdev wiki,
+"Gameboy sound hardware", "Differences"; Pan Docs, NR52). -/
+theorem Gsr.power_off_reg (g : Gsr) (v : UInt8) (hv : v &&& 0x80 = 0) (on : g.enabled = true) :
     let g' := g.write 0xFF26 v
     g'.enabled = false ∧ g'.read 0xFF26 = 0x70
-      ∧ g'.ch1.Silent ∧ g'.ch2.Silent ∧ g'.ch3.Silent ∧ g'.ch4.Silent
+      ∧ (g'.ch1.master = false ∧ g'.ch1.env.nr2 = 0
+        ∧ g'.ch1.length = kept g.cgb (g.ch1.length.remaining g.cc))
+      ∧ (g'.ch2.master = false ∧ g'.ch2.env.nr2 = 0
+        ∧ g'.ch2.length = kept g.cgb (g.ch2.length.remaining g.cc))
+      ∧ (g'.ch3.master = false ∧ g'.ch3.dac = false
+        ∧ g'.ch3.length = kept g.cgb (g.ch3.length.remaining g.cc))
+      ∧ (g'.ch4.master = false ∧ g'.ch4.env.nr2 = 0
+        ∧ g'.ch4.length = kept g.cgb (g.ch4.length.remaining g.cc))
       ∧ ∀ i, (hi : i < 0x30) → g'.regs[i] = if i < 0x16 then (0 : UInt8) else g.regs[i] := by
-  have w : g.write 0xFF26 v = { g.write_zeros 0 NR52 with enabled := false } := by
+  have w : g.write 0xFF26 v = { g.power_off with enabled := false } := by
     have c : ((decide ((0xFF26 : UInt16) < 0xFF10) || decide ((0xFF26 : UInt16) > 0xFF3F)) = true)
         = False := by apply eq_false; decide
     have r : ((0xFF26 : UInt16) - 0xFF10).toNat = 22 := by decide
@@ -500,10 +584,12 @@ theorem Gsr.power_off (g : Gsr) (v : UInt8) (hv : v &&& 0x80 = 0) (on : g.enable
     have ne : (false == g.enabled) = false := by rw [on]; rfl
     simp only [ne, Bool.false_eq_true, if_false]
   intro g'
-  have s := g.write_zeros_spec
-  have e : g' = { g.write_zeros 0 NR52 with enabled := false } := w
+  have s := g.power_off_spec
+  have rg : ∀ i, (hi : i < 0x30) → (g.write_zeros 0 NR52).regs[i]
+      = if i < 0x16 then (0 : UInt8) else g.regs[i] := (g.write_zeros_spec).2.2.2.2
+  have e : g' = { g.power_off with enabled := false } := w
   dsimp only at s
-  generalize g.write_zeros 0 NR52 = z at e s ⊢
+  generalize g.power_off = z at e s
   obtain ⟨cgb, ds, lu, dp, sk, cc, en', regs, ch1, ch2, sw, ch3, ch4⟩ := z
   have q : ∀ h : Gsr, h.enabled = false → h.read 0xFF26 = 0x70 := by
     intro h he
@@ -513,9 +599,17 @@ theorem Gsr.power_off (g : Gsr) (v : UInt8) (hv : v &&& 0x80 = 0) (on : g.enable
     rw [if_neg n, if_pos (by decide)]
     unfold Gsr.read_nr52
     simp [he]
-  have en : g'.enabled = false := by rw [e]
-  rw [e] at en ⊢
-  exact ⟨rfl, q _ rfl, s⟩
+  rw [e]
+  refine ⟨rfl, q _ rfl, s.1, s.2.1, s.2.2.1, s.2.2.2.1, fun i hi => ?_⟩
+  rw [← rg i hi]
+  exact congrArg (fun (v : Vector UInt8 0x30) => v[i]) s.2.2.2.2
+
+/-- A DMG counter that is not running comes through a power-off unchanged. -/
+theorem Length.remaining_stopped (l : Length) (cc : UInt16) (h : l.cd = OFF) :
+    l.remaining cc = l.count := by
+  unfold Length.remaining
+  have o : (l.cd != OFF) = false := by rw [h]; decide
+  simp only [o, Bool.false_eq_true, if_false]
 
 /-- NR52 power-on leaves the length counters as they are, so what a DMG was told while off stays. -/
 theorem Gsr.power_on_keeps_lengths (g : Gsr) :
@@ -536,7 +630,7 @@ theorem Length.until_toInt (count cc : UInt16) (h : count.toNat ≤ 256) :
     (Length.until_ count cc).toInt = count.toNat * 8192 - (cc.toNat % 8192 : Nat) := by
   have m : (cc &&& 0x1FFF).toNat = cc.toNat % 8192 := by
     have a : (0x1FFF : UInt16).toNat = 2 ^ 13 - 1 := rfl
-    rw [UInt16.toNat_and, a, Nat.and_two_pow_sub_one_eq_mod]
+    rw [UInt16.toNat_and, a, and_mask]
   have s : ∀ n : Fin 257, (Int32.ofNat n.val <<< 13).toInt = n.val * 8192 := by decide +kernel
   have s' := s ⟨count.toNat, by omega⟩
   dsimp only at s'
@@ -596,7 +690,7 @@ theorem expiry {S : Type} (f : S → S) (len : S → Length) (on : S → Bool)
   induction n with
   | zero =>
     intro s d _ hd _
-    refine ⟨?_, fun h => by omega⟩
+    refine ⟨?_, fun h => absurd h (Nat.not_le_of_gt (by assumption))⟩
     show on s = (on s && decide (0 < d))
     simp [hd]
   | succ n ih =>
@@ -616,9 +710,9 @@ theorem expiry {S : Type} (f : S → S) (len : S → Length) (on : S → Bool)
       have h' : (len (f s)).cd.toInt = (d - 1 : Nat) := by rw [hl, st.1]; exact st.2
       have o : on (f s) = on s := by rw [ho, st.1]; rfl
       have i := ih (f s) (d - 1) h' (by omega) (by omega)
-      refine ⟨?_, fun hn => i.2 (by omega)⟩
+      refine ⟨?_, fun hn => i.2 (Nat.sub_le_iff_le_add.mpr hn)⟩
       rw [i.1, o]
-      have : (n < d - 1) = (n + 1 < d) := by apply propext; omega
+      have : (n < d - 1) = (n + 1 < d) := propext Nat.lt_sub_iff_add_lt
       simp only [this]
 
 theorem Gsr.step_square1_others (g : Gsr) :
@@ -776,15 +870,8 @@ theorem Gsr.length_ch4 (g : Gsr) (n d : Nat) (h : g.ch4.length.cd.toInt = d) (hd
   have l : ∀ s : Noise, s.ticked.length = s.length.step.1 ∧
       s.ticked.master = if s.length.step.2 then false else s.master := by
     intro s
-    have k := (Noise.gen1_keeps s).2
-    have m : s.gen1.master = s.master := by
-      unfold Noise.gen1
-      dsimp only
-      split
-      · split
-        · exact (Noise.shift_keeps _).2.1
-        · rfl
-      · rfl
+    have k := (Noise.gen1_keeps s).2.1
+    have m := (Noise.gen1_keeps s).2.2
     unfold Noise.ticked
     dsimp only
     rw [k]
@@ -848,8 +935,10 @@ theorem Gsr.ticks_steps (n : Nat) (g : Gsr) (hs : g.skip = 0) :
   | zero => rfl
   | succ n ih =>
     have e : g.ticks (2 * (n + 1)) = g.tick.tick.ticks (2 * n) := rfl
+    have e2 : g.steps (n + 1) = g.step.steps n := rfl
     have s := (Gsr.step_keeps_dots g).2
-    rw [e, Gsr.ticks_two g hs, ih _ (by exact s.trans hs)]
+    rw [e, Gsr.ticks_two g hs, e2]
+    generalize g.step = y at s ⊢
     have d : ∀ (m : Nat) (x : Gsr) (p : Bool),
         ({ x with dot_phase := p } : Gsr).steps m = { x.steps m with dot_phase := p } := by
       intro m
@@ -869,8 +958,7 @@ theorem Gsr.ticks_steps (n : Nat) (g : Gsr) (hs : g.skip = 0) :
           rw [k]
         show ({ x with dot_phase := p } : Gsr).step.steps m = { x.step.steps m with dot_phase := p }
         rw [q, ih2]
-    rw [d]
-    rfl
+    rw [ih { y with dot_phase := g.dot_phase } (s.trans hs), d]
 
 /-- **The frame sequencer's period** is $10000 dots ($8000 APU steps, 1/64 s): after that many
 ticks with no write the clock is back, and after fewer steps it is not. -/
@@ -920,52 +1008,79 @@ theorem Gsr.WF_trigger_sweep {g : Gsr} (w : g.WF) : g.trigger_sweep.WF := by
     split <;> exact ⟨by simpa [Gsr.WF] using w.1, w.2⟩
   · split <;> exact ⟨w.1, w.2⟩
 
+theorem Gsr.WF_of_pos (h : Gsr) (a : 0 < h.ch1.period.toNat) (b : 0 < h.ch2.period.toNat) : h.WF := ⟨a, b⟩
+
+theorem Gsr.WF_write_nr10 {g : Gsr} (w : g.WF) (v : UInt8) : (g.write_nr10 v).WF := by
+  unfold Gsr.write_nr10
+  dsimp only
+  split
+  · exact Gsr.WF_of_pos _ w.1 w.2
+  · exact Gsr.WF_of_pos _ w.1 w.2
+
+theorem Gsr.WF_write_nr14 {g : Gsr} (w : g.WF) (v : UInt8) : (g.write_nr14 v).WF := by
+  have w2 := w.2
+  have k := Square.write_duty_nr4_pos (g.ch1.write_length_nr4 v g.cc) v g.cc g.trigger_phase
+    (g.ch1.write_length_nr4 v g.cc).master
+  unfold Gsr.write_nr14
+  dsimp only
+  generalize Square.write_duty_nr4 (g.ch1.write_length_nr4 v g.cc) v g.cc g.trigger_phase
+    (g.ch1.write_length_nr4 v g.cc).master = t at k ⊢
+  split
+  · apply Gsr.WF_trigger_sweep
+    generalize (Envelope.trigger t.env g.cc) = r
+    obtain ⟨e, off⟩ := r
+    exact ⟨k, w2⟩
+  · exact ⟨k, w2⟩
+
+theorem Gsr.WF_write_nr24 {g : Gsr} (w : g.WF) (v : UInt8) : (g.write_nr24 v).WF := by
+  have w1 := w.1
+  unfold Gsr.write_nr24
+  dsimp only
+  have k := fun (s : Square) on => Square.write_duty_nr4_pos s v g.cc g.trigger_phase on
+  split
+  · generalize (Envelope.trigger _ g.cc) = r
+    obtain ⟨e, off⟩ := r
+    exact ⟨w1, k _ _⟩
+  · exact ⟨w1, k _ _⟩
+
 theorem Gsr.WF_write_square {g : Gsr} (w : g.WF) (reg : Nat) (v : UInt8) : (g.write_square reg v).WF := by
-  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
   unfold Gsr.write_square
   dsimp only
   split
-  · unfold Gsr.write_nr10
-    dsimp only
-    split <;> exact ⟨w.1, w.2⟩
-  · exact ⟨w.1, w.2⟩
-  · exact ⟨w.1, w.2⟩
-  · exact ⟨Square.write_nr3_pos _ _, w.2⟩
-  · unfold Gsr.write_nr14
-    dsimp only
-    split
-    · refine Gsr.WF_trigger_sweep ⟨?_, w.2⟩
-      exact Square.write_duty_nr4_pos _ _ _ _ _
-    · exact ⟨Square.write_duty_nr4_pos _ _ _ _ _, w.2⟩
-  · exact ⟨w.1, w.2⟩
-  · exact ⟨w.1, w.2⟩
-  · exact ⟨w.1, Square.write_nr3_pos _ _⟩
-  · unfold Gsr.write_nr24
-    dsimp only
-    split <;> exact ⟨w.1, Square.write_duty_nr4_pos _ _ _ _ _⟩
+  · exact Gsr.WF_write_nr10 w _
+  · exact Gsr.WF_of_pos _ w.1 w.2
+  · exact Gsr.WF_of_pos _ w.1 w.2
+  · exact Gsr.WF_of_pos _ (Square.write_nr3_pos _ _) w.2
+  · exact Gsr.WF_write_nr14 w _
+  · exact Gsr.WF_of_pos _ w.1 w.2
+  · exact Gsr.WF_of_pos _ w.1 w.2
+  · exact Gsr.WF_of_pos _ w.1 (Square.write_nr3_pos _ _)
+  · exact Gsr.WF_write_nr24 w _
   · exact w
 
 theorem Gsr.same_write_wave (g : Gsr) (reg : Nat) (v : UInt8) : g.SamePeriods (g.write_wave reg v) := by
-  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
-  have cor : ∀ h : Gsr, h.SamePeriods h.corrupt_wave_ram := by
+  have cor : ∀ h : Gsr, h.corrupt_wave_ram.ch1 = h.ch1 ∧ h.corrupt_wave_ram.ch2 = h.ch2 := by
     intro h
     unfold Gsr.corrupt_wave_ram
     dsimp only
-    split <;> exact ⟨rfl, rfl⟩
+    split
+    · exact ⟨rfl, rfl⟩
+    · simp [Id.run]
+      exact ⟨rfl, rfl⟩
+  have nr34 : g.SamePeriods (g.write_nr34 v) := by
+    unfold Gsr.write_nr34 Gsr.SamePeriods
+    dsimp only
+    repeat' split
+    all_goals first
+      | exact ⟨rfl, rfl⟩
+      | exact ⟨by rw [(cor _).1], by rw [(cor _).2]⟩
   unfold Gsr.write_wave
   split
   · exact ⟨rfl, rfl⟩
   · exact ⟨rfl, rfl⟩
   · exact ⟨rfl, rfl⟩
   · exact ⟨rfl, rfl⟩
-  · unfold Gsr.write_nr34
-    dsimp only
-    split
-    · exact ⟨rfl, rfl⟩
-    · dsimp only
-      split
-      · exact ⟨(cor _).1, (cor _).2⟩
-      · exact ⟨rfl, rfl⟩
+  · exact nr34
   · exact ⟨rfl, rfl⟩
 
 theorem Gsr.same_write_noise (g : Gsr) (reg : Nat) (v : UInt8) : g.SamePeriods (g.write_noise reg v) := by
@@ -1017,6 +1132,17 @@ theorem Gsr.WF_write_zeros (n : Nat) : ∀ (g : Gsr) (reg : Nat), g.WF → (g.wr
   | zero => intro g reg w; exact w
   | succ n ih => intro g reg w; exact ih _ _ (Gsr.WF_write_on w reg 0)
 
+theorem Gsr.WF_power_off {g : Gsr} (w : g.WF) : g.power_off.WF := by
+  have a := Gsr.WF_write_zeros NR52 g 0 w
+  unfold Gsr.power_off
+  dsimp only
+  generalize g.ch1.length.remaining g.cc = l1
+  generalize g.ch2.length.remaining g.cc = l2
+  generalize g.ch3.length.remaining g.cc = l3
+  generalize g.ch4.length.remaining g.cc = l4
+  generalize g.write_zeros 0 NR52 = x at a ⊢
+  split <;> exact ⟨a.1, a.2⟩
+
 theorem Gsr.WF_write {g : Gsr} (w : g.WF) (addr : UInt16) (v : UInt8) : (g.write addr v).WF := by
   unfold Gsr.write
   split
@@ -1031,21 +1157,40 @@ theorem Gsr.WF_write {g : Gsr} (w : g.WF) (addr : UInt16) (v : UInt8) : (g.write
     · dsimp only
       split
       · exact ⟨w.1, w.2⟩
-      · have a := Gsr.WF_write_zeros NR52 g 0 w
-        generalize g.write_zeros 0 NR52 = x at a ⊢
+      · have a := Gsr.WF_power_off w
+        generalize g.power_off = x at a ⊢
         exact ⟨a.1, a.2⟩
   split
   · exact Gsr.WF_write_on w _ _
   · exact Gsr.WF_write_off w _ _
 
 theorem Gsr.WF_power_on (cgb : Bool) (wave : Vector UInt8 16) : (Gsr.power_on cgb wave).WF := by
-  unfold Gsr.WF Gsr.power_on Square.power_on
-  exact ⟨by decide, by decide⟩
+  have a : 0 < Square.power_on.period.toNat := by decide
+  exact ⟨a, a⟩
 
-theorem Gsr.WF_post_boot (cgb : Bool) : (Gsr.post_boot cgb).WF := by
-  unfold Gsr.post_boot
-  exact Gsr.WF_write (Gsr.WF_write (Gsr.WF_write (Gsr.WF_write (Gsr.WF_write (Gsr.WF_write
-    (Gsr.WF_write (Gsr.WF_power_on _ _) _ _) _ _) _ _) _ _) _ _) _ _) _ _
+theorem Gsr.WF_boot_handover {g : Gsr} (w : g.WF) : g.boot_handover.WF := by
+  have a := Gsr.WF_write (Gsr.WF_write (Gsr.WF_write (Gsr.WF_write (Gsr.WF_write (Gsr.WF_write
+    (Gsr.WF_write w 0xFF26 0x80) 0xFF11 0x80) 0xFF12 0xF3) 0xFF25 0xF3) 0xFF24 0x77) 0xFF13 0xC1)
+    0xFF14 0x87
+  unfold Gsr.boot_handover
+  dsimp only
+  generalize ((((((g.write 0xFF26 0x80).write 0xFF11 0x80).write 0xFF12 0xF3).write 0xFF25 0xF3
+    ).write 0xFF24 0x77).write 0xFF13 0xC1).write 0xFF14 0x87 = x at a ⊢
+  split
+  · exact ⟨a.1, a.2⟩
+  · exact ⟨a.1, a.2⟩
+
+theorem Gsr.WF_post_boot (cgb : Bool) : (Gsr.post_boot cgb).WF :=
+  Gsr.WF_boot_handover (Gsr.WF_power_on _ _)
+
+/-- **Channel 1 is silent at the boot ROM's hand-over**: still on, with volume 0. -/
+theorem Gsr.handover_silent (g : Gsr) :
+    g.boot_handover.ch1.env.volume = 0 ∧ g.boot_handover.ch1.env.cd = OFF := by
+  unfold Gsr.boot_handover
+  dsimp only
+  generalize ((((((g.write 0xFF26 0x80).write 0xFF11 0x80).write 0xFF12 0xF3).write 0xFF25 0xF3
+    ).write 0xFF24 0x77).write 0xFF13 0xC1).write 0xFF14 0x87 = x
+  split <;> exact ⟨rfl, rfl⟩
 
 /-- What the console does to the unit. -/
 inductive Op where

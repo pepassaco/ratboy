@@ -1,0 +1,257 @@
+#![dialect(Rust)]
+//! The operation interpreter shared by `ppucheck` (main.rt) and `ppucapture` (capture.rt): reads
+//! one case header or one operation of the ppucheck input format (main.rt) and applies it to the
+//! PPU, writing its result fields and the state line.
+
+use ppu::{Ppu, Video};
+
+pub struct Cursor {
+    pub buf: Vec<u8>,
+    pub pos: usize,
+}
+
+pub fn read_u8(cur: &mut Cursor) -> u8 {
+    if cur.pos >= cur.buf.len() {
+        return 0;
+    }
+    let b = cur.buf[cur.pos];
+    cur.pos += 1;
+    b
+}
+
+pub fn read_u16(cur: &mut Cursor) -> u16 {
+    let lo = read_u8(cur);
+    let hi = read_u8(cur);
+    (lo as u16) | ((hi as u16) << 8)
+}
+
+/// FNV-1a, 64 bits.
+pub fn fnv(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for i in 0..bytes.len() {
+        h = h ^ (bytes[i] as u64);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn b01(b: bool) -> u8 {
+    if b { 1 } else { 0 }
+}
+
+fn hex(out: &mut String, b: u8) {
+    out.push_str(&format!("{:02x}", b));
+}
+
+/// The PPU at the start of a case (header after the magic): `(ppu, cgb, verbose, count)`.
+pub fn start(cur: &mut Cursor) -> (Ppu, bool, bool, u16) {
+    let kind = read_u8(cur);
+    let cgb = read_u8(cur) != 0;
+    let compat = read_u8(cur) != 0;
+    let ly = read_u8(cur);
+    let dot = read_u16(cur);
+    let verbose = read_u8(cur) != 0;
+    let count = read_u16(cur);
+    let p = if kind == 1 { Ppu::post_boot(cgb, compat, ly, dot) } else { Ppu::power_on(cgb) };
+    (p, cgb, verbose, count)
+}
+
+fn save_load(cur: &mut Cursor, out: &mut String, p: &mut Ppu, cgb: bool) {
+    let at = read_u16(cur) as usize;
+    let byte = read_u8(cur);
+    let len = read_u16(cur) as usize;
+    let mut bytes: Vec<u8> = Vec::new();
+    p.save_state(&mut bytes);
+    if at < bytes.len() {
+        bytes[at] = byte;
+    }
+    while bytes.len() > len {
+        let _ = bytes.pop();
+    }
+    let mut other = Ppu::power_on(cgb);
+    let mut pos = 0usize;
+    let ok = other.load_state(&bytes, &mut pos);
+    out.push_str(&format!(" {} {}", b01(ok), pos));
+    if ok {
+        *p = other;
+    }
+}
+
+fn load_palettes(cur: &mut Cursor, p: &mut Ppu) {
+    let mut bg = [0u8; 64];
+    let mut obj = [0u8; 64];
+    for i in 0..64 {
+        bg[i] = read_u8(cur);
+    }
+    for i in 0..64 {
+        obj[i] = read_u8(cur);
+    }
+    p.load_palettes(&bg, &obj);
+}
+
+fn load_extra(cur: &mut Cursor, p: &mut Ppu) {
+    let mut b = [0u8; 96];
+    for i in 0..96 {
+        b[i] = read_u8(cur);
+    }
+    p.load_extra_oam(&b);
+}
+
+/// Operations 0-12.
+fn op_low(code: u8, cur: &mut Cursor, out: &mut String, p: &mut Ppu, v: &mut Video) {
+    match code {
+        0 => {
+            let addr = read_u16(cur);
+            let value = read_u8(cur);
+            p.write(addr, value);
+        }
+        1 => {
+            let n = read_u16(cur);
+            for _ in 0..(n as u32) {
+                p.dot(v);
+            }
+        }
+        2 => {
+            let n = read_u16(cur);
+            p.catch_up(n as u64, v);
+        }
+        3 => {
+            let addr = read_u16(cur);
+            out.push_str(&format!(" {}", p.read(addr)));
+        }
+        4 => {
+            let addr = read_u16(cur);
+            out.push_str(&format!(" {}", p.peek(addr)));
+        }
+        5 => {
+            let b = read_u8(cur) != 0;
+            p.set_render(b);
+        }
+        6 => {
+            let b = read_u8(cur) != 0;
+            p.set_oam_dma(b);
+        }
+        7 => {
+            let i = read_u8(cur);
+            let value = read_u8(cur);
+            p.dma_write(i, value);
+        }
+        8 => {
+            let off = read_u16(cur);
+            let value = read_u8(cur);
+            p.vram_dma_write(off, value);
+        }
+        9 => {
+            let b = read_u8(cur) != 0;
+            p.set_compat(b);
+        }
+        10 => {
+            let b = read_u8(cur) != 0;
+            p.set_double_speed(b);
+        }
+        11 => {
+            let b = read_u8(cur) != 0;
+            p.set_halted(b);
+        }
+        _ => p.enable_hdma(),
+    }
+}
+
+/// Operations 13-25 (codes above 25 do nothing and take no argument).
+fn op_high(code: u8, cur: &mut Cursor, out: &mut String, p: &mut Ppu, v: &mut Video, cgb: bool) {
+    match code {
+        13 => p.disable_hdma(),
+        14 => {
+            let addr = read_u16(cur);
+            let kind = read_u8(cur);
+            p.oam_bug(addr, kind);
+        }
+        15 => {
+            let n = read_u8(cur);
+            p.sync_ahead(n, v);
+        }
+        16 => {
+            let due = p.irq_cc();
+            let bits = p.irq_lines();
+            out.push_str(&format!(" {} {}", due, bits));
+        }
+        17 => {
+            let r = p.take_hdma_request();
+            out.push_str(&format!(" {}", b01(r)));
+        }
+        18 => {
+            let r = p.hdma_period();
+            out.push_str(&format!(" {}", b01(r)));
+        }
+        19 => {
+            let r = p.stat_mode();
+            out.push_str(&format!(" {}", r));
+        }
+        20 => {
+            let r = p.oam_read_blocked();
+            out.push_str(&format!(" {}", b01(r)));
+        }
+        21 => {
+            let r = p.oam_write_blocked();
+            out.push_str(&format!(" {}", b01(r)));
+        }
+        22 => load_palettes(cur, p),
+        23 => load_extra(cur, p),
+        24 => save_load(cur, out, p, cgb),
+        25 => {
+            let n = read_u16(cur);
+            let mut bits: u8 = 0;
+            for _ in 0..(n as u32) {
+                p.dot(v);
+                bits = bits | p.irq_lines();
+            }
+            out.push_str(&format!(" {}", bits));
+        }
+        _ => {}
+    }
+}
+
+/// Reads and applies one operation; writes `<code> <results>`.
+pub fn op(cur: &mut Cursor, out: &mut String, p: &mut Ppu, v: &mut Video, cgb: bool) {
+    let code = read_u8(cur);
+    out.push_str(&format!("{}", code));
+    if code <= 12 {
+        op_low(code, cur, out, p, v);
+    } else {
+        op_high(code, cur, out, p, v, cgb);
+    }
+}
+
+const PEEKS: [u16; 17] = [
+    0xFF40, 0xFF41, 0xFF42, 0xFF43, 0xFF44, 0xFF45, 0xFF46, 0xFF47, 0xFF48, 0xFF49, 0xFF4A, 0xFF4B,
+    0xFF4F, 0xFF68, 0xFF69, 0xFF6A, 0xFF6B,
+];
+
+/// ` | <signals> | <hashes> | <registers>[ | <saved state>]` and the newline.
+pub fn state(out: &mut String, p: &Ppu, v: &Video, verbose: bool) {
+    let mut saved: Vec<u8> = Vec::new();
+    p.save_state(&mut saved);
+    let mut key: Vec<u8> = Vec::new();
+    p.key(&mut key);
+    let mut frame: Vec<u8> = Vec::new();
+    for i in 0..v.frame.len() {
+        frame.push((v.frame[i] & 0xFF) as u8);
+        frame.push((v.frame[i] >> 8) as u8);
+    }
+    out.push_str(&format!(
+        " | {} {} {} {} {} {} {} {} {} | {:016x} {:016x} {:016x} {} | ",
+        p.cc, p.irq, p.irq_cc(), b01(p.hblank_started()), b01(p.vblank_started()),
+        b01(p.hdma_enabled()), b01(p.lcd_on()), p.next_event_cc(), p.next_mode1_irq_time(),
+        fnv(&saved), fnv(&key), fnv(&frame), v.pixels
+    ));
+    for i in 0..PEEKS.len() {
+        hex(out, p.peek(PEEKS[i]));
+    }
+    if verbose {
+        out.push_str(" | ");
+        for i in 0..saved.len() {
+            hex(out, saved[i]);
+        }
+    }
+    out.push('\n');
+}

@@ -40,6 +40,8 @@ impl Mbc3 {
         self.select = 0;
         if self.r717 {
             self.rtc.reset_r717();
+        } else {
+            self.rtc.armed = false;
         }
     }
 
@@ -60,9 +62,12 @@ impl Mbc3 {
                     if self.r717 {
                         self.rtc.latch_r717(v);
                     } else {
-                        // Any write latches (SameBoy), not only the 0-then-1 sequence that
-                        // Pan Docs describes. UNPINNED.
-                        self.rtc.latch();
+                        // Only a $00 write followed by $01 latches (Pan Docs "MBC3", "Latch
+                        // Clock Data"; TCAGBD, MBC3). `armed`: the last write here was $00.
+                        if self.rtc.armed && v == 0x01 {
+                            self.rtc.latch();
+                        }
+                        self.rtc.armed = v == 0x00;
                     }
                 }
             }

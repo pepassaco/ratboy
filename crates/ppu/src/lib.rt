@@ -69,7 +69,9 @@ impl Video {
         Video { frame: vec![0u16; 23040], pixels: 0 }
     }
 
-    pub fn put(&mut self, x: u32, y: u32, color: u16) {
+    pub fn put(&mut self, x: u32, y: u32, color: u16)
+        ensures { specs.video_abs.video self.new ≡ specs.video.video_put (specs.video_abs.video self.old) x y color }
+    {
         if (x as usize) < WIDTH && (y as usize) < HEIGHT {
             let i = (y as usize) * WIDTH + (x as usize);
             self.frame[i] = color;
@@ -486,7 +488,12 @@ impl Ppu {
     }
 
     /// Recomputes `ev_next` after anything that may have moved an event.
-    pub fn refresh_ev_next(&mut self) {
+    pub fn refresh_ev_next(&mut self)
+        ensures {
+            specs.ppu_abs.ppu self.new ≡ record (specs.ppu_abs.ppu self.old) {
+                core = specs.port.refresh_ev_next (specs.ppu_abs.core self.old) }
+        }
+    {
         let mut m = self.ev_ly;
         let mut i: usize = 0;
         while i < NUM_EVENTS {
@@ -499,7 +506,12 @@ impl Ppu {
     }
 
     /// Queues a pixel for the next `flush`.
-    pub fn push_pixel(&mut self, x: u32, y: u32, color: u16) {
+    pub fn push_pixel(&mut self, x: u32, y: u32, color: u16)
+        ensures {
+            specs.ppu_abs.ppu self.new ≡ record (specs.ppu_abs.ppu self.old) {
+                core = specs.port.push_pixel (specs.ppu_abs.core self.old) x y color }
+        }
+    {
         if (self.pend_n as usize) < 32 {
             let i = self.pend_n as usize;
             self.pend_px[i] = (x as u64) | ((y as u64) << 8) | ((color as u64) << 16);
@@ -508,7 +520,14 @@ impl Ppu {
     }
 
     /// Hands the queued pixels to `video`.
-    pub fn flush(&mut self, video: &mut Video) {
+    pub fn flush(&mut self, video: &mut Video)
+        ensures {
+            (specs.ppu_abs.ppu self.new ≡ record (specs.ppu_abs.ppu self.old) {
+                core = specs.port.flush (specs.ppu_abs.core self.old) })
+            × (specs.video_abs.video video.new
+                ≡ specs.port.flush_result (specs.ppu_abs.core self.old) (specs.video_abs.video video.old))
+        }
+    {
         let mut i: usize = 0;
         while i < (self.pend_n as usize) {
             let v = self.pend_px[i];
@@ -528,17 +547,31 @@ impl Ppu {
         self.flush(video);
     }
 
-    pub fn is_cgb(&self) -> bool {
+    pub fn is_cgb(&self) -> bool
+        ensures {
+            result ≡ self.now.cgb
+        }
+    {
         self.cgb
     }
 
     /// The machine clock (Gambatte cycles).
-    pub fn cc(&self) -> u64 {
+    pub fn cc(&self) -> u64
+        ensures {
+            result ≡ self.now.cc
+        }
+    {
         self.cc
     }
 
     /// IF bits (bit 0 VBlank, bit 1 STAT) requested since the last call; clears them.
-    pub fn irq_lines(&mut self) -> u8 {
+    pub fn irq_lines(&mut self) -> u8
+        ensures {
+            (result ≡ self.old.irq)
+            × (specs.ppu_abs.ppu self.new ≡ record (specs.ppu_abs.ppu self.old) {
+                core = specs.port.ppu_irq_lines (specs.ppu_abs.core self.old) })
+        }
+    {
         let bits = self.irq;
         self.irq = 0;
         self.irq_time = DISABLED;
@@ -547,17 +580,31 @@ impl Ppu {
 
     /// The due time (Gambatte cycles) of the earliest interrupt in `irq_lines`, for Gambatte's
     /// `flagIrq(bit, cc)` (the CPU may not take it before that time).
-    pub fn irq_cc(&self) -> u64 {
+    pub fn irq_cc(&self) -> u64
+        ensures {
+            result ≡ self.now.irq_time
+        }
+    {
         self.irq_time
     }
 
     /// An HBlank-DMA request was raised in the last dot (or by a write since).
-    pub fn hblank_started(&self) -> bool {
+    pub fn hblank_started(&self) -> bool
+        ensures {
+            result ≡ specs.port.ppu_hblank_started (specs.ppu_abs.core self.now)
+        }
+    {
         self.hblank_edge || self.hdma_request
     }
 
     /// Returns and clears the pending HBlank-DMA request (Gambatte `flagHdmaReq`).
-    pub fn take_hdma_request(&mut self) -> bool {
+    pub fn take_hdma_request(&mut self) -> bool
+        ensures {
+            (result ≡ self.old.hdma_request)
+            × (specs.ppu_abs.ppu self.new ≡ record (specs.ppu_abs.ppu self.old) {
+                core = specs.port.ppu_take_hdma (specs.ppu_abs.core self.old) })
+        }
+    {
         let r = self.hdma_request;
         self.hdma_request = false;
         r
@@ -565,7 +612,11 @@ impl Ppu {
 
     /// The VBlank interrupt event ran in the last dot, or a frame's worth of cycles passed with the
     /// LCD off.
-    pub fn vblank_started(&self) -> bool {
+    pub fn vblank_started(&self) -> bool
+        ensures {
+            result ≡ self.now.vblank_edge
+        }
+    {
         self.vblank_edge
     }
 
@@ -574,12 +625,21 @@ impl Ppu {
         self.ev[EV_M1IRQ]
     }
 
-    pub fn lcd_on(&self) -> bool {
+    pub fn lcd_on(&self) -> bool
+        ensures {
+            result ≡ specs.port.ppu_lcd_on (specs.ppu_abs.core self.now)
+        }
+    {
         self.lcdc & 0x80 != 0
     }
 
     /// OAM DMA writes OAM[index], ignoring blocking.
-    pub fn dma_write(&mut self, index: u8, v: u8) {
+    pub fn dma_write(&mut self, index: u8, v: u8)
+        ensures {
+            specs.ppu_abs.ppu self.new ≡ record (specs.ppu_abs.ppu self.old) {
+                core = specs.port.ppu_dma_write (specs.ppu_abs.core self.old) index v }
+        }
+    {
         if (index as usize) < 160 {
             self.oam[index as usize] = v;
         }
@@ -605,7 +665,12 @@ impl Ppu {
     }
 
     /// HDMA/GDMA writes a byte to VRAM in the bank VBK selects, ignoring blocking.
-    pub fn vram_dma_write(&mut self, offset: u16, v: u8) {
+    pub fn vram_dma_write(&mut self, offset: u16, v: u8)
+        ensures {
+            specs.ppu_abs.ppu self.new ≡ record (specs.ppu_abs.ppu self.old) {
+                core = specs.port.ppu_vram_write (specs.ppu_abs.core self.old) offset v }
+        }
+    {
         let base: usize = if self.vram_bank != 0 && self.vram.len() > 0x2000 { 0x2000 } else { 0 };
         let i = base + ((offset & 0x1FFF) as usize);
         self.vram[i] = v;
@@ -613,7 +678,12 @@ impl Ppu {
 
     /// At FF50: a CGB enters DMG compatibility mode if KEY0 bit 2 was set
     /// (`Memory::nontrivial_ff_write` case 0x50: `copyCgbPalettesToDmg`, `setCgbDmg(true)`).
-    pub fn set_compat(&mut self, on: bool) {
+    pub fn set_compat(&mut self, on: bool)
+        ensures {
+            specs.ppu_abs.ppu self.new ≡ record (specs.ppu_abs.ppu self.old) {
+                core = specs.port.set_compat (specs.ppu_abs.core self.old) on }
+        }
+    {
         if on && self.cgb {
             palette::copy_cgb_palettes_to_dmg(self);
             self.cgb_dmg = true;
@@ -647,15 +717,28 @@ impl Ppu {
         self.render = on;
     }
 
-    pub fn set_halted(&mut self, on: bool) {
+    pub fn set_halted(&mut self, on: bool)
+        ensures {
+            specs.ppu_abs.ppu self.new ≡ record (specs.ppu_abs.ppu self.old) {
+                core = specs.port.ppu_set_halted (specs.ppu_abs.core self.old) on }
+        }
+    {
         self.cpu_halted = on;
     }
 
     /// Kept for the console's interface; Gambatte's PPU does not change in STOP.
-    pub fn set_stopped(&mut self, _on: bool) {}
+    pub fn set_stopped(&mut self, _on: bool)
+        ensures {
+            self.new ≡ self.old
+        }
+    {}
 
     /// Kept for the console's interface; Gambatte's PPU does not see HDMA bytes.
-    pub fn set_hdma_in_progress(&mut self, _on: bool) {}
+    pub fn set_hdma_in_progress(&mut self, _on: bool)
+        ensures {
+            self.new ≡ self.old
+        }
+    {}
 
     /// HBlank DMA enabled by a write to FF55 (Gambatte `LCD::enableHdma`).
     pub fn enable_hdma(&mut self) {
@@ -664,12 +747,21 @@ impl Ppu {
     }
 
     /// HBlank DMA disabled (Gambatte `LCD::disableHdma`).
-    pub fn disable_hdma(&mut self) {
+    pub fn disable_hdma(&mut self)
+        ensures {
+            specs.ppu_abs.ppu self.new ≡ record (specs.ppu_abs.ppu self.old) {
+                core = specs.port.disable_hdma (specs.ppu_abs.core self.old) }
+        }
+    {
         self.ev[EV_HDMA] = DISABLED;
         self.refresh_ev_next();
     }
 
-    pub fn hdma_enabled(&self) -> bool {
+    pub fn hdma_enabled(&self) -> bool
+        ensures {
+            result ≡ specs.port.ppu_hdma_enabled (specs.ppu_abs.core self.now)
+        }
+    {
         self.ev[EV_HDMA] != DISABLED
     }
 
@@ -748,7 +840,12 @@ impl Ppu {
 
     /// Loads CGB palette RAM (a start without the boot ROM, or `PowerOn` contents) and refreshes
     /// the drawing palettes (Gambatte `refreshPalettes`).
-    pub fn load_palettes(&mut self, bg: &[u8], obj: &[u8]) {
+    pub fn load_palettes(&mut self, bg: &[u8], obj: &[u8])
+        ensures {
+            specs.ppu_abs.ppu self.new ≡ record (specs.ppu_abs.ppu self.old) {
+                core = specs.port.load_palettes (specs.ppu_abs.core self.old) bg.now obj.now }
+        }
+    {
         let mut i: usize = 0;
         while i < 64 {
             if i < bg.len() {
@@ -794,7 +891,12 @@ impl Ppu {
     }
 
     /// Loads FEA0-FEFF (`PowerOn`).
-    pub fn load_extra_oam(&mut self, bytes: &[u8]) {
+    pub fn load_extra_oam(&mut self, bytes: &[u8])
+        ensures {
+            specs.ppu_abs.ppu self.new ≡ record (specs.ppu_abs.ppu self.old) {
+                core = specs.port.load_extra_oam (specs.ppu_abs.core self.old) bytes.now }
+        }
+    {
         let mut i: usize = 0;
         while i < 96 && i < bytes.len() {
             self.extra_oam[i] = bytes[i];

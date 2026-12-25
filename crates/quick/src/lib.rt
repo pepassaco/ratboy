@@ -156,6 +156,12 @@ pub fn run(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: Sto
         if gb.counters.ticks >= q.next_event {
             catch_up(q, gb, out);
         }
+        // `Stop::opcode` peeks at PC: anywhere but plain memory that reads parts left behind.
+        if stop.opcode <= 0xFF && !plain_pc(gb.cpu.pc) {
+            catch_up(q, gb, out);
+            behind::cart_sync(q, gb);
+            behind::apu_flush(q, gb);
+        }
         if should_stop(gb, out, &stop, frame0, serial0) {
             break;
         }
@@ -226,6 +232,12 @@ pub fn should_stop(gb: &Gb, out: &Output, stop: &Stop, frame0: u64, serial0: usi
     false
 }
 
+/// Whether a peek at `pc` reads only plain memory (ROM or the boot ROM, WRAM, HRAM, IE), which
+/// nothing left behind can change.
+fn plain_pc(pc: u16) -> bool {
+    pc < 0x8000 || (pc >= 0xC000 && pc < 0xFE00) || pc >= 0xFF80
+}
+
 /// At an instruction boundary that `stop.pc` or `stop.opcode` names.
 fn at_stop_pc(gb: &Gb, stop: &Stop) -> bool {
     if !(gb.powered && gb.cpu.at_fetch() && gb.stall == 0 && !gb.hdma.copying) {
@@ -256,7 +268,11 @@ fn step(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: &Stop)
                 q.stats.skipped = q.stats.skipped + (gb.counters.cycles - c0);
                 return;
             }
-        } else if runnable(gb) {
+            if halted_cycle(gb) {
+                q.stats.quick = q.stats.quick + 1;
+                return;
+            }
+        } else if runnable(gb) || leave_halt(gb) {
             quick_run(q, gb, stop);
             let n = gb.counters.cycles - c0;
             q.stats.quick = q.stats.quick + n;
@@ -286,7 +302,10 @@ fn step(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: &Stop)
 
 /// One M-cycle by `gb::clock::m_cycle_body` with everything caught up to its access, its
 /// T-cycles left behind; an HDMA/GDMA M-cycle (which runs its own T-cycles) with everything
-/// caught up.
+/// caught up. The PPU's halt flag is as `Gb::cycle` has it for every dot: the value of before this
+/// M-cycle while its dots run, so when the M-cycle changes it (HALT or a speed switch's pause
+/// beginning or ending) they run here, before `m_cycle_tail` sets the new one. With OAM DMA
+/// running, the sprite scan reads the flag (fifo/line.rt `add_object`).
 fn behind_cycle(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
     q.if_valid = false;
     behind::sync(q, gb, out);
@@ -299,9 +318,16 @@ fn behind_cycle(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
         Access::Write(_, _) => gb.stall == 0,
         _ => false,
     };
+    // Set here because a quick HALT (`complete`) leaves the flag as it was: the dots behind were
+    // caught up above, and this M-cycle's run with the flag of the end of the one before.
+    let held = clock::held(gb);
+    gb.ppu.set_halted(held);
     if clock::m_cycle_body(gb, out) {
-        clock::m_cycle_tail(gb, out);
         gb.counters.ticks = gb.counters.ticks + m_ticks(gb);
+        if clock::held(gb) != held {
+            behind::sync(q, gb, out);
+        }
+        clock::m_cycle_tail(gb, out);
         q.next_event = behind::next_event(gb, q);
         if wrote {
             remap(q, gb);
@@ -350,6 +376,12 @@ fn plain_but_dma(gb: &Gb, input: Input) -> bool {
     if gb.hdma.copying || gb.hdma.request != gb::hdma::Request::None || gb.ppu.hdma_request {
         return false;
     }
+    // An opcode kept from a HALT or a speed switch's pause (clock.rt `cpu_access`: the next fetch
+    // reads `hdma.halt_opcode`, not memory), a shortened HDMA boundary, or interrupts held off
+    // for one boundary (`complete_cpu`): the console's own M-cycle handles these.
+    if gb.hdma.prefetched || gb.hdma.short || gb.hdma.no_irq {
+        return false;
+    }
     if gb.ppu.hdma_enabled() || gb.stop_mode || gb.switch_pause != 0 {
         return false;
     }
@@ -373,6 +405,55 @@ fn runnable(gb: &Gb) -> bool {
     running && gb.halt_cycles == 0 && !gb.hdma.was_halted && !gb.dma.halted_before
 }
 
+/// One halted M-cycle that `skip_halt` does not take (the first one, whose bookkeeping
+/// `skip_halt` needs done, or the one at which the CPU wakes), as `clock::m_cycle` would run it
+/// when `plain`: the access is idle, nothing of HDMA or OAM DMA can act (both off), the joypad
+/// lines stand. What is left is `hdma::track_halt` noting the HALT, `dmg_early_wake`'s count, the
+/// OAM DMA's halted flag (`dma::begin`), the CPU's clock with `IE & IF` (exact in IE's bits), and
+/// the PPU learning the halt (`m_cycle_tail`; it only gates HDMA requests, which are off). A DMG
+/// waking up is left behind: its early wake reads the PPU's clock.
+fn halted_cycle(gb: &mut Gb) -> bool {
+    let pending = gb.ie & gb.iflag & 0x1F;
+    if gb.hdma.no_irq || (!gb.config.is_cgb() && pending != 0) || gb.cpu.next != Access::Idle {
+        return false;
+    }
+    gb.counters.cycles = gb.counters.cycles.wrapping_add(1);
+    if !gb.hdma.was_halted {
+        gb.hdma.halt_state = gb.hdma.halt_snapshot;
+    }
+    gb.hdma.was_halted = true;
+    gb.halt_cycles = gb.halt_cycles.saturating_add(1);
+    gb.dma.halted_before = true;
+    complete(gb, 0xFF);
+    let held = clock::held(gb);
+    gb.ppu.set_halted(held);
+    gb.counters.ticks = gb.counters.ticks + m_ticks(gb);
+    true
+}
+
+/// A CPU that has just woken from HALT (running, but the halt bookkeeping not yet cleared):
+/// clears it as the next `m_cycle_body` would (`hdma::track_halt` with HBlank DMA off and no
+/// request waiting through the HALT, `dmg_early_wake`, `dma::begin` with no OAM DMA), so that the
+/// M-cycle can run quick. Doing it once more in `m_cycle_body`, if the M-cycle turns out not
+/// plain, changes nothing.
+fn leave_halt(gb: &mut Gb) -> bool {
+    let p = gb.cpu.phase;
+    let running = p == Phase::Fetch || p == Phase::Exec || (p == Phase::Interrupt && gb.cpu.step < 4);
+    if !running || clock::held(gb) {
+        return false;
+    }
+    if gb.hdma.was_halted {
+        if gb.hdma.halt_state == 2 || gb.ppu.hdma_enabled() {
+            return false;
+        }
+        gb.hdma.halt_state = 0;
+        gb.hdma.was_halted = false;
+    }
+    gb.halt_cycles = 0;
+    gb.dma.halted_before = false;
+    true
+}
+
 /// M-cycle length in ticks.
 fn m_ticks(gb: &Gb) -> u64 {
     if gb.double_speed { 4 } else { 8 }
@@ -388,8 +469,10 @@ fn cycles_to(gb: &Gb, until: u64, stop: &Stop) -> u64 {
     if target <= now {
         return 0;
     }
-    let m = m_ticks(gb);
-    let mut n = (target - now + m - 1) / m;
+    // M-cycles are 8 or 4 ticks: a shift, not a division.
+    let shift: u32 = if gb.double_speed { 2 } else { 3 };
+    let d = target - now;
+    let mut n = (d >> shift) + (if d & ((1u64 << shift) - 1) != 0 { 1 } else { 0 });
     if stop.cycles > gb.counters.cycles && stop.cycles - gb.counters.cycles < n {
         n = stop.cycles - gb.counters.cycles;
     }
@@ -444,11 +527,19 @@ fn quick_run(q: &mut Quick, gb: &mut Gb, stop: &Stop) {
     // IE and IF cannot change here (writes to them are not plain), nor can an enabled source
     // raise a request before `limit`.
     let pending = gb.ie & gb.iflag & 0x1F;
-    let mut guard: u32 = 0;
-    while gb.counters.ticks < limit && gb.counters.cycles < stop.cycles && guard < 1_000_000 {
-        guard = guard + 1;
+    // Every pass runs at least one M-cycle or returns, and after `most` M-cycles the run is at
+    // `limit` or the stop (`cycles_to`), so `passes < most` never ends the loop early: it is there
+    // for the prover.
+    let most = cycles_to(gb, limit, stop);
+    let mut passes: u64 = 0;
+    while gb.counters.ticks < limit && gb.counters.cycles < stop.cycles && passes < most {
+        passes = passes + 1;
         if gb.cpu.phase == Phase::Fetch {
-            if look && guard > 1 && at_stop_pc(gb, stop) {
+            // A peek elsewhere than plain memory needs everything caught up: `run` does that.
+            if look && passes > 1 && stop.opcode <= 0xFF && !plain_pc(gb.cpu.pc) {
+                return;
+            }
+            if look && passes > 1 && at_stop_pc(gb, stop) {
                 return;
             }
             // Whole instructions at once (at most 6 M-cycles each) while they cannot overrun the
@@ -552,9 +643,36 @@ fn quick_cycle(q: &mut Quick, gb: &mut Gb, m: u64) -> bool {
     if fetch {
         gb.counters.instructions = gb.counters.instructions.wrapping_add(1);
     }
-    gb.cpu.clock(data, Irq { pending });
+    complete(gb, data);
     gb.counters.ticks = gb.counters.ticks + m;
     true
+}
+
+/// clock.rt `complete_cpu` for an M-cycle quick runs (`quick_cycle`, `dma_cycle`,
+/// `halted_cycle`), step by step:
+/// - `hdma.no_irq` (lines forced to 0, then cleared): `plain_but_dma` refuses it, so it is false;
+/// - at HALT's check (Exec, $76, step 1) the lines take `ppu_irq_hold` (refused unless 0) and
+///   `hdma::halt_check` takes its snapshot: done here;
+/// - the CPU's clock with `IE & IF` (exact in IE's bits: the CPU never passes an event of a
+///   source IE enables): done here;
+/// - after HALT's check, a snapshot of 2 (an HBlank request waiting) keeps the opcode
+///   (`halt_bug`, `halt_opcode`): done here, though with HBlank DMA off and no request the
+///   snapshot is 0;
+/// - an acknowledged interrupt (`ack_irq`): never here (quick refuses the dispatch's fifth
+///   M-cycle, the only one that acknowledges);
+/// - `speed::after_clock`: with `switch_pause` 0 (refused otherwise) and no STOP (refused) it
+///   changes nothing.
+fn complete(gb: &mut Gb, data: u8) {
+    let halt_check = gb.cpu.phase == Phase::Exec && gb.cpu.opcode == 0x76 && gb.cpu.step == 1;
+    if halt_check {
+        gb::hdma::halt_check(gb);
+    }
+    let pending = gb.ie & gb.iflag & 0x1F;
+    gb.cpu.clock(data, Irq { pending });
+    if halt_check && gb.cpu.halted() && gb.hdma.halt_snapshot == 2 {
+        gb.cpu.halt_bug = true;
+        gb.hdma.halt_opcode = data;
+    }
 }
 
 /// Whether `iflag` is exact in every bit at this M-cycle's access: no IF bit can have been set
@@ -609,7 +727,7 @@ pub fn vram_until(q: &Quick, gb: &Gb) -> u64 {
         return 0;
     }
     let step: u64 = if p.ds { 2 } else { 1 };
-    let k = (p.ly_time - p.cc() + step - 1) / step;
+    let k = behind::div2(p.ly_time - p.cc() + step - 1, step);
     behind::dot_tick(q.synced, gb.tick_phase as u64, k)
 }
 
@@ -628,10 +746,14 @@ pub fn wram_at(q: &Quick, a: u16) -> usize {
 /// DMA step writes one OAM byte, which nothing behind can see (the PPU reads $FF from OAM while
 /// the DMA owns it, `Ppu::set_oam_dma`), and the CPU's access cannot conflict with the transfer.
 /// The first and last steps (which switch OAM over) and a source in cartridge RAM (which may hold
-/// a clock) are left to `behind_cycle`. False, with nothing changed, when it does not apply.
+/// a clock) are left to `behind_cycle`. With a picture wanted it never applies: the pixel pipeline
+/// reads OAM behind the clock, at the byte the DMA would be writing at its own time
+/// (fifo/mode3.rt `obj_oam`, counted from the start of the transfer), and after the DMA has been
+/// frozen (HALT, a speed switch's pause) that byte is one not written yet, so a step taken with the
+/// PPU behind would show. False, with nothing changed, when it does not apply.
 fn dma_cycle(gb: &mut Gb) -> bool {
     let d = gb.dma;
-    if d.start_pos != 0 || d.pos >= 159 || d.src == gb::dma::DmaSrc::Sram || !runnable(gb) {
+    if d.start_pos != 0 || d.pos >= 159 || d.src == gb::dma::DmaSrc::Sram || !runnable(gb) || gb.stall != 0 || gb.ppu.render {
         return false;
     }
     let fetch = gb.cpu.phase == Phase::Fetch;
@@ -667,7 +789,7 @@ fn dma_cycle(gb: &mut Gb) -> bool {
     if let Some((a, v)) = store {
         gb.hram[(a - 0xFF80) as usize] = v;
     }
-    gb.cpu.clock(data, Irq { pending });
+    complete(gb, data);
     gb.counters.ticks = gb.counters.ticks + m_ticks(gb);
     true
 }

@@ -14,11 +14,12 @@ variable {P A : Type} [PpuPort P] [ApuPort A]
 set_option linter.unusedSectionVars false
 
 /-- What no bus hook may touch. -/
-def fixed (gb : Gb P A) : Cart × ByteArray × InitData × PowerOn × Bool × Bool × UInt8 :=
-  (gb.cart, gb.boot, gb.init, gb.config, gb.boot_mapped, gb.powered, gb.tick_phase)
+def fixed (gb : Gb P A) : Cart × ByteArray × InitData × PowerOn × Bool × Bool × UInt8 × UInt64 :=
+  (gb.cart, gb.boot, gb.init, gb.config, gb.boot_mapped, gb.powered, gb.tick_phase,
+    gb.counters.ticks)
 
 /-- What the functions behind the hooks do: none of them writes the cartridge, the boot ROM, the
-power-on data, the boot ROM latch, the power latch or the tick phase, and the OAM DMA conflict area lies below $FE00. To be proved
+power-on data, the boot ROM latch, the power latch, the tick phase or the tick count, and the OAM DMA conflict area lies below $FE00. To be proved
 of the Lean `dma.rt` / `hdma.rt` / `clock.rt` functions. -/
 structure BusHooks.Frame (h : BusHooks P A) : Prop where
   area : ∀ s c a, h.in_conflict_area s c a = true → a < 0xFE00
@@ -40,11 +41,12 @@ structure Wrote (gb g : Gb P A) (cart : Cart) : Prop where
   powered : g.powered = gb.powered
   latch : g.boot_mapped = true → gb.boot_mapped = true
   phase : g.tick_phase = gb.tick_phase
+  ticks : g.counters.ticks = gb.counters.ticks
 
 theorem Wrote.of_fixed {gb g : Gb P A} (e : fixed g = fixed gb) : Wrote gb g gb.cart := by
   simp only [fixed, Prod.mk.injEq] at e
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := e
-  exact ⟨h1, h2, h3, h4, h6, fun h => h5 ▸ h, h7⟩
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := e
+  exact ⟨h1, h2, h3, h4, h6, fun h => h5 ▸ h, h7, h8⟩
 
 variable (h : BusHooks P A)
 
@@ -75,7 +77,7 @@ theorem write_ff50_wrote (gb : Gb P A) (v : UInt8) : Wrote gb (write_ff50 gb v) 
   · exact .of_fixed rfl
   · split
     · exact .of_fixed rfl
-    · exact ⟨rfl, rfl, rfl, rfl, rfl, fun h => by simp at h, rfl⟩
+    · exact ⟨rfl, rfl, rfl, rfl, rfl, fun h => by simp at h, rfl, rfl⟩
 
 section
 attribute [local irreducible] write_if joypad_write write_div write_ff50
@@ -134,7 +136,7 @@ theorem write_plain_wrote (hf : h.Frame) (gb : Gb P A) (a : UInt16) (v : UInt8) 
   by_cases h1 : a < 0x8000
   · have c : cart_address a = true := by simp [cart_address, h1]
     rw [if_pos h1, c]
-    exact ⟨rfl, rfl, rfl, rfl, rfl, id, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, id, rfl, rfl⟩
   rw [if_neg h1]
   by_cases h2 : a < 0xA000
   · have c : cart_address a = false := by
@@ -152,19 +154,24 @@ theorem write_plain_wrote (hf : h.Frame) (gb : Gb P A) (a : UInt16) (v : UInt8) 
       simp only [UInt16.lt_iff_toNat_lt, UInt16.le_iff_toNat_le, UInt16.reduceToNat] at h2 ⊢
       omega
     rw [if_pos h3, c]
-    exact ⟨rfl, rfl, rfl, rfl, rfl, id, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, id, rfl, rfl⟩
   have c : cart_address a = false := by
     simp only [cart_address, Bool.or_eq_false_iff, Bool.and_eq_false_iff, decide_eq_false_iff_not]
     exact ⟨h1, Or.inr h3⟩
   rw [if_neg h3, c]
   simp only [Bool.false_eq_true, if_false]
-  unfold write_unusable
+  have unusable : fixed (write_unusable gb a v) = fixed gb := by
+    unfold write_unusable
+    split
+    · dsimp only
+      split <;> rfl
+    · rfl
   split
   · exact .of_fixed rfl
   split
   · exact .of_fixed rfl
   split
-  · split <;> exact .of_fixed rfl
+  · exact .of_fixed unusable
   split
   · exact .of_fixed rfl
   split
@@ -226,7 +233,10 @@ theorem read_plain_fixed (gb : Gb P A) (a : UInt16) : fixed (read_plain gb a).1 
   · rfl
   split
   · rfl
-  split <;> rfl
+  split
+  · dsimp only
+    split <;> rfl
+  · rfl
 
 theorem cpu_read_fixed (hf : h.Frame) (gb : Gb P A) (a : UInt16) :
     fixed (cpu_read h gb a).1 = fixed gb := by
@@ -344,24 +354,31 @@ theorem fresh_powered (c : Cart) (boot : ByteArray) (init : InitData) (cfg : Pow
 
 /-- **A hard reset is a cartridge power cycle and a fresh console.** Besides the cartridge, the
 ROM images, the power-on data and the configuration, only the tick phase, `blank_lcd` (which
-decides what the picture shows) and the host's counters carry over. -/
+decides what the picture shows), the picture itself (`PpuPort.carry_output`) and the host's
+counters carry over. -/
 theorem hard_reset_eq (gb : Gb P A) :
     hard_reset gb =
-      { (fresh gb.cart.power_cycle gb.boot gb.init gb.config
-            { gb.counters with resets := gb.counters.resets + 1 } : Gb P A) with
-        tick_phase := gb.tick_phase, blank_lcd := gb.blank_lcd } := by
+      (let next : Gb P A := fresh gb.cart.power_cycle gb.boot gb.init gb.config
+          { gb.counters with resets := gb.counters.resets + 1 }
+       { next with
+         tick_phase := gb.tick_phase, blank_lcd := gb.blank_lcd,
+         ppu := PpuPort.carry_output next.ppu gb.ppu }) := by
   simp only [hard_reset, power_up, Cart.power_cycle_idem]
 
 theorem hard_reset_cart (gb : Gb P A) : (hard_reset gb).cart = gb.cart.power_cycle := by
   rw [hard_reset_eq]
   exact fresh_cart _ _ _ _ _
 
-/-- Two consoles that differ only in volatile state are the same after a hard reset. -/
+/-- Two consoles that differ only in volatile state (and whose PPUs carry the same picture over)
+are the same after a hard reset. -/
 theorem hard_reset_forgets (g1 g2 : Gb P A) (hc : g1.cart.power_cycle = g2.cart.power_cycle)
     (hb : g1.boot = g2.boot) (hi : g1.init = g2.init) (hg : g1.config = g2.config)
     (hn : g1.counters = g2.counters) (ht : g1.tick_phase = g2.tick_phase)
-    (hl : g1.blank_lcd = g2.blank_lcd) : hard_reset g1 = hard_reset g2 := by
+    (hl : g1.blank_lcd = g2.blank_lcd)
+    (hv : ∀ p : P, PpuPort.carry_output p g1.ppu = PpuPort.carry_output p g2.ppu) :
+    hard_reset g1 = hard_reset g2 := by
   rw [hard_reset_eq, hard_reset_eq, hc, hb, hi, hg, hn, ht, hl]
+  simp only [hv]
 
 theorem hard_reset_keeps_battery_ram (gb : Gb P A) (hb : gb.cart.battery = true) :
     (hard_reset gb).cart.ram = gb.cart.ram := by
@@ -370,16 +387,16 @@ theorem hard_reset_keeps_battery_ram (gb : Gb P A) (hb : gb.cart.battery = true)
 /-! ## Power off by the input line -/
 
 /-- While off, the cartridge only gets crystal ticks. -/
-def Ticked (c d : Cart) : Prop := ∃ n, d = run c (List.replicate n .tick)
+def CartTicked (c d : Cart) : Prop := ∃ n, d = run c (List.replicate n .tick)
 
-theorem Ticked.refl (c : Cart) : Ticked c c := ⟨0, rfl⟩
+theorem CartTicked.refl (c : Cart) : CartTicked c c := ⟨0, rfl⟩
 
-theorem Ticked.trans {c d e : Cart} (h1 : Ticked c d) (h2 : Ticked d e) : Ticked c e := by
+theorem CartTicked.trans {c d e : Cart} (h1 : CartTicked c d) (h2 : CartTicked d e) : CartTicked c e := by
   obtain ⟨n, rfl⟩ := h1
   obtain ⟨m, rfl⟩ := h2
   exact ⟨n + m, by rw [← List.replicate_append_replicate, run_append]⟩
 
-theorem Ticked.ram {c d : Cart} (h : Ticked c d) : d.ram = c.ram ∧ d.battery = c.battery := by
+theorem CartTicked.ram {c d : Cart} (h : CartTicked c d) : d.ram = c.ram ∧ d.battery = c.battery := by
   obtain ⟨n, rfl⟩ := h
   refine ⟨?_, run_battery _ _⟩
   induction n generalizing c with
@@ -388,20 +405,21 @@ theorem Ticked.ram {c d : Cart} (h : Ticked c d) : d.ram = c.ram ∧ d.battery =
 
 /-- What stays through the time the power is off. -/
 structure Off (gb g : Gb P A) : Prop where
-  cart : Ticked gb.cart g.cart
+  cart : CartTicked gb.cart g.cart
   boot : g.boot = gb.boot
   init : g.init = gb.init
   config : g.config = gb.config
   powered : g.powered = gb.powered
+  ppu : g.ppu = gb.ppu
 
-theorem Off.refl (gb : Gb P A) : Off gb gb := ⟨.refl _, rfl, rfl, rfl, rfl⟩
+theorem Off.refl (gb : Gb P A) : Off gb gb := ⟨.refl _, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem Off.trans {a b c : Gb P A} (x : Off a b) (y : Off b c) : Off a c :=
   ⟨x.cart.trans y.cart, y.boot.trans x.boot, y.init.trans x.init, y.config.trans x.config,
-    y.powered.trans x.powered⟩
+    y.powered.trans x.powered, y.ppu.trans x.ppu⟩
 
 theorem off_tick_off (gb : Gb P A) : Off gb (off_tick gb) := by
-  refine ⟨?_, rfl, rfl, rfl, rfl⟩
+  refine ⟨?_, rfl, rfl, rfl, rfl, rfl⟩
   unfold off_tick
   dsimp only
   split
@@ -418,7 +436,7 @@ theorem off_cycle_off (gb : Gb P A) : Off gb (off_cycle gb) := by
   unfold off_cycle
   generalize off_ticks 8 gb = g at k
   dsimp only
-  split <;> exact ⟨k.cart, k.boot, k.init, k.config, k.powered⟩
+  split <;> exact ⟨k.cart, k.boot, k.init, k.config, k.powered, k.ppu⟩
 
 variable (m : Gb P A → Output → Gb P A × Output)
 
@@ -438,7 +456,7 @@ theorem run_off_off (b : UInt8) (n : Nat) (gb : Gb P A) (hp : gb.powered = false
     have s : Off gb (cycle m gb { buttons := b, power := false } {}).1 := by
       rw [e]
       have k := off_cycle_off ({ gb with joypad := { gb.joypad with buttons := b } })
-      exact ⟨k.cart, k.boot, k.init, k.config, k.powered⟩
+      exact ⟨k.cart, k.boot, k.init, k.config, k.powered, k.ppu⟩
     exact s.trans (ih _ (s.powered.trans hp))
 
 /-- Power off for `n + 1` M-cycles, then the line rises: the state `settle` leaves, before the
@@ -449,7 +467,7 @@ def off_and_on (b : UInt8) (n : Nat) (gb : Gb P A) : Gb P A :=
 /-- After any length of time off: a fresh console on a cartridge that was power-cycled and
 ticked. -/
 theorem off_and_on_cart (b : UInt8) (n : Nat) (gb : Gb P A) (hp : gb.powered = true) :
-    ∃ c, Ticked gb.cart.power_cycle c ∧ (off_and_on m b n gb).cart = c.power_cycle := by
+    ∃ c, CartTicked gb.cart.power_cycle c ∧ (off_and_on m b n gb).cart = c.power_cycle := by
   have e : (cycle m gb { buttons := b, power := false } {}).1 =
       off_cycle { gb with
         joypad := { gb.joypad with buttons := b }, powered := false,
@@ -460,8 +478,8 @@ theorem off_and_on_cart (b : UInt8) (n : Nat) (gb : Gb P A) (hp : gb.powered = t
     cart := gb.cart.power_cycle, lcd_off_dots := 0 } : Gb P A)
   have r := run_off_off m b n (cycle m gb { buttons := b, power := false } {}).1
     (by rw [e]; exact k.powered)
-  have t : Ticked gb.cart.power_cycle (run_off m b (n + 1) gb).cart := by
-    refine Ticked.trans ?_ r.cart
+  have t : CartTicked gb.cart.power_cycle (run_off m b (n + 1) gb).cart := by
+    refine CartTicked.trans ?_ r.cart
     rw [e]; exact k.cart
   have off : (run_off m b (n + 1) gb).powered = false := by
     show (run_off m b n _).powered = false

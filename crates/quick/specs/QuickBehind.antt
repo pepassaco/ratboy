@@ -1,0 +1,28 @@
+-- Catching up (crates/quick/src/behind.rt, derived from Gambatte-Speedrun r717
+-- libgambatte/src/memory.cpp). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb
+from std.Bool use cond
+
+-- `behind::div2`: a division, written as shifts for the powers of two quick divides by.
+abbrev pub div2 : ℕ → ℕ → ℕ
+div2 x m = x / m
+
+-- The tick of the `k`-th dot after tick `now`, `p` the phase at `now`.
+abbrev pub dot_tick : ℕ → ℕ → ℕ → ℕ
+dot_tick now p k = now + cond (eqb (bit_and p 1) 0) 2 1 + 2 * (k - 1)
+
+-- `behind::hits`: how many ticks in `(a, a + len]` have a phase that is a multiple of `m` (a power
+-- of two), `p` the phase at `a`.
+abbrev pub first_hit : ℕ → ℕ → ℕ
+first_hit p m = m - bit_and p (m - 1)
+
+abbrev pub hits : ℕ → ℕ → ℕ → ℕ
+hits p len m =
+    cond (leb (first_hit p m) len) (1 + (len - first_hit p m) / m) 0
+
+-- `behind::phase_at`: the tick phase at tick `t`, from the phase at `synced`.
+abbrev pub phase_at : ℕ → ℕ → ℕ → ℕ
+phase_at phase synced t =
+    bit_and ((phase + (t + 18446744073709551616 - synced) % 18446744073709551616) % 18446744073709551616) 255

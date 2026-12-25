@@ -63,8 +63,7 @@ class Gen:
         r = self.rng
         pages = [r.randrange(0x00, 0x80), r.randrange(0xA0, 0xC0), r.randrange(0xC0, 0xE0),
                  r.randrange(0xE0, 0x100)]
-        if not self.lcd:
-            pages.append(r.randrange(0x80, 0xA0))
+        pages.append(r.randrange(0x80, 0xA0))
         return r.choice(pages)
 
     def hdma_setup(self):
@@ -168,6 +167,9 @@ class Gen:
     def program(self):
         r = self.rng
         rom = bytearray(r.getrandbits(8) for _ in range(0x8000))
+        # NOPs below the entry point: a program gone astray there (a corrupted return address)
+        # comes back to $0100 instead of running random bytes into registers the model lacks.
+        rom[0:0x100] = bytes(0x100)
         rom[0x38] = 0xC9
         for vector in (0x40, 0x48, 0x50, 0x58, 0x60):
             body = r.choice((b"\xd9", b"\xd9", b"\x3c\xd9", b"\xf0\x55\xd9", b"\xe0\x0f\xd9",

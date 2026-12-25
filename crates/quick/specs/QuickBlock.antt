@@ -1,0 +1,126 @@
+-- The block executor, one whole instruction over plain memory (crates/quick/src/block.rt, which
+-- mirrors crates/cpu, derived from Gambatte-Speedrun r717 libgambatte/src/cpu.cpp).
+-- SPDX-License-Identifier: GPL-2.0-only.
+--
+-- The state the handlers change, and the helpers every opcode group uses. A handler returns the
+-- CPU and the plan as it leaves them and whether the instruction is plain, so that what a rejected
+-- instruction leaves behind is specified too.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from Rattle.cpu.specs.Regs use inc16
+from Rattle.cpu.specs.State use Core
+
+-- A decoded instruction's M-cycles and its writes: `count` of the two slots are used.
+pub record BPlan : Type 0 where
+  pub n : ℕ
+  pub wa : List ℕ
+  pub wv : List ℕ
+  pub count : ℕ
+  pub vram : Bool
+
+pub record BRes : Type 0 where
+  pub cpu : Core
+  pub plan : BPlan
+  pub ok : Bool
+
+abbrev pub plan0 : ℕ → Bool → BPlan
+plan0 n vram = record { n = n; wa = 0 ∷ 0 ∷ []; wv = 0 ∷ 0 ∷ []; count = 0; vram = vram; }
+
+abbrev pub add_write : BPlan → ℕ → ℕ → BPlan
+add_write p a v =
+    record p { wa = set p.wa p.count a; wv = set p.wv p.count v; count = (p.count + 1) % 256 }
+
+abbrev pub writable : BPlan → ℕ → Bool
+writable p a =
+    (leb 49152 a && ltb a 65024) || (leb 65408 a && ltb a 65535) ||
+    (p.vram && leb 32768 a && ltb a 40960)
+
+abbrev pub res : Core → BPlan → Bool → BRes
+res c p ok = record { cpu = c; plan = p; ok = ok; }
+
+-- The instruction is plain and takes `n` M-cycles.
+abbrev pub took : Core → BPlan → ℕ → BRes
+took c p n = res c (record p { n = n }) true
+
+abbrev pub fail : Core → BPlan → BRes
+fail c p = res c p false
+
+-- What follows a step that may have refused.
+abbrev pub on_ok : BRes → (Core → BPlan → BRes) → BRes
+on_ok r k = cond r.ok (k r.cpu r.plan) r
+
+-- A byte that must be plain.
+abbrev pub with_rd : Option ℕ → BRes → (ℕ → BRes) → BRes
+with_rd none refused k = refused
+with_rd (some v) refused k = k v
+
+abbrev pub past : Core → Core
+past c = record c { pc = inc16 c.pc }
+
+-- The immediate byte at PC; PC moves past it even when it is not plain.
+abbrev pub imm : (ℕ → Option ℕ) → Core → BPlan → (Core → ℕ → BRes) → BRes
+imm rd c p k = with_rd (rd c.pc) (fail (past c) p) (k (past c))
+
+-- Two immediate bytes, low first.
+abbrev pub imm2 : (ℕ → Option ℕ) → Core → BPlan → (Core → ℕ → ℕ → BRes) → BRes
+imm2 rd c p k = imm rd c p (λ c1 lo. imm rd c1 p (λ c2 hi. k c2 lo hi))
+
+-- ---- The plain memory (`Mem`, `mrd`, `wr`) ----
+
+pub record BMem : Type 0 where
+  pub rom : List ℕ
+  pub rom_lo : ℕ
+  pub rom_hi : ℕ
+  pub boot : List ℕ
+  pub boot_split : Bool
+  pub wram : List ℕ
+  pub wram_hi : ℕ
+  pub hram : List ℕ
+  pub vram : List ℕ
+  pub vram_base : ℕ
+  pub ie : ℕ
+
+abbrev pub byte_of : Option ℕ → ℕ
+byte_of none = 0
+byte_of (some v) = v
+
+abbrev pub byte_at : List ℕ → ℕ → ℕ
+byte_at l i = byte_of (get_elem? l i)
+
+-- `usize` addition.
+abbrev pub wadd : ℕ → ℕ → ℕ
+wadd a b = (a + b) % 18446744073709551616
+
+abbrev pub boot_mapped : BMem → ℕ → Bool
+boot_mapped m a =
+    ltb a (length m.boot) && (not m.boot_split || ltb a 256 || leb 512 a)
+
+abbrev pub rom_read : BMem → ℕ → ℕ
+rom_read m a =
+    byte_at m.rom (wadd (cond (ltb a 16384) m.rom_lo m.rom_hi) (bit_and a 16383))
+
+abbrev pub wram_index : BMem → ℕ → ℕ
+wram_index m a =
+    cond (ltb (bit_and a 8191) 4096) (bit_and a 8191) (wadd m.wram_hi (bit_and a 8191 - 4096))
+
+abbrev pub mrd_high : BMem → ℕ → Option ℕ
+mrd_high m a = some (cond (eqb a 65535) m.ie (byte_at m.hram (a - 65408)))
+
+abbrev pub mrd : BMem → ℕ → Option ℕ
+mrd m a =
+    cond (ltb a 32768)
+        (some (cond (boot_mapped m a) (byte_at m.boot a) (rom_read m a)))
+    (cond (leb 49152 a && ltb a 65024) (some (byte_at m.wram (wram_index m a)))
+    (cond (leb 65408 a) (mrd_high m a) none))
+
+abbrev pub mwr : BMem → ℕ → ℕ → BMem
+mwr m a v =
+    cond (ltb a 40960)
+        (record m { vram = set m.vram (wadd m.vram_base (bit_and a 8191)) v })
+    (cond (ltb a 65024) (record m { wram = set m.wram (wram_index m a) v })
+    (record m { hram = set m.hram (a - 65408) v }))

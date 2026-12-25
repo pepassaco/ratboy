@@ -12,7 +12,11 @@ checker, and an axiom audit printed by `lake build`.
 | SM83, all opcodes, one M-cycle per step (`RatboyModel/Cpu/`) | written; 500,000 / 500,000 SingleStepTests cases pass; the interrupt/HALT/EI scenarios of `tests/test_cpu.py` are checked at build time; theorems below |
 | Cartridge, every board (`RatboyModel/Cart/`) | written; agrees with `crates/cart` on 3,000 random operation streams (see "Peripherals") |
 | Timer, IE/IF, CPU dispatch (`Timer.lean`, `Gb/Irq.lean`) | written; agrees with `crates/gb` on 3,000 timer streams and 3,000 programs (1.8 M M-cycles) |
-| Bus, OAM DMA, HDMA, serial, joypad, console power, PPU, APU | not started |
+| Bus decode, serial, joypad, boot ROM, power and hard reset (`Gb/{Console,Bus,Serial,Joypad,Power}.lean`) | written; agrees with `crates/gb` on random streams of bus accesses, power cycles, joypad, serial, DMA and HDMA activity; console theorems below ("Console") |
+| Sound unit (`RatboyModel/Apu/`) | written; agrees with `crates/apu` on 20,000 random operation streams; theorems in "Sound unit"; formal link started |
+| OAM DMA, HDMA/GDMA, HALT, STOP and speed switch, the M-cycle order (`Gb/{Dma,Hdma,Speed,Clock}*.lean`) | written; agrees with `crates/gb` after every M-cycle on 3,000 programs (4.46 M M-cycles); theorems below ("DMA and the CPU pauses") |
+| Display unit, timing core and pixel FIFO (`RatboyModel/Ppu/`) | written; agrees with `crates/ppu` on 3,000 random operation streams and 15 test-ROM traces (about 280,000 trace lines, the whole saved state and the picture compared on each); theorems in "Display unit"; formal link in progress ("PPU link conventions") |
+| The whole machine (`Machine*.lean`): one `cycle` composed of all the parts | written; determinism, hard reset, save survival, key soundness, frame structure ("The whole machine"); whole-machine differential test: the whole 10,540-frame game movie and 21 test ROMs × 60 frames agree with `ratboy run --reference --dump` on every dump field, except one PCM34 sample run pending ("The whole machine") |
 | Tie to the Rattle code | **CPU, cartridge and timer**: proved equal to specifications that are exported to Lean, and the models proved equal to those ("The formal link"). The other components are related to `crates/` only by testing |
 
 A theorem proved here is a theorem about the Lean definitions. For the CPU it is also a theorem about
@@ -74,10 +78,102 @@ behaviour changes.
   overflowing one and TIMA reads 0 until then), `write_div_in_cycle_a`,
   `write_tima_in_cycle_a_cancels`, `t_cycle_sets_if`.
 
-The power theorems are about the cartridge. That a console hard reset is `Cart.power_cycle` plus a
-fresh console (`gb/power.rt`) is read from the code, not proved: `Gb.Power` is not modelled.
+The power theorems above are about the cartridge; the console's are in "Console".
 
-### Differential tests
+## Console: bus, serial, joypad, power
+
+| Lean | Mirrors | Not modelled |
+|---|---|---|
+| `Gb/Console.lean` | `gb/lib.rt` (`Gb`, `PowerOn`, `Input`), the data of `dma.rt`, `hdma.rt`, `serial.rt`, `joypad.rt`, `init.rt` | the PPU and APU: type parameters with the operations the glue calls (`PpuPort`, `ApuPort`) |
+| `Gb/Bus.lean` | `gb/bus.rt`: decode, WRAM banks (SVBK), HRAM, compatibility-mode gating, the CGB-C $FEA0 RAM, FF50 | the DMA conflict paths and the HDMA/DMA register writes are `BusHooks` |
+| `Gb/Serial.lean`, `Gb/Joypad.lean` | `gb/serial.rt`, `gb/joypad.rt` | |
+| `Gb/Power.lean` | `gb/power.rt`, `Gb::cycle`, `hard_reset`, `power_on` | the dead AGB branches; `cycle` takes the powered M-cycle as a parameter |
+
+Theorems (axioms `propext`, `Quot.sound`; audit `RatboyCheck/AxiomsConsole.lean`):
+
+- **Hard reset** (`Gb/ConsoleTheorems.lean`). `hard_reset_eq`: the state after `hard_reset` is
+  `fresh` on `cart.power_cycle`, keeping only the tick phase, `blank_lcd` and the host's counters.
+  `hard_reset_keeps_battery_ram`, `hard_reset_forgets`.
+- **Power off and on by the input line.** `off_and_on_cart`: after any number of M-cycles off, the
+  cartridge is the power-cycled one plus crystal ticks, on a fresh console.
+- **The save theorem.** `save_survives_iff`: in a run of M-cycles cut by a power-off after `k`
+  cycles, a RAM write made in cycle `i` is in battery RAM after power-on iff `i < k`.
+  `machine_save_survives_iff` (`Gb/ConsoleCycle.lean`) is that for the whole machine, `Gb::cycle`
+  with `clock::m_cycle`: `m_cycle_cartSteps` proves that an M-cycle reaches the cartridge only by
+  the CPU's write (`cycle_write`) and then at most eight ticks' worth of crystal.
+- **M-cycle length.** `m_cycle_ticks`: four T-cycles' ticks (8 at normal speed, 4 at double), except
+  the zero-length HDMA resume inside a speed switch's pause.
+- **Boot ROM.** `ff50_unmaps`, `boot_stays_unmapped`: once FF50 bit 0 is written, no bus access maps
+  the boot ROM again.
+- **ROM.** `traffic_rom`: no sequence of CPU accesses changes the cartridge ROM or the boot ROM.
+- **Serial** (`Gb/SerialTheorems.lean`). `serial_transfer`: an internal-clock transfer lasts more
+  than 7 and at most 8 serial clocks, requests the interrupt on its last T-cycle only, and leaves
+  SB = $FF with SC bit 7 clear (no partner, no DIV write meanwhile).
+
+The bus theorems hold for any `BusHooks` satisfying `BusHooks.Frame` (the hooks do not write the
+cartridge, boot ROM, power-on data, FF50 latch, power latch or tick counts, and the DMA conflict area
+is below $FE00); `hooks_frame` proves it of the model's DMA, HDMA and interrupt functions.
+
+`tools/consolecheck` + `tests/test_consolecheck.py` compare the model with `crates/gb`, including
+the OAM DMA conflicts, the HDMA registers (the model's own `Dma`/`Hdma` functions) and whether a
+write reaches the PPU and APU. The PPU's and APU's answers are taken from the Rattle run.
+
+## DMA and the CPU pauses
+
+`Gb/Dma.lean` (`dma.rt`; the class `DmaPpu`, the PPU operations beyond `PpuPort`, and `ClockApu`),
+`Gb/Hdma.lean` (`hdma.rt`, the `BusHooks`), `Gb/Speed.lean` (`speed.rt`), `Gb/ClockTick.lean` and
+`Gb/Clock.lean` (`clock.rt`), one Lean function per Rattle function. The PPU is abstract: a theorem
+holds for every PPU that meets the assumptions it states.
+
+Theorems (`propext`, `Quot.sound`; audit `RatboyCheck/AxiomsDma.lean`):
+
+- **OAM DMA** (`DmaTheorems`): written while idle and not restarted or halted, M-cycle `k + 1`
+  leaves the first `k` source bytes in OAM (`running_after`); after 162 M-cycles the DMA is idle and
+  OAM is the 160 bytes (`oam_dma_copies`, `oam_dma_bytes`). Assumes `PpuLaws` (`dma_write` writes
+  OAM).
+- **HDMA/GDMA** (`HdmaTheorems`): the T-cycles of an M-cycle leave CPU and DMA alone; a byte window
+  moves the next bytes, at most 2 (1 at double speed) (`moved_copy_window`); a general request of
+  `n` blocks moves `16 n` bytes and FF55 ends at $FF (`gdma_moves`; CPU not halted, destination
+  counter not passing $FFFF); an HBlank request moves at most 16 (`hblank_at_most_one_block`) and
+  `finish` leaves no request (`finish_clears`, `no_request_no_service`). "One block per HBlank"
+  rests on the PPU raising one request per HBlank, which is the PPU's side and not proved.
+- **Speed switch** (`SpeedTheorems`): it flips KEY1 bit 7 (`switch_toggles`, `key1_bit7`) and sets a
+  pause of 32768 M-cycles; with no interrupt pending the CPU is stopped for exactly that many calls
+  of `after_clock`, one per CPU M-cycle (`pause_ends`). A HDMA inside the pause is not covered.
+- **HALT** (`ClockTheorems`): a halted CPU leaves HALT exactly when `IE & IF != 0`
+  (`halt_exit_iff`); HALT's second cycle halts, dispatches with the HALT as return address, or (IME
+  clear) runs the next byte without advancing PC (`halt_halts`, `halt_ime`, `halt_bug`).
+- **The bus** (`ClockTheorems`): while a transfer holds the CPU, the CPU is not clocked
+  (`copying_cpu_frozen`). An M-cycle does carry two bus users when a service starts (the CPU's opcode
+  fetch, then the first byte window), and a window moves two bytes at single speed, so "one access
+  per M-cycle" is true of the CPU, not of the bus.
+
+**Formal link**: the functions that touch only the console's own state carry `ensures` and the model
+is proved equal to the same specifications, the PPU's answers being arguments on both sides:
+
+- `DmaLink` (`specs/GbDma.antt`): `source_of`, `in_conflict_area`, `OamDma::idle`/`busy`,
+  `dma::write`, `read_key1`, `ticks_per_t`, `stall_cycles`.
+- `HdmaLink` (`specs/GbHdma.antt`): $FF51-$FF54, the HDMA record's updates at a request, at HALT's
+  entry, check and exit, at a write of $FF55 while on, at a service's start and end, and the OAM DMA
+  position.
+- `SpeedLink`: the counter reset (timer and IF), the pause counter after the wake-up and during the
+  pause, the pause shortening of a transfer, the KEY1 flip.
+
+Not linked: the functions around these, which call the PPU, the bus and the M-cycle's order. They are
+tied by testing only.
+
+**Totality**: every function of `dma.rt`, `hdma.rt`, `speed.rt`, `clock.rt` and `timer.rt` is
+`#[total]`; `trial.py` proves those whose callees are total (the rest wait for the PPU's and bus's).
+
+**Differential test** (`tools/dmacheck`, `ratboy-dma-check`, `tests/test_dmacheck.py`): random
+programs on the real console, the model replaying the PPU's answers from the trace, the state
+compared after every M-cycle and the memories at the end. Whether mode 3 dropped one of HDMA's VRAM
+writes is the PPU's answer: the replay takes the real byte after checking it is what the model wrote
+or what was there. 3,000 programs: 4,426,000 M-cycles, 451,624 OAM DMA bytes, 203,912 HDMA bytes,
+2,955 services, 2.1 M halted, 211,279 pause and 380,009 STOP-mode M-cycles, 622 speed switches. CPU
+accesses to VRAM and OAM are not made with the LCD on. Not exercised: serial transfers, APU, cartridge mappers, the DMG OAM bug.
+
+## Differential tests
 
 ```sh
 RATBOY_OUT=<name> bash tools/build.sh timercheck && RATBOY_OUT=<name> bash tools/build.sh cartcheck
@@ -88,6 +184,104 @@ RATBOY_OUT=<name> python -m unittest discover -s tests -p 'test_*check.py'     #
 The Python drivers generate the operation streams, pipe them into the Rattle tool (in WSL) and the
 Lean executable (on Windows) and require the same bytes. In the build sandbox there is no Lean, so the
 tests are skipped there. `RATBOY_DIFF_CASES` sets the number of cases (default 3,000).
+
+## Display unit (`RatboyModel/Ppu/`)
+
+### Model
+
+Every Rattle function of `crates/ppu` has a Lean function of the same name (conventions in the header
+of `Ppu/Types.lean`):
+- the timing core: `Lycnt`, `Irqs`, `Palette`, `Sprites`, `RenderBase`/`Render`, `Fast`, `Predict`, `Lcd`,
+  `OamBug`;
+- the pixel pipeline: `Fifo`, `Fifo/{Base,Pixel,Fetch,Mode3,Queue,Line}`;
+- the save-state encoding: `State`;
+- the methods of `impl Ppu`: `Ppu`.
+
+`Core` holds every field the timing core reads or writes. `Ppu extends Core` with `render` and `fifo`.
+The timing core's functions take and return `Core`, and the pipeline's return only a `Fifo`
+(`(p : Ppu) (f : Fifo) → Fifo`). That the picture feeds nothing back is therefore partly a matter of
+types. `Ppu/Port.lean` makes it a `MachinePpu` for the whole machine (`Unit`: the PPU and the
+console's `Output::video`).
+
+### Differential test
+
+`tools/ppucheck` (Rattle) and `ratboy-ppu-check` (Lean, `RatboyCheck/PpuTrace.lean`) replay the same
+operation streams. The streams contain register, VRAM and OAM writes and reads, dots, `catch_up`,
+render switches, OAM DMA, HDMA, speed switches, halts, `irq_lines`, `sync_ahead` and save/load. After
+each operation both print the values, the signals and FNV hashes of `save_state` (pipeline included),
+`key` and the frame, and the test requires equal bytes. `tests/test_ppucheck.py` has three tests:
+- random cases (`RATBOY_DIFF_CASES`, default 3,000);
+- cases that print the whole saved state on every line;
+- streams captured from 15 test ROMs run in the console (`ppucapture`, `tools/ppucheck/src/capture.rt`):
+  mealybug `m3_*`, dmg-acid2, cgb-acid2, and Gambatte interrupt, window, sprite, HDMA and speed-switch
+  tests.
+
+Mutation checks: changing one cycle of `ly_value` gives 29 differing lines. An object-palette change
+is caught by the ROM traces and, after the generator was widened, by the random cases (437 lines).
+
+```sh
+RATBOY_OUT=<name> bash tools/build.sh ppucheck && RATBOY_OUT=<name> bash tools/build.sh ppucapture
+(cd lean && lake build ratboy-ppu-check)
+RATBOY_OUT=<name> RATBOY_REQUIRE_ROMS=1 python -m unittest discover -s tests -p test_ppucheck.py
+```
+
+### Theorems (axioms `propext`, `Quot.sound`; audit `RatboyCheck/AxiomsPpu.lean`)
+
+| File | Theorems |
+|---|---|
+| `RenderTheorems.lean` | `exec_core`: every operation of `impl Ppu` (`Op`, 25 kinds) gives a core result and a value that depend only on the core. They do not depend on `render`, the pipeline or the picture. `run_core` lifts this to runs, and `render_irrelevant` states it for a run and the same run with any other render switches (headless included): the same machine-visible state and the same values |
+| `StateTheorems.lean` | `load_save`: `load_state` of `save_state p` gives back `p`, all fields, for every well-formed `p` (array sizes, pipeline bounds). `load_save_independent`: the result does not depend on the PPU loaded into. `wellFormed_power_on` |
+| `Frame.lean` | `Render.update_lcdView`/`_kept`: the renderer (state machine, fast paths, predictions, sprite sorting) changes no LCD-level field: registers, memories, events, LY counter, interrupt lines. Also `Render.update_pend` (no pixel is queued without r717's pixels), `_wy2`, `_next_m0_time`, and the same for `Predict` and `Sprites` |
+| `LcdTheorems.lean` | 78 theorems. LY: `ly_event` (mod 154, +456 or 912 cycles), one dot is one line cycle (`lineCycle_dot`, `frame_pos_event`), `ly_value` reads the next line 6 cycles (10 at double speed) early and 0 on line 153. STAT mode: `get_stat_mode`, a closed form (2 → 3 → 0 per line, 1 on lines 144–153, r717's edges). Interrupts: what each event raises (`m1_event`, `lyc_event`, `m2_event`, `m0_event`, `oneshot_event`, `silent_event`), with due times. The schedules: VBlank at frame cycle 144·456−2, LYC at LYC·456−2, mode 2 at line cycle 452, each within one frame or line. Blocking: exact conditions for VRAM, OAM and palette access, and their relation to the STAT mode (`mode3_vram_blocked` …) |
+| `QuickLaws.lean`, `Halt*.lean`, `QuietGb.lean` | What the quick engine needs (`RatboyModel/Quick/`): `Unit.halt_flag` (with no OAM DMA in the PPU and HBlank DMA off, the console's T-cycles commute with `set_halted`); `read_ly_before` (before the LY counter moves, reading LY is `ly_value`); `write_vram_off`/`_vblank`; `obj_oam_dma` (during OAM DMA the pipeline reads live OAM at no more than one byte, every other byte from its copy); `quiet_ppu`, which is `QuietPpu` (before the dot `next_ppu_dot` names, no dot raises an enabled interrupt or ends a frame) under `QuietGood` (the clock below 2^63; the VBlank event scheduled while the LCD is on) |
+| `FifoSplit.lean` | `catch_up_pipe_lazy`: the picture part of `catch_up n` = n dots, under quick's `dots_to_event` condition (`Lazy`: no timed event before the last dot; LY increments anywhere; LCD on or off) and `PipeOk` (the pipeline on the dot grid at double speed). Also `runTo_runTo`: running the pipeline to t1, then to t2, equals running it to t2. `position_ly_event`: an LY increment does not move the pipeline's line position |
+| `CatchUp*.lean` | The machine-visible part of `catch_up n` = n dots. `catch_up_off`: with the LCD off, before the frame boundary. `catch_up_idle`: with the LCD on and no event due inside the n dots; it assumes `FastRun` (each fast path, `Fast.tile_state`, equals running its states one by one) and `Runs` (the per-state run stays within the run loop's fuel and ranges; at double speed `now` and `next_m2_time` have the same parity). `runs_split`: the per-state renderer gives the same result however its budget is split. `run_loop_eq_sloop`: under `FastRun`, the real run loop is the per-state machine |
+| `FrameLaw.lean` | `frameLawUpTo`: `FrameLaw` for `Unit` below a clock bound (`FrameLawUpTo`; as written, `Machine.FrameLaw` cannot hold through the wrap of the 64-bit clock): with the LCD on, a dot keeps it on and moves the frame position by one modulo 70,224, and VBlank starts exactly at frame cycle 144·456 − 2. It assumes `GoodDot` (the mode-0 and HDMA predictions land after the event being run). `frameLawUpTo_quiet` holds without it when no mode-0 STAT event and no HDMA are scheduled. `vblank_once_upTo`: one VBlank in any 70,224 dots. `post_boot_quiet` and `lcd_on_base`: post-boot and the LCD-on edge establish the invariant. The whole machine uses these in `Machine/ConsoleFrame.lean` |
+
+In progress:
+- discharging `GoodDot` (FrameLaw), `FastRun` and the quick engine's hypothesis shape for the
+  core part of catch_up (an event on the last dot; LY increments inside);
+- that the invariants these theorems assume (`QuietGood`, `Lazy.sync`, `PipeOk`, well-formedness)
+  hold on every reachable state.
+
+### Formal link
+
+The specifications are in `crates/ppu/specs/`. `PpuState`/`PpuAbs` hold the state, and there is one
+module per Rattle module. The Lean side is `Ppu/Link*.lean`, with `PortLink.absCore`; see "PPU link
+conventions".
+- Linked both ways: all of `lycnt.rt` (7 functions), all of `irqs.rt` (13), `palette.rt` (6 of 8),
+  the render helpers `shl_ds`, `vram_at` and `oam_at`, and the console port methods (`Ppu/Link.lean`).
+- In progress, one worker each: `lcd.rt`; `sprites.rt`, `predict.rt` and `oam_bug.rt`; the
+  pipeline; `render.rt` and `fast.rt`; `state.rt`; the remaining `impl Ppu` methods.
+- `crates/ppu` is not `#![total]` yet. Two inputs abort: `lcd::speed_change` before the clock has
+  run (now wrapping, as r717 does), and `oam_bug::accessed_row` with `cc` behind the LY counter. No
+  console reaches the second.
+
+## Sound unit (`RatboyModel/Apu/`)
+
+`Ratboy.Apu` mirrors `crates/apu` (`Units`, `Channels`, `Gsr`, `Apu`, `State`), one function per
+Rattle function: the four channels, the frame-sequencer clock `cc`, register reads and writes with
+their masks, NR52 power, the speed switch (`lu_odd`), the CGB-C PCM12 read glitch of the pulse
+channels, `run`, `post_boot` and the save state. `u64` counts are `Nat`; `i32` is `Int32`.
+Not modelled: `ApuModel`'s unused predicates and `set_output`.
+
+`tools/apucheck` and `ratboy-apu-check` replay random operation streams (writes, ticks, `run`, DIV
+resets, speed switches, reads, corrupted save states); after every operation they print the whole
+saved state, PCM12/34, the levels and $FF10-$FF3F. 3,000 cases (174k lines) and, once, 20,000 cases
+(1.15M lines) were identical (`tests/test_apucheck.py`).
+
+Theorems (axioms `propext`, `Quot.sound`; audit `RatboyCheck/AxiomsApu.lean`):
+
+| Theorem | Statement |
+|---|---|
+| `Gsr.run_eq_ticks` | `g.run n = g.ticks n` when the pulse periods are not 0 (`g.WF`) |
+| `Gsr.WF_applies`, `run_eq_ticks_reachable` | every state reached from power-on by ticks, runs, writes, DIV resets and speed switches is `WF` |
+| `Gsr.read_mask`, `read_write_only` | every `READ_MASK` bit of $FF10-$FF2F reads 1; write-only registers read $FF |
+| `Gsr.power_off_reg` | NR52 = 0: channels and DACs off, NR10-NR51 zero, NR52 reads $70, wave RAM kept; length counters full on a CGB, kept on a DMG |
+| `Gsr.power_on_keeps_lengths`, `write_off_cgb` | power-on keeps the length counters; a powered-off CGB ignores writes |
+| `Length.until_toInt`, `Gsr.length_ch2`/`3`/`4` | a counter expires at its `count`-th multiple of $2000; with no write the channel is on after `n` steps iff it was and `n` is less than that distance |
+| `Gsr.sequencer_period` | `cc` is back after $10000 dots and not before |
+| `Apu.load_save`, `key_inj` | `load_state` of `save_state` gives the unit and offset back; equal keys, equal units |
 
 ## Building and checking
 
@@ -222,6 +416,25 @@ function of `gb/timer.rt` has the matching `ensures` (audit: `RatboyCheck/Axioms
 One proof is computed: `not16` (`~~~x` on `UInt16`) checks all 65,536 values in the kernel, because
 core's lemmas about complement use `Classical.choice`. It adds some 25 seconds to the build.
 
+### The chain for IE and IF
+
+`crates/gb/specs/GbIrq.antt`, exported to `RatboyModel/Spec/GbIrq.lean`; `RatboyModel/Gb/IrqLink.lean`
+proves the IE/IF functions of `RatboyModel/Gb/Irq.lean` equal to it (audit: `RatboyCheck/AxiomsIrq.lean`).
+
+- **Linked:** `apply_edges`, the CPU's view of `IE & IF`, the read of $FF0F, the timer, IF and IE after
+  `write_if`, and the timer's latch and the cleared bit of `ack_irq`.
+- **The serial port and the PPU:** `Serial::tick`, `latch_serial` (the latch `write_if` and `ack_irq`
+  share), `apply_ppu_irqs` (`take_ppu_irqs` on what the PPU answers: `irq_cc`, `irq_lines` and `cc`
+  are inputs, not specified), `release_held`; `RatboyModel/Gb/FlagsLink.lean` proves the console
+  model's `ack_irq`, `write_if` and `take_ppu_irqs` equal to them.
+- **T-cycle:** `counter_t` (timer, serial, IF). The rest of `t_cycle` is the PPU, APU and cartridge
+  ticks, which are not specified here.
+- **Address decode:** `write_irq_register` / `read_irq_register` ($FF04–$FF07, $FF0F, $FFFF), linked
+  to the console model's `write_io_low` / `read_high` and to `Irqs.write` / `read`.
+- **Invariant:** a running serial transfer has `0 < left ≤ 4096` (`SerialBound`), kept by `tick`, the
+  SC write, the DIV write and the latch.
+- Audit: `RatboyCheck/AxiomsFlags.lean`.
+
 ### Commands
 
 From Git Bash at the repository root:
@@ -266,6 +479,91 @@ other crates proved too.
   of `abs c`; rewrite only the condition (`nb`, `sb` in `Link.lean`) or prove a lemma for every value of
   the flag and apply it.
 
+### The PPU's local port methods
+
+`crates/ppu/specs/PpuPort.antt` specifies the `lib.rt` methods that do not run the timing core:
+`is_cgb`, `cc`, `irq_lines`, `irq_cc`, `hblank_started`, `take_hdma_request`, `vblank_started`,
+`lcd_on`, `hdma_enabled`, `dma_write`, `vram_dma_write`, `set_halted`, `set_stopped`,
+`set_hdma_in_progress`, `refresh_ev_next`, `disable_hdma`, `set_compat`, `load_extra_oam`,
+`load_palettes`, `push_pixel` and `flush`. The functions are over the state record `PpuCore`
+(`PpuState.antt`; `PpuAbs.antt` maps the implementation to it). The clauses also say that the
+render switch and the pixel pipeline are kept. `Ppu/Link.lean` proves the Lean model equal to the
+same functions (`absCore` in `Ppu/AbsCore.lean`; audit `RatboyCheck/AxiomsPpuPort.lean`: only
+`propext` and `Quot.sound`).
+
+The methods that run the timing core (`sync_ahead`, `read`, `write`, `peek`, the OAM blocking
+tests, `hdma_period`, `enable_hdma`, `set_oam_dma`, `set_double_speed`, `oam_bug`) have no
+contract yet: theirs will compose the specifications of `lcd.rt` and `render.rt`.
+
+### PPU link conventions (`crates/ppu`, owner `lean-ppu`)
+
+The chain is the CPU's, one module at a time. The worked example is `lycnt.rt`: specification
+`crates/ppu/specs/PpuLycnt.antt`, clauses in `lycnt.rt`, export `RatboyModel/Spec/PpuLycnt.lean`, and
+the Lean side in `RatboyModel/Ppu/LinkCore.lean`. `irqs.rt` (`PpuIrqs`) and `palette.rt`
+(`PpuPalette`, with loop invariants) follow the same rules.
+
+- **Files.** Module `foo.rt` gets `crates/ppu/specs/PpuFoo.antt` and `RatboyModel/Ppu/LinkFoo.lean`.
+  `specs/Lib.antt` gets `pub mod PpuFoo` and `pub use Rattle.ppu.specs.PpuFoo as foo`; the alias is
+  the Rattle module name: `lycnt`, `irqs`, `palette`, `render`, `lcd` … Make that edit atomic, as one
+  scripted insertion that keeps every other line. Add `"PpuFoo"` to the `"ppu"` list of
+  `tools/lean/export.py` and run the exporter in WSL. Loop invariants go in
+  `crates/ppu/proofs/Invariants.antt`, one record per function (`loop-i = λ now. …`).
+- **State.** There is one state record: `PpuCore`, every field the timing core uses (`PpuState.antt`,
+  the Lean model's `Ratboy.Ppu.Core`), plus `PpuFifo`, and `PpuState = { core; render; fifo }`. In a
+  clause, the abstraction is `specs.ppu_abs.core p.now` for `p: &Ppu`, and `p.old`/`p.new` for
+  `&mut Ppu`. On the Lean side it is `PortLink.absCore` (`Ppu/AbsCore.lean`). The picture is
+  `PpuVideo` (`PpuVideo.antt`, `Ppu/AbsVideo.lean`). Never add a second abstraction of `Ppu`.
+- **Names.** A spec function has the Rattle function's name. If a `&mut Ppu` function also returns a
+  value, the new state is `f` and the value is `f_result`, both functions of the old state; the
+  clause is `(core p.new ≡ specs.m.f (core p.old) …) × (result ≡ specs.m.f_result (core p.old) …)`.
+  `irqs.rt`'s `ms_set`/`*_flag` predate this rule. Pure helpers that several modules need are
+  imported from the module that owns them, never redefined:
+  - `PpuLycnt`: `w64`, `sub64`, `shl_ds`;
+  - `PpuPalette`: `at` (list index, 0 outside);
+  - `PpuIrqs`: `ev_at`, `disabled`;
+  - `PpuRender`: `vram_at`, `oam_at`.
+- **Pixel pipeline.** The Lean model writes its functions as `(p : Ppu) (f : Fifo) → Fifo` (`p` is
+  read only). Their specs have the same shape, `PpuCore → PpuFifo → … → PpuFifo` (plus `PpuVideo`
+  where pixels are made). `render`, which is not in `PpuCore`, is an extra `Bool` argument where it is
+  read (`fifo::run`). Their clauses say every other field is kept (`specs.ppu_abs.ppu p.new ≡ record
+  (specs.ppu_abs.ppu p.old) { fifo = … }`). `PortLink.absFifo` (`Ppu/AbsFifo.lean`) is the Lean twin
+  of `specs.ppu_abs.fifo`.
+- **Kernel depth.** An exported spec that branches (`match`) on a comparison involving `w64`/`sub64`
+  (which add `2^64` to a variable) can make the kernel report "deep recursion" when it is unfolded
+  (`simp only [Spec.f]`, `unfold`, even `f.eq_1`). The workaround is in `LinkCore.lean`
+  (`next_line_cycle_body`, `lyc_reg_change_spec`): rewrite the generated matcher with a closed
+  equation (`Spec.g.match_N = fun b x y => pick b (x ()) (y ())`) before unfolding.
+- **Numbers.** Every integer is ℕ, except `i64`, which is ℤ.
+  - `wrapping_add`/`wrapping_sub` and `as` truncation are written modulo the width: `w64 x` and
+    `sub64 a b = (a + 2^64 − b) % 2^64`; `x % 256` for `as u8`.
+  - Rattle's checked `+ - *` (they abort on overflow) are plain ℕ operations. The clause is proved on
+    the paths that return, and it agrees with the code there.
+  - The Lean model wraps everywhere. A Lean link theorem therefore carries the no-overflow
+    hypothesis that the checked operation implies, e.g. `cc.toNat + 6 < 2^64` for `ms_lyc_change`,
+    or `p.ly.toNat ≤ 153` where Rattle computes `153 - ly`.
+  - The clock `cc`, event times and `ly_time` are `u64` that never wrap in a run (2^64 cycles is
+    about 300,000 years). `DISABLED = 2^64 − 1` is a marker, not a time. Link theorems may assume
+    times below, say, 2^63.
+- **Arrays.** Index with `opt (get_elem? l i)` and a pattern-defined `opt`, as `ev_at` and `at` do,
+  or the prover does not match Rattle's indexing. Writes use `set l i v`; loops are structural
+  recursion on ℕ (`f_upto zero … = …; f_upto (suc k) … = step (f_upto k …) k`) with the matching
+  loop invariant.
+- **Reserved names.** A spec parameter cannot be called `cc` (the exporter reserves it), so use `t`.
+  `data` is an AnTT keyword, so use `d`, or `«data»` inside a clause.
+- **Lean side.** Write one theorem per function, `f_link`:
+  `absCore (M.f p …) = PpuFoo.f (absCore p) (… .toNat)`, or `(M.f p …).toNat = …` for values. The
+  model in `RatboyModel/Ppu/` never changes for a proof; equation lemmas are fine. The model is the
+  reference for every Rattle line: it is differential-tested bit for bit (`tests/test_ppucheck.py`).
+  Only `propext` and `Quot.sound` are allowed (no `bv_decide`, no `native_decide`). Several core
+  lemmas use `Classical.choice`: `Array.extract_size`, `Array.getElem_extract`,
+  `Array.toList_extract`, `Nat.and_two_pow_sub_one_eq_mod`, `Nat.testBit_two_pow_sub_one`.
+- **Frame clause.** Every timing-core `&mut Ppu` function that a `lib.rt` method reaches carries a
+  second clause, `ensures { (p.new.render ≡ p.old.render) × (p.new.fifo ≡ p.old.fifo) }`, next to
+  its core clause, so the methods can show that the render switch and the pixel pipeline are kept.
+- **Post-call parameter.** Inside `crates/ppu` every clause relates `p.new` to a specification of
+  `p.old`; there is no other hidden state. The console's specifications take the PPU after a
+  timing-core call as a parameter (above), and this link closes that.
+
 ## Properties, in order
 
 1. **Totality.** Done by construction for what exists.
@@ -279,7 +577,8 @@ other crates proved too.
    `hard_reset` preserves cartridge RAM and RTC and yields a state that otherwise depends only on
    `PowerOn`, `InitData`, the ROM and the tick phase. Corollary used by the route: a RAM write
    survives iff its instruction started before the cut (semantics-power.md). The MBC5 half is
-   proved (`Cart.power_cycle_keeps_battery_ram`); the rest needs `Gb.Power`.
+   proved (`Cart.power_cycle_keeps_battery_ram`); the console half is `hard_reset_eq` and
+   `save_survives_iff` ("Console"), for hard reset at any M-cycle.
 6. **For the route search**:
    - `key` soundness: equal keys give equal keys and outputs under the same input. Search pruning
      rests on this.
@@ -316,11 +615,11 @@ other crates proved too.
 - `lean-console` owns `Gb/Console.lean` (the shared record `Ratboy.Gb.Gb P A`, the plain data of
   every part including `OamDma` and `Hdma`, and the PPU/APU interfaces `PpuPort`/`ApuPort`) and
   `Gb/{Bus,Serial,Joypad,Power}*.lean`.
-- `lean-dma` owns `Gb/{Dma,Hdma,Speed,Clock}.lean`: the functions on that record. A further PPU
+- `lean-dma` owns `Gb/{Dma,Hdma,Speed,Clock}*.lean`: the functions on that record. A further PPU
   operation it needs goes into its own class extending `PpuPort`, not into `Console.lean`.
 - `Gb/Bus.lean` cannot import those files (they import it, as `dma.rt` and `hdma.rt` call
   `bus.rt`), so the calls from `bus.rt` into them are the fields of `Ratboy.Gb.BusHooks`
-  (`dma_busy` conflict read and write, `dma_write`, `hdma_write`, `lcd_turned_on`,
+  (the OAM DMA conflict read and write, `dma_write`, `hdma_write`, `lcd_turned_on`,
   `take_ppu_irqs`), which `lean-dma`'s functions fill in.
 - `lean-machine` owns the whole machine: `RatboyModel/Machine.lean` and `RatboyModel/Machine/*.lean`
   (the top-level `cycle`, `power_on`, `key`, the interfaces `MachinePpu`/`MachineApu`, the sound
@@ -330,8 +629,9 @@ other crates proved too.
 
 ## The whole machine (`Ratboy.Machine`)
 
-One transition system, `RatboyModel/Machine.lean`; this is the reference that `quick` and every
-system theorem are stated against:
+The Game Boy is **one** transition system, `RatboyModel/Machine.lean`. The components above are its
+parts, not separate models: every theorem in this section is about the composed `cycle`, and it is
+the reference that `quick` and every other system theorem are stated against.
 
 ```lean
 -- state: the complete record of Gb/Console.lean (CPU, PPU P, APU A, cart, timer, DMA/HDMA,
@@ -344,8 +644,344 @@ Ratboy.Machine.cycle    : Gb P A → Input → Gb P A × Machine.Output
 Ratboy.Machine.run      : Gb P A → List Input → Gb P A          -- a movie
 Ratboy.Machine.steps    : (Nat → Input) → Nat → Gb P A → Gb P A
 Ratboy.Machine.key      : Gb P A → Gb P A                       -- the state without counters
+Ratboy.Machine.Console  := Gb Ratboy.Ppu.Unit Ratboy.Apu.Apu    -- the concrete machine
 ```
 
-`Machine.Output` is the serial bytes and the DAC levels of the M-cycle; the picture is read from
-the state (`MachinePpu.frame`). The concrete machine is `Gb Ratboy.Ppu.Ppu Ratboy.Apu.Apu`
-(instances: `Machine/Apu.lean`, and the PPU model's `MachinePpu` instance).
+`cycle` follows `lib.rt` and `clock.rt` exactly: the joypad lines take the input's buttons,
+`power::settle` acts on the power line, then `power::off_cycle` or `clock::m_cycle` (prologue, OAM
+DMA step, the CPU's access, `IE & IF` sampled and `Cpu.clock`, acknowledge, STOP/speed switch, then
+four T-cycles of system counter, serial and one or two ticks — a PPU dot, its interrupt requests,
+the VBlank bookkeeping and an APU tick on every second tick, the cartridge crystal on every 256th —
+or an HDMA/GDMA service M-cycle), and `m_cycle_tail`. `Machine.Output` is the serial bytes and the
+M-cycle's DAC levels; the picture is read from the state (`MachinePpu.frame`: the PPU model's
+`Unit` holds the PPU and the frame it draws). `set_render` (`want_video`) is left out: it changes
+only output.
+
+| File | Contents |
+|---|---|
+| `Machine.lean` | `Output`, `power_on`, `cycle`, `run`, `outputs`, `steps`, `key`, `hard_reset`, `run_frame` |
+| `Machine/Classes.lean` | `MachinePpu` (`DmaPpu` + `bg_pal`, `obj_pal`, `frame`), `MachineApu` (`ClockApu` + `levels`) |
+| `Machine/Apu.lean` | the sound unit's model plugged in (`apu_model`, `Apu::with_model`) |
+| `Machine/Init.lean` | `init.rt`: the `--poweron` layout and `InitData::builtin` |
+| `Machine/Console.lean` | `Console := Gb Ratboy.Ppu.Unit Ratboy.Apu.Apu` |
+| `Machine/Run.lean` | determinism, hard reset by the power line |
+| `Machine/Save.lean` | save survival over machine runs |
+| `Machine/Key.lean`, `Machine/Frame.lean`, `Machine/Blind.lean` | key soundness; the walk of `m_cycle` it rests on, and the two proof-producing tactics of that walk (`blind`, `keeps`: they build terms the kernel checks, so nothing in them is trusted) |
+| `Machine/FrameStructure.lean`, `Machine/ConsoleFrame.lean` | dots, VBlank and the frame; its instance for the PPU model |
+
+### Theorems (axioms `propext`, `Quot.sound`; audit `RatboyCheck/AxiomsMachine.lean`)
+
+For every PPU and APU (the chips are type parameters), unless an assumption is stated.
+
+- **Determinism.** `steps_congr`, `outputs_congr`: the state after `n` M-cycles and the outputs on
+  the way depend only on the starting state and the first `n` inputs; `run_append`, `steps_add`,
+  `run_eq_steps` (a movie is `steps`).
+- **Hard reset, end to end.** `power_cycle_eq`: from any powered state, the power line low for
+  `n + 1` M-cycles and then high gives, at the first powered M-cycle, `clock::m_cycle` of `fresh`
+  (what `Gb::power_on` builds) on the cartridge power-cycled after its crystal ran through the off
+  time, with the same files; only the tick phase, `blank_lcd` and the host counters carry over.
+  `power_cycle_forgets`: two consoles with the same files, cartridge battery RAM/RTC (after
+  `Cart.power_cycle`), counters, tick phase and `blank_lcd` are equal after it, whatever their
+  volatile state. `power_cycle_keeps_battery_ram`. The instant reset `Gb::hard_reset` is
+  lean-console's `hard_reset_eq` / `hard_reset_forgets`.
+- **Save survival.** `save_survives_iff`: in a powered run of the machine, a write to a battery RAM
+  cell (that nothing else touches and that held another value) is there after a power cut of any
+  length iff the writing M-cycle ran before the cut. `cut_keeps_ram`: after a cut, battery RAM is
+  what it held at the cut; `run_powered`. These are corollaries of lean-console's
+  `machine_save_survives_iff` / `m_cycle_cartSteps` (`Gb/ConsoleCycle.lean`: the M-cycle reaches the
+  cartridge only by the CPU's write and the crystal ticks).
+- **Key soundness.** `equal_keys_same_future` (= `key_sound blind_holds`), `key_sound_steps`:
+  equal keys give, under every input sequence, equal outputs and equal keys. `blind_holds`: the
+  step function never reads the host counters except to update them, for every path of the
+  M-cycle (stall, CPU access, HDMA/GDMA service, speed switch, STOP) and of the power line
+  (`m_cycle_blind`, `cycle_blind`, one lemma per function of `clock.rt` and what it calls).
+- **Invariants of every step.** `cycle_powered` (the power latch follows the input line),
+  `cycle_files` (boot ROM image, power-on data, configuration and cartridge ROM never change),
+  `m_cycle_powered`, `m_cycle_fixed` (also the cartridge's battery flag and RAM size).
+- **Frame structure.** `tick_dot`, `tick_no_dot`, `dot_frames`: the PPU gets a dot on every second
+  tick at either speed, and the frame counter moves exactly when it reports the start of VBlank
+  after that dot. `cycle_ticks` (from lean-console's `m_cycle_ticks`): a powered M-cycle is
+  exactly 8 ticks (4 dots) at normal speed and 4 (2 dots) at double speed, except the zero-length
+  end of an HDMA transfer inside a speed switch's pause; `frame_m_cycles`: 70224 dots are 17556
+  normal-speed M-cycles. `vblank_once`: for a PPU satisfying `FrameLaw inv pos vb` (on the states
+  of its invariant `inv`, which dots keep, with the LCD on, a dot moves the position in the frame by
+  one modulo 70224, and VBlank starts when it reaches `vb`), any 70224 consecutive dots contain
+  exactly one start of VBlank (`vblanks_eq` says which). For the console's display unit
+  (`Machine/ConsoleFrame.lean`, from lean-ppu's `FrameLawUpTo` in `Ppu/FrameLaw.lean`, valid while
+  the PPU clock is below 2^63): `unit_vblank_once_quiet` (states with no mode-0 STAT event or HDMA
+  scheduled), `unit_vblank_once` (any state of the PPU invariant; still carries lean-ppu's
+  `GoodDot` hypothesis), `post_boot_vblank_once` (from the post-boot PPU).
+
+### Whole-machine differential test
+
+`ratboy-machine` (`RatboyMachineMain.lean`, `RatboyCheck/MachineDump.lean`) is `ratboy run
+--reference --dump` on `Console`: same options (`--boot`, `--model`, `--poweron`, `--movie`,
+`--ticks/--frames/--cycles`, `--dump-every`, `--headless`), same sampling rule and the same dump
+lines. `tests/test_lean_machine.py` runs both on a sample of test ROMs (blargg, mooneye, Gambatte;
+`RATBOY_LEAN_MACHINE_ALL=1` for more) and on a prefix of the game movie, and requires the two dumps
+equal byte for byte. Results against the current code: the whole game movie (10,540 frames, boot
+ROM, r717 power-on data, a power cycle; 35 minutes of compiled Lean): all 10,541 lines identical,
+frame hashes included. 21 test ROMs × 60 frames, with and without the picture: identical except
+blargg `06-ld r,r` (CGB), where $FF77 (PCM34) differs in four samples after the test has finished,
+pending the sound model catching up with a recent `crates/apu` change. Earlier differences found
+by this test and fixed: blit's painting of LCD-off and held frames (`DmaPpu.paint`), the picture
+surviving a power cycle (`PpuPort.carry_output`):
+
+```sh
+RATBOY_OUT=<name> bash tools/build.sh dev
+(cd lean && lake build ratboy-machine)
+RATBOY_OUT=<name> RATBOY_REQUIRE_ROMS=1 python -B -m unittest discover -s tests -p test_lean_machine.py
+```
+
+### The formal link for `crates/gb` (Gb::cycle = spec = Lean)
+
+The route is the CPU's and the cartridge's, bottom up, and is under way (lean-cpu: `timer.rt`;
+lean-dma: `GbDma.antt`, `Gb/DmaLink.lean`; lean-console: `GbConsole.antt`, `Gb/ConsoleLink.lean`;
+`GbIrq.antt`, `Gb/IrqLink.lean`). The plan to the top:
+
+1. Every function of `crates/gb` gets an `ensures` against `crates/gb/specs/Gb*.antt`, leaves first
+   (timer, IE/IF, joypad, serial, bus decode, DMA/HDMA steps, speed switch, power).
+2. The chips stay abstract, as in Lean: the specs of `crates/gb` refer to the PPU, APU and cartridge
+   only through their own specs (the cartridge's exist; the PPU's and APU's are the open part), so
+   the gb link is one theorem for every chip implementation, like `Machine.cycle`.
+3. `clock::m_cycle` and `Gb::cycle` get `ensures { specs.abs.gb self.new ≡ specs.gb.cycle (specs.abs.gb
+   self.old) input }`; `Gb/MachineLink.lean` proves `Machine.cycle` equal to the exported
+   `Spec.Gb.cycle` from the component links.
+4. With the PPU's and APU's links, `Console.cycle` is then the emulator's `Gb::cycle`.
+
+Done so far: the leaves above (see "The formal link"); `Gb::cycle`, `m_cycle` and the PPU/APU specs
+are not started.
+
+`GbConsole.antt` / `Gb/ConsoleLink.lean` link `Serial::{idle, period, cnt_for, tick, read_sc,
+write_sc, div_reset}` (`tick`'s contract is `GbIrq`'s), `Joypad::{power_on, lines_now, read}`,
+`joypad::{update, write}`, `is_ppu_register`, `ppu_owned`, `unusable_index`, `wram_index`,
+`compat_hidden`, `write_ff50` (the boot latch and the mode), the register latches of `write_io`
+(`write_latch`), the I/O registers of `read_high` (`read_ports`), `at_boundary`, `off_cycle` and
+`post_boot_regs`.
+
+`power.rt`'s `settle`, `fresh`, `power_up` and `hard_reset` carry `ensures` for what survives (the
+configuration, ROM images, power-on data, tick phase, `blank_lcd`, the reset count, the power and
+stall latches; `fresh` also the cartridge) with no spec of their own: they are not exported. Not
+claimed: the cartridge after `power_up` (the derived `Cart::clone` has no contract) and what the PPU
+and APU hold. Not linked: the parts of `bus.rt` that go through the PPU or the cartridge
+(`read_plain`, `read_other`, `write_plain`, `write_unusable`, `write_io`'s serial and timer arms are
+`GbIrq`'s), `post_boot`, `apply_io`, `state.rt`, `key.rt`.
+
+### What remains for a complete formalization
+
+- lean-ppu's `GoodDot` hypothesis of `FrameLaw.Inv`, and that no other operation of an M-cycle
+  moves the PPU's frame position while LCDC is not written: with `cycle_ticks` and
+  `unit_vblank_once` they give "VBlank once every 17556 M-cycles at normal speed" for the whole
+  machine.
+- The formal link of `Gb::cycle` (steps 2–4 above) and of crates/ppu and crates/apu.
+- `quick = cycle` (lean-qproof, next section).
+
+## quick = cycle (`RatboyModel/Quick/`)
+
+`crates/quick` is the engine `ratboy run` uses. It is tested bit-identical with `Gb::cycle` on every
+suite ROM. This section states the proof that it is the same machine and records how much of it is done.
+
+### Where the proof lives
+
+**In Lean, over the models.** The reference is `Ratboy.Machine.cycle`; quick is modelled in
+`RatboyModel/Quick/` by transliteration, one Lean function per Rattle function, as for the other
+components. Reasons:
+
+- The reference exists as one Lean transition system, generic in the PPU and APU (`Gb P A` with
+  `[MachinePpu P] [MachineApu A]`). An AnTT proof (ratnes's route: `ensures` on `quick::run` in
+  terms of `Nes::cycle`) would first need functional specifications of all of crates/gb, the r717
+  PPU and the APU. None of them exists, and the PPU's would be very large.
+- Quick depends on PPU internals (its event times, the LY counter, when VRAM is read). In Lean those
+  become explicit hypotheses: a structure of laws in the house style of `Dma.PpuLaws`, which the
+  PPU model then discharges. The theorem therefore says exactly what quick assumes of the PPU and
+  APU.
+- The tie to the Rattle code is then the same as for the other components: quick's Lean model is
+  checked against `crates/quick` by tests (`ratboy selftest`, `tests/test_quick.py`) until a formal
+  link (AnTT specs of crates/quick exported to Lean) replaces them.
+
+### The theorem
+
+The theorem covers every PPU `P` and APU `A` that satisfy the laws, every state reached from
+power-on, every input and every `Stop`. If `slow_run` (one `cycle`, then `cycle` until the stop
+condition) stops after `n` M-cycles at state `g` with serial output `o`, then `quick::run` returns
+`g` and `o`. Conversely, whatever `quick::run` returns is `slow_run`'s result. Each turn of its
+loop runs at least one M-cycle, so the `u64` guard never runs out for `n < 2^64`. The theorem
+assumes no `Output::want_audio` (`supported`); with it, `run` is `slow_run` itself.
+
+```lean
+-- RatboyModel/Quick/Sim.lean, proved for any lagging engine (no hypothesis left):
+theorem loop_eq_refLoop (h : Sound q f stop) (l) (hl : q.Inv l) (fuel) (t)
+    (href : refLoop f stop fuel (q.real l) = some t) : ∃ r, q.loop fuel l = some r ∧ q.real r = t
+theorem refLoop_of_loop (h : Sound q f stop) (l) (hl : q.Inv l) (fuel) (r)
+    (hr : q.loop fuel l = some r) : q.Inv r ∧ ∃ n, refLoop f stop (n + 1) (q.real l) = some (q.real r)
+```
+
+`quick_eq_cycle` (`Quick/Equiv.lean`) instantiates these with `f` = `Machine.cycle` at the run's
+input (state and serial output), `stop` = `should_stop` on the reference state, and `q.loop` =
+`run`'s loop.
+
+### The simulation relation
+
+Quick's state is `(Quick, Gb, Output)`. It **stands for** this reference state:
+
+    real (q, gb, out) = settle (q, gb, out)     -- sync, cart_sync, apu_flush, set_halted (held gb)
+
+That is the console with everything that is behind caught up to `counters.ticks`. `Inv` is what
+makes this meaningful, and every step preserves it:
+
+1. **Interval.** The timer, serial port, PPU and tick phase stand at `q.synced`, the cartridge
+   crystal at `q.cart_at`, and the APU at `q.synced` minus `q.apu_owed` dots, all at or before
+   `counters.ticks`. Over `[q.synced, ticks)` neither `stop_mode` nor `double_speed` changed (both
+   change only in M-cycles that catch up first). The interval is shorter than 177,000 T-cycles
+   (`Quick.Timer.run_eq_ticks_wf`); one frame is at most 140,448.
+2. **Nothing behind can be seen yet.** For every tick `t` with `q.synced ≤ t < q.next_event`,
+   running the parts that are behind to `t` sets no IF bit that IE enables, moves no frame counter,
+   and ends no serial transfer that IE enables (`next_event_for` is sound). With `q.if_valid`, it
+   sets no IF bit at all before `q.if_until`.
+3. **Independence.** The parts that are behind read nothing the CPU changes in quick's own
+   M-cycles (WRAM, HRAM, cartridge RAM, CPU registers, counters). VRAM is written behind the PPU's
+   back only before `vram_until` (the PPU reads no VRAM before then), and OAM only by `dma_cycle`
+   while the DMA owns it.
+4. **The map.** `q.boot = gb.boot_mapped`; `q.rom_lo` and `q.rom_hi` are the cartridge's ROM
+   offsets of $0000 and $4000; `q.wram_hi` is `wram_index $D000`.
+5. **Halt flag.** The PPU's halted flag may lag `held gb`; `dot` does not read it while neither
+   OAM DMA nor HBlank DMA runs (the halt flag law below).
+6. **Plain state.** The M-cycles quick runs by itself see no OAM DMA conflict, HDMA, STOP, speed
+   pause, held PPU request, pending joypad change, `hdma.no_irq` or `hdma.prefetched` (`plain`,
+   `runnable`). At HALT's check quick takes `hdma::halt_check` as `complete_cpu` does.
+
+### The steps
+
+The table follows `lib.rt` after the speed round of 2026-12-25 (docs/quick.md "Structure changes").
+"Reference half" is what `m_cycle_body` does in the state quick shortcuts. "Lagging half" is that
+the parts left behind still stand for the reference.
+
+| Step (lib.rt) | real moves by | Reference half | Lagging half |
+|---|---|---|---|
+| first `cycle` + `resynced` | 1 | – (a whole `cycle`) | nothing behind: `real` is the identity up to the halt flag |
+| `catch_up` (obs) | 0 | – | lean-quick `flushed_eq_run_t` (proved) |
+| `should_stop` (obs) | – | – | frames, serial, ticks, cycles and PC agree after `catch_up`; `Stop::opcode` outside plain memory catches everything up first (`plain_pc`) |
+| `quick_cycle`, plain read/write/idle | 1 | **proved**: `Steps.body_running` + `Steps.cpu_access_read`/`_write`/`_idle`, assembled in `Equiv.plain_read_body` | **proved** given the lag form: `Equiv.plain_cycle_lag` (over `flushed_eq_run_t`, `run_t_Gc`); open: `IE & IF` agreement (lean-quick `QuietPpu`) |
+| `quick_cycle` at HALT's check | 1 | `hdma::halt_check` with HDMA off sets the snapshot to 0 (as fixed) | as above, plus the halt flag law (below) |
+| `quick_cycle` IF read (`if_exact`), LY read (`ly_now`), VRAM write (`vram_free`) | 1 | PPU laws: LY is `ly_value` before `ly_time`; a VRAM write in VBlank or with the LCD off only stores | open |
+| `block::run` | 1–6 per instruction | lean-quick `BlockEq*` (Block.exec = `Cpu.clock` M-cycles over plain memory) | `plain_cycle_lag` per M-cycle |
+| `skip_halt` | `n` | **proved**: `Steps.body_halted` | `n` uses of `lag_mcycle` (open: assembly) |
+| `halted_cycle` | 1 | **proved**: `Steps.halted_cycle_eq` (body and tail = quick's state at the old tick) | `plain_cycle_lag` form; halt flag law |
+| `leave_halt` then `quick_run` | – | `track_halt`'s exit with HDMA off and `halt_state ≠ 2` only clears the bookkeeping | open |
+| `skip_stall` | `n` | **proved**: `Steps.body_stall` | as `skip_halt` |
+| `dma_cycle` | 1 | `dma::begin` mid-transfer | PPU law: the PPU reads no OAM byte the DMA writes ahead of its own time (`fifo/mode3.rt obj_oam` reads `oam[a]` only for `a < dest(t)`) |
+| `behind_cycle` | 1 | any `m_cycle_body` | **proved** given the lag form: `Equiv.behind_cycle_lag` |
+| whole `cycle` | 1 | – | `settle` = `real` by definition |
+| `settle` at the end | 0 | – | definition of `real` |
+
+The **halt flag law**: with no OAM DMA and HBlank DMA off, `Ppu::dot` does not read `cpu_halted`
+(it is read only by `lcd.rt flag_hdma_video`, behind `EV_HDMA`, and by `fifo/line.rt add_object`
+while OAM DMA runs). Quick sets the flag at `halted_cycle` or `behind_cycle`, possibly before the
+behind dots of the M-cycle that entered HALT, which the reference runs with the old flag.
+
+### Building blocks
+
+Theorems the composition uses, all with axioms `propext` and `Quot.sound` only (audit:
+`RatboyCheck/AxiomsQuickBlocks.lean`). Models are transliterations of `crates/quick`.
+
+| Files (`RatboyModel/Quick/`) | Statement |
+|---|---|
+| `Timer.lean` | `run_eq_ticks`: `timer::run t n` is `n` calls of `Timer::tick` (state and interrupt), for every state and `n`. `until_overflow_spec`: before the `m`-th tick nothing overflows, the `m`-th does |
+| `TimerLink.lean` | the model is the exported specification `QuickTimer`, which `timer.rt`'s `run` and `until_overflow` are proved equal to (`ensures`; trial proof) |
+| `Block.lean`, `BlockRun.lean`, `BlockThm.lean` | `block_eq`: for every opcode, CB included, if `block::exec` accepts an instruction, that many `Cpu::clock` M-cycles over the same plain memory (any read and write functions) make the same accesses and end in the same CPU and memory |
+| `BlockReject.lean` | `exec_reject`: a rejected instruction changes only what `run` puts back |
+| `Behind.lean`, `BehindEq.lean` | `flushed_eq_run_t`: `sync` then `apu_flush` is `run_t` (the T-cycles of `Gb::cycle`), from a state where the parts are behind. `run_t_Gc`: the T-cycles commute with the CPU's writes (registers, WRAM, HRAM, its counters). PPU and APU facts used: `BulkPpu`, `BulkApu` |
+| `BehindNext.lean` | `next_event_sound`: in the T-cycles before `next_event_for`, no IF bit that IE enables is set and no frame ends (PPU fact used: `QuietPpu`) |
+
+The APU's bulk run is `Ratboy.Apu.Gsr.run_eq_ticks` (`Apu/RunTheorems.lean`). Proving `block_eq`
+takes one theorem per opcode; a full build of them takes about ten minutes.
+
+The differential test `tools/quickcheck` runs random programs under `quick::run`, cut at random
+M-cycle counts, and under `Gb::cycle`, and compares the savestate key, counters, serial output and
+frame after every run (`tests/test_quickcheck.py`).
+
+A difference the proofs found: `sync` owed the APU dots in STOP mode, when `dot` does not tick it
+(fixed; `tests/test_quick.py` `QuickStopSound`).
+
+### Status
+
+- **The final theorem** (`Quick/Final.lean`, axioms `propext` and `Quot.sound`). `quick_run_model`
+  is the Lean model of lib.rt `run`: the first whole `Gb::cycle`, `resynced`, then the loop (catch-up at
+  events, the full catch-up before a `Stop::opcode` peek outside plain memory, `should_stop`,
+  `step`), then `settle`.
+  - `quick_run_eq_slow_run`: if `slow_run_model` stops within the fuel at `t`, `quick_run_model`
+    returns `t`.
+  - `slow_run_of_quick_run`: the converse.
+  - Hypotheses: `Sim.Sound` for the engine (the step facts below), the invariant after the first
+    cycle, and the PPU's halt flag set by that cycle.
+- **Proved** (audit `RatboyCheck/AxiomsQuick.lean`):
+  - `Sim.lean`: the composition.
+  - `PlainBus.lean`: on plain memory with no OAM DMA, `cpu_read`/`cpu_write` are quick's direct
+    accesses.
+  - `Steps.lean`: the reference half of every shortcut in the table marked so.
+  - `Frame.lean`: `run_t_rest`. The T-cycles never write the CPU's side.
+  - `Equiv.lean`: the lagging half of an M-cycle (`lag_mcycle`, `plain_cycle_lag`,
+    `behind_cycle_lag`), and the bodies of plain read/write/idle M-cycles.
+  - `Assembly.lean`: the catch-up invariant `LagOk` (lean-quick's `flushed_eq_run_t` hypotheses),
+    kept by a quick M-cycle (`lagok_adv`).
+    - `plain_read_step`, `plain_wram_step`, `plain_hram_step`, `plain_idle_step`: the reference
+      M-cycle of the real state is the real state after quick's M-cycle.
+    - The PPU facts used are the fields of `Assembly.Laws`.
+  - `Final.lean`: the loop head and `settle` keep the real state (`obs_real`, `settle_real`,
+    `catch_up_real`).
+  - `Whole.lean`: `whole_step`. lib.rt's slow path (`settle`, a whole `Gb::cycle`, `resynced`)
+    moves the real state by exactly one reference cycle (PPU fact used: `halted_twice`).
+  - `CompleteEq.lean`: `complete_eq`. lib.rt's `complete()` (the end of every quick M-cycle) is
+    clock.rt `complete_cpu` with `hdma.no_irq` and `ppu_irq_hold` clear, no acknowledgement and
+    no speed-switch pause.
+  - `Assembly.lean`, more cases:
+    - `plain_rom_step` (ROM and boot-ROM reads; `CartRom.lean`: the cartridge crystal never moves
+      the ROM map);
+    - `halted_step`, `halted_plain_step`, `halted_iter`: `k` halted M-cycles (`skip_halt`) move
+      the real state by `k` reference cycles (`Commute.lean`: the T-cycles don't read
+      `halt_cycles`);
+    - `whole_m_cycle`.
+  - `Assembly.Laws` takes the PPU's own OAM DMA flag (`Idle`) for the halt-flag law, as lean-ppu
+    proved it (`Ppu.Unit.halt_flag`, with `ppu.oam_dma = false`).
+  - `Assembly.step_generic` (any CPU-side update the T-cycles don't read; `Commute.run_t_Wr`),
+    `real_set_halted`, `halted_cycle_step` (lib.rt `halted_cycle`).
+  - `Stop.lean`: the stop condition agrees after the loop head (`stop_agree`, `at_stop_pc_agree`,
+    `real_ticks`, `real_frames`, `peek_plain_rest`).
+  - `LeaveHalt.lean`: the first M-cycle after HALT is the M-cycle of the console `leave_halt` clears
+    (`body_leave`, `m_cycle_leave`).
+  - `CaseCart.lean`: cartridge RAM reads and cartridge writes, with `cart_sync` and `remap`
+    (`plain_cartram_read_step`, `plain_cart_write_step`, `remap_map`). It introduces `LagW`, the
+    catch-up invariant without the crystal's origin, because after a cartridge write no `cart0` exists;
+    `flushed_lagW` gives the real state of a `LagW` console.
+  - `CaseIo.lean`: the IF read, the LY read and the direct VRAM write (`if_read_step`,
+    `ly_read_step`, `vram_write_step`), under `IoLaws` (handed to lean-ppu; mostly lean-ppu's
+    `read_ly_before`/`read_ly_off`/`write_vram_off`/`write_vram_vblank`, plus a `Caught` invariant).
+  - `CaseBlock.lean`: a model `blk` of block.rt `run` and `blk_cycles`: `k` M-cycles of block runs are
+    `k` reference cycles (lean-quick's `block_eq` composed with the plain steps). The VRAM-write
+    M-cycle inside a block is a hypothesis (`StepAt.vram`).
+  - `Sound.lean`: the loop invariant `Inv` (LagW, `Quiet`, the memory map, the tick bound) and the loop
+    head (`obs_keeps_real`).
+  - `Loop.lean` and `Lib.lean` model lib.rt (`block::run` is a parameter, for lean-quick's model).
+- **Found while stating the relation (quick ≠ cycle before the fixes).**
+  - `quick_cycle`, then `dma_cycle`, ran HALT's check M-cycle without `hdma::halt_check`, so a stale
+    `hdma.halt_snapshot` survived. Both were confirmed by state-key differences on CGB programs (an
+    HBlank-DMA HALT in HBlank, then a VBlank HALT loop, or a HALT in HRAM during OAM DMA).
+  - The speed agent is folding every quick M-cycle into one `complete()` that restates
+    `complete_cpu`.
+  - Also fixed: `plain` refuses `hdma.prefetched`/`short`/`no_irq`; `Stop::opcode` outside plain
+    memory catches everything up before the peek.
+- **Open (the remaining gap):**
+  1. The concrete `Inv` and the `Sim.Sound` cases not yet assembled:
+     - the block (lean-quick's `block_eq` as a sequence of plain steps);
+     - ROM, boot ROM and cartridge RAM accesses (`cart_sync`, `remap`), the VRAM write, IF and LY
+       reads;
+     - `skip_halt`/`skip_stall`, `halted_cycle`, `leave_halt`, `dma_cycle`, and `behind_cycle`.
+       For the last: `m_cycle_body` commutes with a lagging APU when `!touches_apu`, and with the
+       PPU's halt flag;
+     - the stop agreement and no overshoot;
+     - `IE & IF` agreement before `next_event` (lean-quick's `next_event_sound`) and the `if_until`
+       cache.
+  2. The PPU laws (`Assembly.Laws`, `QuietPpu`, LY, VRAM, OAM DMA) for the concrete
+     `Ratboy.Ppu.Ppu` (lean-ppu), and the picture (FIFO split invariance).
+  3. The formal link of crates/quick to its Lean model. The plan is approved: AnTT specs, `ensures`,
+     export, and Link files (lean-quick: timer/behind/block; lean-qproof: lib.rt).

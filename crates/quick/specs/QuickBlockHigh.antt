@@ -1,0 +1,160 @@
+-- $C0-$FF of the block executor (block.rt `high` and below). SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌+◌, ◌/◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.Option use Option, none, some
+from Rattle.cpu.specs.Alu use pair, sp_offset_f, sp_offset_value
+from Rattle.cpu.specs.Regs use condition, dec16, get_rr, hi8, inc16, lo8, set_rr
+from Rattle.cpu.specs.State use Core
+from Rattle.cpu.specs.Step use arith
+from Rattle.quick.specs.QuickBlock use
+    BPlan, BRes, add_write, fail, imm, imm2, on_ok, res, took, with_rd, writable
+from Rattle.quick.specs.QuickBlockCb use prefixed
+
+-- Writes `hi` at `a1` and `lo` at `a2`, the new SP, if both may be written.
+abbrev pub push_at : Core → BPlan → ℕ → ℕ → ℕ → ℕ → ℕ → BRes
+push_at c p a1 a2 hi lo n =
+    cond (not (writable p a1) || not (writable p a2)) (fail c p)
+        (took (record c { sp = a2 }) (add_write (add_write p a1 hi) a2 lo) n)
+
+-- Pushes `v`, high byte first; `n` M-cycles in all. (SP - 2 is written with the literal first:
+-- Lean's `whnf` would count `sp + 65534` out one by one.)
+abbrev pub push2 : Core → BPlan → ℕ → ℕ → BRes
+push2 c p v n = push_at c p (dec16 c.sp) ((65534 + c.sp) % 65536) (hi8 v) (lo8 v) n
+
+-- Pops a word into `z` (low) and `w` (high), from the two bytes at SP and SP + 1.
+abbrev pub pop_ok : Option ℕ → Option ℕ → Bool
+pop_ok none hi = false
+pop_ok (some a) none = false
+pop_ok (some a) (some b) = true
+
+abbrev pub pop_cpu : Option ℕ → Option ℕ → Core → Core
+pop_cpu none hi c = c
+pop_cpu (some lo) none c = c
+pop_cpu (some lo) (some hi) c = record c { z = lo; w = hi; sp = (c.sp + 2) % 65536 }
+
+abbrev pub pop2 : (ℕ → Option ℕ) → Core → BPlan → BRes
+pop2 rd c p =
+    res (pop_cpu (rd c.sp) (rd (inc16 c.sp)) c) p (pop_ok (rd c.sp) (rd (inc16 c.sp)))
+
+abbrev pub call_taken : Core → BPlan → ℕ → BRes
+call_taken c p target =
+    on_ok (push2 c p c.pc 6) (λ c1 p1. res (record c1 { pc = target }) p1 true)
+
+abbrev pub call : (ℕ → Option ℕ) → Core → BPlan → Bool → BRes
+call rd c p taken =
+    imm2 rd c p (λ c2 lo hi.
+        cond (not taken)
+            (took (record c2 { z = lo; w = hi }) p 3)
+            (call_taken (record c2 { z = lo; w = hi }) p (pair hi lo)))
+
+abbrev pub ldh_at : (ℕ → Option ℕ) → Core → BPlan → Bool → ℕ → ℕ → BRes
+ldh_at rd c p load addr n =
+    cond load
+        (with_rd (rd addr) (fail c p) (λ v. took (record c { a = v }) p n))
+        (cond (not (writable p addr)) (fail c p) (took c (add_write p addr c.a) n))
+
+abbrev pub ldh : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+ldh rd c p op =
+    imm rd c p (λ c1 n. ldh_at rd c1 p (eqb op 240) (bit_or 65280 n) 3)
+
+abbrev pub add_sp : Core → ℕ → Core
+add_sp c e = record c { f = sp_offset_f c.sp e; sp = sp_offset_value c.sp e }
+
+abbrev pub hl_sp : Core → ℕ → Core
+hl_sp c e = set_rr (record c { f = sp_offset_f c.sp e }) 2 (sp_offset_value c.sp e)
+
+abbrev pub ret_to : BRes → ℕ → BRes
+ret_to r n =
+    on_ok r (λ c p. took (record c { pc = pair c.w c.z }) p n)
+
+abbrev pub high0 : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+high0 rd c p op =
+    cond (eqb op 224 || eqb op 240) (ldh rd c p op)
+    (cond (eqb op 232) (imm rd c p (λ c1 e. took (add_sp (record c1 { z = e }) e) p 4))
+    (cond (eqb op 248) (imm rd c p (λ c1 e. took (hl_sp c1 e) p 3))
+    (cond (not (condition c (op / 8))) (took c p 2)
+    (ret_to (pop2 rd c p) 5))))
+
+abbrev pub returned : Core → ℕ → Core
+returned c op =
+    cond (eqb op 217)
+        (record c { pc = pair c.w c.z; ime = true; ime_scheduled = false })
+        (record c { pc = pair c.w c.z })
+
+abbrev pub popped : Core → ℕ → Core
+popped c n =
+    cond (eqb n 3)
+        (record c { a = c.w; f = bit_and c.z 240 })
+        (set_rr c n (pair c.w c.z))
+
+abbrev pub high1 : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+high1 rd c p op =
+    cond (eqb op 201 || eqb op 217)
+        (on_ok (pop2 rd c p) (λ c1 p1. took (returned c1 op) p1 4))
+    (cond (eqb op 233) (took (record c { pc = pair c.h c.l }) p 1)
+    (cond (eqb op 249) (took (record c { sp = pair c.h c.l }) p 2)
+    (on_ok (pop2 rd c p) (λ c1 p1. took (popped c1 (bit_and (op / 16) 3)) p1 3))))
+
+abbrev pub jumped : Core → BPlan → Bool → ℕ → BRes
+jumped c p taken target =
+    cond taken (took (record c { pc = target }) p 4) (took c p 3)
+
+abbrev pub jump : (ℕ → Option ℕ) → Core → BPlan → Bool → BRes
+jump rd c p taken =
+    imm2 rd c p (λ c2 lo hi. jumped (record c2 { z = lo; w = hi }) p taken (pair hi lo))
+
+abbrev pub absolute : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+absolute rd c p op =
+    imm2 rd c p (λ c2 lo hi.
+        ldh_at rd (record c2 { z = lo; w = hi }) p (eqb op 250) (pair hi lo) 4)
+
+abbrev pub high2 : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+high2 rd c p op =
+    cond (eqb op 226 || eqb op 242) (ldh_at rd c p (eqb op 242) (bit_or 65280 c.c) 2)
+    (cond (eqb op 234 || eqb op 250) (absolute rd c p op)
+    (jump rd c p (condition c (op / 8))))
+
+abbrev pub ei : Core → Core
+ei c = cond (not c.ime) (record c { ime_scheduled = true }) c
+
+abbrev pub high3 : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+high3 rd c p op =
+    cond (eqb op 195) (jump rd c p true)
+    (cond (eqb op 203) (prefixed rd c p)
+    (cond (eqb op 243) (took (record c { ime = false; ime_scheduled = false }) p 1)
+    (cond (eqb op 251) (took (ei c) p 1)
+    (fail c p))))
+
+abbrev pub call_cc : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+call_cc rd c p op =
+    cond (leb 224 op) (fail c p) (call rd c p (condition c (op / 8)))
+
+abbrev pub push_value : Core → ℕ → ℕ
+push_value c n = cond (eqb n 3) (pair c.a c.f) (get_rr c n)
+
+abbrev pub row5 : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+row5 rd c p op =
+    cond (eqb (bit_and op 8) 0) (push2 c p (push_value c (bit_and (op / 16) 3)) 4)
+    (cond (eqb op 205) (call rd c p true)
+    (fail c p))
+
+abbrev pub alu_imm : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+alu_imm rd c p op =
+    imm rd c p (λ c1 v. took (arith c1 (op / 8) v) p 2)
+
+abbrev pub rst : Core → BPlan → ℕ → BRes
+rst c p op =
+    on_ok (push2 c p c.pc 4) (λ c1 p1. res (record c1 { pc = bit_and op 56 }) p1 true)
+
+abbrev pub high : (ℕ → Option ℕ) → Core → BPlan → ℕ → BRes
+high rd c p op =
+    cond (eqb (bit_and op 7) 0) (high0 rd c p op)
+    (cond (eqb (bit_and op 7) 1) (high1 rd c p op)
+    (cond (eqb (bit_and op 7) 2) (high2 rd c p op)
+    (cond (eqb (bit_and op 7) 3) (high3 rd c p op)
+    (cond (eqb (bit_and op 7) 4) (call_cc rd c p op)
+    (cond (eqb (bit_and op 7) 5) (row5 rd c p op)
+    (cond (eqb (bit_and op 7) 6) (alu_imm rd c p op)
+    (rst c p op)))))))

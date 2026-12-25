@@ -1,0 +1,23 @@
+-- Loop invariants of crates/gb. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌
+from std.Path use ◌≡◌
+from Rattle.gb.crate.given use serial-impl-Serial-tick-given
+from Rattle.gb.specs.GbIrq use low, shifted
+
+-- `Serial::tick` shifts until `cnt` is down to the target: the bits still to shift and the lowest
+-- `cnt` stay what they were, and nothing else changes after `left` went down.
+abbrev pub serial-impl-Serial-tick {𝓁} : serial-impl-Serial-tick-given {𝓁, _}
+serial-impl-Serial-tick = record {
+  loop-self-measure = λ now. now.self.cnt;
+  loop-self = λ now.
+      (shifted (now.self.old.cnt - now.target) now.self.old.sb
+          ≡ shifted (now.args.self.old.cnt - now.target) now.args.self.old.sb)
+      × (low now.self.old.cnt now.target ≡ low now.args.self.old.cnt now.target)
+      × (now.self.old.left ≡ now.args.self.old.left - 1)
+      × (now.self.old.active ≡ now.args.self.old.active)
+      × (now.self.old.sc ≡ now.args.self.old.sc)
+      × (now.self.old.fast ≡ now.args.self.old.fast);
+}

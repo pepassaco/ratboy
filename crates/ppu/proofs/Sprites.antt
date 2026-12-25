@@ -1,0 +1,77 @@
+-- Proofs of the contracts of sprites.rt. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod Sprites ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from native.List use set
+from std.Bool use cond, false
+from std.Path use ◌≡◌, ap, refl, sym
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same
+from Rattle.ppu.specs.PpuAbs use core
+from Rattle.ppu.specs.PpuState use PpuCore
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuSprites use map_entry, map_run, map_lines, sort_run, sort_shift, sort_down, ensure_sorted
+from Rattle.ppu.crate.needs use
+    sprites-map_sprites-entries-init-goal, sprites-map_sprites-entries-preserved-goal,
+    sprites-map_sprites-returns-goal, sprites-ensure_sorted-sort-init-goal,
+    sprites-ensure_sorted-returns-goal, sprites-sort_down-returns-goal
+
+pub map_run_step : (n i : ℕ) (p : PpuCore) → 0 < n → map_run n i p ≡ map_run (n - 1) (i + 1) (map_entry p i)
+map_run_step zero _ _ h = absurd (omega only (h))
+map_run_step (suc n) i p _ =
+    let e : n ≡ suc n - 1 = omega in ap (λ m. map_run m (i + 1) (map_entry p i)) e
+
+pub map_run_done : (n i : ℕ) (p : PpuCore) → n ≤ 0 → map_run n i p ≡ p
+map_run_done zero _ _ _ = refl
+map_run_done (suc n) _ _ h = absurd (omega only (h))
+
+pub sort_run_done : (n a ly : ℕ) (p : PpuCore) → n ≤ 0 → sort_run n a ly p ≡ p
+sort_run_done zero _ _ _ _ = refl
+sort_run_done (suc n) _ _ _ h = absurd (omega only (h))
+
+pub sprites-map_sprites-entries-init {𝓁} : sprites-map_sprites-entries-init-goal {𝓁}
+sprites-map_sprites-entries-init known = (refl, refl)
+
+pub sprites-map_sprites-entries-preserved {𝓁} : sprites-map_sprites-entries-preserved-goal {𝓁}
+sprites-map_sprites-entries-preserved known = grind (map_run_step known.entries.left known.entries.i, known.map_entry.ensures.value, known.entries.invariant)
+
+pub sprites-map_sprites-returns {𝓁} : sprites-map_sprites-returns-goal {𝓁}
+sprites-map_sprites-returns known = grind (map_run_done known.entries.left known.entries.i, known.entries.invariant)
+
+pub sort_shift_stop : (ly e ex b : ℕ) (p : PpuCore)
+    → (0 < b → ltb ex (at p.oam_buf (at p.sprite_map (ly * 10 + (b - 1)) + 1)) ≡ false)
+    → sort_shift ly e ex b p ≡ record p { sprite_map = set p.sprite_map (ly * 10 + b) e }
+sort_shift_stop _ _ _ zero _ _ = refl
+sort_shift_stop ly e ex (suc b) p h =
+    let e : suc b - 1 ≡ b = omega in
+    let pos : 0 < suc b = omega in
+    grind (h pos, e)
+
+pub ensure_sorted_go : (p : PpuCore) (ly v : ℕ) → ly < 144 → at p.sprite_num ly ≡ v → ¬ (bit_and v 128 ≡ 0)
+    → ensure_sorted p ly
+        ≡ sort_run (bit_and v 127 - 1) 1 ly (record p { sprite_num = set p.sprite_num ly (bit_and v 127) })
+ensure_sorted_go p ly v below is flag = grind (ensure_sorted)
+
+pub sprites-ensure_sorted-sort-init {𝓁} : sprites-ensure_sorted-sort-init-goal {𝓁}
+sprites-ensure_sorted-sort-init known =
+    let v = bit_and known.element-p-sprite_num.value 127 in
+    let n_is : known.n.result ≡ v =
+        grind (known.n.is, known.element-p-sprite_num-2.is,
+            at_set_same known.args.p.old.sprite_num known.args.ly v (grind (known.ranges.p-sprite_num-length))) in
+    (ap (λ w. sort_run (known.n.result - 1) 1 known.args.ly
+            (record (core known.args.p.old) { sprite_num = set (core known.args.p.old).sprite_num known.args.ly w }))
+        (sym n_is), omega)
+
+pub sprites-ensure_sorted-returns {𝓁} : sprites-ensure_sorted-returns-goal {𝓁}
+sprites-ensure_sorted-returns known =
+    let v = bit_and known.element-p-sprite_num.value 127 in
+    let n_is : known.n.result ≡ v =
+        grind (known.n.is, known.element-p-sprite_num-2.is,
+            at_set_same known.args.p.old.sprite_num known.args.ly v (grind (known.ranges.p-sprite_num-length))) in
+    grind (known.sort.invariant, known.sort-test.is, known.end-p, n_is,
+        ensure_sorted_go (core known.args.p.old) known.args.ly known.element-p-sprite_num.value,
+        sort_run_done)
+
+pub sprites-sort_down-returns {𝓁} : sprites-sort_down-returns-goal {𝓁}
+sprites-sort_down-returns known = grind (sort_shift_stop, known.shift.invariant, known.end-p)

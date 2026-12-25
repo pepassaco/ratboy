@@ -1,0 +1,83 @@
+-- Proofs of the contracts of crates/ppu. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Sprites
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from RattleGenerated.Prelude use inl, inr, refl
+from Rattle.ppu.crate.needs use fifo-queue-pop_front-loop-i-preserved-goal, fifo-queue-pop_front-returns-goal
+
+from RattleGenerated.Prelude use inl, inr
+from std.Path use ◌≡◌
+from native.List use get_elem?
+from native.Bits use bit_and-le_right
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuAbs use core
+from Prim.Native.Nat use bit_and, ◌%◌, ◌/◌, ◌^◌
+from RattleGenerated.Prelude use Some
+from Rattle.ppu.crate.needs use palette-power_on_palettes-returns-goal
+from Rattle.ppu.crate.needs use impl-Ppu-load_palettes-returns-goal
+from Rattle.ppu.crate.needs use impl-Ppu-flush-loop-i-preserved-goal
+from Rattle.ppu.specs.PpuPalette use power_on_bg_upto, power_on_dmg_upto
+
+-- palette.rt: the default tactic does not combine the two loops with the DMG branch.
+pub palette-power_on_palettes-returns {𝓁} : palette-power_on_palettes-returns-goal {𝓁}
+palette-power_on_palettes-returns known =
+  let k12 : known.loop-k.k ≡ 12 = grind only (known.loop-k.invariant.1.1.1, known.loop-k-test.is) in
+  let bg : known.loop-i.p-bg_pal ≡ power_on_bg_upto 64 known.args.p.old.bg_pal =
+    grind_qf only (known.loop-k.invariant.1.0) in
+  let dmg : known.loop-k.p-dmg_colors ≡ power_on_dmg_upto 12 known.args.p.old.dmg_colors =
+    grind only (known.loop-k.invariant.1.1.0, k12) in
+  elim known.if-not-cgb.branch [
+    inl way ↦ grind only (known.refresh_palettes.ensures.value, bg, dmg, way.if-not-cgb.is,
+      way.p-bg_pal-is, way.p-obj_pal-is)
+  | inr way ↦ grind only (known.refresh_palettes.ensures.value, bg, dmg, way.if-not-cgb.is,
+      way.p-bg_pal-is, way.p-obj_pal-is)
+  ]
+
+
+-- lib.rt: the default tactic unfolds the 64 steps of `palettes_upto` instead of using the
+-- invariant at `i = 64`.
+pub impl-Ppu-load_palettes-returns {𝓁} : impl-Ppu-load_palettes-returns-goal {𝓁}
+impl-Ppu-load_palettes-returns known =
+  let n : known.loop-i.i ≡ 64 = grind only (known.loop-i.invariant.1, known.loop-i-test.is) in
+  grind only (known.refresh_palettes.ensures.value, known.refresh_palettes.ensures.unnamed-2,
+    known.loop-i.invariant.0, n)
+
+-- lib.rt `flush`, one queued pixel: the queue from `i` on is still the one at entry, so the pixel
+-- read is the specification's.
+pub impl-Ppu-flush-loop-i-preserved {𝓁} : impl-Ppu-flush-loop-i-preserved-goal {𝓁}
+impl-Ppu-flush-loop-i-preserved known =
+  let here : get_elem? known.args.self.old.pend_px known.loop-i.i ≡ Some known.element-self-pend_px.value =
+    grind (known.loop-i.invariant, known.element-self-pend_px.is) in
+  let read : at (core known.args.self.old).pend_px known.loop-i.i ≡ known.element-self-pend_px.value =
+    grind (here) in
+  let w = known.element-self-pend_px.value in
+  let mx : (bit_and w 255) % (2 ^ 32) ≡ bit_and w 255 = omega only (bit_and-le_right w 255) in
+  let my : (bit_and (w / (2 ^ 8)) 255) % (2 ^ 32) ≡ bit_and (w / 256) 255 = omega only (bit_and-le_right (w / (2 ^ 8)) 255) in
+  let mc : (bit_and (w / (2 ^ 16)) 65535) % (2 ^ 16) ≡ bit_and (w / 65536) 65535 = omega only (bit_and-le_right (w / (2 ^ 16)) 65535) in
+  (grind (known.loop-i.invariant, known.element-self-pend_px.is),
+   grind (known.put.ensures.value, known.loop-i.invariant, read, mx, my, mc),
+   λ j. λ later. grind (at_set_other known.loop-i.self-pend_px known.loop-i.i j 0 (λ e. omega only (e, later)),
+     known.loop-i.invariant),
+   grind (known.loop-i-test.is))
+
+-- fifo/queue.rt `pop_front`, one step of the shift: the specification's loop unfolds once.
+pub fifo-queue-pop_front-loop-i-preserved {𝓁} : fifo-queue-pop_front-loop-i-preserved-goal {𝓁}
+fifo-queue-pop_front-loop-i-preserved known =
+  let unfolds : known.n.result + 1 - known.loop-i.i
+      ≡ suc (known.n.result + 1 - (known.loop-i.i + 1)) = omega in
+  grind (unfolds, known.loop-i.invariant, known.loop-i-test.is, known.sub.passed)
+
+-- fifo/queue.rt `pop_front`, after the shift: the loop stopped at `i = n`.
+pub fifo-queue-pop_front-returns {𝓁} : fifo-queue-pop_front-returns-goal {𝓁}
+fifo-queue-pop_front-returns known =
+  let le : known.loop-i.i ≤ known.n.result = grind (known.loop-i.invariant) in
+  let ge : known.n.result ≤ known.loop-i.i = grind (known.loop-i-test.is) in
+  let one : known.n.result + 1 - known.loop-i.i ≡ suc 0 = omega in
+  grind (one, known.loop-i.invariant, known.apply.ensures.value, known.apply.ensures.count,
+    known.if-n-eq0.is, known.n.is)

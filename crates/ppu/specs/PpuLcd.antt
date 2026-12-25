@@ -1,0 +1,168 @@
+-- The LCD around the PPU (crates/ppu/src/lcd.rt; Gambatte-Speedrun r717 video.cpp and
+-- memory.cpp, GPL-2.0-only, Copyright (C) 2007 sinamas and contributors). `u8` and `u64` results
+-- that can wrap are taken modulo 2^8 and 2^64. SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
+from RattleIntegers.Integer use ℤ, pos, difference, leb_ℤ, ltb_ℤ, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from native.List use length, set
+from Rattle.ppu.specs.PpuState use PpuCore
+from Rattle.ppu.specs.PpuLycnt use frame_cycles, line_time, next_frame_cycle, next_line_cycle, shl_ds, sub64, w64
+from Rattle.ppu.specs.PpuIrqs use disabled, ev_at, ms_do_m2_flag, ms_set
+
+abbrev pub dsu : PpuCore → ℕ
+dsu p = cond p.ds 1 0
+
+abbrev pub cgbu : PpuCore → ℕ
+cgbu p = cond p.cgb 1 0
+
+abbrev pub flag_irq : PpuCore → ℕ → ℕ → PpuCore
+flag_irq p bits time =
+    record p { irq = bit_or p.irq bits; irq_time = cond (ltb time p.irq_time) time p.irq_time }
+
+abbrev pub flag_hdma_video : PpuCore → PpuCore
+flag_hdma_video p = cond p.cpu_halted p (record p { hdma_request = true; hblank_edge = true })
+
+abbrev pub inc_ly : ℕ → ℕ
+inc_ly ly = cond (eqb ly 153) 0 ((ly + 1) % 256)
+
+abbrev pub hdma_period : PpuCore → ℕ → ℕ → Bool
+hdma_period p m0 tc =
+    ltb p.ly 144 && ltb (w64 (tc + 3 + 3 * dsu p)) p.ly_time && leb m0 tc
+
+-- Gambatte's `int timeToNextLy`: the low 32 bits of `ly_time - tc` as a signed number.
+abbrev pub time_to_next_ly : PpuCore → ℕ → ℤ
+time_to_next_ly p tc =
+    let d = sub64 p.ly_time tc % 4294967296 in
+    cond (ltb d 2147483648) (pos d) (difference d 4294967296)
+
+-- One step of `getLycCmpLy`: at `t ≤ 0` the comparator has moved on to line `next`.
+abbrev pub lyc_cmp_at : ℕ → ℕ → ℤ → ℤ → ℕ × ℤ
+lyc_cmp_at ly next line t = cond (leb_ℤ t (pos 0)) (next, t +ℤ line) (ly, t)
+
+abbrev pub lyc_cmp_ly : PpuCore → ℕ → ℕ × ℤ
+lyc_cmp_ly p tc =
+    let t = time_to_next_ly p tc in
+    let line = pos (line_time p) in
+    cond (eqb p.ly 153)
+        (lyc_cmp_at p.ly 0 line (t -ℤ (line -ℤ pos (6 + 6 * dsu p))))
+        (lyc_cmp_at p.ly ((p.ly + 1) % 256) line (t -ℤ pos (2 + 2 * dsu p)))
+
+abbrev pub stat_triggers_m2_cgb : PpuCore → ℕ → ℕ → ℕ → ℤ → Bool
+stat_triggers_m2_cgb p old d ly t =
+    cond (not (eqb (bit_and old 32) 0) || not (eqb (bit_and d 40) 32))
+        false
+        (cond (ltb ly 143)
+            (leb_ℤ t (pos (4 * (1 + dsu p))) && ltb_ℤ (pos 2) t)
+            (cond (eqb ly 143)
+                (leb_ℤ t (pos (4 * (1 + dsu p))) && ltb_ℤ (pos (4 + 2 * dsu p)) t)
+                (cond (eqb ly 153)
+                    (leb_ℤ t (pos (2 * (1 + dsu p))) && ltb_ℤ (pos 2) t)
+                    false)))
+
+abbrev pub stat_triggers_m0_lyc_m1_cgb : PpuCore → ℕ → ℕ → Bool → ℕ → Bool
+stat_triggers_m0_lyc_m1_cgb p old d lycperiod tc =
+    let t = time_to_next_ly p tc in
+    let lyc_irq = lycperiod && not (eqb (bit_and d 64) 0) in
+    cond (ltb p.ly 143 || (eqb p.ly 143 && ltb_ℤ (pos (2 * (1 + dsu p))) t))
+        (cond
+            (ltb (ev_at p 7) p.ly_time
+                || leb_ℤ t (pos (cond (ltb p.ly 143) (4 + 4 * dsu p) (4 + 2 * dsu p))))
+            lyc_irq
+            (cond (not (eqb (bit_and old 8) 0)) false (not (eqb (bit_and d 8) 0) || lyc_irq)))
+        (cond
+            (not (eqb (bit_and old 16) 0) && (ltb p.ly 153 || ltb_ℤ (pos (3 + 3 * dsu p)) t))
+            false
+            ((not (eqb (bit_and d 16) 0) && (ltb p.ly 153 || ltb_ℤ (pos (4 + 2 * dsu p)) t))
+                || lyc_irq))
+
+-- `x & !old` on bytes is `x - (x & old)`.
+abbrev pub stat_triggers_cgb : PpuCore → ℕ → ℕ → ℕ → Bool
+stat_triggers_cgb p old d tc =
+    cond (eqb (bit_and (bit_and d (255 - old)) 120) 0)
+        false
+        (let t = time_to_next_ly p tc in
+         let c = lyc_cmp_ly p tc in
+         let lycperiod = eqb c.0 p.lyc_src && ltb_ℤ (pos 2) c.1 in
+         cond (lycperiod && not (eqb (bit_and old 64) 0))
+            false
+            (stat_triggers_m0_lyc_m1_cgb p old d lycperiod tc
+                || stat_triggers_m2_cgb p old d p.ly t))
+
+abbrev pub lyc_trigger_blocked : PpuCore → ℕ → ℕ → Bool
+lyc_trigger_blocked p d tc =
+    let t = time_to_next_ly p tc in
+    cond (ltb p.ly 144)
+        (not (eqb (bit_and p.stat_reg 8) 0) && ltb p.ly_time (ev_at p 7) && eqb d p.ly)
+        (not (eqb (bit_and p.stat_reg 16) 0)
+            && not (eqb p.ly 153 && leb_ℤ t (pos (2 + 2 * dsu p + 2 * cgbu p))))
+
+abbrev pub lyc_triggers : PpuCore → ℕ → ℕ → ℕ → Bool
+lyc_triggers p old d tc =
+    cond (eqb (bit_and p.stat_reg 64) 0 || leb 154 d || lyc_trigger_blocked p d tc)
+        false
+        (let c = lyc_cmp_ly p tc in
+         cond (leb_ℤ c.1 (pos (4 + 4 * dsu p + 2 * cgbu p)))
+            (cond (eqb old c.0 && ltb_ℤ (pos (2 * cgbu p)) c.1) false (eqb d (inc_ly c.0)))
+            (eqb d c.0))
+
+abbrev pub ly_value : PpuCore → ℕ → ℕ
+ly_value p tc =
+    let ahead = sub64 p.ly_time tc in
+    cond (eqb p.ly 153)
+        (cond (leb ahead 910) 0 p.ly)
+        (cond (leb ahead 10 && leb ahead (6 + 4 * dsu p))
+            (cond (eqb ahead (6 + 4 * dsu p) || (not p.ds && eqb ahead 5))
+                (bit_and p.ly ((p.ly + 1) % 256))
+                ((p.ly + 1) % 256))
+            p.ly)
+
+abbrev pub mode1_irq_schedule : PpuCore → ℕ → ℕ
+mode1_irq_schedule p t = next_frame_cycle p (144 * 456 - 2) t
+
+abbrev pub mode2_irq_schedule : PpuCore → ℕ → ℕ → ℕ
+mode2_irq_schedule p stat t =
+    cond (eqb (bit_and stat 32) 0)
+        disabled
+        (cond
+            (ltb (sub64 (frame_cycles p t) (143 * 456 + 452)) (153 * 456 + 454 - (143 * 456 + 452))
+                || not (eqb (bit_and stat 8) 0))
+            (next_frame_cycle p (153 * 456 + 454) t)
+            (next_line_cycle p 452 t))
+
+-- The cycles from one mode-2 event to the next: a line (two short into line 1, ten lines and two
+-- from line 143 to line 0), or a frame while the mode-0 interrupt is on.
+abbrev pub mode2_irq_step : ℕ → ℕ → ℕ
+mode2_irq_step stat ly =
+    cond (eqb (bit_and stat 8) 0)
+        (cond (eqb ly 0) (456 - 2) (cond (eqb ly 144) (456 + 456 * 9 + 2) 456))
+        70224
+
+abbrev pub mode2_irq_ly : PpuCore → ℕ → ℕ
+mode2_irq_ly p t = cond (ltb (sub64 p.ev_ly t) 16) (inc_ly p.ly) p.ly
+
+abbrev pub mode2_irq_flagged : PpuCore → ℕ → PpuCore
+mode2_irq_flagged p t =
+    let q = ms_set p p.lyc_src p.stat_reg in
+    cond (ms_do_m2_flag p (mode2_irq_ly p t)) (flag_irq q 2 t) q
+
+abbrev pub mode2_irq_event : PpuCore → ℕ → PpuCore
+mode2_irq_event p t =
+    let r = mode2_irq_flagged p t in
+    let next = mode2_irq_step r.stat_reg (mode2_irq_ly p t) in
+    record r { ev = set r.ev 6 (w64 (t + shl_ds r next)) }
+
+abbrev pub vram_index : PpuCore → ℕ → ℕ
+vram_index p addr =
+    cond (not (eqb p.vram_bank 0) && ltb 8192 (length p.vram)) 8192 0 + bit_and addr 8191
+
+-- The minimum over the events below `n`, the highest index among equals.
+abbrev pub next_mem_event_upto : PpuCore → ℕ → ℕ × ℕ
+next_mem_event_upto p zero = (disabled, 0)
+next_mem_event_upto p (suc k) =
+    let r = next_mem_event_upto p k in
+    cond (leb (ev_at p k) r.0) (ev_at p k, k) r
+
+abbrev pub next_mem_event : PpuCore → ℕ × ℕ
+next_mem_event p = next_mem_event_upto p 8

@@ -76,8 +76,10 @@ def read_key1 (gb : Gb P A) : UInt8 :=
 variable [PpuPort P] [ApuPort A]
 
 def write_unusable (gb : Gb P A) (addr : UInt16) (v : UInt8) : Gb P A :=
-  if gb.config.model == .Cgb && gb.config.revision < 5 && !PpuPort.oam_write_blocked gb.ppu then
-    { gb with fea0 := gb.fea0.set! (unusable_index addr) v }
+  if gb.config.model == .Cgb && gb.config.revision < 5 then
+    let r := PpuPort.oam_write_blocked gb.ppu
+    let gb := { gb with ppu := r.1 }
+    if r.2 then gb else { gb with fea0 := gb.fea0.set! (unusable_index addr) v }
   else gb
 
 /-- The I/O registers of `read_high`. The `match`es of the I/O functions are on the offset from
@@ -131,7 +133,10 @@ def read_plain (gb : Gb P A) (addr : UInt16) : Gb P A × UInt8 :=
   else if ppu_owned addr then
     let (p, v) := PpuPort.read gb.ppu addr
     ({ gb with ppu := p }, v)
-  else if addr ≥ 0xFEA0 && addr < 0xFF00 && PpuPort.oam_read_blocked gb.ppu then (gb, 0xFF)
+  else if addr ≥ 0xFEA0 && addr < 0xFF00 then
+    let r := PpuPort.oam_read_blocked gb.ppu
+    let gb := { gb with ppu := r.1 }
+    if r.2 then (gb, 0xFF) else (gb, read_other gb addr)
   else (gb, read_other gb addr)
 
 /-- What the address holds now, with no side effect. -/
@@ -189,7 +194,7 @@ def write_io_low (h : BusHooks P A) (gb : Gb P A) (addr : UInt16) (v : UInt8) (o
   | 0x00 => (joypad_write gb v, out)
   | 0x01 => ({ gb with serial := { gb.serial with sb := v } }, out)
   | 0x02 =>
-    let (s, sent) := gb.serial.write_sc v gb.config.is_cgb gb.timer.counter
+    let (s, sent) := gb.serial.write_sc v gb.cgb_mode gb.timer.counter
     ({ gb with serial := s },
       match sent with | some b => { out with serial := out.serial ++ [b] } | none => out)
   | 0x04 => (write_div gb, out)
