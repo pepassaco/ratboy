@@ -88,13 +88,13 @@ All Lean proofs use only the standard axioms `propext` and `Quot.sound`, checked
 | --- | :---: | --- | :---: | :---: |
 | Processor (SM83) | ✅ | 500,000 SingleStepTests cases | ✅ | ✅ |
 | Cartridge chips (MBC1/2/3/5, HuC1/3, MMM01, RTC) | ✅ | 3,000 sequences | ✅ | ✅ |
-| Timer, interrupt flags | ✅ | 3,000 programs, 1.8 M cycles | ✅ timer · 🔄 flags | 🔄 |
-| DMA, HDMA, HALT, STOP, speed switch | ✅ | 3,000 programs, 4.46 M cycles | 🔄 (pure functions linked) | 🔄 |
-| Sound unit | 🔄 | 🔄 | — | ✅ |
-| Console: bus, serial, joypad, boot ROM, power | 🔄 | 🔄 | — | 🔄 |
-| Display unit (timing core and pixel FIFO) | 🔄 | 🔄 | — | 🔄 |
-| Whole machine (`Machine.cycle`) | ✅ composed | 🔄 test ROMs and movies | — | — |
-| Fast engine equals reference (`quick = cycle`) | 🔄 | all 6,197 suite ROMs, bit-identical | 🔄 proof in progress | 🔄 |
+| Timer, interrupt flags | ✅ | 3,000 programs, 1.8 M cycles | ✅ | ✅ |
+| DMA, HDMA, HALT, STOP, speed switch | ✅ | 3,000 programs, 4.46 M cycles | ✅ | ✅ |
+| Sound unit | ✅ | 20,000 operation streams | ✅ | ✅ |
+| Console: bus, serial, joypad, boot ROM, power | ✅ | 3,000 programs (7,000 at release) | ✅ | ✅ |
+| Display unit (timing core and pixel FIFO) | ✅ | 3,000 operation streams, 15 test-ROM traces | 🔄 every module linked; the display invariant is being proved kept by each operation | ✅ |
+| Whole machine (`Machine.cycle`) | ✅ composed | ✅ test ROMs and a game movie, compared at every half frame | 🔄 linked on the model side; the run theorem with the real chips from power-on is in progress | ✅ |
+| Fast engine equals reference (`quick = cycle`) | ✅ | all 6,197 suite ROMs, bit-identical | 🔄 most of the engine linked; the theorem's run step and case analysis are proved, its last laws are in progress | ✅ |
 
 ✅ done · 🔄 in progress · — not started
 
@@ -109,6 +109,12 @@ All Lean proofs use only the standard axioms `propext` and `Quot.sound`, checked
   after *k* operations, a write is present in battery RAM if and only if it precedes the cut.
 - *Timer.* With no register write, an overflow requests its interrupt on the fourth T-cycle after the
   overflowing one; a `DIV` write in that window requests it immediately and a `TIMA` write cancels it.
+- *Sound unit.* Every operation keeps the unit well formed, and on a well-formed unit running *n* cycles
+  at once equals *n* single ticks.
+- *Console.* A hard reset gives a fresh console on a power-cycled cartridge and keeps battery RAM; for the
+  whole machine, a save write is in battery RAM after a power cut if and only if it was made before the cut.
+- *Display unit.* With the LCD on, each dot advances the frame position by one modulo 70,224 and VBlank
+  starts exactly once per frame.
 
 **Release criterion.** The first release is published when every row above is complete: the whole machine
 modelled as one system, every component formally linked and total, and the system-level theorems
