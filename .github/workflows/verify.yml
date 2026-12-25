@@ -55,7 +55,7 @@ jobs:
           set -euo pipefail
           "$HOME/.elan/bin/lake" build
           "$HOME/.elan/bin/lake" build ratboy-console-check
-          for exe in ratboy-cpu-check ratboy-timer-check ratboy-cart-check ratboy-apu-check \
+          for exe in ratboy-cpu-check ratboy-timer-check ratboy-cart-check ratboy-apu-check ratboy-ppu-check \
                      ratboy-console-check ratboy-dma-check; do
             test -x ".lake/build/bin/$exe"
           done
@@ -120,7 +120,7 @@ jobs:
             local out=$1 name=$2
             shift 2
             mkdir -p "$(dirname "$out")"
-            "$R/build/rattle" build --unproved --library-crates core,os,access,heap,global,alloc,std \
+            "$R/build/rattle" build --unproved ${RBF:-} --library-crates core,os,access,heap,global,alloc,std \
               --crate-name "$name" --output "$out" $LIB "$@"
           }
           deps_of() { # NAME: its spec and its dependencies' specs, dependencies first
@@ -157,6 +157,13 @@ jobs:
           build_tool dmacheck gb cart,cpu,gb
           build_tool consolecheck gb cart,cpu,ppu,apu,gb
           build_tool apucheck apu apu
+          build_tool ppucheck ppu ppu
+          # ppucapture lives beside ppucheck (tools/build.sh ppucapture).
+          rb_build "$B/ppucapture" ppucapture $(deps_of gb) \
+            "ppucapture=tools/ppucheck/src/capture.rt,core,std,cart,cpu,ppu,apu,gb"
+          test -x "$B/ppucapture"
+          # quickcheck runs whole programs on both engines: optimised, as tools/quickcheck/build.sh does.
+          RBF=-O3 build_tool quickcheck quick cart,cpu,ppu,apu,gb,quick
 
       # ---- The differential tests: every tests/test_*check.py, against the binaries above ----
       # Each test takes the Rattle tool from its environment variable and the Lean checker from
@@ -168,15 +175,22 @@ jobs:
           APUCHECK: ${{ runner.temp }}/build/apucheck
           DMACHECK: ${{ runner.temp }}/build/dmacheck
           CONSOLECHECK: ${{ runner.temp }}/build/consolecheck
+          PPUCHECK: ${{ runner.temp }}/build/ppucheck
+          PPUCAPTURE: ${{ runner.temp }}/build/ppucapture
+          QUICKCHECK: ${{ runner.temp }}/build/quickcheck
+          RATBOY_ROMS: ${{ runner.temp }}/roms
           LEAN_TIMERCHECK: ${{ github.workspace }}/lean/.lake/build/bin/ratboy-timer-check
           LEAN_CARTCHECK: ${{ github.workspace }}/lean/.lake/build/bin/ratboy-cart-check
           LEAN_APUCHECK: ${{ github.workspace }}/lean/.lake/build/bin/ratboy-apu-check
           LEAN_DMACHECK: ${{ github.workspace }}/lean/.lake/build/bin/ratboy-dma-check
           LEAN_CONSOLECHECK: ${{ github.workspace }}/lean/.lake/build/bin/ratboy-console-check
+          LEAN_PPUCHECK: ${{ github.workspace }}/lean/.lake/build/bin/ratboy-ppu-check
         run: |
           set -o pipefail
           for exe in "$TIMERCHECK" "$CARTCHECK" "$APUCHECK" "$DMACHECK" "$CONSOLECHECK" \
-                     "$LEAN_TIMERCHECK" "$LEAN_CARTCHECK" "$LEAN_APUCHECK" "$LEAN_DMACHECK" "$LEAN_CONSOLECHECK"; do
+                     "$PPUCHECK" "$PPUCAPTURE" "$QUICKCHECK" \
+                     "$LEAN_TIMERCHECK" "$LEAN_CARTCHECK" "$LEAN_APUCHECK" "$LEAN_DMACHECK" "$LEAN_CONSOLECHECK" \
+                     "$LEAN_PPUCHECK"; do
             test -x "$exe"
           done
           # unittest prints a bare "OK" only when every test passed and none was skipped.
