@@ -59,7 +59,7 @@ theorem pred_after {q s : Core} {t : UInt64} (A : At q t) (hR : Rel q s) (x : UI
   have hps : PredictPos.HP s :=
     ⟨by rw [hR.r717]; exact hp.r717, by rw [e1, hR.ly_time]; exact hp.le,
       by rw [e1, hR.ly_time]; exact hp.far, by rw [hR.ly]; exact hp.ly,
-      by rw [hR.ly_time]; exact hp.big, by rw [hR.ly_time]; exact hp.top⟩
+      by rw [hR.ly_time]; unfold CatchUp.stepN; rw [hR.ds]; exact hp.big, by rw [hR.ly_time]; exact hp.top⟩
   have k := PredictPos.predict_gt s x hps (GoodKeeps.Bnd.pres A.bnd hR.pres) (by rw [e2]; exact A.neg)
     (by rw [e2]; exact A.lo) hx
   have hs : stepN s = stepN q := by unfold stepN; rw [hR.ds]

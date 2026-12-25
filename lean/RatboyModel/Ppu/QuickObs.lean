@@ -380,12 +380,13 @@ theorem horizon (gb : Gb Unit A) (ie : UInt8) (k : UInt64) (h : M1Near gb.ppu.pp
           omega
     · cases hk
 
-/-- **`ObsLaws`** for any `Good` that reads only the PPU and gives `M1Near`. -/
-theorem obs_laws (G : Unit → Prop) (hG : ∀ u, G u → M1Near u.ppu.toCore) :
+/-- **`ObsLaws`** for any `Good` that reads only the PPU and gives `M1Near` while the clock has
+room. -/
+theorem obs_laws (G : Unit → Prop) (hG : ∀ u, G u → u.ppu.cc.toNat < ROOM → M1Near u.ppu.toCore) :
     CaseObs.ObsLaws (P := Unit) (A := A) (fun gb => G gb.ppu) where
   good_phase _ _ h := h
   good_apu _ _ h := h
-  horizon gb ie k h hk := horizon gb ie k (hG _ h) hk
+  horizon gb ie k h r hk := horizon gb ie k (hG _ h r) hk
 
 /-- `M1Near` and clock room give `QuietGood`. -/
 theorem quietGood_of_near (gb : Gb Unit A) (h : M1Near gb.ppu.ppu.toCore) (hc : gb.ppu.ppu.cc.toNat < 2 ^ 63) :

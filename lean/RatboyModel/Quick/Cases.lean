@@ -30,11 +30,11 @@ structure InvX (chunk : Bool) (Good Sane : Gb P A → Prop) (l : Final.L P A) : 
 
 /-- `Sane` is an invariant of the reference machine with input `input`. -/
 def SaneRef (input : Input) (Sane : Gb P A → Prop) : Prop :=
-  ∀ (g : Gb P A) (out : Output), Sane g → g.counters.ticks.toNat < 2 ^ 62 → Sane (Final.ref input (g, out)).1
+  ∀ (g : Gb P A) (out : Output), Sane g → g.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18 → Sane (Final.ref input (g, out)).1
 
 theorem sane_iter {input : Input} {Sane : Gb P A → Prop} (hs : SaneRef input Sane) :
     ∀ (k : Nat) (s : Gb P A × Output), Sane s.1 →
-      (∀ j, j < k → (Sim.iter (Final.ref input) j s).1.counters.ticks.toNat < 2 ^ 62) →
+      (∀ j, j < k → (Sim.iter (Final.ref input) j s).1.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18) →
       Sane (Sim.iter (Final.ref input) k s).1
   | 0, _, h, _ => h
   | k + 1, s, h, hr => sane_iter hs k (Final.ref input s) (hs s.1 s.2 h (hr 0 (Nat.zero_lt_succ _)))
@@ -44,7 +44,7 @@ theorem sane_iter {input : Input} {Sane : Gb P A → Prop} (hs : SaneRef input S
 theorem caseOk_x (chunk : Bool) {Good Sane : Gb P A → Prop} {input : Input} (hs : SaneRef input Sane)
     {stop : Stop} {f0 : UInt64} {s0 : Nat} {l l' : Final.L P A} (hl : InvX chunk Good Sane l)
     (c : CaseOk chunk input stop f0 s0 (Inv Good) l l')
-    (hst : stop.ticks.toNat ≤ 2 ^ 62)
+    (hst : stop.ticks.toNat ≤ 2 ^ 59 - 2 ^ 18)
     (hser : CaseObs.SerialOk l'.2.1) (how : l'.1.lag.apu_owed.toNat ≤ l'.1.lag.synced.toNat) :
     CaseOk chunk input stop f0 s0 (InvX chunk Good Sane) l l' := by
   obtain ⟨k, hk, hr, hb, hi⟩ := c
@@ -117,6 +117,8 @@ structure SaneFacts (Good Idle Owned : Gb P A → Prop) (g : Gb P A) : Prop wher
   serial : CaseObs.SerialOk g
   /-- The PPU has been told whether the CPU is held (every cycle ends with `m_cycle_tail`). -/
   flag : Assembly.tail g = g
+  /-- The sound unit is well formed (`QuickApu.wf`). -/
+  apu : QuickApu.wf g.apu
 
 theorem idle_base (chunk : Bool) {Good Idle Owned : Gb P A → Prop} (law : Laws Good Idle)
     (bl : Laws.BackLaws Idle Owned) {q : Lag} {gb : Gb P A} {n : Nat} (h : CaseCart.LagW Good q gb n)
@@ -162,8 +164,9 @@ structure Env (chunk : Bool) (input : Input) (stop : Stop) (Good Idle Owned Sane
   obs : CaseObs.ObsLaws Good
   facts : ∀ g, Sane g → SaneFacts Good Idle Owned g
   sane : SaneRef input Sane
-  /-- The stop tick (the release bound 2^58 is far inside). -/
-  ticks64 : stop.ticks.toNat ≤ 2 ^ 59 - 2 ^ 18 - 64
+  /-- The stop tick (the release bound 2^58 is far inside): a block's 600000 M-cycles from below it
+  stay below `2^59 - 2^18`. -/
+  ticks23 : stop.ticks.toNat ≤ 2 ^ 59 - 2 ^ 18 - 2 ^ 23
   /-- `Idle` and `Owned` do not read the VRAM. -/
   vidle : ∀ (g : Gb P A) (b : ByteArray), Idle g → Idle (Stop.vr g b)
   vown : ∀ (g : Gb P A) (b : ByteArray), Owned g → Owned (Stop.vr g b)
@@ -179,6 +182,10 @@ structure Env (chunk : Bool) (input : Input) (stop : Stop) (Good Idle Owned Sane
   /-- With the power on, a reachable CPU at a fetch is at an instruction boundary (machine-link). -/
   fin : ∀ g : Gb P A, Sane g → input.power = true → g.powered = true → g.cpu.phase = .fetch →
     Block.finalize g.cpu = g.cpu
+
+theorem Env.ticks64 {chunk : Bool} {input : Input} {stop : Stop} {Good Idle Owned Sane : Gb P A → Prop}
+    (E : Env chunk input stop Good Idle Owned Sane) : stop.ticks.toNat ≤ 2 ^ 59 - 2 ^ 18 - 64 := by
+  have := E.ticks23; omega
 
 theorem Env.ticks {chunk : Bool} {input : Input} {stop : Stop} {Good Idle Owned Sane : Gb P A → Prop}
     (E : Env chunk input stop Good Idle Owned Sane) : stop.ticks.toNat ≤ 2 ^ 59 - 2 ^ 18 - 16 := by

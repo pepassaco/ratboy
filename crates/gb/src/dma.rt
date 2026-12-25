@@ -145,6 +145,7 @@ pub fn begin(gb: &mut Gb)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures stall { gb.new.stall ≡ gb.old.stall }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let halted = crate::clock::held(gb);
     // Steps stop from the second halted M-cycle on (r717 `Memory::halt` updates OAM DMA up to
@@ -166,6 +167,7 @@ fn step(gb: &mut Gb)
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
     ensures stall { gb.new.stall ≡ gb.old.stall }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     if gb.dma.advance() {
         gb.ppu.set_oam_dma(true);
@@ -187,6 +189,7 @@ pub fn step_during_hdma(gb: &mut Gb, src: u16, v: u8)
     ensures machine {
         specs.machineabs.gb gb.new ≡ specs.dmamachine.step_during_hdma specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) src v
     }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     if !gb.dma.running || crate::clock::held(gb) {
         return;
@@ -265,6 +268,7 @@ pub fn write(gb: &mut Gb, v: u8)
         specs.machineabs.gb gb.new ≡ specs.busmachine.dma_written (specs.machineabs.gb gb.old) v
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     gb.dma.reg = v;
     gb.dma.running = true;
@@ -294,6 +298,7 @@ pub fn conflict_read(gb: &mut Gb, addr: u16) -> u8
         result ≡ specs.busmachine.conflict_read_result specs.machineabs.port (specs.machineabs.gb gb.old) addr
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let cgb = gb.config.is_cgb();
     let pos = gb.dma.pos as usize;
@@ -315,6 +320,7 @@ pub fn conflict_write(gb: &mut Gb, addr: u16, v: u8)
         specs.machineabs.gb gb.new ≡ specs.busmachine.conflict_write specs.machineabs.port (specs.machineabs.gb gb.old) addr v
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let cgb = gb.config.is_cgb();
     let pos = gb.dma.pos as usize;

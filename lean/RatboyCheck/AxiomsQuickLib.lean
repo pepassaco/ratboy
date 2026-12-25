@@ -1,6 +1,8 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
 import RatboyModel.Quick.LinkLib
 import RatboyModel.Quick.LinkMachine
+import RatboyModel.Quick.LinkStep
+import RatboyModel.Quick.LinkGbStep
 /-! Axioms of the quick loop's formal link (only propext and Quot.sound). -/
 
 #print axioms Ratboy.Quick.LinkLib.ble_dec
@@ -46,3 +48,17 @@ import RatboyModel.Quick.LinkMachine
 #print axioms Ratboy.Quick.LinkMachine.write_link
 #print axioms Ratboy.Quick.LinkMachine.quick_cycle_link
 #print axioms Ratboy.Quick.LinkMachine.quickCycle_loop
+#print axioms Ratboy.Machine.Link.Real.laws
+#print axioms Ratboy.Quick.LinkStep.sync_link
+#print axioms Ratboy.Quick.LinkStep.catch_up_link
+#print axioms Ratboy.Quick.LinkStep.settle_link
+#print axioms Ratboy.Quick.LinkStep.flush_part_link
+#print axioms Ratboy.Quick.LinkStep.behind_split
+#print axioms Ratboy.Quick.LinkStep.bodied_link
+#print axioms Ratboy.Quick.LinkStep.behind_cycle_link
+#print axioms Ratboy.Quick.LinkGbStep.skip_halt_g_link
+#print axioms Ratboy.Quick.LinkGbStep.skip_stall_g_link
+#print axioms Ratboy.Quick.LinkGbStep.leave_halt_g_link
+#print axioms Ratboy.Quick.LinkGbStep.halted_cycle_g_link
+#print axioms Ratboy.Quick.LinkGbStep.halted_cycle_g_halted
+#print axioms Ratboy.Quick.LinkGbStep.blk_run_g_link

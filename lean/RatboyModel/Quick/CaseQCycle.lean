@@ -568,7 +568,7 @@ theorem read_core (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good 
     cases (Cpu.clock gb.cpu d { pending := gb.ie &&& gb.iflag &&& 0x1F }).phase <;>
       intro x <;> first | rfl | exact absurd rfl x
   have hW : LagW Good q (Commute.Wr gb.halt_cycles (chk gb) gb.dma gb.ie gb.joypad gb) n :=
-    ⟨law.good_wr _ _ _ _ _ _ h.good, h.sync, h.cart, h.len, h.owed, h.clock, h.tick⟩
+    ⟨law.good_wr _ _ _ _ _ _ h.good, h.sync, h.cart, h.len, h.owed, h.clock, h.tick, h.apu⟩
   have w : LagW Good q (ticked (after gb d)) (n + 4) :=
     lagw_adv law hW (Cpu.clock gb.cpu d { pending := gb.ie &&& gb.iflag &&& 0x1F }) gb.wram gb.hram
       (gb.counters.cycles + 1) (ins_next gb) hroom howed
@@ -658,9 +658,9 @@ def refuse (gb : Gb P A) : Bool :=
    | none => false)
 
 theorem quick_cycle_eq (q : Loop.Quick) (gb : Gb P A) (m : UInt64) :
-    quick_cycle q gb m = if refuse gb = true then none
+    quick_cycle_opt q gb m = if refuse gb = true then none
       else (acc q gb).map (fun r => (r.2.1, done gb r.2.2 r.1 m)) := by
-  unfold quick_cycle acc refuse done
+  unfold quick_cycle_opt acc refuse done
   dsimp only
   refine ite_congr rfl (fun _ => rfl) (fun _ => ?_)
   cases gb.cpu.next with
@@ -678,7 +678,7 @@ theorem quick_cycle_eq (q : Loop.Quick) (gb : Gb P A) (m : UInt64) :
   | idle => rfl
 
 theorem quick_cycle_some {q q' : Loop.Quick} {gb g' : Gb P A} {m : UInt64}
-    (h : quick_cycle q gb m = some (q', g')) :
+    (h : quick_cycle_opt q gb m = some (q', g')) :
     refuse gb = false ∧ ∃ d g1, acc q gb = some (d, q', g1) ∧ g' = done gb g1 d m := by
   rw [quick_cycle_eq] at h
   cases hr : refuse gb
@@ -782,7 +782,8 @@ set_option maxHeartbeats 1000000 in
 /-- **One `quick_cycle` is one reference M-cycle of the real state.** -/
 theorem qcycle_m (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P → Prop} (law : Laws Good Idle)
     (io : IoLaws Good Idle Caught) {q q' : Loop.Quick} {gb g' : Gb P A} {n : Nat} (out : Output)
-    (h : At chunk Good Idle q gb n) (hq : quick_cycle q gb (Lib.m_ticks gb) = some (q', g')) :
+    (h : At chunk Good Idle q gb n) (hcR : Caught (real chunk q.lag gb).ppu)
+    (hq : quick_cycle_opt q gb (Lib.m_ticks gb) = some (q', g')) :
     m_cycle (real chunk q.lag gb) out = (real chunk q'.lag g', out) ∧
       LagW Good q'.lag g' (n + 4) ∧ Map q' g' := by
   obtain ⟨hr, d, g1, ha, he⟩ := quick_cycle_some hq
@@ -1085,6 +1086,7 @@ theorem qcycle_m (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P → Pr
       have hrd : PpuPort.read (real chunk q.lag gb).ppu 0xFF44 = ((real chunk q.lag gb).ppu, v) := by
         rw [real_ppu_w chunk law h.lag gb.cart]
         exact ly_real chunk law io (lagok_lagcart law h.lag gb.cart) v hly h.clk
+          (real_ppu_w chunk law h.lag gb.cart ▸ hcR)
       have acc' : ∀ x : Gb P A, x = { real chunk q.lag gb with counters := { (real chunk q.lag gb).counters with
               cycles := (real chunk q.lag gb).counters.cycles + 1 } } →
           cpu_access x out = (complete_cpu (count_fetch x) d, out) := by
@@ -1173,7 +1175,7 @@ theorem qcycle_m (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P → Pr
       rw [e] at he
       rw [← e2] at he
       obtain ⟨u, w⟩ := vram_write_step_w chunk law io (Q := q) h.lag out a v c4.1.1 c4.1.2 c4.2 h.lyt
-        hn cnd hroom h.owed h.pend h.en h.rq gb.cart (h.idle _)
+        hn cnd hroom h.owed h.pend h.en h.rq gb.cart (h.idle _) hcR
       rw [he, ← e1]
       refine ⟨u, w, ?_⟩
       exact map_of h.map rfl (fun _ => rfl) rfl rfl rfl
@@ -1223,10 +1225,11 @@ theorem qcycle_step (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P →
     (io : IoLaws Good Idle Caught) {q q' : Loop.Quick} {gb g' : Gb P A} {n : Nat} (input : Input)
     (hi : input.power = true) (out : Output) (h : At chunk Good Idle q gb n)
     (hpw : gb.powered = true) (hbt : gb.joypad.buttons = input.buttons)
-    (hq : quick_cycle q gb (Lib.m_ticks gb) = some (q', g')) :
+    (hcR : Caught (real chunk q.lag gb).ppu)
+    (hq : quick_cycle_opt q gb (Lib.m_ticks gb) = some (q', g')) :
     (real chunk q'.lag g', out) = Final.ref input (real chunk q.lag gb, out) ∧
       LagW Good q'.lag g' (n + 4) ∧ Map q' g' := by
-  obtain ⟨step, lg, mp⟩ := qcycle_m chunk law io out h hq
+  obtain ⟨step, lg, mp⟩ := qcycle_m chunk law io out h hcR hq
   have rr := rest_real_w chunk law h.lag
   refine ⟨?_, lg, mp⟩
   show _ = Ratboy.Gb.cycle m_cycle (real chunk q.lag gb) input out
@@ -1344,7 +1347,7 @@ theorem acc_kept {q q' : Loop.Quick} {gb g1 : Gb P A} {d : UInt8} (h : acc q gb 
 theorem qcycle_shape {Good Idle : Gb P A → Prop} {Caught : P → Prop} (io : IoLaws Good Idle Caught)
     {q q' : Loop.Quick} {gb g' : Gb P A} (hreq : gb.hdma.request = .None)
     (hoff : DmaPpu.hdma_enabled gb.ppu = false)
-    (hq : quick_cycle q gb (Lib.m_ticks gb) = some (q', g')) : ∃ d, Shape gb g' d := by
+    (hq : quick_cycle_opt q gb (Lib.m_ticks gb) = some (q', g')) : ∃ d, Shape gb g' d := by
   obtain ⟨_, d, g1, ha, he⟩ := quick_cycle_some hq
   have k := acc_kept ha
   have off1 := k.off hoff io.hdma_put

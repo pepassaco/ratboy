@@ -125,7 +125,7 @@ theorem ocs_irq (q : Core) (a : Bool) (t : UInt64) :
 /-- Scheduling the sprite map after a step whose renderer clock is at most the clock. -/
 theorem kc_sched (q c : Core) (hc : Kc q.cc q c)
     (hnow : q.cc.toNat + 8 < 2 ^ 60 → (q.ds = true → (q.lcdc &&& 0x80 == 0) = false → 2 ≤ q.cc.toNat) →
-      GC q → (q.lcdc &&& 0x80 == 0) = false → c.now.toNat ≤ q.cc.toNat) :
+      GC q → (q.lcdc &&& 0x80 == 0) = false → c.now.toNat ≤ q.cc.toNat ∧ q.cc.toNat < c.ly_time.toNat) :
     Kc q.cc q (if c.lcdc &&& 0x80 != 0 then Lcd.set_ev c EV_SPRITEMAP (Sprites.schedule c q.cc) else c) := by
   intro ec r d G
   obtain ⟨G1, e1, l1, d1⟩ := hc ec r d G
@@ -134,10 +134,11 @@ theorem kc_sched (q c : Core) (hc : Kc q.cc q c)
       (Kc.refl q.cc c)
     have P := G1.on lc
     have hT := P.tm
-    have h1 := hnow r d G (by rw [← l1]; exact lc)
+    have h1 := (hnow r d G (by rw [← l1]; exact lc)).1
+    have ha := (hnow r d G (by rw [← l1]; exact lc)).2
     have hro : q.cc.toNat + 8 < 2 ^ 60 := r
-    have ha := hT.ahead; have hs := hT.soon; have hss := stepN_cases c
-    rw [e1] at ha hs ⊢
+    have hs := hT.soon; have hss := stepN_cases c
+    rw [e1] at hs ⊢
     unfold Sprites.schedule
     have L := line_sched c 80 q.cc (by decide) (by omega) ha (by rcases hss with e | e <;> rw [e] at hs <;> omega)
     exact ⟨L.1, by omega⟩
@@ -152,10 +153,12 @@ theorem kc_oam_dma (q : Core) (a : Bool) :
       else Sprites.oam_change_source (Lcd.update q q.cc) a q.cc) := by
   refine kc_sched q _ ((kc_update q.cc q).trans (kc_ocs q.cc q.cc (Lcd.update q q.cc) a)) ?_
   intro r d G lc
-  have hn := update_now_le (G.on lc) q.cc r (fun x => d x lc) (Nat.le_refl _) (by omega)
+  have F := far_update (G.on lc) q.cc r (fun x => d x lc) (Nat.le_refl _) (by omega)
   have e : (Sprites.oam_change_source (Lcd.update q q.cc) a q.cc).now = (Lcd.update q q.cc).now :=
     GoodKeeps.rp_nw (change_rp _ _)
-  rw [e]; exact hn
+  have e2 : (Sprites.oam_change_source (Lcd.update q q.cc) a q.cc).ly_time = (Lcd.update q q.cc).ly_time :=
+    congrArg LcdView.ly_time (Sprites.change_lcdView _ _)
+  rw [e, e2]; exact ⟨F.1, F.2.2.1⟩
 
 attribute [local irreducible] Lcd.update Sprites.change Sprites.reader_update Sprites.oam_change_source in
 theorem good_set_oam_dma (u : Unit) (a : Bool) (g : Good u) (room : u.ppu.cc.toNat + 8 < ROOM) :

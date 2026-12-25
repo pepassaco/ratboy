@@ -235,14 +235,18 @@ clock-run_t-loop-i-preserved known =
     ( subst (λ k. gb known.borrow-t_cycle-2.new ≡ run_t k port timing apu_ops (gb known.args.gb.old))
         (sym idx) (subst (λ x. gb known.borrow-t_cycle-2.new ≡ t_cycle port timing apu_ops x) h.0 s.0)
     , s.1 ))
-  , grind only (known.t_cycle.ensures.video, known.loop-i.invariant.1) )
+  , grind only (known.t_cycle.ensures.video, known.loop-i.invariant.1)
+  , grind only (known.t_cycle.ensures.powered, known.loop-i.invariant.2)
+  , grind only (known.t_cycle.ensures.sent, known.loop-i.invariant.3) )
 
 pub clock-t_cycle-loop-i-init {𝓁} : clock-t_cycle-loop-i-init-goal {𝓁}
 clock-t_cycle-loop-i-init known =
   ( (λ hw.
     let m = known.counter_t.ensures.machine in
     ( m , subst (λ c. hardware c.mbc) (sym known.counter_t.ensures.kept) hw ))
-  , known.counter_t.ensures.video )
+  , known.counter_t.ensures.video
+  , known.counter_t.ensures.powered
+  , known.counter_t.ensures.sent )
 
 pub clock-t_cycle-loop-i-preserved {𝓁} : clock-t_cycle-loop-i-preserved-goal {𝓁}
 clock-t_cycle-loop-i-preserved known =
@@ -254,4 +258,6 @@ clock-t_cycle-loop-i-preserved known =
             ≡ ticks_n k port timing apu_ops (counter_t (gb known.args.gb.old)))
         (sym idx) (subst (λ x. gb known.borrow-tick-2.new ≡ tick port timing apu_ops x) h.0 s.0)
     , s.1 ))
-  , grind only (known.tick.ensures.video, known.loop-i.invariant.1) )
+  , grind only (known.tick.ensures.video, known.loop-i.invariant.1)
+  , grind only (known.tick.ensures.powered, known.loop-i.invariant.2)
+  , grind only (known.tick.ensures.sent, known.loop-i.invariant.3) )

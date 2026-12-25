@@ -10,7 +10,7 @@ namespace Ratboy.Ppu.CatchUp
 open Ratboy.Ppu Ratboy.Ppu.Ppu Ratboy.Ppu.Render Ratboy.Ppu.Sprites
 
 /-- `EndOk` when the LY event is near (within 10000 cycles of the clock). -/
-theorem endOk_near (q : Core) (L : Int) (hly : q.ly.toNat < 154) (h1 : 12 ≤ q.ly_time.toNat)
+theorem endOk_near (q : Core) (L : Int) (hly : q.ly.toNat < 154) (h1 : 6 * CatchUp.stepN q ≤ q.ly_time.toNat)
     (h2 : q.ly_time.toNat < 2 ^ 61) (hn : q.now.toNat ≤ q.ly_time.toNat)
     (hn' : q.ly_time.toNat ≤ q.now.toNat + 10000)
     (hpar : q.ds = true → q.now.toNat % 2 = q.ly_time.toNat % 2) (hL : L ≤ -(2 ^ 16)) : EndOk L q := by
@@ -52,7 +52,7 @@ theorem Runs.lo {L D p n r} (h : Runs L D p n r) : L ≤ r.cycles.toInt := by
 theorem timing_BE (s : Core) (t : UInt64) (hr : s.r717_pixels = false)
     (hc0 : -(2 ^ 60) ≤ s.cycles.toInt) (hc : s.cycles.toInt < 0) (hst : s.now.toNat ≤ t.toNat)
     (htl : t.toNat ≤ s.ly_time.toNat) (hfar : s.ly_time.toNat ≤ s.now.toNat + 10000)
-    (hly : s.ly.toNat < 154) (h912 : 12 ≤ s.ly_time.toNat) (hbig : s.ly_time.toNat < 2 ^ 61)
+    (hly : s.ly.toNat < 154) (h912 : 6 * CatchUp.stepN s ≤ s.ly_time.toNat) (hbig : s.ly_time.toNat < 2 ^ 61)
     (hpar : s.ds = true → s.now.toNat % 2 = s.ly_time.toNat % 2) :
     Bound (budget s t) (runStart s t) ∧ EndOk (-(2 ^ 16)) (runStart s t) ∧
       (runStart s t).now.toNat = s.now.toNat + stepN s * budget s t ∧
@@ -103,7 +103,7 @@ theorem timing_BE (s : Core) (t : UInt64) (hr : s.r717_pixels = false)
 theorem upd_fwd (s : Core) (t : UInt64) (hr : s.r717_pixels = false) (hbn : RunBounds.Bnd s)
     (hc0 : -(2 ^ 60) ≤ s.cycles.toInt) (hc : s.cycles.toInt < 0) (hst : s.now.toNat ≤ t.toNat)
     (htl : t.toNat ≤ s.ly_time.toNat) (hfar : s.ly_time.toNat ≤ s.now.toNat + 10000)
-    (hly : s.ly.toNat < 154) (h912 : 12 ≤ s.ly_time.toNat) (hbig : s.ly_time.toNat < 2 ^ 61)
+    (hly : s.ly.toNat < 154) (h912 : 6 * CatchUp.stepN s ≤ s.ly_time.toNat) (hbig : s.ly_time.toNat < 2 ^ 61)
     (hpar : s.ds = true → s.now.toNat % 2 = s.ly_time.toNat % 2) :
     (Render.update s t).kept = s.kept ∧
     (Render.update s t).now.toNat = s.now.toNat + stepN s * budget s t ∧

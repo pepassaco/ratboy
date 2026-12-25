@@ -681,6 +681,7 @@ pub fn off_cycle(gb: &mut Gb)
             cart = gb.new.cart;
         }
     }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     // Eight ticks: the crystal's tick (phase 0) is among them exactly when the phase ends below 8.
     gb.tick_phase = gb.tick_phase.wrapping_add(8);

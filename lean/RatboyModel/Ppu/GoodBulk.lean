@@ -79,7 +79,7 @@ theorem window_good (p : Ppu) (v : Video) (n : Nat) (hn : 0 < n) (U : GoodU p) (
       pend := U.pend
       sync := E
       cache := U.refreshed.symm
-      ahead := by show p.cc.toNat < p.ev_ly.toNat; omega
+      ahead := by show p.cc.toNat ≤ p.ev_ly.toNat; omega
       soon := by show p.ev_ly.toNat ≤ p.cc.toNat + 1000; rcases hs with e | e <;> rw [e] at hsoon <;> omega
       lag := by show p.now.toNat ≤ p.cc.toNat + 8; omega
       lagly := by show p.now.toNat ≤ p.ev_ly.toNat; omega
@@ -93,7 +93,7 @@ theorem window_good (p : Ppu) (v : Video) (n : Nat) (hn : 0 < n) (U : GoodU p) (
       by show p.ly_time.toNat ≤ p.now.toNat + 1000; rcases hs with e | e <;> rw [e] at hsoon <;> omega⟩
   have Cl := CallsSettle.calls_full (CatchUp.noEdges p.toCore) n (CatchUp.stepN p.toCore) Q H
     (by show p.ly_time.toNat < 2 ^ 60 + 2 ^ 20; rcases hs with e | e <;> rw [e] at hsoon <;> omega) hlo30 T.sz T.lyc
-    T.lyev (fun i hi => Nat.le_of_lt (T.evs i hi).2)
+    T.lyev (fun i hi => T.evs i hi)
   have hn2 : n * CatchUp.stepN p.toCore ≤ 2 * n := by rcases hs with e | e <;> rw [e] <;> omega
   have L : FifoSplit.Lazy p n :=
     { ev := fun _ i hi => by rw [hss]; exact hev i hi

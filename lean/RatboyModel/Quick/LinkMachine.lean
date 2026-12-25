@@ -479,10 +479,61 @@ theorem quickWrite_loop (q : Loop.Quick) (gb : Gb P B) (a : UInt16) (v : UInt8) 
   · rfl
   split <;> rfl
 
+theorem quickRead_t (q : Loop.Quick) (gb : Gb P B) (a : UInt16) :
+    quickRead q gb a = Loop.quick_read_t q gb a := by
+  unfold quickRead Loop.quick_read_t
+  rfl
+
+theorem quickWrite_t (q : Loop.Quick) (gb : Gb P B) (a : UInt16) (v : UInt8) :
+    quickWrite q gb a v = Loop.quick_write_t q gb a v := by
+  have vu : vramUntil q gb = Loop.vram_until q gb := rfl
+  unfold Loop.quick_write_t Loop.quick_write quickWrite
+  rw [vu]
+  by_cases h1 : (decide (a ≥ 0xC000) && decide (a < 0xFE00)) = true
+  · rw [if_pos h1, if_pos h1]
+  rw [if_neg h1, if_neg h1]
+  by_cases h2 : (decide (a ≥ 0xFF80) && decide (a < 0xFFFF)) = true
+  · rw [if_pos h2, if_pos h2]
+  rw [if_neg h2, if_neg h2]
+  by_cases h3 : (decide (a ≥ 0x8000) && decide (a < 0xA000) &&
+      decide (gb.counters.ticks < Loop.vram_until q gb)) = true
+  · rw [if_pos h3, if_pos h3]
+  rw [if_neg h3, if_neg h3]
+  by_cases h4 : (a < 0x8000 || (decide (a ≥ 0xA000) && decide (a < 0xC000))) = true
+  · rw [if_pos h4, if_pos h4]
+    generalize Behind.cart_sync q.lag gb = r
+    obtain ⟨l, g⟩ := r
+    rfl
+  rw [if_neg h4, if_neg h4]
+
+/-- `quickCycle` is the loop's `quick_cycle` (`Quick/Loop.lean`). -/
+theorem quickCycle_eq (q : Loop.Quick) (gb : Gb P B) (m : UInt64) :
+    quickCycle q gb m = Loop.quick_cycle q gb m := by
+  unfold quickCycle Loop.quick_cycle
+  have r : quickRefused gb = Loop.quick_refused gb := rfl
+  have d : ∀ (g : Gb P B) (f : Bool) (x : UInt8), quickDone g f x m = Loop.quick_done g f x m :=
+    fun _ _ _ => rfl
+  simp only [r, d, quickRead_t, quickWrite_t]
+  cases Loop.quick_refused gb
+  · simp only [Bool.false_eq_true, if_false]
+    cases gb.cpu.next with
+    | idle => rfl
+    | read a =>
+      dsimp only
+      rcases Loop.quick_read_t q gb a with ⟨r, q', g'⟩
+      cases r with
+      | none => rfl
+      | some x => rfl
+    | write a v =>
+      dsimp only
+      rcases Loop.quick_write_t q gb a v with ⟨ok, q', g'⟩
+      cases ok <;> rfl
+  · rfl
+
 theorem quickCycle_loop (q : Loop.Quick) (gb : Gb P B) (m : UInt64) :
-    Loop.quick_cycle q gb m
+    Loop.quick_cycle_opt q gb m
       = if (quickCycle q gb m).1 then some (quickCycle q gb m).2 else none := by
-  unfold Loop.quick_cycle quickCycle
+  unfold Loop.quick_cycle_opt quickCycle
   show (if quickRefused gb then none else _) = _
   cases quickRefused gb
   · simp only [Bool.false_eq_true, if_false]
@@ -1038,6 +1089,14 @@ theorem quick_cycle_link (q : Loop.Quick) (gb : Gb P A) (m : UInt64) (fits : Fit
       · rfl
       · exact done q' g' 0xFF
   · rfl
+
+/-- **lib.rt `quick_cycle`** is the loop's `quick_cycle`. -/
+theorem quick_cycle_link_loop (q : Loop.Quick) (gb : Gb P A) (m : UInt64) (fits : Fits q gb) :
+    QuickMachine.quick_cycle portR (coreOf P) view (apuOf A) (absQ q) (absG gb) m.toNat
+      = { ok := (Loop.quick_cycle q gb m).1, q := absQ (Loop.quick_cycle q gb m).2.1,
+          gb := absG (Loop.quick_cycle q gb m).2.2 } := by
+  rw [← quickCycle_eq]
+  exact quick_cycle_link q gb m fits
 
 end Spec
 

@@ -30,6 +30,7 @@ pub fn cpu_read(gb: &mut Gb, addr: u16) -> u8
             result ≡ specs.busmachine.cpu_read_result specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old) addr
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     if gb.dma.busy() {
         if addr >= 0xFE00 && addr < 0xFF00 {
@@ -51,6 +52,8 @@ pub fn cpu_write(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.busmachine.sent_byte (specs.machineabs.gb gb.old) addr v) }
 {
     if gb.dma.busy() {
         if addr >= 0xFE00 && addr < 0xFF00 {
@@ -117,6 +120,7 @@ pub fn read_plain(gb: &mut Gb, addr: u16) -> u8
             result ≡ specs.busmachine.read_plain_result specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old) addr
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     if compat_hidden(gb, addr) {
         return 0xFF;
@@ -246,6 +250,7 @@ fn write_unusable(gb: &mut Gb, addr: u16, v: u8)
         specs.machineabs.gb gb.new ≡ specs.busmachine.write_unusable specs.machineabs.timing (specs.machineabs.gb gb.old) addr v
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     if gb.config.is_cgb() && gb.config.revision() < 5 && !gb.ppu.oam_write_blocked() {
         set_byte(&mut gb.fea0, unusable_index(addr), v);
@@ -355,6 +360,8 @@ pub fn write_plain(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.busmachine.io_sent (specs.machineabs.gb gb.old) addr v) }
 {
     if addr < 0x8000 {
         gb.cart.write(addr, v);
@@ -393,6 +400,8 @@ fn write_io(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.busmachine.io_sent (specs.machineabs.gb gb.old) addr v) }
 {
     match addr {
         0xFF00 => joypad::write(gb, v),
@@ -439,6 +448,7 @@ fn write_latch(gb: &mut Gb, addr: u16, v: u8)
         specs.machineabs.gb gb.new ≡ specs.busmachine.write_latch (specs.machineabs.gb gb.old) addr v
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let cgb_hw = gb.config.is_cgb();
     match addr {
@@ -505,6 +515,8 @@ fn write_irq_register(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
 {
     match addr {
         0xFF04 => write_div(gb),
@@ -568,6 +580,8 @@ fn write_if(gb: &mut Gb, v: u8, out: &mut Output)
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
 {
     let ahead: u32 = if gb.double_speed { 2 } else { 1 };
     crate::clock::latch_serial(gb, ahead);
@@ -598,6 +612,7 @@ fn write_div(gb: &mut Gb)
             ≡ specs.busmachine.div_written specs.machineabs.apu_ops (specs.machineabs.gb gb.old)
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let apu_mask = crate::timer::apu_bit(gb.double_speed);
     let edges = gb.timer.write_div(apu_mask, 0);
@@ -631,6 +646,7 @@ fn write_ff50(gb: &mut Gb, v: u8)
         specs.machineabs.gb gb.new ≡ specs.busmachine.write_ff50 specs.machineabs.port (specs.machineabs.gb gb.old) v
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     if !gb.boot_mapped {
         return;

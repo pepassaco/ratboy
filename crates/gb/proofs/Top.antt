@@ -3,19 +3,22 @@ from RattleGenerated.Prelude use ThisTarget
 mod Top ⦃this_target : ThisTarget⦄ where
 
 from Rattle.gb.crate.needs use
-    impl-Gb-cycle-returns-clause-machine-goal, impl-Gb-cycle-returns-clause-rise-goal
+    impl-Gb-cycle-returns-clause-machine-goal, impl-Gb-cycle-returns-clause-rise-goal,
+    impl-Gb-cycle-returns-clause-rise_sent-goal
 from Rattle.gb.specs.GbPower use power_up
+from Rattle.gb.specs.GbBusMachine use sent_after
 from Rattle.ppu.specs.PpuAbs use ppu
 from Rattle.apu.specs.ApuAbs use apu
 from std.Path use ◌≡◌, subst, sym
 from std.Bool use cond
+from std.Option use none
 from RattleGenerated.Prelude use true
 from Rattle.gb.specs.GbMachine use GbCore
 from Rattle.ppu.specs.PpuState use PpuState
 from Rattle.apu.specs.ApuState use ApuCore
 from Rattle.cart.specs.CartAbs use hardware
 from Rattle.gb.specs.GbMachineAbs use gb, port, timing, apu_ops
-from Rattle.gb.specs.GbCycle use m_cycle, rendered, settled, buttons_set, powered_cycle, switched
+from Rattle.gb.specs.GbCycle use m_cycle, m_cycle_sent, rendered, settled, buttons_set, powered_cycle, switched
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 
@@ -66,3 +69,41 @@ impl-Gb-cycle-returns-clause-rise known =
               (settled f (buttons_set (gb known.args.self.old) known.args.input.buttons) q) w))
           yes k)
     , c.1 )
+
+-- A power-up's M-cycle: the state and the bytes it sends, with the same chips.
+pub impl-Gb-cycle-returns-clause-rise_sent {𝓁} : impl-Gb-cycle-returns-clause-rise_sent-goal {𝓁}
+impl-Gb-cycle-returns-clause-rise_sent known =
+  λ hw off on.
+    let p = ppu known.borrow-settle.new.ppu in
+    let a = apu known.borrow-settle.new.apu in
+    let f = λ (x : GbCore PpuState ApuCore). power_up x p a in
+    let s = known.settle.ensures.up hw off on in
+    let yes : known.args.input.power ≡ true = on in
+    let c = known.m_cycle.ensures.machine s.1 in
+    let b = known.m_cycle.ensures.sent s.1 in
+    let w = known.args.out.old.want_video in
+    let g0 = settled f (buttons_set (gb known.args.self.old) known.args.input.buttons)
+        known.args.input.power in
+    let e : gb known.borrow-settle.new ≡ g0 = s.0 in
+    let m : gb known.args.self.new ≡ m_cycle port timing apu_ops (rendered port timing g0 w) =
+      subst (λ x. gb known.args.self.new ≡ m_cycle port timing apu_ops (rendered port timing x w)) e c.0 in
+    let k : known.args.out.new.serial
+        ≡ sent_after known.args.out.old.serial (m_cycle_sent port timing (rendered port timing g0 w)) =
+      subst (λ x. known.args.out.new.serial
+        ≡ sent_after known.args.out.old.serial (m_cycle_sent port timing (rendered port timing x w))) e b in
+    let state = subst (λ q. gb known.args.self.new ≡ powered_cycle port timing apu_ops q
+            (switched port timing
+              (settled f (buttons_set (gb known.args.self.old) known.args.input.buttons) q) q w))
+        (sym yes)
+        (subst (λ q. gb known.args.self.new ≡ m_cycle port timing apu_ops (rendered port timing
+              (settled f (buttons_set (gb known.args.self.old) known.args.input.buttons) q) w))
+          yes m) in
+    let serial = subst (λ q. known.args.out.new.serial
+            ≡ sent_after known.args.out.old.serial (cond q (m_cycle_sent port timing (rendered port timing
+                (settled f (buttons_set (gb known.args.self.old) known.args.input.buttons) q) w)) none))
+        (sym yes)
+        (subst (λ q. known.args.out.new.serial
+              ≡ sent_after known.args.out.old.serial (m_cycle_sent port timing (rendered port timing
+                  (settled f (buttons_set (gb known.args.self.old) known.args.input.buttons) q) w)))
+          yes k) in
+    (p, a, state, c.1, serial)

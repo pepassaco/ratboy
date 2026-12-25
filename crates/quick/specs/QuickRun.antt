@@ -1,0 +1,358 @@
+-- The quick loop's top: lib.rt `quick_run`, `step`, `run` and `slow_run` over the whole console's
+-- record (crates/quick/src/lib.rt, derived from Gambatte-Speedrun r717 libgambatte/src/memory.cpp).
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option, none, some
+from native.List use length
+from std.List use List, [], ◌∷◌, ◌++◌
+from Rattle.gb.specs.GbBusMachine use sent_after
+from Rattle.cpu.specs.State use PExec, PFetch, PHalted, PInterrupt, PLocked, PStopped, Phase
+from Rattle.cpu.specs.Step use is_fetch, is_halted
+from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.ppu.specs.PpuState use PpuState
+from Rattle.ppu.specs.PpuPort use ppu_hdma_enabled
+from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPort
+from Rattle.gb.specs.GbCycle use body_sent, cycle_video, cycle_video_sent, rendered
+from Rattle.quick.specs.QuickLibStep use
+    cycles_to, hdma_on, m_ticks, pending, plain_but_dma, plain_pc, runnable, without_dma
+from Rattle.quick.specs.QuickMachine use QState, Step, Taken, dma_cycle, quick_cycle
+from Rattle.quick.specs.QuickStep use
+    QAll, QStop, Held, both, at_stop_pc, behind_cycle, cart_synced, catch_up, caught, flushed,
+    flushed_if, resynced_q, settle, should_stop, told_held, touches
+from Rattle.quick.specs.QuickGbStep use
+    BlkRun, blk_run_g, halted_cycle_g, leave_halt_g, skip_halt_g, skip_stall_g
+
+-- ---- helpers ----
+
+abbrev pub wsub64 : ℕ → ℕ → ℕ
+wsub64 a b = (a + 18446744073709551616 - b) % 18446744073709551616
+
+abbrev pub qstate_of : QAll → QState
+qstate_of q = record {
+  synced = q.synced; cart_at = q.cart_at; rom_lo = q.rom_lo; rom_hi = q.rom_hi;
+  wram_hi = q.wram_hi; boot = q.boot; if_until = q.if_until; if_valid = q.if_valid;
+}
+
+abbrev pub merged : QAll → QState → QAll
+merged q s = record q {
+  synced = s.synced; cart_at = s.cart_at; rom_lo = s.rom_lo; rom_hi = s.rom_hi;
+  wram_hi = s.wram_hi; boot = s.boot; if_until = s.if_until; if_valid = s.if_valid;
+}
+
+-- A quick M-cycle leaves the CPU fetching, executing or dispatching an interrupt.
+abbrev pub keeps_running : Phase → Bool
+keeps_running PFetch = true
+keeps_running PExec = true
+keeps_running PInterrupt = true
+keeps_running PHalted = false
+keeps_running PStopped = false
+keeps_running PLocked = false
+
+-- ---- `quick_run` ----
+
+-- What a pass of `quick_run` reads besides the state.
+pub record RunCx : Type 0 where
+  pub limit : ℕ
+  pub look : Bool
+  pub m : ℕ
+  pub pending : ℕ
+  pub stop : QStop
+
+abbrev pub watched_stop : RunCx → ℕ → Bool
+watched_stop x passes = x.look && ltb 0 passes
+
+-- The pass's quick M-cycle, `next` the passes after it.
+abbrev pub after_cycle : QAll → Step PpuState ApuCore → Held → Held
+after_cycle q s next =
+    cond s.ok
+        (cond (keeps_running s.gb.cpu.phase) next (both (merged q s.q) s.gb))
+        (both (merged q s.q) s.gb)
+
+abbrev pub cycled : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → RunCx → QAll
+    → GbCore PpuState ApuCore → Step PpuState ApuCore
+cycled port core apu x q g = quick_cycle port core (λ p. p.core) apu (qstate_of q) g x.m
+
+abbrev pub blocked : RunCx → QAll → GbCore PpuState ApuCore → BlkRun
+blocked x q g =
+    blk_run_g q g x.m x.limit (wsub64 x.stop.cycles g.counters.cycles) x.pending x.look
+
+-- lib.rt `quick_run`'s loop: at most `left` passes, `passes` of them done.
+abbrev pub qloop : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → RunCx → ℕ → ℕ
+    → QAll → GbCore PpuState ApuCore → Held
+qloop port core apu x zero passes q g = both q g
+qloop port core apu x (suc left) passes q g =
+    cond (not (ltb g.counters.ticks x.limit && ltb g.counters.cycles x.stop.cycles)) (both q g)
+    (cond (is_fetch g.cpu.phase)
+        (cond (watched_stop x passes && leb x.stop.opcode 255 && not (plain_pc g.cpu.pc)) (both q g)
+        (cond (watched_stop x passes && at_stop_pc core apu g x.stop.pc x.stop.opcode) (both q g)
+        (cond (ltb 0 (blocked x q g).cycles)
+            (qloop port core apu x left (passes + 1) q (blocked x q g).gb)
+            (after_cycle q (cycled port core apu x q g)
+                (qloop port core apu x left (passes + 1)
+                    (merged q (cycled port core apu x q g).q) (cycled port core apu x q g).gb)))))
+        (after_cycle q (cycled port core apu x q g)
+            (qloop port core apu x left (passes + 1)
+                (merged q (cycled port core apu x q g).q) (cycled port core apu x q g).gb)))
+
+abbrev pub run_limit : QAll → QStop → ℕ
+run_limit q stop = cond (ltb stop.ticks q.next_event) stop.ticks q.next_event
+
+abbrev pub run_cx : QAll → GbCore PpuState ApuCore → QStop → RunCx
+run_cx q g stop = record {
+  limit = run_limit q stop;
+  look = leb stop.pc 65535 || leb stop.opcode 255;
+  m = m_ticks g.double_speed;
+  pending = pending g.ie g.iflag;
+  stop = stop;
+}
+
+-- lib.rt `quick_run`.
+abbrev pub quick_run : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → QAll
+    → GbCore PpuState ApuCore → QStop → Held
+quick_run port core apu q g stop =
+    qloop port core apu (run_cx q g stop)
+        (cycles_to g.counters.ticks g.counters.cycles g.double_speed (run_limit q stop) stop.ticks
+            stop.cycles)
+        0 q g
+
+-- ---- `step` ----
+
+-- A fast path's answer: whether it ran (then `step` returns), and the state either way.
+pub record Fast : Type 0 where
+  pub go : Bool
+  pub q : QAll
+  pub gb : GbCore PpuState ApuCore
+
+abbrev pub fast_of : QAll → Taken PpuState ApuCore → Fast
+fast_of q t = record { go = t.ok; q = q; gb = t.gb; }
+
+abbrev pub no_fast : QAll → GbCore PpuState ApuCore → Fast
+no_fast q g = record { go = false; q = q; gb = g; }
+
+abbrev pub runnable_g : GbCore PpuState ApuCore → Bool
+runnable_g g = runnable g.cpu.phase g.cpu.step g.halt_cycles g.hdma.was_halted g.dma.halted_before
+
+abbrev pub plain_but_dma_g : GbCore PpuState ApuCore → ℕ → Bool
+plain_but_dma_g g buttons =
+    plain_but_dma g.hdma g.ppu.core.hdma_request (ppu_hdma_enabled g.ppu.core) g.stop_mode
+        g.switch_pause g.ppu_irq_hold g.joypad g.cpu.joypad_held buttons
+
+abbrev pub plain_g : GbCore PpuState ApuCore → ℕ → Bool
+plain_g g buttons = without_dma g.dma.running (plain_but_dma_g g buttons)
+
+abbrev pub hdma_on_g : GbCore PpuState ApuCore → Bool
+hdma_on_g g =
+    hdma_on (ppu_hdma_enabled g.ppu.core) g.ppu.core.hdma_request g.hdma.copying g.hdma.request
+
+-- `quick_run` after a leave of HALT (or none): it ran if it moved the M-cycle counter.
+abbrev pub ran_quick : GbCore PpuState ApuCore → Held → Fast
+ran_quick g h = record { go = not (eqb h.gb.counters.cycles g.counters.cycles); q = h.q; gb = h.gb; }
+
+abbrev pub left_halt : GbCore PpuState ApuCore → Taken PpuState ApuCore
+left_halt g = cond (runnable_g g) (record { ok = true; gb = g; }) (leave_halt_g g)
+
+abbrev pub quick_path : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → QAll
+    → GbCore PpuState ApuCore → QStop → Fast
+quick_path port core apu q g stop =
+    cond (left_halt g).ok
+        (ran_quick g (quick_run port core apu q (left_halt g).gb stop))
+        (no_fast q (left_halt g).gb)
+
+abbrev pub halted_path : GbPpuPort PpuState → GbPpuCore PpuState → QAll
+    → GbCore PpuState ApuCore → QStop → Fast
+halted_path port core q g stop =
+    cond (skip_halt_g g q.next_event stop).ok (fast_of q (skip_halt_g g q.next_event stop))
+        (fast_of q (halted_cycle_g port core (skip_halt_g g q.next_event stop).gb))
+
+abbrev pub plain_path : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → QAll
+    → GbCore PpuState ApuCore → QStop → Fast
+plain_path port core apu q g stop =
+    cond (ltb 0 g.stall) (fast_of q (skip_stall_g g q.next_event stop))
+    (cond (is_halted g.cpu.phase) (halted_path port core q g stop)
+        (quick_path port core apu q g stop))
+
+abbrev pub dma_first : Bool → GbCore PpuState ApuCore → ℕ → Bool
+dma_first power g buttons = power && g.powered && g.dma.running && plain_but_dma_g g buttons
+
+abbrev pub dma_tried : GbPpuPort PpuState → GbPpuCore PpuState → Bool → GbCore PpuState ApuCore
+    → ℕ → Taken PpuState ApuCore
+dma_tried port core power g buttons =
+    cond (dma_first power g buttons) (dma_cycle port core g) (record { ok = false; gb = g; })
+
+abbrev pub fast_from : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → QAll
+    → GbCore PpuState ApuCore → ℕ → Bool → QStop → Fast
+fast_from port core apu q g buttons power stop =
+    cond (power && g.powered && plain_g g buttons) (plain_path port core apu q g stop) (no_fast q g)
+
+-- The fast paths of `step`.
+abbrev pub fast : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → QAll
+    → GbCore PpuState ApuCore → ℕ → Bool → QStop → Fast
+fast port core apu q g buttons power stop =
+    cond (dma_tried port core power g buttons).ok
+        (fast_of q (dma_tried port core power g buttons))
+        (fast_from port core apu q (dma_tried port core power g buttons).gb buttons power stop)
+
+-- A step's state and the byte it starts to send on the serial port, if any.
+pub record Stepped : Type 0 where
+  pub h : Held
+  pub sent : Option ℕ
+
+abbrev pub behind_ok : Bool → GbCore PpuState ApuCore → ℕ → Bool
+behind_ok power g buttons =
+    power && g.powered && eqb g.joypad.buttons buttons && not (hdma_on_g g)
+
+-- The serial byte of `behind_cycle`: its body's.
+abbrev pub behind_sent : GbPpuPort PpuState → GbPpuCore PpuState → Bool → QAll
+    → GbCore PpuState ApuCore → Option ℕ
+behind_sent port core want q g =
+    body_sent port core
+        (rendered port core
+            (told_held port
+                (flushed_if (touches (caught port core want q g).gb) (caught port core want q g))).gb
+            want)
+
+abbrev pub whole : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → Bool → Held → ℕ → Bool → Stepped
+whole port core apu up want s buttons power = record {
+  h = both (resynced_q s.q (cycle_video port core apu up s.gb buttons power want))
+      (cycle_video port core apu up s.gb buttons power want);
+  sent = cycle_video_sent port core up s.gb buttons power want;
+}
+
+abbrev pub slow : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → Bool → QAll → GbCore PpuState ApuCore
+    → ℕ → Bool → Stepped
+slow port core apu up want q g buttons power =
+    cond (behind_ok power g buttons)
+        (record { h = behind_cycle port core apu want q g; sent = behind_sent port core want q g; })
+        (whole port core apu up want (settle port core want q g) buttons power)
+
+-- lib.rt `step`. `up` is the power-up of a whole `Gb::cycle` (crates/gb `Gb::cycle` `rise`).
+abbrev pub step : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → Bool → QAll → GbCore PpuState ApuCore
+    → ℕ → Bool → QStop → Stepped
+step port core apu up want q g buttons power stop =
+    cond (fast port core apu q g buttons power stop).go
+        (record {
+            h = both (fast port core apu q g buttons power stop).q
+                (fast port core apu q g buttons power stop).gb;
+            sent = none;
+        })
+        (slow port core apu up want (fast port core apu q g buttons power stop).q
+            (fast port core apu q g buttons power stop).gb buttons power)
+
+-- ---- `run` and `slow_run` ----
+
+-- What a run gives: the state, and the serial output (`Output::serial`).
+pub record Ran : Type 0 where
+  pub h : Held
+  pub serial : List ℕ
+
+-- What a run reads besides the state.
+pub record RunIn : Type 0 where
+  pub buttons : ℕ
+  pub power : Bool
+  pub want : Bool
+  pub stop : QStop
+  pub frame0 : ℕ
+  pub serial0 : ℕ
+
+-- The loop head of `run`: the catch-up at an event, and before a `Stop::opcode` peek outside
+-- plain memory.
+abbrev pub at_event : GbPpuPort PpuState → GbPpuCore PpuState → Bool → Held → Held
+at_event port core want h =
+    cond (leb h.q.next_event h.gb.counters.ticks) (catch_up port core want h.q h.gb) h
+
+abbrev pub before_peek : GbPpuPort PpuState → GbPpuCore PpuState → Bool → QStop → Held → Held
+before_peek port core want stop h =
+    cond (leb stop.opcode 255 && not (plain_pc h.gb.cpu.pc))
+        (flushed (cart_synced (catch_up port core want h.q h.gb))) h
+
+abbrev pub headed : GbPpuPort PpuState → GbPpuCore PpuState → Bool → QStop → Held → Held
+headed port core want stop h = before_peek port core want stop (at_event port core want h)
+
+abbrev pub stepped_ran : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → RunIn → Held → Stepped
+stepped_ran port core apu up i h =
+    step port core apu up i.want (headed port core i.want i.stop h).q
+        (headed port core i.want i.stop h).gb i.buttons i.power i.stop
+
+-- lib.rt `run`'s loop: at most `fuel` turns.
+abbrev pub rloop : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → RunIn → ℕ → List ℕ → Held → Ran
+rloop port core apu up i zero serial h = record { h = h; serial = serial; }
+rloop port core apu up i (suc fuel) serial h =
+    cond (should_stop core apu (headed port core i.want i.stop h).gb (length serial) i.stop i.frame0
+            i.serial0)
+        (record { h = headed port core i.want i.stop h; serial = serial; })
+        (rloop port core apu up i fuel (sent_after serial (stepped_ran port core apu up i h).sent)
+            (stepped_ran port core apu up i h).h)
+
+-- The first M-cycle of a run: a whole `Gb::cycle`, then `resynced`.
+abbrev pub first : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → RunIn → QAll
+    → GbCore PpuState ApuCore → Held
+first port core apu up i q g =
+    both (resynced_q q (cycle_video port core apu up g i.buttons i.power i.want))
+        (cycle_video port core apu up g i.buttons i.power i.want)
+
+abbrev pub settled_ran : GbPpuPort PpuState → GbPpuCore PpuState → Bool → Ran → Ran
+settled_ran port core want r = record { h = settle port core want r.h.q r.h.gb; serial = r.serial; }
+
+-- lib.rt `run` with no sound wanted (`supported`): the first M-cycle (`up` its power-up), the loop
+-- (`u64::MAX` turns at most; after the first M-cycle the console is powered exactly when the input
+-- says so, so no turn powers up), `settle`.
+abbrev pub quick_whole : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → RunIn → QAll
+    → GbCore PpuState ApuCore → List ℕ → Ran
+quick_whole port core apu up i q g serial =
+    settled_ran port core i.want
+        (rloop port core apu (λ x. x) i 18446744073709551615
+            (sent_after serial (cycle_video_sent port core up g i.buttons i.power i.want))
+            (first port core apu up i q g))
+
+-- What `slow_run` gives.
+pub record Slow : Type 0 where
+  pub gb : GbCore PpuState ApuCore
+  pub serial : List ℕ
+
+-- lib.rt `slow_run`'s loop.
+abbrev pub sloop : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → RunIn → ℕ → List ℕ
+    → GbCore PpuState ApuCore → Slow
+sloop port core apu up i zero serial g = record { gb = g; serial = serial; }
+sloop port core apu up i (suc fuel) serial g =
+    cond (should_stop core apu g (length serial) i.stop i.frame0 i.serial0)
+        (record { gb = g; serial = serial; })
+        (sloop port core apu up i fuel
+            (sent_after serial (cycle_video_sent port core up g i.buttons i.power i.want))
+            (cycle_video port core apu up g i.buttons i.power i.want))
+
+-- lib.rt `slow_run`.
+abbrev pub slow_run : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → RunIn → GbCore PpuState ApuCore
+    → List ℕ → Slow
+slow_run port core apu up i g serial =
+    sloop port core apu (λ x. x) i 18446744073709551615
+        (sent_after serial (cycle_video_sent port core up g i.buttons i.power i.want))
+        (cycle_video port core apu up g i.buttons i.power i.want)
+
+abbrev pub run_in : ℕ → Bool → Bool → QStop → ℕ → ℕ → RunIn
+run_in buttons power want stop frame0 serial0 = record {
+  buttons = buttons; power = power; want = want; stop = stop; frame0 = frame0; serial0 = serial0;
+}
+
+-- lib.rt `run`: with sound wanted it is `slow_run` (the quick state stays).
+abbrev pub run : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → Bool → RunIn → QAll
+    → GbCore PpuState ApuCore → List ℕ → Ran
+run port core apu up audio i q g serial =
+    cond audio
+        (record {
+            h = both q (slow_run port core apu up i g serial).gb;
+            serial = (slow_run port core apu up i g serial).serial;
+        })
+        (quick_whole port core apu up i q g serial)

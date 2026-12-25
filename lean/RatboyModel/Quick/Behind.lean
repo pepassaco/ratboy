@@ -27,6 +27,8 @@ class QuickPpu (P : Type) extends DmaPpu P where
 
 class QuickApu (A : Type) extends ClockApu A where
   run : A → UInt64 → A
+  /-- The units `run` is meant for (the concrete APU: `Apu.WF`); `BulkApu` speaks of these only. -/
+  wf : A → Prop := fun _ => True
 
 variable {P A : Type} [QuickPpu P] [QuickApu A]
 
@@ -260,8 +262,9 @@ def QuietHold (Good : Gb P A → Prop) : Prop :=
     (∀ k, next_ppu_dot gb ie = some k → d < k.toNat) →
     (iter ppu_dot d gb).ppu_irq_hold &&& ie = gb.ppu_irq_hold &&& ie
 
-/-- `Apu::run` is that many ticks. -/
-def BulkApu (A : Type) [QuickApu A] : Prop :=
-  ∀ (a : A) (n : UInt64), QuickApu.run a n = iter ClockApu.tick n.toNat a
+/-- `Apu::run` is that many ticks, on the units `QuickApu.wf` admits, and a tick keeps them. -/
+structure BulkApu (A : Type) [QuickApu A] : Prop where
+  run : ∀ (a : A) (n : UInt64), QuickApu.wf a → QuickApu.run a n = iter ClockApu.tick n.toNat a
+  tick : ∀ a : A, QuickApu.wf a → QuickApu.wf (ClockApu.tick a)
 
 end Ratboy.Quick.Behind

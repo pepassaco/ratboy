@@ -112,6 +112,8 @@ pub fn sync(q: &mut Quick, gb: &mut Gb, out: &mut Output)
                     (specs.quicksync.behind_dots q.old.synced (specs.machineabs.gb gb.old)));
         }
     }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
 {
     let now = gb.counters.ticks;
     if now == q.synced {
@@ -147,6 +149,7 @@ fn serial(gb: &mut Gb, nt: u64)
         × (gb.new.iflag
             ≡ (specs.behind.serial_run nt (specs.consoleabs.serial gb.old.serial) gb.old.iflag).iflag)
     }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let mut i: u64 = 0;
     while i < nt && gb.serial.active {
@@ -171,6 +174,7 @@ pub fn cart_sync(q: &mut Quick, gb: &mut Gb)
                     (specs.cartabs.cart gb.old.cart))
             × specs.cartabs.hardware gb.new.cart.mbc)
     }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let now = gb.counters.ticks;
     if now == q.cart_at {
@@ -196,6 +200,7 @@ pub fn apu_flush(q: &mut Quick, gb: &mut Gb)
             ≡ cond (ltb 0 q.old.apu_owed) (specs.apurun.apu_run q.old.apu_owed (specs.apuabs.apu gb.old.apu))
                 (specs.apuabs.apu gb.old.apu))
     }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     if q.apu_owed > 0 {
         gb.apu.run(q.apu_owed);
@@ -281,6 +286,8 @@ fn ppu_dots(q: &Quick, gb: &mut Gb, out: &mut Output, n: u64)
     }
     ensures { gb.new.cart ≡ gb.old.cart }
     ensures { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
 {
     let want = out.want_video;
     let mut left = n;
@@ -311,6 +318,8 @@ pub fn after_dot(gb: &mut Gb, out: &mut Output)
     ensures { specs.machineabs.gb gb.new ≡ specs.quicksync.after_dot specs.machineabs.port (specs.machineabs.gb gb.old) }
     ensures { gb.new.cart ≡ gb.old.cart }
     ensures { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
 {
     // `blit` writes the picture only; the prover is told by putting the switch back.
     let want = out.want_video;

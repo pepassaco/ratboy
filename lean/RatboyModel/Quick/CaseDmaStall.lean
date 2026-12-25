@@ -644,7 +644,7 @@ theorem case_dma (chunk : Bool) {Good Idle Owned : Gb P A → Prop} (law : Laws 
       (if Cpu.at_fetch gb.cpu then gb.counters.instructions + 1 else gb.counters.instructions) hroom howed
     rw [eg, ← m_ticks_eq gb |>.symm]
     exact ⟨law.good_wr _ _ _ _ _ _ (dl.good_write _ i v a.good), a.sync, a.cart, a.len, a.owed,
-      by show (DmaPpu.cc (DmaPpu.dma_write _ i v)).toNat ≤ _; rw [law.cc_write]; exact a.clock, a.tick⟩
+      by show (DmaPpu.cc (DmaPpu.dma_write _ i v)).toNat ≤ _; rw [law.cc_write]; exact a.clock, a.tick, a.apu⟩
   -- `Quiet` gives the pending interrupts
   have before : q.lag.synced.toNat + n * ticks_per_t gb < q.next_event.toNat := by
     have := w.len; have := w.sync; have := w.cart; omega

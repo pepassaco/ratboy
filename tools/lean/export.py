@@ -35,7 +35,7 @@ CRATES = {
     "cart": ["CartBoard"],
     "gb": ["GbTimer", "GbDma", "GbHdma", "GbConsole", "GbIrq", "GbMachine", "GbClock", "GbDmaMachine", "GbBoot", "GbBusMachine", "GbCycle", "GbPower"],
     "ppu": ["PpuState", "PpuStateIo", "PpuPort", "PpuLycnt", "PpuIrqs", "PpuPalette", "PpuVideo", "PpuRender", "PpuOamBug", "PpuSprites", "PpuPredict", "PpuRenderRun", "PpuLcd", "PpuFast", "PpuFifoA", "PpuFifoB", "PpuPortLcd"],
-    "quick": ["QuickTimer", "QuickSync", "QuickBlock", "QuickBlockExec", "QuickBlockRun", "QuickBehind", "QuickLib", "QuickLibStep", "QuickMachine", "QuickStep"],
+    "quick": ["QuickTimer", "QuickSync", "QuickBlock", "QuickBlockExec", "QuickBlockRun", "QuickBehind", "QuickLib", "QuickLibStep", "QuickMachine", "QuickStep", "QuickGbStep", "QuickRun"],
 }
 
 SKIPPED_MODULE_SUFFIXES = ("Facts",)

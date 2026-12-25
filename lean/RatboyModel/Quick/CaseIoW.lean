@@ -75,7 +75,7 @@ theorem ly_read_step_w (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P 
     (hpend : gb.ie &&& (flushed chunk Q.lag gb).iflag &&& 0x1F = gb.ie &&& gb.iflag &&& 0x1F)
     (hen : DmaPpu.hdma_enabled (flushed chunk Q.lag gb).ppu = false)
     (hrq : DmaPpu.take_hdma_request (real chunk Q.lag gb).ppu = ((real chunk Q.lag gb).ppu, false))
-    (c0 : Cart.Cart) (hidle : Idle (base Q.lag gb c0)) :
+    (c0 : Cart.Cart) (hidle : Idle (base Q.lag gb c0)) (hcR : Caught (real chunk Q.lag gb).ppu) :
     m_cycle (real chunk Q.lag gb) out =
       (real chunk Q.lag (adv gb (Cpu.clock gb.cpu v { pending := gb.ie &&& gb.iflag &&& 0x1F })
           gb.wram gb.hram (gb.counters.cycles + 1)
@@ -87,7 +87,7 @@ theorem ly_read_step_w (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P 
   have cR := c.transfer rr hp
   have hrd : PpuPort.read (real chunk Q.lag gb).ppu 0xFF44 = ((real chunk Q.lag gb).ppu, v) := by
     rw [real_ppu_w chunk law h gb.cart]
-    exact ly_real chunk law io (lagok_lagcart law h gb.cart) v hly hclk
+    exact ly_real chunk law io (lagok_lagcart law h gb.cart) v hly hclk (real_ppu_w chunk law h gb.cart ▸ hcR)
   have hread : ∀ g : Gb P A, g.ppu = (real chunk Q.lag gb).ppu → g.dma = (real chunk Q.lag gb).dma →
       cpu_read Hdma.hooks g 0xFF44 = (g, v) := by
     intro g e1 e2
@@ -225,7 +225,7 @@ theorem vram_write_step_w (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught :
     (hpend : gb.ie &&& (flushed chunk Q.lag gb).iflag &&& 0x1F = gb.ie &&& gb.iflag &&& 0x1F)
     (hen : DmaPpu.hdma_enabled (flushed chunk Q.lag gb).ppu = false)
     (hrq : DmaPpu.take_hdma_request (real chunk Q.lag gb).ppu = ((real chunk Q.lag gb).ppu, false))
-    (c0 : Cart.Cart) (hidle : Idle (base Q.lag gb c0)) :
+    (c0 : Cart.Cart) (hidle : Idle (base Q.lag gb c0)) (hcR : Caught (real chunk Q.lag gb).ppu) :
     m_cycle (real chunk Q.lag gb) out =
       (real chunk Q.lag (advv gb a v (Cpu.clock gb.cpu 0xFF { pending := gb.ie &&& gb.iflag &&& 0x1F })
           (gb.counters.cycles + 1)
@@ -255,31 +255,31 @@ theorem vram_write_step_w (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught :
   have ha := lagw_adv law h cpu' gb.wram gb.hram cy ins hroom howed
   have h' : LagW Good Q.lag (advv gb a v cpu' cy ins) (n + 4) :=
     { good := io.good_put (adv gb cpu' gb.wram gb.hram cy ins) _ _ ha.good, sync := ha.sync,
-      cart := ha.cart, len := ha.len, owed := ha.owed, tick := ha.tick,
+      cart := ha.cart, len := ha.len, owed := ha.owed, tick := ha.tick, apu := ha.apu,
       clock := by show (DmaPpu.cc (PpuPort.set_vram _ _)).toNat ≤ _; rw [law.cc_vram]; exact ha.clock }
   refine ⟨?_, h'⟩
   have hR : (flushed chunk Q.lag gb).ppu = (run_t n (base Q.lag gb c0)).ppu := by
     rw [flushed_lagW chunk law h c0]; rfl
-  have keep := io.run_keep Q.lag gb c0 n a h.good
+  have keep := io.run_keep Q.lag gb c0 n a h.good (room_of h.clock h.tick h.len h.sync h.cart)
   have hk := io.halted_keep (run_t n (base Q.lag gb c0)).ppu (held (flushed chunk Q.lag gb)) a
   have hF : (real chunk Q.lag gb).ppu = DmaPpu.set_halted (flushed chunk Q.lag gb).ppu
       (held (flushed chunk Q.lag gb)) := rfl
   have hw : PpuPort.write (real chunk Q.lag gb).ppu a v =
       put (real chunk Q.lag gb).ppu (LibPpu.vram_index gb.ppu a) v := by
     rw [hF, hR]
-    have hi := hk.2.2.2.2.2.2.trans keep.2.2
+    have hi := hk.2.2.2.2.2.trans keep.2
     rw [← hi]
-    refine io.vram_write _ a v (hk.1 keep.1) h1 h2 ?_
+    refine io.vram_write _ a v (by have c := hcR; rw [hF, hR] at c; exact c) h1 h2 ?_
     rcases hcase with off | ⟨hy, hcl, _⟩
-    · exact Or.inl (by rw [hk.2.1, keep.2.1]; exact off)
+    · exact Or.inl (by rw [hk.1, keep.1]; exact off)
     · cases off : (QuickPpu.lcdc gb.ppu &&& 0x80 == 0)
       rotate_left
-      · exact Or.inl (by rw [hk.2.1, keep.2.1]; exact off)
-      have line := io.run_line Q.lag gb c0 n h.good off hcl
+      · exact Or.inl (by rw [hk.1, keep.1]; exact off)
+      have line := io.run_line Q.lag gb c0 n h.good off (room_of h.clock h.tick h.len h.sync h.cart) hcl
       have hclk : (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < 2 ^ 64 := by
         have := hlt off; omega
-      refine Or.inr ⟨by rw [hk.2.2.2.1, line.2.1]; exact hy, ?_⟩
-      rw [hk.2.2.1, hk.2.2.2.2.1, line.1, line.2.2.1, UInt64.lt_iff_toNat_lt, cc_add gb _ hclk]
+      refine Or.inr ⟨by rw [hk.2.2.1, line.2.1]; exact hy, ?_⟩
+      rw [hk.2.1, hk.2.2.2.1, line.1, line.2.2.1, UInt64.lt_iff_toNat_lt, cc_add gb _ hclk]
       exact hcl
   generalize hidx : LibPpu.vram_index gb.ppu a = i at hw
   have hbody : m_cycle_body (real chunk Q.lag gb) out =

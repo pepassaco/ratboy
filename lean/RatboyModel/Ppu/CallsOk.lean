@@ -62,7 +62,7 @@ structure Ch (q : Core) : Prop where
   lo : -(2 ^ 60) ≤ q.cycles.toInt
   sync : q.ev_ly = q.ly_time
   ly : q.ly.toNat < 154
-  big : 12 ≤ q.ly_time.toNat
+  big : 6 * CatchUp.stepN q ≤ q.ly_time.toNat
   par : q.ds = true → q.now.toNat % 2 = q.ly_time.toNat % 2
   le : q.now.toNat ≤ q.ly_time.toNat
   far : q.ly_time.toNat ≤ q.now.toNat + 1000
@@ -119,7 +119,8 @@ theorem lyStep_ch (q : Core) (h : Ch q) (hb : q.ly_time.toNat + 912 < 2 ^ 61) :
     · rw [hno hc]; omega_c
     · have := hrun (by omega_c); omega_c
   refine ⟨⟨fR.trans (eR.trans h.r717), hB, by rw [fC]; exact hneg, by rw [fC]; exact hlo,
-    fE, by omega_c, by omega_c, ?_, ?_, ?_⟩, ?_, ?_, hlt, hds⟩
+    fE, by omega_c, by
+      rw [show CatchUp.stepN (lyFin u) = CatchUp.stepN q by unfold CatchUp.stepN; rw [hds]]; omega_c, ?_, ?_, ?_⟩, ?_, ?_, hlt, hds⟩
   · intro hd
     rw [hds] at hd
     have h2 : stepN q = 2 := by unfold stepN; rw [hd]; rfl

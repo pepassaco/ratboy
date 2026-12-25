@@ -658,7 +658,8 @@ structure Quiet (p : Core) (n s : Nat) : Prop where
   pend : p.pend_n = 0
   sync : p.ev_ly = p.ly_time
   cache : p.ev_next = evmin p
-  ahead : p.cc.toNat < p.ev_ly.toNat
+  /-- the next LY event is not before the clock (it is at it right after leaving double speed) -/
+  ahead : p.cc.toNat ≤ p.ev_ly.toNat
   soon : p.ev_ly.toNat ≤ p.cc.toNat + 1000
   /-- the renderer may be up to 2 ahead of `cc` (quick skips right after a `sync_ahead`) -/
   lag : p.now.toNat ≤ p.cc.toNat + RLAG
@@ -856,7 +857,7 @@ theorem quiet_core (p : Core) (n s : Nat) (hn : 0 < n) (hh : p.hblank_edge = fal
     · omega_c
     · have h1 : a.toNat - p.ev_ly.toNat ≤ 2 * 2 ^ 20 := by
         have := Q.ahead
-        have : p.cc.toNat < p.ev_ly.toNat := this
+        have : p.cc.toNat ≤ p.ev_ly.toNat := this
         omega_c
       have h2 : (a.toNat - p.ev_ly.toNat) / (456 * s) ≤ 2 * 2 ^ 20 / 456 :=
         Nat.le_trans (Nat.div_le_div_left (by omega_c) (by omega_c)) (Nat.div_le_div_right h1)
@@ -923,7 +924,7 @@ theorem quiet_core (p : Core) (n s : Nat) (hn : 0 < n) (hh : p.hblank_edge = fal
           have := Q.lagly
           have : p.now.toNat ≤ p.ev_ly.toNat := this
           have := Q.ahead
-          have : p.cc.toNat < p.ev_ly.toNat := this
+          have : p.cc.toNat ≤ p.ev_ly.toNat := this
           have := Q.soon
           have : p.ev_ly.toNat ≤ p.cc.toNat + 1000 := this
           have := Q.near
@@ -1047,12 +1048,9 @@ theorem quiet_core (p : Core) (n s : Nat) (hn : 0 < n) (hh : p.hblank_edge = fal
     have h2 : s * k ≤ (n - 1) * s := by
       rw [Nat.mul_comm]; exact Nat.mul_le_mul_right s (by omega_c)
     omega_c
-  have hm0 : lyCount p s (dotT p s 0) = 0 := by
-    unfold lyCount
-    rw [if_pos]
-    rw [ht 0 (Nat.zero_le _)]
-    have := Q.ahead
-    omega_c
+  -- the events the state after `k` dots has seen: none before the first dot
+  obtain ⟨lc, hlc0, hlc⟩ : ∃ lc : Nat → Nat, lc 0 = 0 ∧ ∀ k, 0 < k → lc k = lyCount p s (dotT p s k) :=
+    ⟨fun k => if k = 0 then 0 else lyCount p s (dotT p s k), rfl, fun k hk => if_neg (by omega_c)⟩
   -- the renderer splits at every dot after the first
   have hsplit : ∀ k, 0 < k → k < n →
       Render.update (Render.update (lyN (lyCount p s (dotT p s k)) p) (dotT p s k))
@@ -1143,34 +1141,50 @@ theorem quiet_core (p : Core) (n s : Nat) (hn : 0 < n) (hh : p.hblank_edge = fal
     rw [show lyCount p s a + 10000 - lyCount p s c
       = (lyCount p s a + 10000 - lyCount p s c - 1) + 1 by omega_c, loop_succ,
       if_pos (UInt64.lt_iff_toNat_lt.mpr h2)]
+  -- the same from the start, whatever is due at the clock
+  have hfirst : ∀ (c : UInt64), c.toNat ≤ p.cc.toNat + s * n →
+      (∀ i < NUM_EVENTS, c.toNat < (p.evAt i).toNat) →
+      Lcd.update_loop 10000 p c = lyN (lyCount p s c) p := by
+    intro c hc hmc
+    have m2 := hcount c hc
+    have h := hloop c c (Nat.le_refl _) hc hmc (10000 - lyCount p s c)
+    rw [show lyCount p s c + (10000 - lyCount p s c) = 10000 by omega_c] at h
+    have hm : ∀ i < NUM_EVENTS, c.toNat < ((lyN (lyCount p s c) p).evAt i).toNat := by
+      intro i hi
+      have : (lyN (lyCount p s c) p).evAt i = p.evAt i := by
+        unfold Core.evAt; rw [(Same.lyN p _).ev]
+      rw [this]; exact hmc i hi
+    have h2 := evmin_after _ _ (hafter c hc).1 hm
+    rw [h, show 10000 - lyCount p s c = (10000 - lyCount p s c - 1) + 1 by omega_c, loop_succ,
+      if_pos (UInt64.lt_iff_toNat_lt.mpr h2)]
   -- one dot from the state after `k < n` dots
-  have onedot : ∀ k, k < n → ∀ w, w.ev_ly = (lyN (lyCount p s (dotT p s k)) p).ev_ly →
-      Same (lyN (lyCount p s (dotT p s k)) p) w → (k = 0 → w = p) →
-      (0 < k → w = Render.update (lyN (lyCount p s (dotT p s k)) p) (dotT p s k)) →
-      (dot_core (setE (dotT p s k, evmin (lyN (lyCount p s (dotT p s k)) p)) w) Video.new).1
+  have onedot : ∀ k, k < n → ∀ w, w.ev_ly = (lyN (lc k) p).ev_ly →
+      Same (lyN (lc k) p) w → (k = 0 → w = p) →
+      (0 < k → w = Render.update (lyN (lc k) p) (dotT p s k)) →
+      (dot_core (setE (dotT p s k, evmin (lyN (lc k) p)) w) Video.new).1
         = (flush (setE (dotT p s (k + 1),
-              evmin (Lcd.update_loop 10000 (lyN (lyCount p s (dotT p s k)) p) (dotT p s (k + 1))))
-            (Render.update (Lcd.update_loop 10000 (lyN (lyCount p s (dotT p s k)) p) (dotT p s (k + 1)))
+              evmin (Lcd.update_loop 10000 (lyN (lc k) p) (dotT p s (k + 1))))
+            (Render.update (Lcd.update_loop 10000 (lyN (lc k) p) (dotT p s (k + 1)))
               (dotT p s (k + 1)))) Video.new).1 := by
     intro k hk w hly S h0 h1
-    have Sq := Same.lyN p (lyCount p s (dotT p s k))
+    have Sq := Same.lyN p (lc k)
     refine dot_gen _ w s _ _ (htsucc k hk).symm (hds _ Sq.ds)
       (by rw [Sq.lcdc]; exact Q.lcd) S hly (Sq.pixels.trans Q.r717) (Sq.hblank.trans hh)
       (Sq.vblank.trans hv) ?_
     rcases Nat.eq_zero_or_pos k with hk0 | hk0
     · subst hk0
-      rw [h0 rfl, hm0]
+      rw [h0 rfl, hlc0]
       rfl
     · have := hsplit k hk0 hk
-      rw [← h1 hk0] at this
+      rw [← hlc k hk0, ← h1 hk0] at this
       exact this
   -- the state after `k < n` dots
   have inv : ∀ k, k < n → ∃ w, cdots k p
-        = setE (dotT p s k, evmin (lyN (lyCount p s (dotT p s k)) p)) w ∧
-      w.ev_ly = (lyN (lyCount p s (dotT p s k)) p).ev_ly ∧
-      Same (lyN (lyCount p s (dotT p s k)) p) w ∧
+        = setE (dotT p s k, evmin (lyN (lc k) p)) w ∧
+      w.ev_ly = (lyN (lc k) p).ev_ly ∧
+      Same (lyN (lc k) p) w ∧
       (k = 0 → w = p) ∧
-      (0 < k → w = Render.update (lyN (lyCount p s (dotT p s k)) p) (dotT p s k)) := by
+      (0 < k → w = Render.update (lyN (lc k) p) (dotT p s k)) := by
     intro k
     induction k with
     | zero =>
@@ -1180,12 +1194,12 @@ theorem quiet_core (p : Core) (n s : Nat) (hn : 0 < n) (hh : p.hblank_edge = fal
         rw [Nat.mul_zero]
         exact UInt64.add_zero _
       refine ⟨p, ?_, ?_, ?_, fun _ => rfl, fun h => absurd h (Nat.lt_irrefl 0)⟩
-      · rw [hm0, e0]
+      · rw [hlc0, e0]
         show p = setE (p.cc, evmin p) p
         rw [← Q.cache]
         rfl
-      · rw [hm0]; rfl
-      · rw [hm0]; exact Same.refl p
+      · rw [hlc0]; rfl
+      · rw [hlc0]; exact Same.refl p
     | succ k ih =>
       intro hk
       obtain ⟨w, e, hly, S, h0, h1⟩ := ih (by omega_c)
@@ -1193,11 +1207,18 @@ theorem quiet_core (p : Core) (n s : Nat) (hn : 0 < n) (hh : p.hblank_edge = fal
         rw [ht (k + 1) (by omega_c)]
         exact Nat.add_le_add_left (Nat.mul_le_mul_left s (by omega_c)) _
       have h4 := UInt64.lt_iff_toNat_lt.mp (htlt k (by omega_c))
-      have el := hchain (dotT p s k) (dotT p s (k + 1)) (by omega_c) hc (hmem k (by omega_c))
-        (hmem (k + 1) hk)
-      have S' := Same.lyN p (lyCount p s (dotT p s (k + 1)))
-      have Su := Same.update (lyN (lyCount p s (dotT p s (k + 1))) p) (dotT p s (k + 1))
-      refine ⟨Render.update (lyN (lyCount p s (dotT p s (k + 1))) p) (dotT p s (k + 1)), ?_,
+      have el : Lcd.update_loop 10000 (lyN (lc k) p) (dotT p s (k + 1)) = lyN (lc (k + 1)) p := by
+        rw [hlc (k + 1) (Nat.succ_pos k)]
+        rcases Nat.eq_zero_or_pos k with hk0 | hk0
+        · subst hk0
+          rw [hlc0]
+          exact hfirst _ hc (hmem _ hk)
+        · rw [hlc k hk0]
+          exact hchain (dotT p s k) (dotT p s (k + 1)) (by omega_c) hc (hmem k (by omega_c))
+            (hmem (k + 1) hk)
+      have S' := Same.lyN p (lc (k + 1))
+      have Su := Same.update (lyN (lc (k + 1)) p) (dotT p s (k + 1))
+      refine ⟨Render.update (lyN (lc (k + 1)) p) (dotT p s (k + 1)), ?_,
         (update_evs _ _).2, Su, fun h => absurd h (Nat.succ_ne_zero k), fun _ => rfl⟩
       rw [cdots_succ, e, onedot k (by omega_c) w hly S h0 h1, el]
       exact flush_zero _ ((Su.pend (S'.pixels.trans Q.r717)).trans ((S'.pend Q.r717).trans Q.pend))
@@ -1228,8 +1249,11 @@ theorem quiet_core (p : Core) (n s : Nat) (hn : 0 < n) (hh : p.hblank_edge = fal
     have := cdots_succ (n - 1) p
     rwa [en] at this
   -- the two event loops agree
-  have same : Lcd.update_loop 10000 (lyN (lyCount p s (dotT p s (n - 1))) p) (dotT p s n)
+  have same : Lcd.update_loop 10000 (lyN (lc (n - 1)) p) (dotT p s n)
       = Lcd.update_loop 10000 p (dotT p s n) := by
+    rcases Nat.eq_zero_or_pos (n - 1) with h0' | h0'
+    · rw [h0', hlc0]; rfl
+    rw [hlc _ h0']
     have h4 := UInt64.lt_iff_toNat_lt.mp (htlt (n - 1) hlast)
     rw [en] at h4
     have hak : (dotT p s (n - 1)).toNat ≤ p.cc.toNat + s * n := by

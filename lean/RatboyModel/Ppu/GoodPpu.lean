@@ -42,8 +42,8 @@ theorem _root_.Ratboy.Ppu.GoodDot.Tm.congr {p q : Core} (h : Tm p) (a : q.now = 
     (d : q.ly_time = p.ly_time) (e : q.ev = p.ev) (f : q.ds = p.ds) (g : q.lyc_time = p.lyc_time) : Tm q := by
   have hs : stepN q = stepN p := by unfold stepN; rw [f]
   have he : ∀ i, q.evAt i = p.evAt i := evAt_of_ev e
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15⟩ := h
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp only [a, b, c, d, hs, he, e, f, g] <;>
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17⟩ := h
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> simp only [a, b, c, d, hs, he, e, f, g] <;>
     assumption
 
 theorem M1Near.congr {p q : Core} (h : M1Near p) (a : q.lcdc = p.lcdc) (b : q.cc = p.cc) (e : q.ev = p.ev) :
@@ -203,10 +203,15 @@ theorem memStep_of (c : UInt64) (B : Nat) (h : EvsStep c B) : MemStep c B := by
   refine ⟨by rw [bk_mem_r717]; exact L.r717, GoodKeeps.mem_event_bnd q idx t L.bnd,
     by rw [bk_mem_ly]; exact L.ly, by rw [e1, e2]; exact L.evly, by rw [e5]; exact L.neg,
     by rw [e4, e5, hs]; exact L.lo, by rw [e4]; exact L.lag,
-    by rw [e4]; exact L.lead, by rw [e4, e1]; exact L.nowly, by rw [e1]; exact L.soon, by rw [e1]; exact L.big,
+    by rw [e4]; exact L.lead, by rw [e4, e1]; exact L.nowly, by rw [e1]; exact L.soon, by rw [hs, e1]; exact L.big,
     fun hd => by rw [e4, e1]; exact L.par (by rw [← e3]; exact hd),
     fun i hi' => ?_, L.room, H.2.1, by rw [hs]; exact L.b1, L.b2, H.2.2.1, ?_,
-    fun hd => by rw [e1]; rw [e3] at hd; exact L.soon1 hd⟩
+    fun hd => by rw [e1]; rw [e3] at hd; exact L.soon1 hd,
+    by have ecc : (Lcd.mem_event q idx t).cc = q.cc := congrArg Ctl.cc k
+       rw [e4, e5, hs, ecc]; exact L.cyc,
+    fun hd => by
+      have ecc : (Lcd.mem_event q idx t).cc = q.cc := congrArg Ctl.cc k
+      rw [e3] at hd; rw [ecc, e1]; exact L.cpar hd⟩
   · rw [e4]
     rcases H.1 i hi' with x | x
     · omega

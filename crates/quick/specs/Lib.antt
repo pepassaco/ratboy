@@ -57,3 +57,11 @@ pub mod QuickSync
 pub use Rattle.quick.specs.QuickSync as quicksync
 pub use Rattle.apu.specs.ApuAbs as apuabs
 pub use Rattle.apu.specs.ApuRun as apurun
+pub mod QuickGbStep
+pub use Rattle.quick.specs.QuickGbStep as gbstep
+pub mod QuickRun
+pub use Rattle.quick.specs.QuickRun as qrun
+pub use Rattle.gb.specs.GbBusMachine as busmachine
+pub use Rattle.ppu.specs.PpuState as ppustate
+pub use Rattle.apu.specs.ApuState as apustate
+pub use Rattle.gb.specs.GbPower as power

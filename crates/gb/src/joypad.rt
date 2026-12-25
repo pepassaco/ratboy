@@ -70,6 +70,7 @@ pub fn update(gb: &mut Gb)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let now = gb.joypad.lines_now();
     if gb.joypad.lines == 0x0F && now != 0x0F {
@@ -95,6 +96,7 @@ pub fn write(gb: &mut Gb, v: u8)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     gb.joypad.select = v & 0x30;
     update(gb);

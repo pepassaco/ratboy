@@ -171,8 +171,9 @@ def quick_write (q : Quick) (gb : Gb P A) (a : UInt16) (v : UInt8) : Option (Qui
     some (if a < 0x8000 then remap q gb else q, gb)
   else none
 
-/-- `quick_cycle`: one M-cycle of a running CPU on plain memory, or `none` with nothing changed. -/
-def quick_cycle (q : Quick) (gb : Gb P A) (m : UInt64) : Option (Quick × Gb P A) :=
+/-- The M-cycle `quick_cycle` ran before the refusal fixes (lib.rt drops nothing on refusal; see
+`quick_cycle`): `none` on refusal. Kept as the form the case proofs take apart (`quick_cycle_opt_eq`). -/
+def quick_cycle_opt (q : Quick) (gb : Gb P A) (m : UInt64) : Option (Quick × Gb P A) :=
   let phase := gb.cpu.phase
   let fetch := phase == .fetch
   let refuse :=
@@ -197,6 +198,144 @@ def quick_cycle (q : Quick) (gb : Gb P A) (m : UInt64) : Option (Quick × Gb P A
       let gb := { gb with counters := { c with cycles := c.cycles + 1, instructions := ins } }
       let gb := complete gb d
       some (q, { gb with counters := { gb.counters with ticks := gb.counters.ticks + m } })
+
+/-- lib.rt `quick_read`, with what it leaves behind when it refuses (the IF cache it filled, the
+cartridge crystal it moved). -/
+def quick_read_t (q : Quick) (gb : Gb P A) (a : UInt16) : Option UInt8 × Quick × Gb P A :=
+  if a < 0x8000 then
+    if q.boot then (some (read_other gb a), q, gb)
+    else
+      let base := if a < 0x4000 then q.rom_lo else q.rom_hi
+      (some (gb.cart.rom.get! (base + (a &&& 0x3FFF).toNat)), q, gb)
+  else if decide (a ≥ 0xC000) && decide (a < 0xFE00) then
+    (some (gb.wram.get! (wram_at q a)), q, gb)
+  else if decide (a ≥ 0xFF80) && decide (a < 0xFFFF) then
+    (some (gb.hram.get! (a - 0xFF80).toNat), q, gb)
+  else if a == 0xFFFF then (some gb.ie, q, gb)
+  else if decide (a ≥ 0xA000) && decide (a < 0xC000) then
+    let (lag, gb) := cart_sync q.lag gb
+    (some (gb.cart.read a), { q with lag := lag }, gb)
+  else if a == 0xFF0F then
+    let q' := if !q.if_valid then
+      { q with if_until := next_event_for gb q.lag 0x1F, if_valid := true } else q
+    (if decide (gb.counters.ticks < q'.if_until) then some (0xE0 ||| gb.iflag) else none, q', gb)
+  else if a == 0xFF44 then (ly_now q gb, q, gb)
+  else (none, q, gb)
+
+/-- lib.rt `quick_write`: whether it took the write, and the state. -/
+def quick_write_t (q : Quick) (gb : Gb P A) (a : UInt16) (v : UInt8) : Bool × Quick × Gb P A :=
+  match quick_write q gb a v with
+  | some (q', gb') => (true, q', gb')
+  | none => (false, q, gb)
+
+/-- The refusals before the access. -/
+def quick_refused (gb : Gb P A) : Bool :=
+  (if gb.cpu.phase == .interrupt then decide (gb.cpu.step ≥ 4)
+    else !(gb.cpu.phase == .fetch) && gb.cpu.opcode == 0x10) ||
+  (match gb.cpu.idu_addr with
+   | some a => !gb.config.is_cgb && decide (a ≥ 0xFE00) && decide (a ≤ 0xFEFF)
+   | none => false)
+
+/-- The M-cycle once the access gave `d`. -/
+def quick_done (gb : Gb P A) (fetch : Bool) (d : UInt8) (m : UInt64) : Gb P A :=
+  let c := gb.counters
+  let ins := if fetch then c.instructions + 1 else c.instructions
+  let g := complete { gb with counters := { c with cycles := c.cycles + 1, instructions := ins } } d
+  { g with counters := { g.counters with ticks := g.counters.ticks + m } }
+
+/-- lib.rt `quick_cycle`: one M-cycle of a running CPU on plain memory (`true`), or a refusal
+(`false`) with the state as lib.rt leaves it: the IF cache may be filled and the cartridge
+crystal caught up. -/
+def quick_cycle (q : Quick) (gb : Gb P A) (m : UInt64) : Bool × Quick × Gb P A :=
+  if quick_refused gb then (false, q, gb)
+  else
+    match gb.cpu.next with
+    | .read a =>
+      match quick_read_t q gb a with
+      | (some d, q', gb') =>
+        if gb.cpu.phase == .fetch && d == 0x10 then (false, q', gb')
+        else (true, q', quick_done gb' (gb.cpu.phase == .fetch) d m)
+      | (none, q', gb') => (false, q', gb')
+    | .write a v =>
+      match quick_write_t q gb a v with
+      | (true, q', gb') => (true, q', quick_done gb' (gb.cpu.phase == .fetch) 0xFF m)
+      | (false, q', gb') => (false, q', gb')
+    | .idle => (true, q, quick_done gb (gb.cpu.phase == .fetch) 0xFF m)
+
+/-- The read as `quick_cycle_opt` takes it: the byte with the state, or `none`. -/
+def as_read (r : Option UInt8 × Quick × Gb P A) : Option (UInt8 × Quick × Gb P A) :=
+  r.1.map (fun d => (d, r.2))
+
+theorem quick_read_eq (q : Quick) (gb : Gb P A) (a : UInt16) :
+    quick_read q gb a = as_read (quick_read_t q gb a) := by
+  unfold quick_read quick_read_t
+  by_cases h1 : a < 0x8000
+  · rw [if_pos h1, if_pos h1]
+    cases q.boot <;> rfl
+  rw [if_neg h1, if_neg h1]
+  by_cases h2 : (decide (a ≥ 0xC000) && decide (a < 0xFE00)) = true
+  · rw [if_pos h2, if_pos h2]; rfl
+  rw [if_neg h2, if_neg h2]
+  by_cases h3 : (decide (a ≥ 0xFF80) && decide (a < 0xFFFF)) = true
+  · rw [if_pos h3, if_pos h3]; rfl
+  rw [if_neg h3, if_neg h3]
+  by_cases h4 : (a == 0xFFFF) = true
+  · rw [if_pos h4, if_pos h4]; rfl
+  rw [if_neg h4, if_neg h4]
+  by_cases h5 : (decide (a ≥ 0xA000) && decide (a < 0xC000)) = true
+  · rw [if_pos h5, if_pos h5]; rfl
+  rw [if_neg h5, if_neg h5]
+  by_cases h6 : (a == 0xFF0F) = true
+  · rw [if_pos h6, if_pos h6]
+    show (match if_exact q gb with
+        | (ok, q) => if ok = true then some (0xE0 ||| gb.iflag, q, gb) else none) = _
+    unfold if_exact
+    generalize (if (!q.if_valid) = true then
+      { q with if_until := next_event_for gb q.lag 0x1F, if_valid := true } else q) = q'
+    show (if decide (gb.counters.ticks < q'.if_until) = true then some (0xE0 ||| gb.iflag, q', gb)
+        else none)
+      = as_read (if decide (gb.counters.ticks < q'.if_until) = true then some (0xE0 ||| gb.iflag)
+          else none, q', gb)
+    cases decide (gb.counters.ticks < q'.if_until) <;> rfl
+  rw [if_neg h6, if_neg h6]
+  by_cases h7 : (a == 0xFF44) = true
+  · rw [if_pos h7, if_pos h7]
+    show (match ly_now q gb with
+        | some v => some (v, q, gb)
+        | none => none) = as_read (ly_now q gb, q, gb)
+    cases ly_now q gb <;> rfl
+  rw [if_neg h7, if_neg h7]; rfl
+
+/-- **`quick_cycle` is `quick_cycle_opt` when it runs.** -/
+theorem quick_cycle_opt_eq (q : Quick) (gb : Gb P A) (m : UInt64) :
+    quick_cycle_opt q gb m
+      = if (quick_cycle q gb m).1 then some (quick_cycle q gb m).2 else none := by
+  unfold quick_cycle_opt quick_cycle
+  show (if quick_refused gb then none else _) = _
+  cases quick_refused gb
+  · simp only [Bool.false_eq_true, if_false]
+    cases hn : gb.cpu.next with
+    | idle => rfl
+    | read a =>
+      dsimp only
+      rw [quick_read_eq]
+      rcases quick_read_t q gb a with ⟨r, q', gb'⟩
+      cases r with
+      | none => rfl
+      | some d =>
+        dsimp only [as_read, Option.map]
+        cases (gb.cpu.phase == .fetch && d == 0x10) <;>
+          simp only [Bool.false_eq_true, if_true, if_false] <;> rfl
+    | write a v =>
+      dsimp only
+      unfold quick_write_t
+      cases quick_write q gb a v <;> rfl
+  · rfl
+
+/-- A `quick_cycle` that ran, as `quick_cycle_opt`. -/
+theorem quick_cycle_opt_of (q q' : Quick) (gb g' : Gb P A) (m : UInt64)
+    (h : quick_cycle q gb m = (true, q', g')) : quick_cycle_opt q gb m = some (q', g') := by
+  rw [quick_cycle_opt_eq, h]; rfl
 
 /-- `dma_cycle`: one M-cycle in the middle of an OAM DMA with the CPU in HRAM, its T-cycles left
 behind; never while a picture is wanted. -/
@@ -253,9 +392,9 @@ def quick_loop (blk : Blk P A) (stop : Stop) (limit : UInt64) (look : Bool) (m :
         match ran with
         | some gb' => quick_loop blk stop limit look m pending fuel passes q gb'
         | none =>
-          match quick_cycle q gb m with
-          | none => (q, gb)
-          | some (q, gb) =>
+          let (ok, q, gb) := quick_cycle q gb m
+          if !ok then (q, gb)
+          else
             let p := gb.cpu.phase
             if !(p == .fetch || p == .exec || p == .interrupt) then (q, gb)
             else quick_loop blk stop limit look m pending fuel passes q gb
@@ -272,29 +411,41 @@ def quick_run (blk : Blk P A) (q : Quick) (gb : Gb P A) (stop : Stop) : Quick ×
 def whole (input : Input) (gb : Gb P A) (out : Output) : Gb P A × Output :=
   Ratboy.Gb.cycle m_cycle gb input out
 
-/-- `step`. -/
+/-- The fast part of `step`: whether it ran, and the state it leaves. A `quick_run` that ran no
+M-cycle still leaves `leave_halt`'s clearing and its refusal's side effects (lib.rt). -/
+def fast (blk : Blk P A) (q : Quick) (gb : Gb P A) (input : Input) (stop : Stop) : Bool × Quick × Gb P A :=
+  if input.power && gb.powered && gb.dma.running && plain_but_dma gb input then
+    match dma_cycle gb with
+    | some g => (true, q, g)
+    | none => (false, q, gb)
+  else if input.power && gb.powered && plain gb input then
+    if gb.stall > 0 then
+      match skip_stall gb q.next_event stop with
+      | some g => (true, q, g)
+      | none => (false, q, gb)
+    else if gb.cpu.phase == .halted then
+      match skip_halt gb q.next_event stop with
+      | some g => (true, q, g)
+      | none =>
+        match halted_cycle gb with
+        | some g => (true, q, g)
+        | none => (false, q, gb)
+    else
+      match (if runnable gb then some gb else leave_halt gb) with
+      | some g =>
+        let r := quick_run blk q g stop
+        (r.2.counters.cycles != gb.counters.cycles, r.1, r.2)
+      | none => (false, q, gb)
+  else (false, q, gb)
+
+/-- `step`: the fast part, else the slow paths from the state it left. -/
 def step (chunk : Bool) (blk : Blk P A) (q : Quick) (gb : Gb P A) (input : Input) (out : Output)
     (stop : Stop) : Quick × Gb P A × Output :=
-  let fast : Option (Quick × Gb P A) :=
-    if input.power && gb.powered && gb.dma.running && plain_but_dma gb input then
-      (dma_cycle gb).map (fun g => (q, g))
-    else if input.power && gb.powered && plain gb input then
-      if gb.stall > 0 then (skip_stall gb q.next_event stop).map (fun g => (q, g))
-      else if gb.cpu.phase == .halted then
-        match skip_halt gb q.next_event stop with
-        | some g => some (q, g)
-        | none => (halted_cycle gb).map (fun g => (q, g))
-      else
-        let gbr : Option (Gb P A) := if runnable gb then some gb else leave_halt gb
-        match gbr with
-        | some g =>
-          let (q', g') := quick_run blk q g stop
-          if g'.counters.cycles != gb.counters.cycles then some (q', g') else none
-        | none => none
-    else none
-  match fast with
-  | some (q, gb) => (q, gb, out)
-  | none =>
+  let r := fast blk q gb input stop
+  if r.1 then (r.2.1, r.2.2, out)
+  else
+    let q := r.2.1
+    let gb := r.2.2
     if input.power && gb.powered && gb.joypad.buttons == input.buttons && !hdma_on gb then
       behind_cycle chunk q gb out
     else

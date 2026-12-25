@@ -17,7 +17,7 @@ structure Ok (q : Lag) (gb : Gb P A) : Prop where
   tick : gb.counters.ticks.toNat < 2 ^ 62
   owed : q.apu_owed.toNat ≤ q.synced.toNat
 
-theorem ok_sync {Good : Gb P A → Prop} (BL : BodyLaws Good) (chunk : Bool) {q : Lag} {gb : Gb P A}
+theorem ok_sync {Good Pre : Gb P A → Prop} (BL : BodyLaws Good Pre) (chunk : Bool) {q : Lag} {gb : Gb P A}
     (h : Ok q gb) : Ok (sync chunk q gb).1 (sync chunk q gb).2 := by
   obtain ⟨t1, t2⟩ := Final.sync_ticks chunk q gb
   have o := sync_owed chunk q gb h.sync (by have := h.owed; have := h.sync; have := h.tick; omega)
@@ -36,11 +36,11 @@ theorem ok_flush {q : Lag} {gb : Gb P A} (h : Ok q gb) : Ok (apu_flush q gb).1 (
   rw [CaseBehind.flush_snd]
   exact ⟨h.sync, h.tick, Nat.zero_le _⟩
 
-theorem ok_catch {Good : Gb P A → Prop} (BL : BodyLaws Good) (chunk : Bool) {q : Quick} {gb : Gb P A}
+theorem ok_catch {Good Pre : Gb P A → Prop} (BL : BodyLaws Good Pre) (chunk : Bool) {q : Quick} {gb : Gb P A}
     (h : Ok q.lag gb) : Ok (catch_up chunk q gb).1.lag (catch_up chunk q gb).2 :=
   ok_sync BL chunk h
 
-theorem ok_obs {Good : Gb P A → Prop} (BL : BodyLaws Good) (chunk : Bool) (stop : Stop) (l : Final.L P A)
+theorem ok_obs {Good Pre : Gb P A → Prop} (BL : BodyLaws Good Pre) (chunk : Bool) (stop : Stop) (l : Final.L P A)
     (h : Ok l.1.lag l.2.1) : Ok (Final.obs chunk stop l).1.lag (Final.obs chunk stop l).2.1 := by
   obtain ⟨q, gb, out⟩ := l
   unfold Final.obs
@@ -65,7 +65,7 @@ theorem ok_obs {Good : Gb P A → Prop} (BL : BodyLaws Good) (chunk : Bool) (sto
 
 /-- **The loop head keeps `InvX`.** -/
 theorem obs_inv_x (chunk : Bool) (stop : Stop) {input : Input} {Good Idle Owned Sane : Gb P A → Prop}
-    (E : Cases.Env chunk input stop Good Idle Owned Sane) (BL : BodyLaws Good) (l : Final.L P A)
+    (E : Cases.Env chunk input stop Good Idle Owned Sane) {Pre : Gb P A → Prop} (BL : BodyLaws Good Pre) (l : Final.L P A)
     (hx : Cases.InvX chunk Good Sane l) : Cases.InvX chunk Good Sane (Final.obs chunk stop l) := by
   obtain ⟨n, w⟩ := hx.inv.lag
   have hok : Ok l.1.lag l.2.1 := ⟨by have := w.sync; have := w.cart; omega, by have := w.tick; omega,
@@ -120,17 +120,17 @@ theorem step_halted (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owne
 /-- **`StepKind.whole`.** -/
 theorem step_whole (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned Sane : Gb P A → Prop}
     (E : Cases.Env chunk input stop Good Idle Owned Sane) (f0 : UInt64) (s0 : Nat) (l : Final.L P A)
-    (hx : Cases.InvX chunk Good Sane l) (hs : should_stop l.2.1 l.2.2 stop f0 s0 = false) :
+    (hx : Cases.InvX chunk Good Sane l) (hst : l.2.1.counters.ticks.toNat < stop.ticks.toNat) :
     Sound.CaseOk chunk input stop f0 s0 (Cases.InvX chunk Good Sane) l
       (resynced (Loop.settle chunk l.1 l.2.1).1 (whole input (Loop.settle chunk l.1 l.2.1).2 l.2.2).1,
        (whole input (Loop.settle chunk l.1 l.2.1).2 l.2.2).1, (whole input (Loop.settle chunk l.1 l.2.1).2 l.2.2).2) := by
   obtain ⟨q, gb, out⟩ := l
   obtain ⟨n, w⟩ := hx.inv.lag
-  dsimp only at hs w ⊢
+  dsimp only at hst w ⊢
   have hc : q.lag.synced.toNat ≤ q.lag.cart_at.toNat ∧ q.lag.cart_at.toNat ≤ gb.counters.ticks.toNat :=
     ⟨w.sync, w.cart⟩
   have hT : gb.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18 := by
-    have := (CaseHalt.not_stopped hs).1; have := E.ticks; omega
+    have := hst; have := E.ticks; omega
   have hR := Final.settle_real chunk q gb hc
   rw [hR]
   have hRt : (real chunk q.lag gb).counters.ticks = gb.counters.ticks := Stop.real_ticks chunk _ _
@@ -143,7 +143,7 @@ theorem step_whole (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned
   refine ⟨1, Nat.one_pos, ?_, fun j h1 h2 => absurd h2 (by omega), ?_⟩
   · show (real chunk _ _, _) = whole input (real chunk q.lag gb) out
     rw [hreal]
-  · refine { inv := CaseObs.resynced_inv E.quiet E.obs _ _ _ sf.good (by omega) sf.clock,
+  · refine { inv := CaseObs.resynced_inv E.quiet E.obs _ _ _ sf.good (by omega) sf.clock sf.apu,
              sane := ?_, serial := sf.serial, owed := ?_ }
     · show Sane (real chunk _ _); rw [hreal]; exact hsane
     · show (0 : UInt64).toNat ≤ _; exact Nat.zero_le _

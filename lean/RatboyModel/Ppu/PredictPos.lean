@@ -192,7 +192,7 @@ structure HP (p : Core) : Prop where
   le : p.now.toNat ≤ p.ly_time.toNat
   far : p.ly_time.toNat ≤ p.now.toNat + 1000
   ly : p.ly.toNat < 154
-  big : 12 ≤ p.ly_time.toNat
+  big : 6 * CatchUp.stepN p ≤ p.ly_time.toNat
   top : p.ly_time.toNat < 2 ^ 61
 
 theorem HP.sorted {p : Core} (h : HP p) (ly : Nat) : HP (Sprites.ensure_sorted p ly) := by
@@ -202,7 +202,7 @@ theorem HP.sorted {p : Core} (h : HP p) (ly : Nat) : HP (Sprites.ensure_sorted p
   have e2 : (Sprites.ensure_sorted p ly).ly = p.ly := congrArg LcdView.ly v
   have e3 : (Sprites.ensure_sorted p ly).r717_pixels = p.r717_pixels := congrArg LcdView.r717_pixels v
   exact ⟨e3.trans h.r717, by rw [e1, hn]; exact h.le, by rw [e1, hn]; exact h.far, by rw [e2]; exact h.ly,
-    by rw [e1]; exact h.big, by rw [e1]; exact h.top⟩
+    by rw [e1]; unfold CatchUp.stepN; rw [show (Sprites.ensure_sorted p ly).ds = p.ds from congrArg LcdView.ds v]; exact h.big, by rw [e1]; exact h.top⟩
 
 /-- The target positions (166 and 167). -/
 def Tx (tx : Int32) : Prop := tx.toInt = 166 ∨ tx.toInt = 167

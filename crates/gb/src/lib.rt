@@ -259,11 +259,25 @@ impl Gb {
                 (p : specs.ppustate.PpuState) × (a : specs.apustate.ApuCore) ×
                 (specs.machineabs.gb self.new ≡ specs.mcycle.cycle_video specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (λ g. specs.power.power_up g p a) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video) × (specs.cartabs.hardware self.new.cart.mbc)
         }
+        // `rise` and the serial bytes, with the same chips.
+        ensures rise_sent {
+            specs.cartabs.hardware self.old.cart.mbc → self.old.powered ≡ false → input.power ≡ true →
+                (p : specs.ppustate.PpuState) × (a : specs.apustate.ApuCore) ×
+                (specs.machineabs.gb self.new ≡ specs.mcycle.cycle_video specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (λ g. specs.power.power_up g p a) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video) × (specs.cartabs.hardware self.new.cart.mbc) ×
+                (out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.mcycle.cycle_video_sent specs.machineabs.port specs.machineabs.timing (λ g. specs.power.power_up g p a) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video))
+        }
         ensures dark {
             specs.cartabs.hardware self.old.cart.mbc → self.old.powered ≡ false → input.power ≡ false →
                 (specs.machineabs.gb self.new ≡ specs.mcycle.cycle_video specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (λ g. g) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video) × (specs.cartabs.hardware self.new.cart.mbc)
         }
         ensures video { out.new.want_video ≡ out.old.want_video }
+        // The serial bytes the host captures: those the specification says the M-cycle starts to send.
+        ensures sent {
+            specs.cartabs.hardware self.old.cart.mbc → self.old.powered ≡ true →
+                out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.mcycle.cycle_video_sent specs.machineabs.port specs.machineabs.timing (λ g. g) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video)
+        }
+        ensures sent_dark { self.old.powered ≡ false → input.power ≡ false → out.new.serial ≡ out.old.serial }
+        ensures line { self.new.powered ≡ input.power }
     {
         self.joypad.buttons = input.buttons;
         if !power::settle(self, input.power) {

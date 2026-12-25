@@ -244,7 +244,7 @@ theorem acc_side {q q' : Quick} {gb g1 : Gb P A} {d : UInt8} (h : CaseQCycle.acc
 /-- **A `quick_cycle` is a `Side` change**, with `Quick`'s window kept and the IF cache at most filled. -/
 theorem qcycle_side {Good : Gb P A → Prop} (vl : Stop.VramLaws Good) {q q' : Quick} {gb g' : Gb P A}
     {m : UInt64} (hreq : gb.hdma.request = .None) (hen : DmaPpu.hdma_enabled gb.ppu = false)
-    (hph : gb.cpu.phase ≠ .stopped) (hq : quick_cycle q gb m = some (q', g')) :
+    (hph : gb.cpu.phase ≠ .stopped) (hq : quick_cycle_opt q gb m = some (q', g')) :
     Side gb g' ∧ q'.lag.synced = q.lag.synced ∧ q'.lag.apu_owed = q.lag.apu_owed ∧
       q'.next_event = q.next_event ∧ (q.if_valid = true → q'.if_valid = true ∧ q'.if_until = q.if_until) ∧
       (q'.if_valid = true → q.if_valid = false → q'.if_until = next_event_for gb q.lag 0x1F) := by

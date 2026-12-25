@@ -656,6 +656,15 @@ pub fn run(q: &Quick, gb: &mut Gb, mt: u64, limit: u64, room: u64, pending: u8, 
             ppu = record gb.old.ppu { vram = gb.new.ppu.vram }; counters = gb.new.counters;
         }
     }
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+        (specs.gbstep.blk_run_g (specs.qabs.qall q.now) (specs.machineabs.gb gb.old) mt limit room
+            pending single
+            ≡ record { cycles = result; gb = specs.machineabs.gb gb.new; })
+    }
+    ensures hw {
+        specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc
+    }
 {
     if !at_fetch(&gb.cpu) {
         return 0;

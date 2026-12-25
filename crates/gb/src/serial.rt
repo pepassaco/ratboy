@@ -96,6 +96,7 @@ impl Serial {
     #[total]
     pub fn write_sc(&mut self, v: u8, cgb: bool, counter: u16) -> Option<u8>
         ensures { specs.consoleabs.serial self.new ≡ specs.console.write_sc (specs.consoleabs.serial self.old) v cgb counter }
+        ensures byte { result ≡ specs.busmachine.sc_sent v self.old.sb }
     {
         self.sc = v & (if cgb { 0x83 } else { 0x81 });
         self.cnt = 8;

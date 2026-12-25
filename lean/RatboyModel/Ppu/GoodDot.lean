@@ -32,7 +32,7 @@ structure LI (c : UInt64) (B : Nat) (p : Core) : Prop where
   lead : c.toNat ≤ p.now.toNat + 16
   nowly : p.now.toNat ≤ p.ly_time.toNat
   soon : p.ly_time.toNat ≤ B
-  big : 12 ≤ p.ly_time.toNat
+  big : 6 * CatchUp.stepN p ≤ p.ly_time.toNat
   par : p.ds = true → p.now.toNat % 2 = p.ly_time.toNat % 2
   evs : ∀ i < NUM_EVENTS, p.now.toNat ≤ (p.evAt i).toNat
   room : c.toNat < 2 ^ 60
@@ -46,6 +46,11 @@ structure LI (c : UInt64) (B : Nat) (p : Core) : Prop where
   lyev : p.ly_time.toNat ≤ (p.evAt 3).toNat + 456 * stepN p
   /-- at single speed the LY event stays within `B - 6` (the entry bound) or a line after `c` -/
   soon1 : p.ds = false → p.ly_time.toNat + 6 ≤ B ∨ p.ly_time.toNat ≤ c.toNat + 456
+  /-- the renderer's next action is near the unit's clock, in proportion to the dot length (this is
+  what a speed switch keeps), and the target is near the unit's clock -/
+  cyc : c.toNat ≤ p.cc.toNat + 16 ∧ (p.now.toNat : Int) - stepN p * p.cycles.toInt ≤ p.cc.toNat + 2 ^ 18 * stepN p
+  /-- at double speed the unit's clock is on the dot grid -/
+  cpar : p.ds = true → p.cc.toNat % 2 = p.ly_time.toNat % 2
 
 theorem kept_lyc {p q : Core} (h : q.kept = p.kept) : q.lyc_time = p.lyc_time :=
   congrArg LcdView.lyc_time (congrArg Kept.view h)
@@ -65,7 +70,7 @@ theorem li_update {c : UInt64} {B : Nat} {q : Core} (h : LI c B q) (t : UInt64) 
   have hsn := h.soon; have hle := h.lead; have hro := h.room; have hb2 := h.b2
   obtain ⟨hk, hn, hb1, hb2, hneg, hnr, hr, hbnd⟩ := upd_fwd q t h.r717 h.bnd (by omega) h.neg ht htl
     (by omega) h.ly h.big (by omega) h.par
-  obtain ⟨e1, e2, e3, e4, e5, _, e7, _⟩ := kept_fields hk
+  obtain ⟨e1, e2, e3, e4, e5, e6, e7, _⟩ := kept_fields hk
   have hs : stepN (Render.update q t) = stepN q := by unfold stepN; rw [e5]
   have hlo := h.lo; have hb1' := h.b1
   have hss := stepN_cases q
@@ -77,9 +82,10 @@ theorem li_update {c : UInt64} {B : Nat} {q : Core} (h : LI c B q) (t : UInt64) 
   clear hb1 hb2
   refine ⟨⟨by rw [e7]; exact h.r717, hbnd, by rw [e1]; exact h.ly, by rw [e3, e2]; exact h.evly, hneg,
     ?_, by omega, by omega, by rw [e2]; omega, by rw [e2]; exact h.soon,
-    by rw [e2]; exact h.big, ?_, fun i hi => ?_, h.room, by rw [evAt_of_ev e4, kept_lyc hk]; exact h.lyc, by rw [hs]; exact h.b1, h.b2,
+    by rw [hs, e2]; exact h.big, ?_, fun i hi => ?_, h.room, by rw [evAt_of_ev e4, kept_lyc hk]; exact h.lyc, by rw [hs]; exact h.b1, h.b2,
     by rw [e4]; exact h.sz, by rw [e2, evAt_of_ev e4, hs]; exact h.lyev,
-    fun hd => by rw [e2]; rw [e5] at hd; exact h.soon1 hd⟩,
+    fun hd => by rw [e2]; rw [e5] at hd; exact h.soon1 hd, ⟨by rw [e6]; exact h.cyc.1, ?_⟩,
+    fun hd => by rw [e6, e2]; rw [e5] at hd; exact h.cpar hd⟩,
     hk, hnt, hlt, hnn⟩
   · rw [hs]
     by_cases hc : q.cycles.toInt + budget q t < 0
@@ -91,6 +97,13 @@ theorem li_update {c : UInt64} {B : Nat} {q : Core} (h : LI c B q) (t : UInt64) 
     have h2 : stepN q = 2 := by unfold stepN; rw [hd]; rfl
     rw [e2, hn, h2, ← h.par hd]; omega
   · rw [evAt_of_ev e4]; have := hev i hi; omega
+  · rw [hs, e6]
+    have hcy := h.cyc
+    by_cases hc : q.cycles.toInt + budget q t < 0
+    · rw [hnr hc, hn]; have h2 := hcy.2; push_cast; rw [Int.mul_add]; omega
+    · have := hr (by omega)
+      have h1 := hcy.1
+      rcases hss with e | e <;> rw [e] <;> push_cast <;> omega
 
 theorem ly_event_lt (q : Core) (h : q.ly.toNat < 154) : (Lycnt.ly_event q).ly.toNat < 154 := by
   show (if (q.ly + 1).toUInt64 == LINES_PER_FRAME then 0 else q.ly + 1).toNat < 154
@@ -112,7 +125,7 @@ theorem LI.line {c : UInt64} {B : Nat} {q : Core} (h : LI c B q) (r : Core) (e1 
     (e3 : r.ds = q.ds) (e4 : r.ev = q.ev) (e5 : r.r717_pixels = q.r717_pixels) (hb : RunBounds.Bnd r)
     (hly : r.ly.toNat < 154) (hevly : r.ev_ly = r.ly_time) (e6 : r.lyc_time = q.lyc_time)
     (hlt : r.ly_time.toNat = q.ly_time.toNat + 456 * stepN q) (htc : q.ly_time.toNat ≤ c.toNat)
-    (hev : ∀ i < NUM_EVENTS, q.ly_time.toNat ≤ (q.evAt i).toNat) : LI c B r := by
+    (hev : ∀ i < NUM_EVENTS, q.ly_time.toNat ≤ (q.evAt i).toNat) (ecc : r.cc = q.cc) : LI c B r := by
   have hs : stepN r = stepN q := by unfold stepN; rw [e3]
   have hss := stepN_cases q
   have hl := h.lo; have hn := h.nowly; have hbg := h.big; have hb1 := h.b1
@@ -124,7 +137,10 @@ theorem LI.line {c : UInt64} {B : Nat} {q : Core} (h : LI c B q) (r : Core) (e1 
     by rw [hlt, evAt_of_ev e4, hs]; have := hev 3 (by decide); omega,
     fun hd => Or.inr (by
       have h1 : stepN q = 1 := by unfold stepN; rw [← e3, hd]; rfl
-      rw [hlt, h1]; omega)⟩
+      rw [hlt, h1]; omega), by rw [e1, e2, ecc, hs]; exact h.cyc, fun hd => by
+      rw [e3] at hd
+      have h2 : stepN q = 2 := by unfold stepN; rw [hd]; rfl
+      rw [ecc, hlt, h2]; have := h.cpar hd; omega⟩
   rw [e3] at hd
   have h2 : stepN q = 2 := by unfold stepN; rw [hd]; rfl
   rw [e1, hlt, h2]; have := h.par hd; omega
@@ -142,7 +158,7 @@ theorem li_ly {c : UInt64} {B : Nat} {q : Core} (h : LI c B q) (htc : q.ly_time.
     · simp only [Bool.false_eq_true, if_false]; show (_ + 456) % _ = _; omega
     · simp only [if_true]; show (_ + 912) % _ = _; omega
   exact h.line _ rfl rfl rfl rfl rfl (h.bnd.congr rfl rfl rfl rfl rfl rfl rfl) (ly_event_lt q h.ly) rfl rfl hlt
-    htc hev
+    htc hev rfl
 
 /-- What a memory event must keep (to be discharged from the event lemmas): from a state satisfying
 `LI c` whose events are all at or after `t = ev[idx] ≤ c` (and the clock at most `t`), the event leaves
@@ -229,6 +245,24 @@ theorem li_final {c : UInt64} {B : Nat} {q : Core} (h : LI c B q) (hds2 : q.ds =
       have := h.par hd
       omega
 
+/-- The last renderer call keeps `cyc`. -/
+theorem li_final_cyc {c : UInt64} {B : Nat} {q : Core} (h : LI c B q) (hds2 : q.ds = true → 2 ≤ c.toNat)
+    (hly : c.toNat < q.ly_time.toNat) (hev : ∀ i < NUM_EVENTS, c.toNat < (q.evAt i).toNat) :
+    ((Render.update q c).now.toNat : Int) - stepN q * (Render.update q c).cycles.toInt ≤
+      q.cc.toNat + 2 ^ 18 * stepN q := by
+  have hro := h.room; have hlg := h.lag; have hcl := h.cyc_lo
+  by_cases hn : q.now.toNat ≤ c.toNat
+  · obtain ⟨L, hk, _⟩ := li_update h c hn (by omega) (Nat.le_refl _) (fun i hi => by have := hev i hi; omega)
+    obtain ⟨_, _, _, _, e5, e6, _, _⟩ := kept_fields hk
+    have hs : stepN (Render.update q c) = stepN q := by unfold stepN; rw [e5]
+    have := L.cyc.2
+    rw [hs, e6] at this
+    exact this
+  · obtain ⟨n', c', he, _, _, h3, _⟩ := upd_bwd q c h.neg (by omega) (by omega) (by show _ ≤ _ + 8; omega) (by omega) hds2
+    rw [he]
+    show (n'.toNat : Int) - stepN q * c'.toInt ≤ _
+    rw [h3]; exact h.cyc.2
+
 /-- `flush` only empties the pixel queue. -/
 theorem flush_shape (p : Core) (v : Video) : ∃ px, (Ppu.flush p v).1 = { p with pend_px := px, pend_n := 0 } := by
   have key : ∀ (n i : Nat) (q : Core) (w : Video), ∃ px, (Ppu.flush_go n i q w).1 = { q with pend_px := px } := by
@@ -257,12 +291,14 @@ structure Tm (p : Core) : Prop where
   lo : (p.now.toNat : Int) - stepN p * p.cycles.toInt ≤ p.cc.toNat + 2 ^ 20
   lag : p.now.toNat ≤ p.cc.toNat + 8
   lead : p.cc.toNat ≤ p.now.toNat + 2
-  ahead : p.cc.toNat < p.ly_time.toNat
+  /-- the LY event is not before the clock (it is at the clock right after leaving double speed) -/
+  ahead : p.cc.toNat ≤ p.ly_time.toNat
   nowly : p.now.toNat < p.ly_time.toNat
   soon : p.ly_time.toNat ≤ p.cc.toNat + 456 * stepN p + 8
-  big : 12 ≤ p.ly_time.toNat
+  big : 6 * CatchUp.stepN p ≤ p.ly_time.toNat
   par : p.ds = true → p.now.toNat % 2 = p.ly_time.toNat % 2
-  evs : ∀ i < NUM_EVENTS, p.cc.toNat < (p.evAt i).toNat ∧ p.now.toNat < (p.evAt i).toNat
+  /-- no event is before the renderer clock (one can be up to the clock right after leaving double speed) -/
+  evs : ∀ i < NUM_EVENTS, p.now.toNat ≤ (p.evAt i).toNat
   /-- at double speed the renderer clock is not ahead of the next dot's clock -/
   dsl : p.ds = true → p.now.toNat ≤ p.cc.toNat + 8
   lyc : p.evAt 3 = p.lyc_time
@@ -270,6 +306,10 @@ structure Tm (p : Core) : Prop where
   lyev : p.ly_time.toNat ≤ (p.evAt 3).toNat + 456 * stepN p
   /-- at single speed the LY event is at most a line and 2 after the clock -/
   soon1 : p.ds = false → p.ly_time.toNat ≤ p.cc.toNat + 456 + 2
+  /-- the renderer's next action is near the clock, in proportion to the dot length -/
+  cyc : (p.now.toNat : Int) - stepN p * p.cycles.toInt ≤ p.cc.toNat + 2 ^ 18 * stepN p
+  /-- at double speed the clock is on the dot grid (so leaving double speed lands on the clock) -/
+  cpar : p.ds = true → p.cc.toNat % 2 = p.ly_time.toNat % 2
 
 /-- The state a dot starts its LCD work from. -/
 def dotIn (p : Core) : Core :=
@@ -301,7 +341,8 @@ theorem li_dotIn (p : Core) (hr : p.r717_pixels = false) (hb : RunBounds.Bnd p) 
   have hs : stepN (dotIn p) = stepN p := rfl
   have hl := T.lo
   refine ⟨⟨hr, hb.congr rfl rfl rfl rfl rfl rfl rfl, hly, hevly, T.neg, ?_, ?_, ?_, ?_, ?_,
-    T.big, T.par, fun i hi => ?_, ?_, T.lyc, ?_, ?_, T.sz, T.lyev, fun hd => Or.inl ?_⟩, hc⟩
+    T.big, T.par, fun i hi => ?_, ?_, T.lyc, ?_, ?_, T.sz, T.lyev, fun hd => Or.inl ?_,
+    ⟨Nat.le_add_right _ _, ?_⟩, fun hd => ?_⟩, hc⟩
   · show (p.now.toNat : Int) - stepN (dotIn p) * p.cycles.toInt + 456 * stepN (dotIn p) + 8 ≤
       ((p.cc.toNat + 456 * stepN p + 8 : Nat) : Int) + 2 ^ 20
     rw [hs]
@@ -311,7 +352,7 @@ theorem li_dotIn (p : Core) (hr : p.r717_pixels = false) (hb : RunBounds.Bnd p) 
   · show _ ≤ p.now.toNat + 16; have := T.lead; rcases hss with e | e <;> rw [e] at hc <;> omega
   · exact Nat.le_of_lt T.nowly
   · show p.ly_time.toNat ≤ _; have := T.soon; omega
-  · exact Nat.le_of_lt (T.evs i hi).2
+  · exact T.evs i hi
   · omega
   · show (dotIn p).cc.toNat + 456 * stepN (dotIn p) ≤ _
     rw [hs, hc]; rcases hss with e | e <;> rw [e] <;> omega
@@ -319,6 +360,12 @@ theorem li_dotIn (p : Core) (hr : p.r717_pixels = false) (hb : RunBounds.Bnd p) 
   · have hd' : p.ds = false := hd
     have h1 : stepN p = 1 := by unfold stepN; rw [hd']; rfl
     have := T.soon1 hd'; show p.ly_time.toNat + 6 ≤ _; rw [h1]; omega
+  · show (p.now.toNat : Int) - stepN p * p.cycles.toInt ≤ (dotIn p).cc.toNat + 2 ^ 18 * stepN p
+    have := T.cyc; rw [hc]; push_cast; omega
+  · have hd' : p.ds = true := hd
+    have h2 : stepN p = 2 := by unfold stepN; rw [hd']; rfl
+    show (dotIn p).cc.toNat % 2 = p.ly_time.toNat % 2
+    have := T.cpar hd'; omega
 
 theorem toNat_inj' {a b : UInt64} (h : a.toNat = b.toNat) : a = b := UInt64.toNat_inj.mp h
 
@@ -339,6 +386,8 @@ theorem tm_out {c : UInt64} {B : Nat} {q : Core} (L : LI c B q) (hB : B ≤ c.to
   have hxs : stepN x = stepN q := by unfold stepN; rw [x6, e5]
   have hline : x.ly_time.toNat ≤ (x.evAt 3).toNat + 456 * stepN x := by
     rw [x4, e2, evAt_of_ev (x5.trans e4), hxs]; exact L.lyev
+  have hcy : (x.now.toNat : Int) - stepN x * x.cycles.toInt ≤ x.cc.toNat + 2 ^ 18 * stepN x := by
+    rw [x1, x2, x3, hxs, e6]; exact li_final_cyc L hds2 hly hev
   generalize hr : Render.update q c = r0 at hk h1 h2 h3 h4 h6 e2 e4 e5 e6 x1 x2 x3 x4 x5 x6
   rw [← x2] at h3 h4; rw [← x1] at h1 h2 h6 h4; rw [← x3] at e6; rw [← x4] at e2; rw [← x5] at e4
   rw [← x6] at e5
@@ -347,24 +396,26 @@ theorem tm_out {c : UInt64} {B : Nat} {q : Core} (L : LI c B q) (hB : B ≤ c.to
   have hro := L.room
   have hsn := L.soon; have hbg := L.big
   refine ⟨⟨by show x.cycles.toInt < 0; exact h3, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun i hi => ?_, ?_, hlyc, hsz, hline,
-    fun hd => ?_⟩, ⟨?_, by show x.cycles < 0; exact Int64.lt_iff_toInt_lt.mpr h3, ?_⟩⟩
+    fun hd => ?_, hcy, fun hd => ?_⟩, ⟨?_, by show x.cycles < 0; exact Int64.lt_iff_toInt_lt.mpr h3, ?_⟩⟩
   · show (x.now.toNat : Int) - stepN x * x.cycles.toInt ≤ x.cc.toNat + 2 ^ 20
     rw [hs, e6, hcc]; omega
   · show x.now.toNat ≤ x.cc.toNat + 8; rw [e6, hcc]; omega
   · show x.cc.toNat ≤ x.now.toNat + 2; rw [e6, hcc]; rcases hss with y | y <;> rw [y] at h2 <;> omega
-  · show x.cc.toNat < x.ly_time.toNat; rw [e6, hcc, e2]; exact hly
+  · show x.cc.toNat ≤ x.ly_time.toNat; rw [e6, hcc, e2]; exact Nat.le_of_lt hly
   · show x.now.toNat < x.ly_time.toNat; rw [e2]; omega
   · show x.ly_time.toNat ≤ x.cc.toNat + 456 * stepN x + 8; rw [e6, hcc, e2, hs]; omega
-  · show 12 ≤ x.ly_time.toNat; rw [e2]; exact hbg
+  · show 6 * CatchUp.stepN x ≤ x.ly_time.toNat; rw [hs, e2]; exact hbg
   · intro hd; show x.now.toNat % 2 = x.ly_time.toNat % 2
     rw [e2]; exact h6 (by rw [← e5]; exact hd)
-  · show x.cc.toNat < (x.evAt i).toNat ∧ x.now.toNat < (x.evAt i).toNat
-    rw [evAt_of_ev e4, e6, hcc]; have := hev i hi; exact ⟨this, by omega⟩
+  · show x.now.toNat ≤ (x.evAt i).toNat
+    rw [evAt_of_ev e4]; have := hev i hi; omega
   · intro _; show x.now.toNat ≤ x.cc.toNat + 8; rw [e6, hcc]; omega
   · have hq : q.ds = false := by rw [← e5]; exact hd
     have h1 : stepN q = 1 := by unfold stepN; rw [hq]; rfl
     have := L.soon1 hq
     show x.ly_time.toNat ≤ x.cc.toNat + 456 + 2; rw [e6, hcc, e2]; rw [h1] at hB; omega
+  · show x.cc.toNat % 2 = x.ly_time.toNat % 2
+    rw [e6, e2]; exact L.cpar (by rw [← e5]; exact hd)
   · show x.cc < x.ev_next; rw [e6, hcc]; exact UInt64.lt_iff_toNat_lt.mpr he
   · show x.now = x.cc ∨ (x.ds = true ∧ x.now + 1 = x.cc)
     rw [e6, hcc]

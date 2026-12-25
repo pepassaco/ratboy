@@ -424,7 +424,7 @@ theorem real_sane (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned 
     (E : Cases.Env chunk input stop Good Idle Owned Sane) {q q' : Lag} {g g' : Gb P A} {out : Output}
     (k : Nat) (hs : Sane (real chunk q g))
     (hr : (real chunk q' g', out) = Sim.iter (Final.ref input) k (real chunk q g, out))
-    (ht : ∀ i, i < k → (Sim.iter (Final.ref input) i (real chunk q g, out)).1.counters.ticks.toNat < 2 ^ 62) :
+    (ht : ∀ i, i < k → (Sim.iter (Final.ref input) i (real chunk q g, out)).1.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18) :
     Sane (real chunk q' g') := by
   have := Cases.sane_iter E.sane k (real chunk q g, out) hs ht
   rw [← hr] at this
@@ -433,19 +433,21 @@ theorem real_sane (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned 
 /-- **A `quick_cycle` pass keeps the invariant** and is one reference cycle. -/
 theorem cyc_step (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned Sane : Gb P A → Prop}
     {Caught : P → Prop} (E : Cases.Env chunk input stop Good Idle Owned Sane) (io : CaseIo.IoLaws Good Idle Caught)
+    (hcs : ∀ g : Gb P A, Sane g → g.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18 → Caught g.ppu)
     (hi : input.power = true) {out : Output} {f0 limit m : UInt64} {pending : UInt8}
     (hls : limit.toNat ≤ stop.ticks.toNat) {q q' : Quick} {g g' : Gb P A}
     (j : J chunk Good Sane input out stop f0 limit m pending q g) (hlt : g.counters.ticks < limit)
-    (hcy : g.counters.cycles < stop.cycles) (hpo : CaseRun.PhaseOk g) (hq : quick_cycle q g m = some (q', g')) :
+    (hcy : g.counters.cycles < stop.cycles) (hpo : CaseRun.PhaseOk g) (hq' : quick_cycle q g m = (true, q', g')) :
     J chunk Good Sane input out stop f0 limit m pending q' g' ∧
       (real chunk q'.lag g', out) = Final.ref input (real chunk q.lag g, out) ∧
       g'.counters.cycles.toNat = g.counters.cycles.toNat + 1 := by
+  have hq := Loop.quick_cycle_opt_of q q' g g' m hq'
   obtain ⟨n, w⟩ := j.x.inv.lag
   have hp := phase_of hpo
   have ht := UInt64.lt_iff_toNat_lt.mp hlt
   have At := at_of chunk E j w ht hls hp.1 hp.2
   rw [← j.mt] at hq
-  obtain ⟨re, lg, mp⟩ := CaseQCycle.qcycle_step chunk E.law io input hi out At j.pw j.pl.buttons hq
+  obtain ⟨re, lg, mp⟩ := CaseQCycle.qcycle_step chunk E.law io input hi out At j.pw j.pl.buttons (hcs _ j.x.sane (by rw [Stop.real_ticks]; exact j.x.inv.room)) hq
   obtain ⟨d, sh⟩ := CaseQCycle.qcycle_shape io j.pl.req j.pl.en hq
   obtain ⟨a, hs, ho, hn, hi1, hi2⟩ := RunSide.qcycle_side E.quiet.vram j.pl.req j.pl.en hp.2 hq
   have hsane : Sane (real chunk q'.lag g') :=
@@ -461,6 +463,148 @@ theorem cyc_step (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned S
   have hjh : g'.cpu.joypad_held = g.cpu.joypad_held := by rw [sh.cpu]; exact clock_jh _ _ _
   refine ⟨j_next chunk E j a hs ho hn hi1 hi2 hd hjh lg mp hsane, re, ?_⟩
   rw [sh.cycles]; exact cycles_succ hcy
+
+/-! ## A refused `quick_cycle` -/
+
+/-- What a refused `quick_cycle` leaves: nothing changed, the cartridge crystal caught up, or the
+IF cache filled. -/
+def RefSide (q q' : Quick) (g g' : Gb P A) : Prop :=
+  (q' = q ∧ g' = g) ∨ (q' = { q with lag := (cart_sync q.lag g).1 } ∧ g' = (cart_sync q.lag g).2) ∨
+    (q' = (if_exact q g).2 ∧ g' = g)
+
+theorem read_t_side (q : Quick) (g : Gb P A) (a : UInt16) (r : Option UInt8) (q' : Quick) (g' : Gb P A)
+    (h : quick_read_t q g a = (r, q', g')) : RefSide q q' g g' := by
+  unfold quick_read_t at h
+  by_cases h1 : a < 0x8000
+  · rw [if_pos h1] at h
+    split at h <;> (simp only [Prod.mk.injEq] at h; obtain ⟨_, rfl, rfl⟩ := h; exact Or.inl ⟨rfl, rfl⟩)
+  rw [if_neg h1] at h
+  by_cases h2 : (decide (a ≥ 0xC000) && decide (a < 0xFE00)) = true
+  · rw [if_pos h2] at h; simp only [Prod.mk.injEq] at h; obtain ⟨_, rfl, rfl⟩ := h; exact Or.inl ⟨rfl, rfl⟩
+  rw [if_neg h2] at h
+  by_cases h3 : (decide (a ≥ 0xFF80) && decide (a < 0xFFFF)) = true
+  · rw [if_pos h3] at h; simp only [Prod.mk.injEq] at h; obtain ⟨_, rfl, rfl⟩ := h; exact Or.inl ⟨rfl, rfl⟩
+  rw [if_neg h3] at h
+  by_cases h4 : (a == 0xFFFF) = true
+  · rw [if_pos h4] at h; simp only [Prod.mk.injEq] at h; obtain ⟨_, rfl, rfl⟩ := h; exact Or.inl ⟨rfl, rfl⟩
+  rw [if_neg h4] at h
+  by_cases h5 : (decide (a ≥ 0xA000) && decide (a < 0xC000)) = true
+  · rw [if_pos h5] at h
+    generalize hc : cart_sync q.lag g = cs at h
+    obtain ⟨l1, g1⟩ := cs
+    dsimp only at h
+    simp only [Prod.mk.injEq] at h
+    obtain ⟨_, rfl, rfl⟩ := h
+    exact Or.inr (Or.inl ⟨by rw [hc], by rw [hc]⟩)
+  rw [if_neg h5] at h
+  by_cases h6 : (a == 0xFF0F) = true
+  · rw [if_pos h6] at h
+    simp only [Prod.mk.injEq] at h
+    obtain ⟨_, rfl, rfl⟩ := h
+    refine Or.inr (Or.inr ⟨?_, rfl⟩)
+    unfold if_exact
+    rfl
+  rw [if_neg h6] at h
+  by_cases h7 : (a == 0xFF44) = true
+  · rw [if_pos h7] at h; simp only [Prod.mk.injEq] at h; obtain ⟨_, rfl, rfl⟩ := h; exact Or.inl ⟨rfl, rfl⟩
+  rw [if_neg h7] at h
+  simp only [Prod.mk.injEq] at h; obtain ⟨_, rfl, rfl⟩ := h; exact Or.inl ⟨rfl, rfl⟩
+
+theorem qcycle_ref (q q' : Quick) (g g' : Gb P A) (m : UInt64) (h : quick_cycle q g m = (false, q', g')) :
+    RefSide q q' g g' := by
+  unfold quick_cycle at h
+  split at h
+  · simp only [Prod.mk.injEq] at h; obtain ⟨_, rfl, rfl⟩ := h; exact Or.inl ⟨rfl, rfl⟩
+  · split at h
+    · rename_i a _
+      generalize hr : quick_read_t q g a = r at h
+      obtain ⟨r1, q1, g1⟩ := r
+      have side := read_t_side q g a r1 q1 g1 hr
+      cases r1 with
+      | none =>
+        dsimp only at h; simp only [Prod.mk.injEq] at h; obtain ⟨_, rfl, rfl⟩ := h; exact side
+      | some d =>
+        dsimp only at h
+        split at h
+        · simp only [Prod.mk.injEq] at h; obtain ⟨_, rfl, rfl⟩ := h; exact side
+        · simp only [Prod.mk.injEq] at h; exact absurd h.1 (by decide)
+    · rename_i a v _
+      generalize hw : quick_write_t q g a v = r at h
+      obtain ⟨ok, q1, g1⟩ := r
+      cases ok with
+      | false =>
+        dsimp only at h; simp only [Prod.mk.injEq] at h; obtain ⟨_, rfl, rfl⟩ := h
+        unfold quick_write_t at hw
+        split at hw
+        · simp only [Prod.mk.injEq] at hw; exact absurd hw.1 (by decide)
+        · simp only [Prod.mk.injEq] at hw; obtain ⟨_, rfl, rfl⟩ := hw; exact Or.inl ⟨rfl, rfl⟩
+      | true =>
+        dsimp only at h; simp only [Prod.mk.injEq] at h; exact absurd h.1 (by decide)
+    · simp only [Prod.mk.injEq] at h; exact absurd h.1 (by decide)
+
+theorem if_exact_lag (q : Quick) (g : Gb P A) : (if_exact q g).2.lag = q.lag ∧
+    (if_exact q g).2.next_event = q.next_event ∧ (CaseBlock.Map q g → CaseBlock.Map (if_exact q g).2 g) := by
+  unfold if_exact
+  cases q.if_valid
+  · exact ⟨rfl, rfl, fun m => ⟨m.boot, m.lo, m.hi, m.wram⟩⟩
+  · exact ⟨rfl, rfl, fun m => ⟨m.boot, m.lo, m.hi, m.wram⟩⟩
+
+/-- **A refused `quick_cycle` keeps the invariant and the real state.** -/
+theorem ref_step (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned Sane : Gb P A → Prop}
+    (E : Cases.Env chunk input stop Good Idle Owned Sane) {out : Output} {f0 limit m : UInt64}
+    {pending : UInt8} {q q' : Quick} {g g' : Gb P A}
+    (j : J chunk Good Sane input out stop f0 limit m pending q g) (hpo : CaseRun.PhaseOk g)
+    (hq : quick_cycle q g m = (false, q', g')) :
+    J chunk Good Sane input out stop f0 limit m pending q' g' ∧
+      (real chunk q'.lag g', out) = (real chunk q.lag g, out) ∧
+      g'.counters.cycles.toNat = g.counters.cycles.toNat := by
+  obtain ⟨n, w⟩ := j.x.inv.lag
+  have hp := phase_of hpo
+  have mp0 : CaseBlock.Map q g :=
+    ⟨j.x.inv.map.1, j.x.inv.map.2.1, j.x.inv.map.2.2.1, j.x.inv.map.2.2.2⟩
+  have hd0 : g.hdma.copying = g.hdma.copying ∧ g.hdma.request = g.hdma.request ∧
+      g.hdma.prefetched = g.hdma.prefetched ∧ g.hdma.no_irq = g.hdma.no_irq ∧
+      g.hdma.was_halted = g.hdma.was_halted := ⟨rfl, rfl, rfl, rfl, rfl⟩
+  rcases qcycle_ref q q' g g' m hq with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, hg⟩
+  · exact ⟨j, rfl, rfl⟩
+  · -- the cartridge crystal caught up
+    have hcs : cart_sync q.lag g = ((cart_sync q.lag g).1, (cart_sync q.lag g).2) := rfl
+    obtain ⟨lg, _, er⟩ := synced_facts chunk E.law w hcs
+    obtain ⟨k, e, sk⟩ := CaseQCycle.cs_form q.lag g
+    have ao := RunSide.acc_cs q g
+    have a : RunSide.Side g (cart_sync q.lag g).2 := by
+      rw [e]
+      exact Or.inl ⟨g.cpu, g.wram, g.hram, g.hdma, k, g.counters.cycles, g.counters.instructions,
+        g.counters.ticks, rfl, hp.2, hp.2⟩
+    have hd : (cart_sync q.lag g).2.hdma.copying = g.hdma.copying ∧
+        (cart_sync q.lag g).2.hdma.request = g.hdma.request ∧
+        (cart_sync q.lag g).2.hdma.prefetched = g.hdma.prefetched ∧
+        (cart_sync q.lag g).2.hdma.no_irq = g.hdma.no_irq ∧
+        (cart_sync q.lag g).2.hdma.was_halted = g.hdma.was_halted := by
+      rw [e]; exact hd0
+    have hjh : (cart_sync q.lag g).2.cpu.joypad_held = g.cpu.joypad_held := by rw [e]; rfl
+    have mp : CaseBlock.Map { q with lag := (cart_sync q.lag g).1 } (cart_sync q.lag g).2 := by
+      rw [e]
+      exact ⟨mp0.boot, by rw [mp0.lo]; exact (sk.2 0).symm, by rw [mp0.hi]; exact (sk.2 0x4000).symm,
+        mp0.wram⟩
+    have hsane : Sane (real chunk ({ q with lag := (cart_sync q.lag g).1 } : Quick).lag (cart_sync q.lag g).2) := by
+      show Sane (real chunk (cart_sync q.lag g).1 (cart_sync q.lag g).2)
+      rw [← er]; exact j.x.sane
+    refine ⟨j_next chunk E j a ao.2.1 ao.2.2.1 ao.2.2.2.1 ao.2.2.2.2.1 ao.2.2.2.2.2 hd hjh lg mp hsane,
+      ?_, ?_⟩
+    · show (real chunk (cart_sync q.lag g).1 (cart_sync q.lag g).2, out) = _
+      rw [← er]
+    · rw [e]; rfl
+  · -- the IF cache filled
+    rw [hg]
+    obtain ⟨hl, hn, hm⟩ := if_exact_lag q g
+    have ao := RunSide.acc_if q g
+    have w' : LagW Good (if_exact q g).2.lag g n := by rw [hl]; exact w
+    have mp : CaseBlock.Map (if_exact q g).2 g := hm mp0
+    have hsane : Sane (real chunk (if_exact q g).2.lag g) := by rw [hl]; exact j.x.sane
+    refine ⟨j_next chunk E j (RunSide.Side.refl g hp.2) ao.2.1 ao.2.2.1 ao.2.2.2.1 ao.2.2.2.2.1
+      ao.2.2.2.2.2 hd0 rfl w' mp hsane, ?_, rfl⟩
+    rw [hl]
 
 /-! ## The stop condition between passes -/
 
@@ -571,12 +715,12 @@ theorem msteps_map {q : Quick} {vbase : Nat} :
 
 /-- **`StepAtV` at an M-cycle inside a block**, from the loop invariant there and the block's CPU facts. -/
 theorem stepat_of (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned Sane : Gb P A → Prop}
-    (E : Cases.Env chunk input stop Good Idle Owned Sane) {out : Output} {f0 limit m : UInt64}
+    {Caught : P → Prop} (E : Cases.Env chunk input stop Good Idle Owned Sane) (hcs : ∀ g : Gb P A, Sane g → g.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18 → Caught g.ppu) {out : Output} {f0 limit m : UInt64}
     {pending : UInt8} {q : Quick} {g h : Gb P A} {n : Nat}
     (j : J chunk Good Sane input out stop f0 limit m pending q h) (inner : BlockCpu.InnerOk g h.cpu)
     (hcfg : h.config = g.config) (hlt : h.counters.ticks.toNat < limit.toNat)
     (hls : limit.toNat ≤ stop.ticks.toNat) (w : LagW Good q.lag h n) :
-    CaseBlockW.StepAtV chunk Idle q g.cart h n := by
+    CaseBlockW.StepAtV chunk Idle Caught q g.cart h n := by
   have hp1 : h.cpu.phase ≠ .halted := by
     rcases inner.1 with x | ⟨x, _⟩ <;> rw [x] <;> intro e <;> cases e
   have hp2 : h.cpu.phase ≠ .stopped := by
@@ -593,7 +737,7 @@ theorem stepat_of (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned 
   refine ⟨⟨j.pl.lines, j.pl.jheld, j.pl.stop, hp1, hp2, j.was, j.pl.copy, j.stall, j.halt, j.pl.req,
     j.pl.dma, j.before, j.pl.pre, j.pl.noirq, chk, j.pl.pause,
     fun hm x hx => inner.2 (by rw [← hcfg]; exact hm) x hx, ?_, ?_⟩,
-    At.far, At.owed, At.pend, At.en, At.rq, At.idle g.cart⟩
+    At.far, At.owed, At.pend, At.en, At.rq, At.idle g.cart, hcs _ j.x.sane (by rw [Stop.real_ticks]; exact j.x.inv.room)⟩
   · rw [CaseQCycle.clock_ak _ _ _ (fun e => absurd e hni)]; exact At.ack0
   · refine CaseQCycle.clock_ns _ _ _ (fun hf _ => ?_) hp2
     rcases inner.1 with x | x
@@ -611,6 +755,10 @@ theorem ar_iter {t i k x : Nat} (h1 : t < 2 ^ 59) (h2 : i ≤ k) (h3 : k ≤ 600
     x < 2 ^ 62 := by
   have : 8 * i ≤ 8 * 600000 := Nat.mul_le_mul_left 8 (Nat.le_trans h2 h3)
   omega
+theorem ar_iter2 {t i k x l st : Nat} (h0 : t < l) (hl : l ≤ st) (hs : st ≤ 2 ^ 59 - 2 ^ 18 - 2 ^ 23)
+    (h2 : i ≤ k) (h3 : k ≤ 600000) (h4 : x ≤ t + 8 * i) : x < 2 ^ 59 - 2 ^ 18 := by
+  have : 8 * i ≤ 8 * 600000 := Nat.mul_le_mul_left 8 (Nat.le_trans h2 h3)
+  omega
 theorem ar_iter' {t i k : Nat} (h1 : t < 2 ^ 59) (h2 : i ≤ k) (h3 : k ≤ 600000) : t + 8 * i < 2 ^ 62 := by
   have : 8 * i ≤ 8 * 600000 := Nat.mul_le_mul_left 8 (Nat.le_trans h2 h3)
   omega
@@ -619,6 +767,7 @@ theorem ar_iter' {t i k : Nat} (h1 : t < 2 ^ 59) (h2 : i ≤ k) (h3 : k ≤ 6000
 stop point. -/
 theorem blk_step (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned Sane : Gb P A → Prop}
     {Caught : P → Prop} (E : Cases.Env chunk input stop Good Idle Owned Sane) (io : CaseIo.IoLaws Good Idle Caught)
+    (hcs : ∀ g : Gb P A, Sane g → g.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18 → Caught g.ppu)
     (pl : CaseBlockW.PutLaws P) (hi : input.power = true) {out : Output}
     {f0 limit m : UInt64} {pending : UInt8} {s0 : Nat} (hls : limit.toNat ≤ stop.ticks.toNat)
     (hser : stop.on_serial = true → out.serial.length = s0) {q : Quick} {g g' : Gb P A} {passes k : Nat}
@@ -666,14 +815,14 @@ theorem blk_step (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned S
       (by rw [hf]; intro x; cases x)
   have hg59 : g.counters.ticks.toNat < 2 ^ 59 := ar_59 ht0 hls hst
   have hT : ∀ i, i ≤ k →
-      (Sim.iter (Final.ref input) i (real chunk q.lag g, out)).1.counters.ticks.toNat < 2 ^ 62 := by
+      (Sim.iter (Final.ref input) i (real chunk q.lag g, out)).1.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18 := by
     intro i hi'
     have c : (real chunk q.lag g, out).1.counters.ticks.toNat = g.counters.ticks.toNat := by
       show (real chunk q.lag g).counters.ticks.toNat = _
       rw [Stop.real_ticks]
     have b := iter_ticks chunk E (real chunk q.lag g, out) i (by rw [c]; exact ar_iter' hg59 hi' bt.2.2)
     rw [c] at b
-    exact ar_iter hg59 hi' bt.2.2 b
+    exact ar_iter2 ht0 hls E.ticks23 hi' bt.2.2 b
   have jat : ∀ i, i ≤ k → LagW Good q.lag (CaseBlock.msteps q (CaseBlock.vram_base g) i g) (n + 4 * i) →
       (real chunk q.lag (CaseBlock.msteps q (CaseBlock.vram_base g) i g), out) =
         Sim.iter (Final.ref input) i (real chunk q.lag g, out) →
@@ -686,8 +835,8 @@ theorem blk_step (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned S
   have hat : ∀ i, i < k → LagW Good q.lag (CaseBlock.msteps q (CaseBlock.vram_base g) i g) (n + 4 * i) →
       (real chunk q.lag (CaseBlock.msteps q (CaseBlock.vram_base g) i g), out) =
         Sim.iter (fun s => Ratboy.Gb.cycle m_cycle s.1 input s.2) i (real chunk q.lag g, out) →
-      CaseBlockW.StepAtV chunk Idle q g.cart (CaseBlock.msteps q (CaseBlock.vram_base g) i g) (n + 4 * i) :=
-    fun i hi' lg re => stepat_of chunk E (jat i (Nat.le_of_lt hi') lg re) (inner i hi')
+      CaseBlockW.StepAtV chunk Idle Caught q g.cart (CaseBlock.msteps q (CaseBlock.vram_base g) i g) (n + 4 * i) :=
+    fun i hi' lg re => stepat_of chunk E hcs (jat i (Nat.le_of_lt hi') lg re) (inner i hi')
       (CaseRunBlk.msteps_kept q _ i g).config (bt.1 i hi').2 hls lg
   have mid := CaseRunBlk.blk_mid_real chunk E.law io pl input hi out q g n g.cart w hmap j.pw j.pl.buttons
     hfin lytg limit _ _ k g' hb hat
@@ -786,7 +935,7 @@ theorem real_clr (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good I
 
 theorem lagw_clr {Good Idle : Gb P A → Prop} (law : Laws Good Idle) {q : Lag} {gb : Gb P A} {n : Nat}
     (w : LagW Good q gb n) : LagW Good q (clr gb) n :=
-  ⟨law.good_wr _ _ _ _ _ _ w.good, w.sync, w.cart, w.len, w.owed, w.clock, w.tick⟩
+  ⟨law.good_wr _ _ _ _ _ _ w.good, w.sync, w.cart, w.len, w.owed, w.clock, w.tick, w.apu⟩
 
 theorem ar_lim {s e : UInt64} : (if s < e then s else e).toNat ≤ e.toNat ∧ (if s < e then s else e).toNat ≤ s.toNat := by
   split
@@ -933,6 +1082,7 @@ theorem start_j (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned Sa
 /-- **`StepKind.run`.** -/
 theorem step_run (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned Sane : Gb P A → Prop}
     {Caught : P → Prop} (E : Cases.Env chunk input stop Good Idle Owned Sane) (io : CaseIo.IoLaws Good Idle Caught)
+    (hcs : ∀ g : Gb P A, Sane g → g.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18 → Caught g.ppu)
     (pl : CaseBlockW.PutLaws P) (vs : ∀ p : P, PpuPort.set_vram p (PpuPort.vram p) = p)
     (sc : ∀ g : Gb P A, Sane g → g.cpu.phase ≠ .halted → Sane (LeaveHalt.cleared g))
     (f0 : UInt64) (s0 : Nat) (l : Final.L P A) (g0 : Gb P A) (q' : Quick) (g' : Gb P A)
@@ -956,8 +1106,9 @@ theorem step_run (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned S
         (m_ticks g0) (g0.ie &&& g0.iflag &&& 0x1F))
       (fun q g => (real chunk q.lag g, out)) (Final.ref input)
       (fun s => Final.refStop stop f0 s0 s = false) :=
-    { blk_step := fun _ _ _ _ _ hj hh hf hb hk => blk_step chunk E io pl hi hls hser hj hh hf hb hk
-      cyc_step := fun _ _ _ _ _ hj hh hpo hq => cyc_step chunk E io hi hls hj hh.1 hh.2.1 hpo hq
+    { blk_step := fun _ _ _ _ _ hj hh hf hb hk => blk_step chunk E io hcs pl hi hls hser hj hh hf hb hk
+      cyc_step := fun _ _ _ _ _ hj hh hpo hq => cyc_step chunk E io hcs hi hls hj hh.1 hh.2.1 hpo hq
+      ref_step := fun _ _ _ _ _ hj _ hpo hq => ref_step chunk E hj hpo hq
       clear := fun _ _ _ hj hp hh => clear_head chunk E hls hser hj hp hh }
   have L := CaseRun.loop_sim CaseBlock.blk stop _ _ _ _ _ _ _ _ H
     (cycles_to g0 (if stop.ticks < q.next_event then stop.ticks else q.next_event) stop) 0 q g0 J0
@@ -979,12 +1130,89 @@ theorem step_run (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned S
     rw [hit j h0] at this
     exact this
 
+theorem g0_ticks {gb g0 : Gb P A} (hg0 : (if runnable gb then some gb else leave_halt gb) = some g0) :
+    g0.counters.ticks = gb.counters.ticks := by
+  split at hg0
+  · injection hg0 with e; rw [← e]
+  · rw [LeaveHalt.leave_halt_eq gb g0 hg0, cleared_clr]; rfl
+
+/-- **A `quick_run` that ran no M-cycle** (`Sound.Fall.run`): the invariant holds where it left
+off, with the same reference future as the state it started from. -/
+theorem fall_run (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned Sane : Gb P A → Prop}
+    {Caught : P → Prop} (E : Cases.Env chunk input stop Good Idle Owned Sane) (io : CaseIo.IoLaws Good Idle Caught)
+    (hcs : ∀ g : Gb P A, Sane g → g.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18 → Caught g.ppu)
+    (pl : CaseBlockW.PutLaws P) (vs : ∀ p : P, PpuPort.set_vram p (PpuPort.vram p) = p)
+    (sc : ∀ g : Gb P A, Sane g → g.cpu.phase ≠ .halted → Sane (LeaveHalt.cleared g))
+    (f0 : UInt64) (s0 : Nat) (l : Final.L P A) (g0 : Gb P A) (q' : Quick) (g' : Gb P A)
+    (hx : Cases.InvX chunk Good Sane l) (hs : should_stop l.2.1 l.2.2 stop f0 s0 = false)
+    (hi : input.power = true) (hpw : l.2.1.powered = true) (hpl : plain l.2.1 input = true)
+    (hstall : ¬ l.2.1.stall > 0) (hph : l.2.1.cpu.phase ≠ .halted)
+    (hg0 : (if runnable l.2.1 then some l.2.1 else leave_halt l.2.1) = some g0)
+    (hqr : quick_run CaseBlock.blk l.1 g0 stop = (q', g'))
+    (hne : g'.counters.cycles = l.2.1.counters.cycles) :
+    Cases.InvX chunk Good Sane (q', g', l.2.2) ∧
+      (∀ K, 0 < K → Sim.iter (Final.ref input) K (real chunk q'.lag g', l.2.2) =
+        Sim.iter (Final.ref input) K (real chunk l.1.lag l.2.1, l.2.2)) ∧
+      g'.counters.ticks.toNat < stop.ticks.toNat := by
+  obtain ⟨q, gb, out⟩ := l
+  dsimp only at hx hs hpw hpl hstall hph hg0 hqr hne ⊢
+  obtain ⟨hrun, J0, hcy0, hit⟩ := start_j chunk E vs sc f0 s0 q gb g0 out hx hs hi hpw hpl hstall hph hg0
+  have hls := (ar_lim (s := stop.ticks) (e := q.next_event)).2
+  have hser := ser_of hs
+  unfold quick_run at hqr
+  dsimp only at hqr
+  have H : CaseRun.LoopHyps CaseBlock.blk stop (if stop.ticks < q.next_event then stop.ticks else q.next_event)
+      (decide (stop.pc ≤ 0xFFFF) || decide (stop.opcode ≤ 0xFF)) (m_ticks g0) (g0.ie &&& g0.iflag &&& 0x1F)
+      (J chunk Good Sane input out stop f0 (if stop.ticks < q.next_event then stop.ticks else q.next_event)
+        (m_ticks g0) (g0.ie &&& g0.iflag &&& 0x1F))
+      (fun q g => (real chunk q.lag g, out)) (Final.ref input)
+      (fun s => Final.refStop stop f0 s0 s = false) :=
+    { blk_step := fun _ _ _ _ _ hj hh hf hb hk => blk_step chunk E io hcs pl hi hls hser hj hh hf hb hk
+      cyc_step := fun _ _ _ _ _ hj hh hpo hq => cyc_step chunk E io hcs hi hls hj hh.1 hh.2.1 hpo hq
+      ref_step := fun _ _ _ _ _ hj _ hpo hq => ref_step chunk E hj hpo hq
+      clear := fun _ _ _ hj hp hh => clear_head chunk E hls hser hj hp hh }
+  have L := CaseRun.loop_sim CaseBlock.blk stop _ _ _ _ _ _ _ _ H
+    (cycles_to g0 (if stop.ticks < q.next_event then stop.ticks else q.next_event) stop) 0 q g0 J0
+    (run_phase hrun)
+  rw [hqr] at L
+  obtain ⟨jE, K, hcyK, hR, _, _⟩ := L
+  have hK : K = 0 := by
+    have e := congrArg UInt64.toNat hne
+    rw [hcyK, hcy0] at e
+    omega
+  subst hK
+  have hR' : (real chunk q'.lag g', out) = (real chunk q.lag g0, out) := hR
+  refine ⟨jE.x, fun K hK => by rw [hR']; exact hit K hK, ?_⟩
+  have et : g'.counters.ticks = gb.counters.ticks := by
+    have e := congrArg (fun s => s.1.counters.ticks) hR'
+    dsimp only at e
+    rw [Stop.real_ticks, Stop.real_ticks] at e
+    rw [e, g0_ticks hg0]
+  rw [et]; exact (CaseHalt.not_stopped hs).1
+
+/-- A step's `CaseOk` from a state with the same reference future. -/
+theorem caseOk_shift {chunk : Bool} {input : Input} {stop : Stop} {f0 : UInt64} {s0 : Nat}
+    {I : Final.L P A → Prop} {l : Final.L P A} {q1 : Quick} {g1 : Gb P A} {r : Final.L P A}
+    (h : Sound.CaseOk chunk input stop f0 s0 I (q1, g1, l.2.2) r)
+    (hit : ∀ K, 0 < K → Sim.iter (Final.ref input) K (real chunk q1.lag g1, l.2.2) =
+      Sim.iter (Final.ref input) K (real chunk l.1.lag l.2.1, l.2.2)) :
+    Sound.CaseOk chunk input stop f0 s0 I l r := by
+  obtain ⟨k, hk, hr, hb, hI⟩ := h
+  refine ⟨k, hk, ?_, ?_, hI⟩
+  · rw [hr]; exact hit k hk
+  · intro j h0 hj
+    rw [← hit j h0]
+    exact hb j h0 hj
+
 /-! ## All the cases -/
 
 /-- **`Assemble.CasesL` for `Cases.InvX`**: every kind of step, and the loop head. -/
 theorem casesL (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned Sane : Gb P A → Prop}
-    {Caught : P → Prop} (E : Cases.Env chunk input stop Good Idle Owned Sane) (BL : BehindCase.BodyLaws Good)
-    (io : CaseIo.IoLaws Good Idle Caught) (pl : CaseBlockW.PutLaws P) (sl : CaseStallDma.StallLaws Good Idle)
+    {Caught : P → Prop} (E : Cases.Env chunk input stop Good Idle Owned Sane) {Pre : Gb P A → Prop}
+    (BL : BehindCase.BodyLaws Good Pre)
+    (pre_ok : ∀ (g : Gb P A) (a : A) (ph : UInt8), Sane g → g.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18 →
+      Pre (Assembly.tail { g with apu := a, tick_phase := ph }))
+    (io : CaseIo.IoLaws Good Idle Caught) (hcs : ∀ g : Gb P A, Sane g → g.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18 → Caught g.ppu) (pl : CaseBlockW.PutLaws P) (sl : CaseStallDma.StallLaws Good Idle)
     (dl : CaseStallDma.DmaLaws Good Owned) (vs : ∀ p : P, PpuPort.set_vram p (PpuPort.vram p) = p)
     (sc : ∀ g : Gb P A, Sane g → g.cpu.phase ≠ .halted → Sane (LeaveHalt.cleared g))
     (peek : ∀ (p : P) (b : Bool) (a : UInt16), PpuPort.peek (DmaPpu.set_halted p b) a = PpuPort.peek p a)
@@ -1002,10 +1230,20 @@ theorem casesL (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned San
     | halted g h1 h2 h3 h4 h5 _ h7 =>
       exact Assemble.step_halted chunk E f0 s0 l g hl hs hlt h1 h2 h3 h4 h5 h7
     | run g0 q' g' h1 h2 h3 h4 h5 h6 h7 h8 =>
-      exact step_run chunk E io pl vs sc f0 s0 l g0 q' g' hl hs h1 h2 h3 h4 h5 h6 h7 h8
-    | behind h1 h2 h3 _ =>
-      obtain ⟨q, gb, out⟩ := l
-      exact BehindCase.case_behind chunk E BL f0 s0 q gb out hl hs h1 h2 h3
-    | whole => exact Assemble.step_whole chunk E f0 s0 l hl hs
+      exact step_run chunk E io hcs pl vs sc f0 s0 l g0 q' g' hl hs h1 h2 h3 h4 h5 h6 h7 h8
+    | behind q1 g1 hf h1 h2 h3 _ =>
+      cases hf with
+      | same =>
+        obtain ⟨q, gb, out⟩ := l
+        exact BehindCase.case_behind chunk E BL pre_ok f0 s0 q gb out hl (CaseHalt.not_stopped hs).1 h1 h2 h3
+      | run g0 _ _ a1 a2 a3 a4 a5 a6 a7 a8 =>
+        obtain ⟨hx', hit, hst'⟩ := fall_run chunk E io hcs pl vs sc f0 s0 l g0 q1 g1 hl hs a1 a2 a3 a4 a5 a6 a7 a8
+        exact caseOk_shift (BehindCase.case_behind chunk E BL pre_ok f0 s0 q1 g1 l.2.2 hx' hst' h1 h2 h3) hit
+    | whole q1 g1 hf =>
+      cases hf with
+      | same => exact Assemble.step_whole chunk E f0 s0 l hl (CaseHalt.not_stopped hs).1
+      | run g0 _ _ a1 a2 a3 a4 a5 a6 a7 a8 =>
+        obtain ⟨hx', hit, hst'⟩ := fall_run chunk E io hcs pl vs sc f0 s0 l g0 q1 g1 hl hs a1 a2 a3 a4 a5 a6 a7 a8
+        exact caseOk_shift (Assemble.step_whole chunk E f0 s0 (q1, g1, l.2.2) hx' hst') hit
 
 end Ratboy.Quick.AssembleRun

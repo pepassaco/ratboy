@@ -96,7 +96,9 @@ clock-run_t = record {
       (hardware now.args.gb.old.cart.mbc
           → (gb now.gb.old ≡ run_t now.i port timing apu_ops (gb now.args.gb.old))
               × hardware now.gb.old.cart.mbc)
-          × (now.out.old.want_video ≡ now.args.out.old.want_video);
+          × (now.out.old.want_video ≡ now.args.out.old.want_video)
+          × (now.gb.old.powered ≡ now.args.gb.old.powered)
+          × (now.out.old.serial ≡ now.args.out.old.serial);
 }
 
 -- `t_cycle`: the counter, then `i` of its ticks.
@@ -106,7 +108,9 @@ clock-t_cycle = record {
       (hardware now.args.gb.old.cart.mbc
           → (gb now.gb.old ≡ ticks_n now.i port timing apu_ops (counter_t (gb now.args.gb.old)))
               × hardware now.gb.old.cart.mbc)
-          × (now.out.old.want_video ≡ now.args.out.old.want_video);
+          × (now.out.old.want_video ≡ now.args.out.old.want_video)
+          × (now.gb.old.powered ≡ now.args.gb.old.powered)
+          × (now.out.old.serial ≡ now.args.out.old.serial);
 }
 
 -- The copies write one byte a turn, as far as both sides reach.

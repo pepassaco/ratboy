@@ -61,7 +61,7 @@ theorem Apu.WF_iter_tick {a : Apu} (w : a.WF) (n : Nat) : (iter Apu.tick n a).WF
 
 /-- What `behind.rt` calls: `Apu::run`. -/
 instance : Ratboy.Quick.Behind.QuickApu Apu :=
-  { (inferInstance : Ratboy.Gb.ClockApu Apu) with run := fun a n => a.run n.toNat }
+  { (inferInstance : Ratboy.Gb.ClockApu Apu) with run := fun a n => a.run n.toNat, wf := Apu.WF }
 
 /-- `BulkApu` restricted to the well-formed units. -/
 theorem Apu.bulk (a : Apu) (w : a.WF) (n : UInt64) :

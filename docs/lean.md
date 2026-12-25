@@ -17,7 +17,7 @@ checker, and an axiom audit printed by `lake build`.
 | OAM DMA, HDMA/GDMA, HALT, STOP and speed switch, the M-cycle order (`Gb/{Dma,Hdma,Speed,Clock}*.lean`) | written; agrees with `crates/gb` after every M-cycle on 3,000 programs (4.46 M M-cycles); theorems below ("DMA and the CPU pauses") |
 | Display unit, timing core and pixel FIFO (`RatboyModel/Ppu/`) | written; agrees with `crates/ppu` on 3,000 random operation streams and 15 test-ROM traces (about 280,000 trace lines, the whole saved state and the picture compared on each); theorems in "Display unit"; formal link in progress ("PPU link conventions") |
 | The whole machine (`Machine*.lean`): one `cycle` composed of all the parts | written; determinism, hard reset, save survival, key soundness, frame structure ("The whole machine"); whole-machine differential test: the whole 10,540-frame game movie and 21 test ROMs × 60 frames agree with `ratboy run --reference --dump` on every dump field ("The whole machine") |
-| Tie to the Rattle code | Two-sided (the Rattle contracts and the model both against one exported specification): **CPU, cartridge, timer and sound unit** ("The formal link", "Sound unit"); interrupt flags and the leaves of `crates/gb`; parts of the PPU (`Ppu/Link*.lean`: LY counter, interrupt events, palettes, LCD, sprites, OAM bug, pixel pipeline, renderer, state bytes, port methods) and of `crates/quick` (`Quick/`: timer, block, `behind`, `lib.rt` helpers). Model side only: **the whole machine**, `Machine.run` = the specification's cycle, power-up included (`Machine.Link.run_link`, "The formal link for `crates/gb`"); the Rattle M-cycle (`clock.rt`) and `Gb::cycle` carry `ensures machine` against the same specification (hand proofs in `crates/gb/proofs/{Machine,MCycle,Top}.antt`), the M-cycle where power comes back included. The PPU and APU enter the specification as operation dictionaries; the real PPU and APU are plugged in on the Lean side (`Machine.Link.Real.cycle_link_real`), still conditional on `Good` being kept by each PPU operation (`Laws`). The rest of `crates/` is related by testing |
+| Tie to the Rattle code | Two-sided (the Rattle contracts and the model both against one exported specification): **CPU, cartridge, timer and sound unit** ("The formal link", "Sound unit"); interrupt flags and the leaves of `crates/gb`; parts of the PPU (`Ppu/Link*.lean`: LY counter, interrupt events, palettes, LCD, sprites, OAM bug, pixel pipeline, renderer, state bytes, port methods) and of `crates/quick` (`Quick/`: timer, block, `behind`, `lib.rt` helpers). Model side only: **the whole machine**, `Machine.run` = the specification's cycle, power-up included (`Machine.Link.run_link`, "The formal link for `crates/gb`"); the Rattle M-cycle (`clock.rt`) and `Gb::cycle` carry `ensures machine` against the same specification (hand proofs in `crates/gb/proofs/{Machine,MCycle,Top}.antt`), the M-cycle where power comes back included. The PPU and APU enter the specification as operation dictionaries; the real PPU and APU are plugged in on the Lean side, for a whole drawing run from power-on with no open hypothesis but the clock's range (`Machine.Link.Real.run_link_from_power_on`). The rest of `crates/` is related by testing |
 
 A theorem proved here is a theorem about the Lean definitions. For the CPU it is also a theorem about
 the emulator's code ("The formal link"); for the other components it is not, yet.
@@ -826,9 +826,36 @@ links hold on states of `Good` below the clock room, not on every state, so the 
 run on the states that are `Good`, rendering, at clock `c` (every operation but the dot keeps them),
 and the functions that run a dot (`dot` up to `m_cycle`) are carried by hand with the clock budget
 (`Sim`; a cycle moves the clock by at most 16). `Ppu/FifoVideo.lean` shows the pipeline's state does
-not depend on the picture. The theorem is conditional on `Laws` (`Good` kept by each remaining
-operation; being proved), and on `Good` of the state it starts from and of the state a power-up
-leaves.
+not depend on the picture. `cycle_link_real` takes `Laws` (`Good` kept by each remaining operation)
+and `Good` of the state it starts from and of the state a power-up leaves; `Machine/ReachLink.lean`
+discharges them (`laws`, `write_law`, from `Ppu/Good{Write,Hdma,Oam,Flip}.lean`).
+
+**The whole run** (`Machine/ReachLink.lean`, namespace `Ratboy.Machine.Link.Real`):
+
+```lean
+theorem run_link_from_power_on (cart boot init config) (inputs : List Input)
+    (room : Reach.BOOT + 16 * inputs.length + 40 < ROOM) :
+    absGS (Machine.run (Gb.power_on cart boot init config) inputs) =
+      (inputs.foldl (fun m i => ((Machine.cycle m.1 i).1,
+          GbCycle.cycle portS coreS apuRustOps (upS (pressed m.1 i)) m.2 i.buttons.toNat i.power))
+        (power_on, absGS power_on)).2            -- power_on := Gb.power_on cart boot init config
+```
+
+For every cartridge, boot ROM, power-on data, configuration and input sequence, power cycles
+included, `Machine.run` with the display and sound units is the run of the exported specification on
+the chips' own specifications. The one hypothesis, `room`, keeps the display clock below 2^60
+(about 2^56 M-cycles). The specification's port renders; a headless console is
+`Ratboy.Machine.RenderFree.run_link_headless` (`Machine/RenderFreeLink.lean`, with `RenderFree.lean`):
+started with rendering off (or either setting), `Machine.run` agrees with the same specification fold
+on everything but the display unit's render switch and pixel pipeline (`coreView`), and its outputs
+are those of the drawing console; the hypothesis is the same `room`. No state outside the picture
+depends on `render`. In the model a power cycle turns rendering on again; the emulator applies the
+host's `want_video` at the start of every powered M-cycle (`clock.rt` `render_switch`). 
+`run_link_real` is the same from any state satisfying `Run`
+(`Reach.Inv`, `SerialBound`, `ReachRun.RunInv`, `Real.Inv`); `run_step` shows one cycle keeps it.
+`RunInv` (`ReachRun.lean`, kept by `ReachCycle.lean`) is the machine invariant behind `Ready`, what
+the display operations need of the state around them (`ReachReady.lean`, with `ReachStp`,
+`ReachYoung`, `ReachNear`, `ReachResume`, `ReachFrozen`, `ReachAck`, `ReachPowerUp`).
 On the Rattle side the M-cycle is linked: `clock.rt` and the functions it calls in `bus.rt`,
 `dma.rt`, `hdma.rt`, `speed.rt`, `joypad.rt` and `power.rt` carry `ensures machine`, and
 `Gb::cycle` carries it for a console that is powered (`machine`), stays off (`dark`) or powers up
@@ -866,9 +893,7 @@ outside the display and sound units, whose states after their own operations are
   moves the PPU's frame position while LCDC is not written: with `cycle_ticks` and
   `unit_vblank_once` they give "VBlank once every 17556 M-cycles at normal speed" for the whole
   machine.
-- `Good` kept by the remaining PPU operations (`Laws` of `cycle_link_real`), and the theorem over a
-  whole movie from power-on with the real chips.
-- `quick = cycle` (lean-qproof, next section).
+- `quick = cycle` has its own list (next section).
 
 ## quick = cycle (`RatboyModel/Quick/`)
 
@@ -913,6 +938,50 @@ theorem refLoop_of_loop (h : Sound q f stop) (l) (hl : q.Inv l) (fuel) (r)
 `quick_eq_cycle` (`Quick/Equiv.lean`) instantiates these with `f` = `Machine.cycle` at the run's
 input (state and serial output), `stop` = `should_stop` on the reference state, and `q.loop` =
 `run`'s loop.
+
+### The release theorem (`Quick/QuickThm.lean`, `Quick/QuickUnit.lean`)
+
+Axioms `propext` and `Quot.sound` (audit `RatboyCheck/AxiomsQuick.lean`).
+
+- `QuickThm.quick_eq_cycle_x` / `slow_of_quick_x`: the theorem above for any PPU and APU, as a
+  structure of quick's laws (`QuickThm.Hyps`: `Cases.Env`, `BodyLaws` with its premise `Pre` and
+  `pre_ok` (the premise holds on reachable consoles), `IoLaws` with `hcs` (reachable PPUs are
+  caught up), `PutLaws`, stall, DMA, VRAM store, serial, peek), from any start state whose first
+  `Gb::cycle` ends in the reference invariant. `quick_run` is lib.rt `run` (`Final.quick_run_model`
+  over `CaseBlock.blk`).
+- `QuickUnit.quick_eq_cycle` / `cycle_eq_quick`: the same for the real display unit (`Ppu.Unit`)
+  and sound unit (`Apu.Apu`), from `Gb::power_on` (= `Machine.power_on`) with the picture on or off
+  (`r`; off is headless), for any cartridge, boot ROM, input, `Stop` with `stop.ticks ≤ 2^58`, and
+  fuel.
+- `QuickUnit.quick_eq_cycle_sane` / `cycle_eq_quick_sane`: the corollary from any start state that
+  satisfies `SaneU`, with fewer than 2^58 ticks. `SaneU` is machine-link's `Reach.Sane`,
+  `Reach.FinOk` (the fetch boundary), lean-ppu's `Good`, lean-apu's `Apu.WF`, the LY event near at
+  double speed (`GoodLy.G 4`), run-thm's `ReachRun.RunInv`, and `Caught` (the display unit caught up
+  between M-cycles). Loading a savestate stays outside the theorems for v0.1.0.
+- Supporting files: `Machine/ReachApu.lean` (any invariant of the sound unit closed under its
+  console operations holds on every reachable console; `Apu.WF` is, `QuickUnit.apu_closed`),
+  `Quick/QuickPre.lean` (`pre_ok`: good-body's `Pre` from `Reach.Sane`, `RunInv` and the LY grade,
+  through run-thm's `ready_of`), `Quick/QuickStart.lean` (single speed after `Gb::power_on`).
+- Plugged in: the M-cycle body (good-body's `BodyLaws` with `Link.Real.Laws` from lcd-good's
+  `good_write` and good-dma's `good_enable_hdma`/`good_set_oam_dma`/`good_set_double_speed`), the
+  I/O laws (`GoodPpu.io_laws_good`), the register writes at power-on (`GoodPpu.write_law`), the bulk
+  APU run (`Apu.bulk`), `obs` (`GoodPpu.obs_laws_good`), bulk PPU (`GoodBulk.bulk'`), DMA
+  (`good_dma_write`), quiet (`Ppu.quiets`), `Good` and `RunInv` at the start.
+
+The theorems have no hypothesis besides `stop.ticks ≤ 2^58` (and, for the corollary, `SaneU` of
+the start state): every law quick needs of the display unit, the sound unit and the machine is proved
+for these units. The last pieces were run-thm's `ReachRun.cycle_keeps` (`Gb::cycle` keeps `Good`,
+the LY grade and `RunInv`, with `Good` at each of its T-cycle runs, `Reach.RunsGood`; picture on or
+off), caught-on's `GoodPpu.caught_start`, and machine-link's `Reach.cycle_caught`.
+
+**Both render settings, whole machine.** Next to the release theorem, the whole-machine link from
+power-on is stated for the drawing console (`Machine/ReachLink.lean`, `run_link_from_power_on`:
+`Machine.run` from `Gb::power_on` is the specification's run) and for the headless one
+(`Machine/RenderFreeLink.lean`, `run_link_headless r`: from `headless r` = `Gb::power_on` with the
+render switch set to `r`, the run agrees with the specification's on everything but the render switch
+and the pixel pipeline, and its outputs equal the drawing console's), for every input sequence the
+display clock has room for (`Reach.BOOT + 16 · inputs.length + 40 < ROOM`). `QuickUnit.start` is
+`headless r`, so `quick::run` = `slow_run` covers both settings too.
 
 ### The simulation relation
 
@@ -1091,24 +1160,10 @@ A difference the proofs found: `sync` owed the APU dots in STOP mode, when `dot`
     `complete_cpu`.
   - Also fixed: `plain` refuses `hdma.prefetched`/`short`/`no_irq`; `Stop::opcode` outside plain
     memory catches everything up before the peek.
-- **Open (the remaining gap):**
-  0. Assembled for `Cases.InvX` (`Assemble.lean`, `AssembleStall.lean`, `BehindCase.lean`): the loop
-     head (`obs_inv_x`), `skip`, `halted`, `whole`, `behind` (`case_behind`) and `stall`; `CasesL`
-     with `quick_eq_cycle_of_casesL`. Left: `dma` and `run`, then `CasesL` for the concrete PPU
-     (`Ppu.quick_laws`, lean-ppu's `Good`) and machine-link's `Reach.Sane`, stated from
-     `Machine.power_on` (render on or off) with a corollary for start states satisfying `Reach.Sane`.
-  1. The concrete `Inv` and the `Sim.Sound` cases not yet assembled:
-     - the block (lean-quick's `block_eq` as a sequence of plain steps);
-     - ROM, boot ROM and cartridge RAM accesses (`cart_sync`, `remap`), the VRAM write, IF and LY
-       reads;
-     - `skip_halt`/`skip_stall`, `halted_cycle`, `leave_halt`, `dma_cycle`, and `behind_cycle`.
-       For the last: `m_cycle_body` commutes with a lagging APU when `!touches_apu`, and with the
-       PPU's halt flag;
-     - the stop agreement and no overshoot;
-     - `IE & IF` agreement before `next_event` (lean-quick's `next_event_sound`) and the `if_until`
-       cache.
-  2. The PPU laws (`Assembly.Laws`, `QuietPpu`, LY, VRAM, OAM DMA) for the concrete
-     `Ratboy.Ppu.Ppu` (lean-ppu), and the picture (FIFO split invariance).
+- **Closed:** the model theorem is complete (see "The release theorem"): every case of `CasesL` is
+  assembled, and quick = cycle holds for the concrete display and sound units from power-on (picture
+  on or off) and from any `SaneU` start state, with no hypothesis left.
+- **Open:**
   3. The formal link of crates/quick to its Lean model. The plan is approved: AnTT specs, `ensures`,
      export, and Link files (`LinkBlock*.lean`, `BehindLink.lean`, `LinkLib.lean`).
 

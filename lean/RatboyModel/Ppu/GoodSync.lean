@@ -21,6 +21,8 @@ theorem tm_sync {c : UInt64} {B : Nat} {q : Core} (L : LI c B q) (hB : B ≤ q.c
   have hxs : stepN x = stepN q := by unfold stepN; rw [x6, e5]
   have hline : x.ly_time.toNat ≤ (x.evAt 3).toNat + 456 * stepN x := by
     rw [x4, e2, evAt_of_ev (x5.trans e4), hxs]; exact L.lyev
+  have hcy : (x.now.toNat : Int) - stepN x * x.cycles.toInt ≤ x.cc.toNat + 2 ^ 18 * stepN x := by
+    rw [x1, x2, x3, hxs, e6]; exact li_final_cyc L hds2 hly hev
   generalize hr : Render.update q c = r0 at hk h1 h2 h3 h4 h6 e2 e4 e5 e6 x1 x2 x3 x4 x5 x6
   rw [← x2] at h3 h4; rw [← x1] at h1 h2 h6 h4; rw [← x3] at e6; rw [← x4] at e2; rw [← x5] at e4
   rw [← x6] at e5
@@ -29,23 +31,25 @@ theorem tm_sync {c : UInt64} {B : Nat} {q : Core} (L : LI c B q) (hB : B ≤ q.c
   have hro := L.room
   have hsn := L.soon; have hbg := L.big
   refine ⟨by show x.cycles.toInt < 0; exact h3, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun i hi => ?_, ?_, hlyc, hsz, hline,
-    fun hd => ?_⟩
+    fun hd => ?_, hcy, fun hd => ?_⟩
   · show (x.now.toNat : Int) - stepN x * x.cycles.toInt ≤ x.cc.toNat + 2 ^ 20
     rw [hs, e6]; omega
   · show x.now.toNat ≤ x.cc.toNat + 8; rw [e6]; omega
   · show x.cc.toNat ≤ x.now.toNat + 2; rw [e6]; rcases hss with y | y <;> rw [y] at h2 <;> omega
-  · show x.cc.toNat < x.ly_time.toNat; rw [e6, e2]; omega
+  · show x.cc.toNat ≤ x.ly_time.toNat; rw [e6, e2]; omega
   · show x.now.toNat < x.ly_time.toNat; rw [e2]; omega
   · show x.ly_time.toNat ≤ x.cc.toNat + 456 * stepN x + 8; rw [e6, e2, hs]; omega
-  · show 12 ≤ x.ly_time.toNat; rw [e2]; exact hbg
+  · show 6 * CatchUp.stepN x ≤ x.ly_time.toNat; rw [hs, e2]; exact hbg
   · intro hd; show x.now.toNat % 2 = x.ly_time.toNat % 2
     rw [e2]; exact h6 (by rw [← e5]; exact hd)
-  · show x.cc.toNat < (x.evAt i).toNat ∧ x.now.toNat < (x.evAt i).toNat
-    rw [evAt_of_ev e4, e6]; have := hev i hi; exact ⟨by omega, by omega⟩
+  · show x.now.toNat ≤ (x.evAt i).toNat
+    rw [evAt_of_ev e4]; have := hev i hi; omega
   · intro _; show x.now.toNat ≤ x.cc.toNat + 8; rw [e6]; omega
   · have hq : q.ds = false := by rw [← e5]; exact hd
     have h1 : stepN q = 1 := by unfold stepN; rw [hq]; rfl
     have := L.soon1 hq
     show x.ly_time.toNat ≤ x.cc.toNat + 456 + 2; rw [e6, e2]; rw [h1] at hB; omega
+  · show x.cc.toNat % 2 = x.ly_time.toNat % 2
+    rw [e6, e2]; exact L.cpar (by rw [← e5]; exact hd)
 
 end Ratboy.Ppu.GoodDot

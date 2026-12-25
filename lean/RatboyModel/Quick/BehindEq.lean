@@ -731,6 +731,34 @@ theorem Ap_iter (n : Nat) (gb : Gb P A) :
     · simp only [Bool.false_eq_true, ↓reduceIte, h]; rfl
     · simp only [↓reduceIte, h]
 
+theorem ppu_dots_loop_apu (chunk : Bool) (fuel left : Nat) (g : Gb P A) :
+    (ppu_dots_loop chunk fuel left g).apu = g.apu := by
+  induction fuel generalizing left g with
+  | zero => rfl
+  | succ fuel ih =>
+    unfold ppu_dots_loop
+    split
+    · rfl
+    · rw [ih, (ppu_dot_keeps _).apu]
+
+theorem counters_sync_apu (n : Nat) (g : Gb P A) : (counters_sync n g).apu = g.apu := by
+  rw [← C_iter]
+  induction n generalizing g with
+  | zero => rfl
+  | succ n ih =>
+    show (iter C n (C g)).apu = _
+    rw [ih]; unfold C; split <;> rfl
+
+/-- The catch-up leaves the sound unit alone (`apu_flush` runs it). -/
+theorem sync_apu (chunk : Bool) (q : Lag) (g : Gb P A) : (sync chunk q g).2.apu = g.apu := by
+  unfold sync
+  dsimp only
+  split
+  · rfl
+  · show (ppu_dots chunk _ (counters_sync _ (cart_sync q g).2)).apu = _
+    rw [ppu_dots, ppu_dots_loop_apu, counters_sync_apu]
+    unfold cart_sync; dsimp only; split <;> rfl
+
 /-- Everything behind, caught up: `sync` then `apu_flush` (the order of `quick::settle`, whose
 `cart_sync` `sync` has already done). -/
 def flushed (chunk : Bool) (q : Lag) (gb : Gb P A) : Gb P A :=
@@ -747,17 +775,18 @@ theorem flushed_eq_run_t (chunk : Bool) (Good : Gb P A → Prop) (law : BulkPpu 
     (hc : gb.cart = iter Cart.Cart.tick
       (hits gb.tick_phase.toNat (q.cart_at.toNat - q.synced.toNat) 256) cart0)
     (howed : q.apu_owed.toNat + hits gb.tick_phase.toNat (n * ticks_per_t gb) 2 < 2 ^ 64)
-    (hroom : (DmaPpu.cc gb.ppu).toNat + 2 * (n * ticks_per_t gb) < ROOM) :
+    (hroom : (DmaPpu.cc gb.ppu).toNat + 2 * (n * ticks_per_t gb) < ROOM)
+    (hw : QuickApu.wf gb.apu) :
     flushed chunk q gb =
       run_t n { gb with counters := { gb.counters with ticks := q.synced }, cart := cart0,
                         apu := iter ClockApu.tick q.apu_owed.toNat gb.apu } := by
-  have flush : ∀ (l : Lag) (x : Gb P A),
+  have flush : ∀ (l : Lag) (x : Gb P A), QuickApu.wf x.apu →
       (apu_flush l x).2 = { x with apu := iter ClockApu.tick l.apu_owed.toNat x.apu } := by
-    intro l x
+    intro l x hx
     unfold apu_flush
     split
     · show ({ x with apu := QuickApu.run x.apu l.apu_owed } : Gb P A) = _
-      rw [apu]
+      rw [apu.run _ _ hx]
     · rename_i h
       have : l.apu_owed.toNat = 0 := by
         rw [gt_iff_lt, UInt64.lt_iff_toNat_lt, UInt64.toNat_zero] at h
@@ -765,10 +794,11 @@ theorem flushed_eq_run_t (chunk : Bool) (Good : Gb P A → Prop) (law : BulkPpu 
       rw [this]; rfl
   have hp : gb.tick_phase.toNat < 256 := gb.tick_phase.toNat_lt
   unfold flushed
+  rw [flush _ _ (by rw [sync_apu]; exact hw)]
   unfold sync
   dsimp only
   by_cases h : (gb.counters.ticks == q.synced) = true
-  · rw [if_pos h, flush]
+  · rw [if_pos h]
     have h' : gb.counters.ticks = q.synced := by simpa using h
     have len0 : n * ticks_per_t gb = 0 := by rw [← hlen, h']; omega
     have n0 : n = 0 := by
@@ -780,7 +810,7 @@ theorem flushed_eq_run_t (chunk : Bool) (Good : Gb P A → Prop) (law : BulkPpu 
     subst n0
     show _ = ({ gb with counters := { gb.counters with ticks := q.synced }, cart := cart0, apu := _ } : Gb P A)
     rw [← h', show cart0 = gb.cart from hc.symm]
-  rw [if_neg h, flush]
+  rw [if_neg h]
   generalize hlen' : (gb.counters.ticks - q.synced).toNat = len
   have hlen2 : len = n * ticks_per_t gb := by
     rw [← hlen', UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; omega), hlen]

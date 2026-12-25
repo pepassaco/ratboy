@@ -16,6 +16,17 @@ from Rattle.gb.specs.GbAbs use timer
 from Rattle.gb.specs.GbConsoleAbs use serial as console_serial
 from Rattle.quick.specs.QuickBehind use cart_ticks, serial_run
 from Rattle.cart.specs.CartAbs use cart, hardware
+from Rattle.quick.crate.given use quick_run-given
+from Rattle.quick.specs.QuickRun use sloop, rloop, run_in
+from Rattle.quick.specs.QuickStep use both
+from native.List use length as list_length
+from Rattle.quick.specs.QuickRun use qloop, run_cx, run_limit, quick_run as qrun_spec
+from Rattle.quick.specs.QuickLibStep use m_ticks, pending, cycles_to
+from Rattle.quick.specs.QuickAbs use qall, qstop
+from Rattle.gb.specs.GbMachineAbs use apu_ops as mapu
+from native.Bool use leb
+from std.Bool use ◌||◌
+from Prim.Native.Nat use ◌-◌
 
 from Rattle.quick.crate.given use behind-ppu_dots-given, behind-serial-given, behind-cart_sync-given
 from Rattle.quick.crate.given use block-commit-given, block-drive-given
@@ -38,6 +49,8 @@ behind-ppu_dots = record {
       (now.left ≤ now.args.n)
       × (now.gb.old.cart ≡ now.args.gb.old.cart)
       × (now.out.old.want_video ≡ now.args.out.old.want_video)
+      × (now.gb.old.powered ≡ now.args.gb.old.powered)
+      × (now.out.old.serial ≡ now.args.out.old.serial)
       × ((f : ℕ) × ((now.left ≤ f)
           × (sync_dots f mport mtiming now.args.out.old.want_video now.left (mgb now.gb.old)
               ≡ sync_dots now.args.n mport mtiming now.args.out.old.want_video now.args.n (mgb now.args.gb.old))));
@@ -107,14 +120,63 @@ block-drive = record {
       × (now.m.old.vram.new ≡ now.args.m.old.vram.new);
 }
 
+-- `run`'s loop: the rest of it is the specification's loop from the state after the first M-cycle.
 abbrev pub run {𝓁} : run-given {𝓁, _}
 run = record {
-  loop-guard = λ now. now.guard ≤ 18446744073709551615;
+  loop-guard = λ now.
+      (now.guard ≤ 18446744073709551615)
+      × (now.frame0 ≡ now.args.gb.old.counters.frames)
+      × (now.serial0 ≡ list_length now.args.out.old.serial)
+      × (now.out.old.want_video ≡ now.args.out.old.want_video)
+      × (now.gb.old.powered ≡ now.args.input.power)
+      × (hardware now.args.gb.old.cart.mbc →
+          (hardware now.gb.old.cart.mbc)
+          × (rloop mport mtiming mapu (λ x. x)
+                (run_in now.args.input.buttons now.args.input.power now.args.out.old.want_video
+                    (qstop now.args.stop) now.args.gb.old.counters.frames (list_length now.args.out.old.serial))
+                (18446744073709551615 - now.guard) now.out.old.serial
+                (both (qall now.q.old) (mgb now.gb.old))
+              ≡ rloop mport mtiming mapu (λ x. x)
+                (run_in now.args.input.buttons now.args.input.power now.args.out.old.want_video
+                    (qstop now.args.stop) now.args.gb.old.counters.frames (list_length now.args.out.old.serial))
+                18446744073709551615 now.out-initial.old.serial
+                (both (qall now.q-initial.old) (mgb now.gb-initial.old))));
   loop-guard-measure = λ now. 18446744073709551615 - now.guard;
 }
 
+-- `slow_run`'s loop, likewise.
 abbrev pub slow_run {𝓁} : slow_run-given {𝓁, _}
 slow_run = record {
-  loop-guard = λ now. now.guard ≤ 18446744073709551615;
+  loop-guard = λ now.
+      (now.guard ≤ 18446744073709551615)
+      × (now.frame0 ≡ now.args.gb.old.counters.frames)
+      × (now.serial0 ≡ list_length now.args.out.old.serial)
+      × (now.out.old.want_video ≡ now.args.out.old.want_video)
+      × (now.gb.old.powered ≡ now.args.input.power)
+      × (hardware now.args.gb.old.cart.mbc →
+          (hardware now.gb.old.cart.mbc)
+          × (sloop mport mtiming mapu (λ x. x)
+                (run_in now.args.input.buttons now.args.input.power now.args.out.old.want_video
+                    (qstop now.args.stop) now.args.gb.old.counters.frames (list_length now.args.out.old.serial))
+                (18446744073709551615 - now.guard) now.out.old.serial (mgb now.gb.old)
+              ≡ sloop mport mtiming mapu (λ x. x)
+                (run_in now.args.input.buttons now.args.input.power now.args.out.old.want_video
+                    (qstop now.args.stop) now.args.gb.old.counters.frames (list_length now.args.out.old.serial))
+                18446744073709551615 now.out-initial.old.serial (mgb now.gb-initial.old)));
   loop-guard-measure = λ now. 18446744073709551615 - now.guard;
+}
+
+-- `quick_run`'s passes: the rest of the loop is the specification's from where it stands.
+abbrev pub quick_run {𝓁} : quick_run-given {𝓁, _}
+quick_run = record {
+  loop-passes = λ now.
+      (now.limit ≡ run_limit (qall now.args.q.old) (qstop now.args.stop.now))
+      × (now.m ≡ m_ticks now.args.gb.old.double_speed)
+      × (now.pending ≡ pending now.args.gb.old.ie now.args.gb.old.iflag)
+      × (now.gb.old.powered ≡ now.args.gb.old.powered)
+      × (hardware now.args.gb.old.cart.mbc →
+          (hardware now.gb.old.cart.mbc)
+          × (qloop mport mtiming mapu (run_cx (qall now.args.q.old) (mgb now.args.gb.old) (qstop now.args.stop.now))
+                (now.passes-end - now.passes) now.passes (qall now.q.old) (mgb now.gb.old)
+              ≡ qrun_spec mport mtiming mapu (qall now.args.q.old) (mgb now.args.gb.old) (qstop now.args.stop.now)));
 }

@@ -128,7 +128,12 @@ impl Quick {
 }
 
 /// Whether the quick path can run this machine at all: no per-M-cycle audio.
-pub fn supported(_gb: &Gb, out: &Output) -> bool {
+pub fn supported(_gb: &Gb, out: &Output) -> bool
+    ensures {
+        (out.now.want_audio ≡ true → result ≡ false)
+        × (out.now.want_audio ≡ false → result ≡ true)
+    }
+{
     !out.want_audio
 }
 
@@ -144,7 +149,31 @@ pub fn near_oam(v: u16) -> bool
 }
 
 /// Runs `Gb::cycle(input, out)` until `stop` (see `Stop`), the quick way.
-pub fn run(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: Stop) {
+pub fn run(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: Stop)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (gb.old.powered ≡ false → input.power ≡ false) →
+            ((specs.qrun.run specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops
+                (λ g. g) out.old.want_audio
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.qabs.qall q.old) (specs.machineabs.gb gb.old) out.old.serial)
+            ≡ record { h = specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new); serial = out.new.serial; })
+            × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    // Power comes back on the first M-cycle: the chips the power-up leaves are some states.
+    ensures rise {
+        specs.cartabs.hardware gb.old.cart.mbc → gb.old.powered ≡ false → input.power ≡ true →
+            (p : specs.ppustate.PpuState) × (a : specs.apustate.ApuCore) ×
+            ((specs.qrun.run specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops
+                (λ g. specs.power.power_up g p a) out.old.want_audio
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.qabs.qall q.old) (specs.machineabs.gb gb.old) out.old.serial)
+            ≡ record { h = specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new); serial = out.new.serial; })
+            × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     if !supported(gb, out) {
         slow_run(gb, input, out, stop);
         return;
@@ -174,7 +203,30 @@ pub fn run(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: Sto
     settle(q, gb, out);
 }
 
-fn slow_run(gb: &mut Gb, input: Input, out: &mut Output, stop: Stop) {
+fn slow_run(gb: &mut Gb, input: Input, out: &mut Output, stop: Stop)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (gb.old.powered ≡ false → input.power ≡ false) →
+            ((specs.qrun.slow_run specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops
+                (λ g. g)
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.machineabs.gb gb.old) out.old.serial)
+            ≡ record { gb = specs.machineabs.gb gb.new; serial = out.new.serial; })
+            × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures rise {
+        specs.cartabs.hardware gb.old.cart.mbc → gb.old.powered ≡ false → input.power ≡ true →
+            (p : specs.ppustate.PpuState) × (a : specs.apustate.ApuCore) ×
+            ((specs.qrun.slow_run specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops
+                (λ g. specs.power.power_up g p a)
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.machineabs.gb gb.old) out.old.serial)
+            ≡ record { gb = specs.machineabs.gb gb.new; serial = out.new.serial; })
+            × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     let frame0 = gb.counters.frames;
     let serial0 = out.serial.len();
     gb.cycle(input, out);
@@ -253,6 +305,8 @@ fn catch_up(q: &mut Quick, gb: &mut Gb, out: &mut Output)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
 {
     q.stats.events = q.stats.events.wrapping_add(1);
     q.if_valid = false;
@@ -270,6 +324,8 @@ fn settle(q: &mut Quick, gb: &mut Gb, out: &mut Output)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
 {
     behind::sync(q, gb, out);
     behind::cart_sync(q, gb);
@@ -327,7 +383,37 @@ fn at_stop_pc(gb: &Gb, stop: &Stop) -> bool
 
 /// One step: a run of quick M-cycles, a jump over halted or stalled M-cycles, one M-cycle left
 /// behind (`body.rt`), or one whole `Gb::cycle`.
-fn step(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: &Stop) {
+fn step(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: &Stop)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc → (gb.old.powered ≡ false → input.power ≡ false) →
+            ((specs.qrun.step specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops
+                (λ g. g) out.old.want_video (specs.qabs.qall q.old) (specs.machineabs.gb gb.old)
+                input.buttons input.power (specs.qabs.qstop stop.now)).h
+            ≡ specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new))
+            × (out.new.serial ≡ specs.busmachine.sent_after out.old.serial
+                (specs.qrun.step specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops
+                    (λ g. g) out.old.want_video (specs.qabs.qall q.old) (specs.machineabs.gb gb.old)
+                    input.buttons input.power (specs.qabs.qstop stop.now)).sent)
+            × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    // Power comes back: the chips the power-up leaves are some states, as `Gb::cycle` has them.
+    ensures rise {
+        specs.cartabs.hardware gb.old.cart.mbc → gb.old.powered ≡ false → input.power ≡ true →
+            (p : specs.ppustate.PpuState) × (a : specs.apustate.ApuCore) ×
+            ((specs.qrun.step specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops
+                (λ g. specs.power.power_up g p a) out.old.want_video (specs.qabs.qall q.old)
+                (specs.machineabs.gb gb.old) input.buttons input.power (specs.qabs.qstop stop.now)).h
+            ≡ specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new))
+            × (out.new.serial ≡ specs.busmachine.sent_after out.old.serial
+                (specs.qrun.step specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops
+                    (λ g. specs.power.power_up g p a) out.old.want_video (specs.qabs.qall q.old)
+                    (specs.machineabs.gb gb.old) input.buttons input.power
+                    (specs.qabs.qstop stop.now)).sent)
+            × (specs.cartabs.hardware gb.new.cart.mbc)
+    }
+    ensures line { gb.new.powered ≡ input.power }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+{
     if input.power && gb.powered && gb.dma.running && plain_but_dma(gb, input) && dma_cycle(gb) {
         q.stats.quick = q.stats.quick.wrapping_add(1);
         return;
@@ -340,7 +426,7 @@ fn step(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: &Stop)
                 q.stats.skipped = q.stats.skipped.wrapping_add(gb.counters.cycles.wrapping_sub(c0));
                 return;
             }
-        } else if gb.cpu.phase == Phase::Halted {
+        } else if matches!(gb.cpu.phase, Phase::Halted) {
             if skip_halt(gb, q.next_event, stop) {
                 q.stats.skips = q.stats.skips.wrapping_add(1);
                 q.stats.skipped = q.stats.skipped.wrapping_add(gb.counters.cycles.wrapping_sub(c0));
@@ -384,13 +470,25 @@ fn step(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: &Stop)
 /// M-cycle while its dots run, so when the M-cycle changes it (HALT or a speed switch's pause
 /// beginning or ending) they run here, before `m_cycle_tail` sets the new one. With OAM DMA
 /// running, the sprite scan reads the flag (fifo/line.rt `add_object`).
-fn behind_cycle(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
-    q.if_valid = false;
-    behind::sync(q, gb, out);
-    behind::cart_sync(q, gb);
-    if touches_apu(gb) {
-        behind::apu_flush(q, gb);
+fn behind_cycle(q: &mut Quick, gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.qstep.behind_cycle specs.machineabs.port specs.machineabs.timing
+                specs.machineabs.apu_ops out.old.want_video (specs.qabs.qall q.old)
+                (specs.machineabs.gb gb.old)
+            ≡ specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new))
     }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            out.new.serial ≡ specs.busmachine.sent_after out.old.serial
+                (specs.qrun.behind_sent specs.machineabs.port specs.machineabs.timing out.old.want_video
+                    (specs.qabs.qall q.old) (specs.machineabs.gb gb.old))
+    }
+{
+    behind_flush(q, gb, out);
     // Only a write can switch banks (cartridge registers, SVBK, FF50).
     let wrote = match gb.cpu.next {
         Access::Write(_, _) => gb.stall == 0,
@@ -401,17 +499,110 @@ fn behind_cycle(q: &mut Quick, gb: &mut Gb, out: &mut Output) {
     let held = clock::held(gb);
     gb.ppu.set_halted(held);
     if clock::m_cycle_body(gb, out) {
-        gb.counters.ticks = gb.counters.ticks.wrapping_add(m_ticks(gb));
-        if clock::held(gb) != held {
-            behind::sync(q, gb, out);
-        }
-        clock::m_cycle_tail(gb, out);
-        q.next_event = behind::next_event(gb, q);
-        if wrote {
-            remap(q, gb);
-        }
+        behind_finish(q, gb, out, held, wrote);
         return;
     }
+    behind_serve(q, gb, out);
+}
+
+/// Everything to this M-cycle's access, the APU only if the M-cycle may touch it.
+fn behind_flush(q: &mut Quick, gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.qstep.flushed_if
+                (specs.qstep.touches (specs.qstep.caught specs.machineabs.port specs.machineabs.timing
+                    out.old.want_video (specs.qabs.qall q.old) (specs.machineabs.gb gb.old)).gb)
+                (specs.qstep.caught specs.machineabs.port specs.machineabs.timing
+                    out.old.want_video (specs.qabs.qall q.old) (specs.machineabs.gb gb.old))
+            ≡ specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new))
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
+{
+    q.if_valid = false;
+    behind::sync(q, gb, out);
+    behind::cart_sync(q, gb);
+    if touches_apu(gb) {
+        behind::apu_flush(q, gb);
+    }
+}
+
+/// The rest of an M-cycle whose body ran: its ticks, the dots if it changed whether the CPU is
+/// held (`held` is that before the body), the tail, the next event and the map (if it `wrote`).
+fn behind_finish(q: &mut Quick, gb: &mut Gb, out: &mut Output, held: bool, wrote: bool)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.qstep.finished specs.machineabs.port wrote
+                (specs.qstep.caught_up specs.machineabs.port specs.machineabs.timing
+                    out.old.want_video held
+                    (specs.qstep.both (specs.qabs.qall q.old)
+                        (specs.qstep.ticked_m (specs.machineabs.gb gb.old))))
+            ≡ specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new))
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
+{
+    gb.counters.ticks = gb.counters.ticks.wrapping_add(m_ticks(gb));
+    catch_if_changed(q, gb, out, held);
+    clock::m_cycle_tail(gb, out);
+    requeue(q, gb, wrote);
+}
+
+/// The dots run now if whether the CPU is held is no longer `held`.
+fn catch_if_changed(q: &mut Quick, gb: &mut Gb, out: &mut Output, held: bool)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.qstep.caught_up specs.machineabs.port specs.machineabs.timing
+                out.old.want_video held (specs.qstep.both (specs.qabs.qall q.old) (specs.machineabs.gb gb.old))
+            ≡ specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new))
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
+{
+    if clock::held(gb) != held {
+        behind::sync(q, gb, out);
+    }
+}
+
+/// The next event after an M-cycle, and the map again if it wrote.
+fn requeue(q: &mut Quick, gb: &Gb, wrote: bool)
+    ensures machine {
+        specs.cartabs.hardware gb.now.cart.mbc →
+            (specs.qstep.both
+                (specs.qstep.banked wrote
+                    (record (specs.qabs.qall q.old) {
+                        next_event = specs.qstep.next_for (specs.qabs.qall q.old)
+                            (specs.machineabs.gb gb.now) })
+                    (specs.machineabs.gb gb.now))
+                (specs.machineabs.gb gb.now)
+            ≡ specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.now))
+    }
+{
+    q.next_event = behind::next_event(gb, q);
+    if wrote {
+        remap(q, gb);
+    }
+}
+
+/// The rest of an M-cycle that is an HDMA/GDMA service.
+fn behind_serve(q: &mut Quick, gb: &mut Gb, out: &mut Output)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.qstep.served specs.machineabs.port specs.machineabs.timing
+                specs.machineabs.apu_ops (specs.qstep.both (specs.qabs.qall q.old) (specs.machineabs.gb gb.old))
+            ≡ specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new))
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
+{
     behind::apu_flush(q, gb);
     clock::m_cycle_hdma(gb, out);
     clock::m_cycle_tail(gb, out);
@@ -555,6 +746,16 @@ fn halted_cycle(gb: &mut Gb) -> bool
             dma = gb.new.dma; cpu = gb.new.cpu; ppu = gb.new.ppu;
         })
     }
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+        (specs.gbstep.halted_cycle_g specs.machineabs.port specs.machineabs.timing
+            (specs.machineabs.gb gb.old)
+            ≡ record { ok = result; gb = specs.machineabs.gb gb.new; })
+    }
+    ensures hw {
+        specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc
+    }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let pending = gb.ie & gb.iflag & 0x1F;
     if gb.hdma.no_irq || (!gb.config.is_cgb() && pending != 0) || !matches!(gb.cpu.next, Access::Idle) {
@@ -593,6 +794,15 @@ fn leave_halt(gb: &mut Gb) -> bool
         }
     }
     ensures { gb.new ≡ record gb.old { hdma = gb.new.hdma; halt_cycles = gb.new.halt_cycles; dma = gb.new.dma } }
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+        (specs.gbstep.leave_halt_g (specs.machineabs.gb gb.old)
+            ≡ record { ok = result; gb = specs.machineabs.gb gb.new; })
+    }
+    ensures hw {
+        specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc
+    }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let p = gb.cpu.phase;
     let running = matches!(p, Phase::Fetch | Phase::Exec) || (matches!(p, Phase::Interrupt) && gb.cpu.step < 4);
@@ -660,6 +870,15 @@ fn skip_halt(gb: &mut Gb, until: u64, stop: &Stop) -> bool
         × (gb.new ≡ record gb.old { counters = gb.new.counters; halt_cycles = gb.new.halt_cycles })
     }
     ensures kept { result ≡ false → gb.new ≡ gb.old }
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+        (specs.gbstep.skip_halt_g (specs.machineabs.gb gb.old) until (specs.qabs.qstop stop.now)
+            ≡ record { ok = result; gb = specs.machineabs.gb gb.new; })
+    }
+    ensures hw {
+        specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc
+    }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     if !gb.hdma.was_halted || !gb.dma.halted_before || gb.ie & gb.iflag & 0x1F != 0 {
         return false;
@@ -693,6 +912,15 @@ fn skip_stall(gb: &mut Gb, until: u64, stop: &Stop) -> bool
         × (gb.new ≡ record gb.old { counters = gb.new.counters; stall = gb.new.stall })
     }
     ensures kept { result ≡ false → gb.new ≡ gb.old }
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+        (specs.gbstep.skip_stall_g (specs.machineabs.gb gb.old) until (specs.qabs.qstop stop.now)
+            ≡ record { ok = result; gb = specs.machineabs.gb gb.new; })
+    }
+    ensures hw {
+        specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc
+    }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     if matches!(gb.cpu.phase, Phase::Halted) || gb.hdma.was_halted || gb.dma.halted_before {
         return false;
@@ -712,7 +940,16 @@ fn skip_stall(gb: &mut Gb, until: u64, stop: &Stop) -> bool
 
 /// Quick M-cycles while they last: until the next event or stop, an access that is not plain
 /// memory, or the CPU leaving Fetch/Exec (HALT, STOP).
-fn quick_run(q: &mut Quick, gb: &mut Gb, stop: &Stop) {
+fn quick_run(q: &mut Quick, gb: &mut Gb, stop: &Stop)
+    ensures machine {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            (specs.qrun.quick_run specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops
+                (specs.qabs.qall q.old) (specs.machineabs.gb gb.old) (specs.qabs.qstop stop.now)
+            ≡ specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new))
+    }
+    ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+{
     q.stats.runs = q.stats.runs.wrapping_add(1);
     let mut limit = q.next_event;
     if stop.ticks < limit {
@@ -731,7 +968,7 @@ fn quick_run(q: &mut Quick, gb: &mut Gb, stop: &Stop) {
         if !(gb.counters.ticks < limit && gb.counters.cycles < stop.cycles) {
             break;
         }
-        if gb.cpu.phase == Phase::Fetch {
+        if matches!(gb.cpu.phase, Phase::Fetch) {
             // A peek elsewhere than plain memory needs everything caught up: `run` does that.
             if look && passes > 0 && stop.opcode <= 0xFF && !plain_pc(gb.cpu.pc) {
                 return;
@@ -752,7 +989,7 @@ fn quick_run(q: &mut Quick, gb: &mut Gb, stop: &Stop) {
             return;
         }
         let p = gb.cpu.phase;
-        if p != Phase::Fetch && p != Phase::Exec && p != Phase::Interrupt {
+        if !matches!(p, Phase::Fetch | Phase::Exec | Phase::Interrupt) {
             return;
         }
     }
@@ -773,6 +1010,7 @@ fn quick_read(q: &mut Quick, gb: &mut Gb, a: u16) -> Option<u8>
     ensures frame {
         q.new ≡ record q.old { cart_at = q.new.cart_at; if_until = q.new.if_until; if_valid = q.new.if_valid }
     }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     if a < 0x8000 {
         if q.boot {
@@ -820,6 +1058,7 @@ fn quick_write(q: &mut Quick, gb: &mut Gb, a: u16, v: u8) -> bool
             wram_hi = q.new.wram_hi; boot = q.new.boot;
         }
     }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     if a >= 0xC000 && a < 0xFE00 {
         let i = wram_at(q, a);
@@ -872,6 +1111,7 @@ fn quick_cycle(q: &mut Quick, gb: &mut Gb, m: u64) -> bool
             if_until = q.new.if_until; if_valid = q.new.if_valid;
         }
     }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let phase = gb.cpu.phase;
     let fetch = matches!(phase, Phase::Fetch);
@@ -949,6 +1189,7 @@ fn complete(gb: &mut Gb, data: u8)
             specs.machineabs.timing (specs.machineabs.gb gb.old) «data»
     }
     ensures kept { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let halt_check = matches!(gb.cpu.phase, Phase::Exec) && gb.cpu.opcode == 0x76 && gb.cpu.step == 1;
     if halt_check {
@@ -1107,6 +1348,7 @@ fn dma_cycle(gb: &mut Gb) -> bool
             ≡ record { ok = result; gb = specs.machineabs.gb gb.new; })
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let d = gb.dma;
     if d.start_pos != 0 || d.pos >= 159 || matches!(d.src, gb::dma::DmaSrc::Sram) || !runnable(gb) || gb.stall != 0 || gb.ppu.render {

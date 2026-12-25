@@ -91,7 +91,7 @@ structure G (C : Nat) (q : Core) : Prop where
   lo : -(2 ^ 30) ≤ q.cycles.toInt
   sync : q.ev_ly = q.ly_time
   ly : q.ly.toNat < 154
-  big : 12 ≤ q.ly_time.toNat
+  big : 6 * CatchUp.stepN q ≤ q.ly_time.toNat
   par : q.ds = true → q.now.toNat % 2 = q.ly_time.toNat % 2
   le : q.now.toNat ≤ q.ly_time.toNat
   far : q.ly_time.toNat ≤ q.now.toNat + 1000
@@ -179,7 +179,7 @@ theorem g_mem {C : Nat} {q : Core} (h : G C q) (idx : Nat) (t : UInt64) (hidx : 
     rw [hn]; generalize stepN q * budget q t = m at hb1 hb2 ⊢; omega_c
   have K : Loc r t :=
     ⟨⟨⟨by rw [eR]; exact h.r717, by rw [eT]; omega_c, by rw [eT]; omega_c, by rw [eL]; exact h.ly,
-      by rw [eT]; exact h.big, by rw [eT]; omega_c⟩, hbnd, hneg, hlor, by rw [hs]; exact hnr.2, by omega_c,
+      by rw [hs, eT]; exact h.big, by rw [eT]; omega_c⟩, hbnd, hneg, hlor, by rw [hs]; exact hnr.2, by omega_c,
       by rw [eE]; exact h.sz⟩, by rw [eL]; exact h.ly, by rw [evAt_of_ev eE, eC]; exact h.lyc,
       fun e => by rw [eT, hs]; exact hlyev (by rw [← evAt_of_ev eE]; exact e)⟩
   obtain ⟨S1, S2, S3, S4⟩ := evs_loc r idx t K hidx (by rw [evAt_of_ev eE]; exact hev) (by rw [eT]; exact hf')
@@ -202,7 +202,7 @@ theorem g_mem {C : Nat} {q : Core} (h : G C q) (idx : Nat) (t : UInt64) (hidx : 
       · exact Or.inr (x.trans (evAt_of_ev eE i))
   generalize mem_event r idx t = q' at S1 S2 S3 S4 S5 n' cy' b' r' l' t' y' d' hs' hall ⊢
   refine ⟨⟨by rw [r', eR]; exact h.r717, b', by rw [cy']; exact hneg, by rw [cy']; exact hlor,
-    by rw [y', t', eY, eT]; exact h.sync, by rw [l', eL]; exact h.ly, by rw [t', eT]; exact h.big, fun hd => ?_,
+    by rw [y', t', eY, eT]; exact h.sync, by rw [l', eL]; exact h.ly, by rw [hs', t', eT]; exact h.big, fun hd => ?_,
     by rw [n', t', eT]; omega_c, by rw [n', t', eT]; omega_c, by rw [t', eT]; exact htop, hroom, S4, S3,
     ?_, fun i hi => ?_⟩, by rw [t', eT], hs', hall, S2⟩
   · rw [d', eD] at hd

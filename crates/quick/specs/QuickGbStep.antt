@@ -1,0 +1,164 @@
+-- The jumps of the quick loop over the whole console's record (crates/quick/src/lib.rt
+-- `skip_halt`, `skip_stall`, `halted_cycle`, `leave_halt`, and block.rt `run`, derived from
+-- Gambatte-Speedrun r717 libgambatte/src/memory.cpp). SPDX-License-Identifier: GPL-2.0-only.
+--
+-- Each answers the console after the call, so that lib.rt `step` composes as an equality of
+-- whole states.
+
+from Prim.Native.Nat use ℕ, ◌-◌
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use []
+from Rattle.cpu.specs.Step use is_fetch, is_halted
+from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.gb.specs.GbClock use held_g
+from Rattle.gb.specs.GbMachine use GbCore, GbPpuCore, GbPpuPort
+from Rattle.ppu.specs.PpuLcd use vram_index
+from Rattle.ppu.specs.PpuPort use ppu_hdma_enabled
+from Rattle.ppu.specs.PpuState use PpuState
+from Rattle.quick.specs.QuickBlock use BMem
+from Rattle.quick.specs.QuickBlockRun use RunCtx, RunSt, added_to, entered, left_of, pick
+from Rattle.quick.specs.QuickLib use vram_until, wake
+from Rattle.quick.specs.QuickLibStep use
+    LeaveHalt, cycles_to, halted_hdma, halted_refused, leave_halt, pending, sat32, skipped_cycles,
+    skipped_halt, skipped_ticks, stall_n
+from Rattle.quick.specs.QuickMachine use Taken, complete, ticked, untaken
+from Rattle.quick.specs.QuickStep use QAll, QStop
+
+-- M-cycles until the stop or `until`.
+abbrev pub jump_length : GbCore PpuState ApuCore → ℕ → QStop → ℕ
+jump_length g deadline stop =
+    cycles_to g.counters.ticks g.counters.cycles g.double_speed deadline stop.ticks stop.cycles
+
+abbrev pub jumped_counters : GbCore PpuState ApuCore → ℕ → GbCore PpuState ApuCore
+jumped_counters g n =
+    record g {
+        counters = record g.counters {
+            cycles = skipped_cycles g.counters.cycles n;
+            ticks = skipped_ticks g.counters.ticks n g.double_speed;
+        };
+    }
+
+-- ---- `skip_halt` ----
+
+abbrev pub halt_jumped : GbCore PpuState ApuCore → ℕ → Taken PpuState ApuCore
+halt_jumped g n =
+    cond (eqb n 0) (untaken g)
+        (record {
+            ok = true;
+            gb = record (jumped_counters g n) { halt_cycles = skipped_halt g.halt_cycles n };
+        })
+
+abbrev pub skip_halt_g : GbCore PpuState ApuCore → ℕ → QStop → Taken PpuState ApuCore
+skip_halt_g g deadline stop =
+    cond (not g.hdma.was_halted || not g.dma.halted_before || not (eqb (pending g.ie g.iflag) 0))
+        (untaken g)
+        (halt_jumped g (jump_length g deadline stop))
+
+-- ---- `skip_stall` ----
+
+abbrev pub stall_jumped : GbCore PpuState ApuCore → ℕ → Taken PpuState ApuCore
+stall_jumped g n =
+    cond (eqb n 0) (untaken g)
+        (record { ok = true; gb = record (jumped_counters g n) { stall = g.stall - n }; })
+
+abbrev pub skip_stall_g : GbCore PpuState ApuCore → ℕ → QStop → Taken PpuState ApuCore
+skip_stall_g g deadline stop =
+    cond (is_halted g.cpu.phase || g.hdma.was_halted || g.dma.halted_before) (untaken g)
+        (stall_jumped g (stall_n (jump_length g deadline stop) g.stall))
+
+-- ---- `halted_cycle` ----
+
+-- One M-cycle counted, and what `hdma::track_halt`, `dmg_early_wake` and `dma::begin` note.
+abbrev pub halt_noted : GbCore PpuState ApuCore → GbCore PpuState ApuCore
+halt_noted g =
+    record g {
+        counters = record g.counters { cycles = skipped_cycles g.counters.cycles 1 };
+        hdma = halted_hdma g.hdma;
+        halt_cycles = sat32 g.halt_cycles 1;
+        dma = record g.dma { halted_before = true };
+    }
+
+-- `m_cycle_tail`: the PPU learns the halt.
+abbrev pub ppu_told : GbPpuPort PpuState → GbCore PpuState ApuCore → GbCore PpuState ApuCore
+ppu_told port g = record g { ppu = port.set_halted g.ppu (held_g g) }
+
+abbrev pub halted_done : GbPpuPort PpuState → GbPpuCore PpuState → GbCore PpuState ApuCore
+    → Taken PpuState ApuCore
+halted_done port core g =
+    record { ok = true; gb = ticked (ppu_told port (complete port core (halt_noted g) 255)); }
+
+abbrev pub halted_cycle_g : GbPpuPort PpuState → GbPpuCore PpuState → GbCore PpuState ApuCore
+    → Taken PpuState ApuCore
+halted_cycle_g port core g =
+    cond (halted_refused g.hdma.no_irq g.config.cgb (pending g.ie g.iflag) g.cpu.next) (untaken g)
+        (halted_done port core g)
+
+-- ---- `leave_halt` ----
+
+abbrev pub left_halt : GbCore PpuState ApuCore → LeaveHalt → Taken PpuState ApuCore
+left_halt g r =
+    record {
+        ok = r.ok;
+        gb = record g { hdma = r.hdma; halt_cycles = r.halt_cycles; dma = r.dma };
+    }
+
+abbrev pub leave_halt_g : GbCore PpuState ApuCore → Taken PpuState ApuCore
+leave_halt_g g =
+    left_halt g
+        (leave_halt g.cpu.phase g.cpu.step (held_g g) g.hdma (ppu_hdma_enabled g.ppu.core)
+            g.halt_cycles g.dma)
+
+-- ---- block.rt `run` ----
+
+pub record BlkRun : Type 0 where
+  pub cycles : ℕ
+  pub gb : GbCore PpuState ApuCore
+
+abbrev pub blk_vram_until : QAll → GbCore PpuState ApuCore → ℕ
+blk_vram_until q g =
+    vram_until q.synced g.tick_phase g.ppu.render g.ppu.core.lcdc g.ppu.core.ly g.ppu.core.ly_time
+        g.ppu.core.cc g.ppu.core.ds (wake g.ppu.core.now g.ppu.core.cycles g.ppu.core.ds)
+
+abbrev pub blk_ctx : QAll → GbCore PpuState ApuCore → ℕ → ℕ → ℕ → ℕ → Bool → RunCtx
+blk_ctx q g mt limit room irqs single = record {
+  mt = mt; limit = limit; room = room; pending = irqs; single = single; dmg = not g.config.cgb;
+  vram_until = blk_vram_until q g;
+}
+
+abbrev pub blk_mem : QAll → GbCore PpuState ApuCore → BMem
+blk_mem q g = record {
+  rom = g.cart.rom; rom_lo = q.rom_lo; rom_hi = q.rom_hi; boot = cond q.boot g.boot [];
+  boot_split = ltb 256 (length g.boot); wram = g.wram; wram_hi = q.wram_hi; hram = g.hram;
+  vram = g.ppu.core.vram; vram_base = vram_index g.ppu.core 32768; ie = g.ie;
+}
+
+abbrev pub blk_st : QAll → GbCore PpuState ApuCore → RunSt
+blk_st q g = record {
+  cpu = g.cpu; mem = blk_mem q g; ticks = g.counters.ticks; cycles = 0; count = 0;
+}
+
+-- The console as a run that ended in `s` leaves it.
+abbrev pub blk_left : GbCore PpuState ApuCore → RunSt → GbCore PpuState ApuCore
+blk_left g s =
+    record g {
+        cpu = left_of s.count s.cpu;
+        wram = s.mem.wram;
+        hram = s.mem.hram;
+        ppu = record g.ppu { core = record g.ppu.core { vram = s.mem.vram } };
+        counters = record g.counters {
+            ticks = pick s.count s.ticks g.counters.ticks;
+            cycles = added_to s.count g.counters.cycles s.cycles;
+            instructions = added_to s.count g.counters.instructions s.count;
+        };
+    }
+
+abbrev pub blk_done : GbCore PpuState ApuCore → RunSt → BlkRun
+blk_done g s = record { cycles = s.cycles; gb = blk_left g s; }
+
+abbrev pub blk_run_g : QAll → GbCore PpuState ApuCore → ℕ → ℕ → ℕ → ℕ → Bool → BlkRun
+blk_run_g q g mt limit room irqs single =
+    blk_done g
+        (entered (not g.cpu.halt_bug && is_fetch g.cpu.phase)
+            (blk_ctx q g mt limit room irqs single) (blk_st q g))

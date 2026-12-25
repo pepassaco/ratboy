@@ -7,12 +7,16 @@ import RatboyModel.Spec.QuickSync
 import RatboyModel.Apu.LinkRun
 import RatboyModel.Apu.Invariant
 import RatboyModel.Ppu.QuickAssembly
+import RatboyModel.Quick.BehindEq
+import RatboyModel.Ppu.GoodBulk
+import RatboyModel.Ppu.GoodLink
 /-! The model of `behind.rt` `after_dot`, `ppu_dots` and `sync` is the specification the Rattle
 code is proved equal to (`crates/quick/specs/QuickSync.antt`).
 
 The display unit's dot is related to the specification's only on good states
 (`Machine/LinkPpuReal.lean`), so `ppu_dots` and `sync` take it as a hypothesis at the states the
-loop runs a dot from (`Dots`). -/
+loop runs a dot from (`Dots`).
+`sync_absU_of` gets that from the display unit's invariant `GoodPpu.Good`. -/
 
 namespace Ratboy.Quick.Behind
 
@@ -506,5 +510,153 @@ theorem apu_flush_abs (q : Lag) (gb : Gb Ppu.Unit Ratboy.Apu.Apu) :
   · rw [if_pos h, decide_eq_true h]
     exact Ratboy.Apu.apu_run_eq gb.apu q.apu_owed.toNat q.apu_owed.toNat_lt
   · rw [if_neg h, decide_eq_false h]
+
+/-! ## `Dots` from the display unit's invariant -/
+
+/-- A skip moves the clocks only, so the dot from the skipped state is the specification's. -/
+theorem dot_skip_ok (u : Ppu.Unit) (s : UInt64) (g : GoodPpu.Good u) (room : u.ppu.cc.toNat < ROOM) :
+    DotOk (QuickPpu.skip u s) := by
+  have ok := GoodPpu.good_lcdOk u g room
+  have ok' : LinkLcdOk.LcdOk (QuickPpu.skip u s).ppu.toCore :=
+    ⟨ok.bnd.congr rfl rfl rfl rfl rfl rfl rfl, ok.ly, ok.lt⟩
+  show toPpu (DmaPpu.dot _) = _
+  generalize QuickPpu.skip u s = w at ok' ⊢
+  have e : (DmaPpu.dot w).ppu = (Ratboy.Ppu.Ppu.dot w.ppu Real.noVideo).1 :=
+    FifoVideo.ppu_dot_fifo w.video Real.noVideo w.ppu
+  obtain ⟨a, b, _, d⟩ := LinkLcdOk.dot_ok w.ppu Real.noVideo ok'
+  rw [← e] at a b d
+  have av : Ratboy.Ppu.PortLink.absVideo Real.noVideo = Real.blank := rfl
+  rw [av] at b
+  show ({ core := Ratboy.Ppu.PortLink.absCore (DmaPpu.dot w).ppu.toCore,
+          render := (DmaPpu.dot w).ppu.render,
+          fifo := Ratboy.Ppu.PortLink.absFifo (DmaPpu.dot w).ppu.fifo } : PpuState.PpuState) = _
+  rw [a, b, d]
+  rfl
+
+/-- The loop of `ppu_dots` on a good console with room on the display clock runs only dots that
+are the specification's. -/
+theorem dots_of_good (chunk : Bool) :
+    ∀ (fuel left : Nat) (gb : Gb Ppu.Unit A), GoodPpu.Good gb.ppu →
+      gb.ppu.ppu.cc.toNat + 2 * left < ROOM → Dots chunk fuel left gb := by
+  intro fuel
+  induction fuel with
+  | zero => intros; trivial
+  | succ fuel ih =>
+    intro left gb g room
+    unfold Dots
+    by_cases h0 : left = 0
+    · rw [if_pos h0]; trivial
+    rw [if_neg h0]
+    dsimp only
+    have hpos := dots_to_event_pos gb
+    generalize hk : (if (chunk && QuickPpu.lcdc gb.ppu &&& 0x80 != 0 &&
+        decide (min (dots_to_event gb) left > CHUNK)) = true then CHUNK
+        else min (dots_to_event gb) left) = k
+    have k1 : 1 ≤ k ∧ k ≤ left ∧ k ≤ dots_to_event gb := by
+      subst hk
+      cases c : (chunk && QuickPpu.lcdc gb.ppu &&& 0x80 != 0 &&
+        decide (min (dots_to_event gb) left > CHUNK))
+      · rw [if_neg Bool.false_ne_true]
+        refine ⟨?_, ?_, ?_⟩ <;> omega
+      · rw [if_pos rfl]
+        have d : min (dots_to_event gb) left > CHUNK :=
+          of_decide_eq_true (Bool.and_eq_true_iff.mp c).2
+        have : 1 ≤ CHUNK := by decide
+        refine ⟨?_, ?_, ?_⟩ <;> omega
+    refine ⟨dot_skip_ok _ _ g (by omega), ?_⟩
+    have e : ppu_dot { gb with ppu := QuickPpu.skip gb.ppu (UInt64.ofNat (ds_step gb * (k - 1))) } =
+        iter ppu_dot k gb := by
+      have q := (GoodBulk.bulk' (A := A)).quiet gb (k - 1) g
+        (show (DmaPpu.cc gb.ppu).toNat + 2 * (k - 1 + 1) < ROOM by
+          show gb.ppu.ppu.cc.toNat + _ < _; omega) (by omega)
+      rw [show k - 1 + 1 = k by omega] at q
+      exact q.symm
+    rw [e]
+    have i := good_iter (GoodBulk.bulk' (A := A)) k gb g
+      (show gb.ppu.ppu.cc.toNat + 2 * k < ROOM by omega)
+    have c : (iter ppu_dot k gb).ppu.ppu.cc.toNat ≤ gb.ppu.ppu.cc.toNat + 2 * k := i.2
+    exact ih _ _ i.1 (by omega)
+
+theorem hits_two_le (p len : Nat) : hits p len 2 ≤ len := by
+  unfold hits
+  dsimp only
+  split <;> omega
+
+/-- **`behind::sync`**, on a console whose serial port is bounded and whose display unit is `Good`
+with room on its clock for the ticks owed. -/
+theorem sync_absU_of (chunk : Bool) (q : Lag) (gb : Gb Ppu.Unit A) (ok : SerialBound gb.serial)
+    (good : GoodPpu.Good gb.ppu)
+    (room : gb.ppu.ppu.cc.toNat + 2 * (gb.counters.ticks - q.synced).toNat < ROOM) :
+    absU (sync chunk q gb).2 =
+      QuickSync.sync_gb portS coreS chunk q.synced.toNat
+        { absU gb with cart := Cart.absCart (sync chunk q gb).2.cart } := by
+  refine sync_absU chunk q gb ok (fun _ => ?_)
+  dsimp only
+  have only := cart_sync_only q gb
+  generalize cart_sync q gb = c at only ⊢
+  have p : ∀ n, (counters_sync n c.2).ppu = gb.ppu := by
+    intro n
+    have f : ∀ (n : Nat) (g : Gb Ppu.Unit A), (serial n g).ppu = g.ppu := by
+      intro n
+      induction n with
+      | zero => intro g; rfl
+      | succ n ih =>
+        intro g
+        unfold serial
+        split
+        · rfl
+        · exact ih _
+    have h : (counters_sync n c.2).ppu = c.2.ppu := by
+      unfold counters_sync
+      split
+      · exact f _ _
+      · rfl
+    rw [h, only]
+  have le := hits_two_le c.2.tick_phase.toNat (gb.counters.ticks - q.synced).toNat
+  refine dots_of_good chunk _ _ _ (by rw [p]; exact good) ?_
+  rw [p]
+  omega
+
+/-- `behind::sync` keeps the serial port's bound. -/
+theorem sync_serial_bound (chunk : Bool) (q : Lag) (gb : Gb Ppu.Unit A) (ok : SerialBound gb.serial) :
+    SerialBound (sync chunk q gb).2.serial := by
+  have f : ∀ (n : Nat) (g : Gb Ppu.Unit A), SerialBound g.serial → SerialBound (serial n g).serial := by
+    intro n
+    induction n with
+    | zero => intro g h; exact h
+    | succ n ih =>
+      intro g h
+      unfold serial
+      split
+      · exact h
+      · exact ih _ (serial_bound_tick _ h)
+  have cs : ∀ (n : Nat) (g : Gb Ppu.Unit A), SerialBound g.serial →
+      SerialBound (counters_sync n g).serial := by
+    intro n g h
+    unfold counters_sync
+    split
+    · exact f _ _ h
+    · exact h
+  have dots : ∀ (fuel left : Nat) (g : Gb Ppu.Unit A),
+      (ppu_dots_loop chunk fuel left g).serial = g.serial := by
+    intro fuel
+    induction fuel with
+    | zero => intros; rfl
+    | succ fuel ih =>
+      intro left g
+      unfold ppu_dots_loop
+      split
+      · rfl
+      · dsimp only
+        rw [ih]
+        exact (ppu_dot_keeps _).serial
+  have only := cart_sync_only q gb
+  unfold sync
+  dsimp only
+  split
+  · exact ok
+  · show SerialBound (ppu_dots_loop chunk _ _ (counters_sync _ _)).serial
+    rw [dots]
+    exact cs _ _ (by rw [only]; exact ok)
 
 end Ratboy.Quick.Behind

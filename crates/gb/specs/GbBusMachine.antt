@@ -6,6 +6,7 @@
 from Prim.Native.Nat use bit_and, bit_or, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌
 from native.Bool use eqb, leb, ltb
 from native.List use length
+from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, none, some
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPort
@@ -25,6 +26,22 @@ from Rattle.gb.specs.GbIrq use
     register_read, written_ie, written_if, written_serial, written_timer, write_if_ahead,
     write_if_timer, write_if_value
 from Rattle.gb.specs.GbTimer use write_div
+
+-- ---- The serial bytes sent (bus.rt `write_io`, serial.rt `write_sc`) ----
+
+-- The byte a write of `v` to SC starts to send, with `sb` in the data register.
+abbrev pub sc_sent : ℕ → ℕ → Option ℕ
+sc_sent v sb = cond (eqb (bit_and v 129) 129) (some sb) none
+
+-- The same for a write to the I/O range.
+abbrev pub io_sent : {P A : Type 0} → GbCore P A → ℕ → ℕ → Option ℕ
+io_sent g addr v = cond (eqb addr 65282) (sc_sent v g.serial.sb) none
+
+-- The host's captured bytes after an M-cycle that sends `b`.
+abbrev pub sent_after : List ℕ → Option ℕ → List ℕ
+sent_after bytes none = bytes
+sent_after bytes (some b) = bytes ++ (b ∷ [])
+
 
 -- ---- The joypad lines (joypad.rt) ----
 

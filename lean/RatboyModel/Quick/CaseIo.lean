@@ -24,14 +24,16 @@ def lag_dots (gb : Gb P A) (n : Nat) : Nat := hits gb.tick_phase.toNat (n * tick
 every event due at its clock and its `ev_next` cache is exact (for the concrete PPU:
 `Lcd.update p.toCore p.cc = p.toCore` and `Ppu.refresh_ev_next p.toCore = p.toCore`). -/
 structure IoLaws (Good Idle : Gb P A → Prop) (Caught : P → Prop) : Prop where
-  /-- The T-cycles behind leave the PPU caught up and keep LCDC and the VRAM bank mapping. -/
+  /-- The T-cycles behind keep LCDC and the VRAM bank mapping. (That the PPU of the real state is
+  caught up comes from the reachable machine: `hcs` of `AssembleRun.casesL`.) -/
   run_keep : ∀ (q : Lag) (gb : Gb P A) (cart0 : Cart.Cart) (n : Nat) (a : UInt16), Good gb →
-    Caught (run_t n (base q gb cart0)).ppu ∧
+    (DmaPpu.cc gb.ppu).toNat + 2 * (n * ticks_per_t gb) < ROOM →
     QuickPpu.lcdc (run_t n (base q gb cart0)).ppu = QuickPpu.lcdc gb.ppu ∧
     LibPpu.vram_index (run_t n (base q gb cart0)).ppu a = LibPpu.vram_index gb.ppu a
   /-- With the LCD on, dots that end before `ly_time` advance the clock and keep the line. -/
   run_line : ∀ (q : Lag) (gb : Gb P A) (cart0 : Cart.Cart) (n : Nat), Good gb →
     (QuickPpu.lcdc gb.ppu &&& 0x80 == 0) = false →
+    (DmaPpu.cc gb.ppu).toNat + 2 * (n * ticks_per_t gb) < ROOM →
     (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < (LibPpu.ly_time gb.ppu).toNat →
     DmaPpu.cc (run_t n (base q gb cart0)).ppu =
       DmaPpu.cc gb.ppu + (if QuickPpu.ds gb.ppu then 2 else 1) * UInt64.ofNat (lag_dots gb n) ∧
@@ -40,7 +42,6 @@ structure IoLaws (Good Idle : Gb P A → Prop) (Caught : P → Prop) : Prop wher
     (∀ cc, LibPpu.ly_value (run_t n (base q gb cart0)).ppu cc = LibPpu.ly_value gb.ppu cc)
   /-- Telling the PPU whether the CPU is held changes none of this. -/
   halted_keep : ∀ (p : P) (b : Bool) (a : UInt16),
-    (Caught p → Caught (DmaPpu.set_halted p b)) ∧
     QuickPpu.lcdc (DmaPpu.set_halted p b) = QuickPpu.lcdc p ∧
     DmaPpu.cc (DmaPpu.set_halted p b) = DmaPpu.cc p ∧
     LibPpu.ly (DmaPpu.set_halted p b) = LibPpu.ly p ∧
@@ -217,16 +218,17 @@ PPU as it was. -/
 theorem ly_real (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P → Prop} (law : Laws Good Idle)
     (io : IoLaws Good Idle Caught) {Q : Quick} {gb : Gb P A} {n : Nat} {cart0 : Cart.Cart}
     (h : LagOk Good Q.lag gb n cart0) (v : UInt8) (hly : ly_now Q gb = some v)
-    (hclk : (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < 2 ^ 64) :
+    (hclk : (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < 2 ^ 64)
+    (hcR : Caught (real chunk Q.lag gb).ppu) :
     PpuPort.read (real chunk Q.lag gb).ppu 0xFF44 = ((real chunk Q.lag gb).ppu, v) := by
   have hppu : (real chunk Q.lag gb).ppu = DmaPpu.set_halted (run_t n (base Q.lag gb cart0)).ppu
       (held (run_t n (base Q.lag gb cart0))) := by
     unfold real tail; rw [flushed_base chunk law h]
-  rw [hppu]
-  have keep := io.run_keep Q.lag gb cart0 n 0 h.good
+  rw [hppu] at hcR ⊢
+  have keep := io.run_keep Q.lag gb cart0 n 0 h.good (room_of h.clock h.tick h.len h.sync h.cart)
   have hk := io.halted_keep (run_t n (base Q.lag gb cart0)).ppu (held (run_t n (base Q.lag gb cart0))) 0
-  have hcaught := hk.1 keep.1
-  have hlcdc := hk.2.1.trans keep.2.1
+  have hcaught := hcR
+  have hlcdc := hk.1.trans keep.1
   unfold ly_now at hly
   cases off : (QuickPpu.lcdc gb.ppu &&& 0x80 == 0)
   · rw [if_neg (by rw [off]; exact Bool.false_ne_true)] at hly
@@ -243,14 +245,14 @@ theorem ly_real (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P → Pro
     have hlt : (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < (LibPpu.ly_time gb.ppu).toNat := by
       rw [ge_iff_le, UInt64.le_iff_toNat_le, hcc, cc_add gb _ hclk] at hge
       exact Nat.lt_of_not_le hge
-    have line := io.run_line Q.lag gb cart0 n h.good off hlt
+    have line := io.run_line Q.lag gb cart0 n h.good off (room_of h.clock h.tick h.len h.sync h.cart) hlt
     have ecc : DmaPpu.cc (DmaPpu.set_halted (run_t n (base Q.lag gb cart0)).ppu
         (held (run_t n (base Q.lag gb cart0)))) = ppu_cc_now Q gb := by
-      rw [hk.2.2.1, line.1, hcc]
-    have elt := hk.2.2.2.2.1.trans line.2.2.1
+      rw [hk.2.1, line.1, hcc]
+    have elt := hk.2.2.2.1.trans line.2.2.1
     have ev : ∀ cc, LibPpu.ly_value (DmaPpu.set_halted (run_t n (base Q.lag gb cart0)).ppu
         (held (run_t n (base Q.lag gb cart0)))) cc = LibPpu.ly_value gb.ppu cc :=
-      fun cc => (hk.2.2.2.2.2.1 cc).trans (line.2.2.2 cc)
+      fun cc => (hk.2.2.2.2.1 cc).trans (line.2.2.2 cc)
     have hcl : DmaPpu.cc (DmaPpu.set_halted (run_t n (base Q.lag gb cart0)).ppu
         (held (run_t n (base Q.lag gb cart0)))) < LibPpu.ly_time (DmaPpu.set_halted
           (run_t n (base Q.lag gb cart0)).ppu (held (run_t n (base Q.lag gb cart0)))) := by
@@ -272,14 +274,14 @@ theorem ly_read_step (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P �
     (hpend : gb.ie &&& (flushed chunk Q.lag gb).iflag &&& 0x1F = gb.ie &&& gb.iflag &&& 0x1F)
     (hen : DmaPpu.hdma_enabled (flushed chunk Q.lag gb).ppu = false)
     (hrq : DmaPpu.take_hdma_request (real chunk Q.lag gb).ppu = ((real chunk Q.lag gb).ppu, false))
-    (hidle : Idle (base Q.lag gb cart0)) :
+    (hidle : Idle (base Q.lag gb cart0)) (hcR : Caught (real chunk Q.lag gb).ppu) :
     m_cycle (real chunk Q.lag gb) out =
       (real chunk Q.lag (adv gb (Cpu.clock gb.cpu v { pending := gb.ie &&& gb.iflag &&& 0x1F })
           gb.wram gb.hram (gb.counters.cycles + 1)
           (if Cpu.at_fetch gb.cpu then gb.counters.instructions + 1 else gb.counters.instructions)), out) := by
   obtain ⟨rr, hp⟩ := real_view chunk law h hpend
   have cR := c.transfer rr hp
-  have hrd := ly_real chunk law io h v hly hclk
+  have hrd := ly_real chunk law io h v hly hclk hcR
   have hread : ∀ g : Gb P A, g.ppu = (real chunk Q.lag gb).ppu → g.dma = (real chunk Q.lag gb).dma →
       cpu_read Hdma.hooks g 0xFF44 = (g, v) := by
     intro g e1 e2
@@ -425,7 +427,7 @@ theorem vram_write_step (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P
     (hpend : gb.ie &&& (flushed chunk Q.lag gb).iflag &&& 0x1F = gb.ie &&& gb.iflag &&& 0x1F)
     (hen : DmaPpu.hdma_enabled (flushed chunk Q.lag gb).ppu = false)
     (hrq : DmaPpu.take_hdma_request (real chunk Q.lag gb).ppu = ((real chunk Q.lag gb).ppu, false))
-    (hidle : Idle (base Q.lag gb cart0)) :
+    (hidle : Idle (base Q.lag gb cart0)) (hcR : Caught (real chunk Q.lag gb).ppu) :
     m_cycle (real chunk Q.lag gb) out =
       (real chunk Q.lag (advv gb a v (Cpu.clock gb.cpu 0xFF { pending := gb.ie &&& gb.iflag &&& 0x1F })
           (gb.counters.cycles + 1)
@@ -450,30 +452,30 @@ theorem vram_write_step (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P
   have h' : LagOk Good Q.lag (advv gb a v cpu' cy ins) (n + 4) cart0 :=
     ⟨io.good_put (adv gb cpu' gb.wram gb.hram cy ins) _ _ ha.good, ha.sync, ha.cart, ha.len,
       ha.crystal, ha.owed, by show (DmaPpu.cc (PpuPort.set_vram _ _)).toNat ≤ _; rw [law.cc_vram]; exact ha.clock,
-      ha.tick⟩
+      ha.tick, ha.apu⟩
   -- the reference write on the real state
   have hR := flushed_base chunk law h
   have hR' := flushed_base chunk law h'
-  have keep := io.run_keep Q.lag gb cart0 n a h.good
+  have keep := io.run_keep Q.lag gb cart0 n a h.good (room_of h.clock h.tick h.len h.sync h.cart)
   have hk := io.halted_keep (run_t n (base Q.lag gb cart0)).ppu (held (run_t n (base Q.lag gb cart0))) a
   have hF : (real chunk Q.lag gb).ppu = DmaPpu.set_halted (flushed chunk Q.lag gb).ppu
       (held (flushed chunk Q.lag gb)) := rfl
   have hw : PpuPort.write (real chunk Q.lag gb).ppu a v =
       put (real chunk Q.lag gb).ppu (LibPpu.vram_index gb.ppu a) v := by
     rw [hF, hR]
-    have hi := hk.2.2.2.2.2.2.trans keep.2.2
+    have hi := hk.2.2.2.2.2.trans keep.2
     rw [← hi]
-    refine io.vram_write _ a v (hk.1 keep.1) h1 h2 ?_
+    refine io.vram_write _ a v (by have c := hcR; rw [hF, hR] at c; exact c) h1 h2 ?_
     rcases hcase with off | ⟨hy, hcl, _⟩
-    · exact Or.inl (by rw [hk.2.1, keep.2.1]; exact off)
+    · exact Or.inl (by rw [hk.1, keep.1]; exact off)
     · cases off : (QuickPpu.lcdc gb.ppu &&& 0x80 == 0)
       rotate_left
-      · exact Or.inl (by rw [hk.2.1, keep.2.1]; exact off)
-      have line := io.run_line Q.lag gb cart0 n h.good off hcl
+      · exact Or.inl (by rw [hk.1, keep.1]; exact off)
+      have line := io.run_line Q.lag gb cart0 n h.good off (room_of h.clock h.tick h.len h.sync h.cart) hcl
       have hclk : (DmaPpu.cc gb.ppu).toNat + ds_step gb * lag_dots gb n < 2 ^ 64 := by
         have := hlt off; omega
-      refine Or.inr ⟨by rw [hk.2.2.2.1, line.2.1]; exact hy, ?_⟩
-      rw [hk.2.2.1, hk.2.2.2.2.1, line.1, line.2.2.1, UInt64.lt_iff_toNat_lt, cc_add gb _ hclk]
+      refine Or.inr ⟨by rw [hk.2.2.1, line.2.1]; exact hy, ?_⟩
+      rw [hk.2.1, hk.2.2.2.1, line.1, line.2.2.1, UInt64.lt_iff_toNat_lt, cc_add gb _ hclk]
       exact hcl
   generalize hidx : LibPpu.vram_index gb.ppu a = i at hw
   have hbody : m_cycle_body (real chunk Q.lag gb) out =

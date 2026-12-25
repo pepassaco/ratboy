@@ -492,7 +492,7 @@ theorem vram_field (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P → 
     (pend : g.ie &&& (flushed chunk q.lag g).iflag &&& 0x1F = g.ie &&& g.iflag &&& 0x1F)
     (en : DmaPpu.hdma_enabled (flushed chunk q.lag g).ppu = false)
     (rq : DmaPpu.take_hdma_request (real chunk q.lag g).ppu = ((real chunk q.lag g).ppu, false))
-    (idle : Idle (base q.lag g c0))
+    (idle : Idle (base q.lag g c0)) (hcR : Caught (real chunk q.lag g).ppu)
     (hlt : LytOk g.ppu)
     (a : UInt16) (v : UInt8) (hn : g.cpu.next = .write a v) (h1 : 0x8000 ≤ a.toNat) (h2 : a.toNat < 0xA000)
     (hv : g.counters.ticks < vram_until q g) (out : Output) :
@@ -513,11 +513,11 @@ theorem vram_field (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P → 
     rw [w]
     rfl
   rw [e]
-  exact CaseIoW.vram_write_step_w chunk law io h out a v h1 h2 hv hlt hn cond room owed pend en rq c0 idle
+  exact CaseIoW.vram_write_step_w chunk law io h out a v h1 h2 hv hlt hn cond room owed pend en rq c0 idle hcR
 
 /-- `StepAtW` without the `vram` field; `far` (which gives `room`) also keeps `block::run`'s
 `ticks + 5 * mt` from wrapping. -/
-structure StepAtV (chunk : Bool) (Idle : Gb P A → Prop) (q : Loop.Quick) (c0 : Cart.Cart)
+structure StepAtV (chunk : Bool) (Idle : Gb P A → Prop) (Caught : P → Prop) (q : Loop.Quick) (c0 : Cart.Cart)
     (g : Gb P A) (n : Nat) : Prop where
   cond : PlainCond g (data q g)
   far : g.counters.ticks.toNat + 48 < 2 ^ 59 - 2 ^ 18
@@ -526,6 +526,8 @@ structure StepAtV (chunk : Bool) (Idle : Gb P A → Prop) (q : Loop.Quick) (c0 :
   en : DmaPpu.hdma_enabled (flushed chunk q.lag g).ppu = false
   rq : DmaPpu.take_hdma_request (real chunk q.lag g).ppu = ((real chunk q.lag g).ppu, false)
   idle : Idle (base q.lag g c0)
+  /-- The PPU of the real state is caught up (from the reachable machine). -/
+  caught : Caught (real chunk q.lag g).ppu
 
 /-- `msteps_real_w` with the VRAM writes proved. -/
 theorem msteps_real_v (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P → Prop} (law : Laws Good Idle)
@@ -538,7 +540,7 @@ theorem msteps_real_v (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P �
     (hat : ∀ j, j < k → LagW Good q.lag (msteps q vbase j g) (n + 4 * j) →
       (real chunk q.lag (msteps q vbase j g), out) =
         Sim.iter (fun s => Ratboy.Gb.cycle m_cycle s.1 input s.2) j (real chunk q.lag g, out) →
-      StepAtV chunk Idle q c0 (msteps q vbase j g) (n + 4 * j)) :
+      StepAtV chunk Idle Caught q c0 (msteps q vbase j g) (n + 4 * j)) :
     (real chunk q.lag (msteps q vbase k g), out) =
         Sim.iter (fun s => Ratboy.Gb.cycle m_cycle s.1 input s.2) k (real chunk q.lag g, out) ∧
       LagW Good q.lag (msteps q vbase k g) (n + 4 * k) ∧ Map q (msteps q vbase k g) := by
@@ -554,7 +556,7 @@ theorem msteps_real_v (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P �
     refine ⟨s.cond, room, s.owed, s.pend, s.en, s.rq, s.idle, ?_⟩
     intro a v hn h1 h2 out'
     exact vram_field chunk law io pl lg (by rw [view.2.2]; exact hbase) s.cond room s.owed s.pend s.en
-      s.rq s.idle (msteps_lyt pl q vbase j g hlt) a v hn h1 h2
+      s.rq s.idle s.caught (msteps_lyt pl q vbase j g hlt) a v hn h1 h2
       (by rw [view.1]; exact hv j hj a v hn h2 (by have := s.far; omega)) out'
   have all : ∀ j, j ≤ k → ∀ i, i ≤ j →
       (real chunk q.lag (msteps q vbase i g), out) =
@@ -589,7 +591,7 @@ theorem blk_cycles_w' (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P �
     (hlt : LytOk gb.ppu)
     (limit room : UInt64) (single : Bool) (k : Nat) (gb' : Gb P A)
     (hb : blk q gb (m_ticks gb) limit room (gb.ie &&& gb.iflag &&& 0x1F) single = (k, gb'))
-    (hat : ∀ j, j < k → StepAtV chunk Idle q c0 (msteps q (vram_base gb) j gb) (n + 4 * j)) :
+    (hat : ∀ j, j < k → StepAtV chunk Idle Caught q c0 (msteps q (vram_base gb) j gb) (n + 4 * j)) :
     (real chunk q.lag gb', out) =
         Sim.iter (fun s => Ratboy.Gb.cycle m_cycle s.1 input s.2) k (real chunk q.lag gb, out) ∧
       LagW Good q.lag gb' (n + 4 * k) ∧ Map q gb' := by

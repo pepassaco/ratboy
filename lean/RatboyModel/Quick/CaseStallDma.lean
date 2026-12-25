@@ -320,7 +320,7 @@ theorem lagok_advs {Good Idle : Gb P A → Prop} (law : Laws Good Idle) (sl : St
     (howed : q.apu_owed.toNat + hits gb.tick_phase.toNat ((n + 4) * ticks_per_t gb) 2 < 2 ^ 64) :
     LagOk Good q (advs gb) (n + 4) cart0 := by
   have a := lagok_adv law h gb.cpu gb.wram gb.hram (gb.counters.cycles + 1) gb.counters.instructions hroom howed
-  exact ⟨sl.good_stall _ _ a.good, a.sync, a.cart, a.len, a.crystal, a.owed, a.clock, a.tick⟩
+  exact ⟨sl.good_stall _ _ a.good, a.sync, a.cart, a.len, a.crystal, a.owed, a.clock, a.tick, a.apu⟩
 
 /-- **One M-cycle of the reset stall is a reference M-cycle of the real state.** `hnf`: the stall
 stays positive, or no frame ends in the T-cycles still behind. -/
@@ -1131,7 +1131,7 @@ theorem dma_cycle_step (chunk : Bool) {Good Idle Owned : Gb P A → Prop} (law :
       (if Cpu.at_fetch gb.cpu then gb.counters.instructions + 1 else gb.counters.instructions) hroom howed
     rw [eg, ← m_ticks_eq gb |>.symm]
     exact ⟨law.good_wr _ _ _ _ _ _ (dl.good_write _ i v a.good), a.sync, a.cart, a.len, a.crystal, a.owed,
-      by show (DmaPpu.cc (DmaPpu.dma_write _ i v)).toNat ≤ _; rw [law.cc_write]; exact a.clock, a.tick⟩
+      by show (DmaPpu.cc (DmaPpu.dma_write _ i v)).toNat ≤ _; rw [law.cc_write]; exact a.clock, a.tick, a.apu⟩
   refine ⟨lag', ?_⟩
   have hR' := flushed_base chunk law lag'
   -- the source byte is the same on the real state

@@ -575,7 +575,7 @@ theorem runOk_of (s : Core) (t : UInt64) (hB : Bound (budget s t) (runStart s t)
 
 /-! ### `EndOk` from the line timing -/
 
-theorem nm2_toNat (q : Core) (hly : q.ly.toNat < 154) (h1 : 12 ≤ q.ly_time.toNat)
+theorem nm2_toNat (q : Core) (hly : q.ly.toNat < 154) (h1 : 6 * CatchUp.stepN q ≤ q.ly_time.toNat)
     (h2 : q.ly_time.toNat < 2 ^ 62) :
     (next_m2_time q).toNat = q.ly_time.toNat + stepN q *
       (if q.ly.toNat < 143 then 450 else 456 * (154 - q.ly.toNat) + (if q.cgb then 2 else 1)) - 456 * stepN q := by
@@ -611,19 +611,27 @@ theorem nm2_toNat (q : Core) (hly : q.ly.toNat < 154) (h1 : 12 ≤ q.ly_time.toN
   rw [← lt] at hlt ⊢
   generalize (if q.ly.toUInt64 < VRES - 1 then WE_MASTER_PRIOR.toUInt64
       else 456 * (154 - q.ly.toUInt64) + (we_master_check_ly0 q).toUInt64) = m at hlt hm450 ⊢
+  have h6 : q.ds = false → 6 ≤ q.ly_time.toNat := fun d => by
+    have : stepN q = 1 := by unfold stepN; rw [d]; rfl
+    omega
+  have h12 : q.ds = true → 12 ≤ q.ly_time.toNat := fun d => by
+    have : stepN q = 2 := by unfold stepN; rw [d]; rfl
+    omega
   unfold Lycnt.line_time shl_ds stepN
-  cases q.ds
+  cases hd : q.ds
   · simp only [Bool.false_eq_true, if_false]
+    have := h6 hd
     rw [UInt64.toNat_add, UInt64.toNat_sub]
     show ((2 ^ 64 - 456 + q.ly_time.toNat) % 2 ^ 64 + m.toNat) % 2 ^ 64 = _
     omega
   · simp only [if_true]
+    have := h12 hd
     rw [UInt64.toNat_add, UInt64.toNat_sub, UInt64.toNat_add]
     show ((2 ^ 64 - 912 + q.ly_time.toNat) % 2 ^ 64 + (m.toNat + m.toNat) % 2 ^ 64) % 2 ^ 64 = _
     omega
 
 /-- **`EndOk` from the line timing**: the run's clock is at most the LY event and not far behind it. -/
-theorem endOk_of (q : Core) (L : Int) (hly : q.ly.toNat < 154) (h1 : 12 ≤ q.ly_time.toNat)
+theorem endOk_of (q : Core) (L : Int) (hly : q.ly.toNat < 154) (h1 : 6 * CatchUp.stepN q ≤ q.ly_time.toNat)
     (h2 : q.ly_time.toNat < 2 ^ 61) (hn : q.now.toNat ≤ q.ly_time.toNat)
     (hn' : q.ly_time.toNat ≤ q.now.toNat + 2 ^ 40)
     (hpar : q.ds = true → q.now.toNat % 2 = q.ly_time.toNat % 2) (hL : L ≤ -(2 ^ 42)) : EndOk L q := by
@@ -661,7 +669,7 @@ target `t` between the renderer's clock and the LY event, which is at most 10000
 theorem runOk_timing (s : Core) (t : UInt64) (hr : s.r717_pixels = false)
     (hc0 : -(2 ^ 60) ≤ s.cycles.toInt) (hc : s.cycles.toInt < 0) (hst : s.now.toNat ≤ t.toNat)
     (htl : t.toNat ≤ s.ly_time.toNat) (hfar : s.ly_time.toNat ≤ s.now.toNat + 10000)
-    (hly : s.ly.toNat < 154) (h912 : 12 ≤ s.ly_time.toNat) (hbig : s.ly_time.toNat < 2 ^ 61)
+    (hly : s.ly.toNat < 154) (h912 : 6 * CatchUp.stepN s ≤ s.ly_time.toNat) (hbig : s.ly_time.toNat < 2 ^ 61)
     (hpar : s.ds = true → s.now.toNat % 2 = s.ly_time.toNat % 2) : RunOk s t := by
   have hb : budget s t = (t.toNat - s.now.toNat) / stepN s := by
     unfold budget; rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr hst)]

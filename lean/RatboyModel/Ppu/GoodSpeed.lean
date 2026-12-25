@@ -72,10 +72,10 @@ theorem li_of_tm (p : Core) (hr : p.r717_pixels = false) (hb : RunBounds.Bnd p) 
   have hl := T.lo
   have hss := stepN_cases p
   refine ⟨hr, hb, hly, hevly, T.neg, ?_, ?_, ?_, Nat.le_of_lt T.nowly, ?_, T.big, T.par,
-    fun i hi => Nat.le_of_lt (T.evs i hi).2, room, T.lyc, hB1, hB3, T.sz, T.lyev,
+    fun i hi => T.evs i hi, room, T.lyc, hB1, hB3, T.sz, T.lyev,
     fun hd => Or.inl (by
       have h1 : stepN p = 1 := by unfold stepN; rw [hd]; rfl
-      have := T.soon1 hd; rw [h1] at hB2; omega)⟩
+      have := T.soon1 hd; rw [h1] at hB2; omega), ⟨by omega, T.cyc⟩, T.cpar⟩
   · generalize (p.cycles.toInt) = y at hl ⊢
     rcases hss with e | e <;> rw [e] at hl hB2 ⊢ <;> omega
   · have := T.lag; omega

@@ -440,7 +440,8 @@ theorem dot_fields [ClockApu A] (gb : Gb Unit A) :
 /-- `k` dots from a tick phase of parity `a`, after `m` ticks. -/
 def dotsIn (a m : Nat) : Nat := (a % 2 + m) / 2
 
-variable [QuickApu A]
+section ClockRun
+variable [ClockApu A]
 
 /-- Ticks only run dots on the PPU: a property carried by `k ↦ k + 1` dots holds after them. -/
 theorem ticks_ppu (I : Nat → Ppu → Prop) (K : Nat)
@@ -546,6 +547,10 @@ theorem run_ppu (I : Nat → Ppu → Prop) (K : Nat)
     rw [tp, par] at r
     show I _ (run_t n (t_cycle gb)).ppu.ppu
     rw [halves, ← Nat.add_assoc]; exact r
+
+end ClockRun
+
+variable [QuickApu A]
 
 /-! ## `Assembly.Laws` -/
 
@@ -837,14 +842,15 @@ theorem run_put_off (n i : Nat) (v : UInt8) (gb : Gb Unit A) (off : (gb.ppu.ppu.
       paint_q := fun _ _ h => h }
   exact (Clock.Equivar.run_t_mapped (A := A) L n gb ⟨off, nr⟩).1
 
-/-- **`CaseIo.IoLaws`** for the concrete PPU. -/
-theorem io_laws (Good : Gb Unit A → Prop) (W : Unit → Prop) (good_io : ∀ gb, Good gb → Io gb.ppu)
-    (good_w : ∀ gb, Good gb → W gb.ppu)
-    (good_put : ∀ (gb : Gb Unit A) i v, Good gb → Good { gb with ppu := CaseIo.put gb.ppu i v })
-    (settles : Settles W)
-    (w_ppu : ∀ u u' : Unit, u.ppu = u'.ppu → W u → W u') (vblank : RunPutVblank A Good) :
-    CaseIo.IoLaws (P := Unit) (A := A) Good Idle Caught where
-  run_keep q gb cart0 n a good := by
+/-- The VRAM mapping and LCDC through the T-cycles, from `Settles`: a hypothesis form of
+`io_laws`'s old `run_keep`. -/
+theorem keep_of_settles (Good : Gb Unit A → Prop) (W : Unit → Prop) (good_io : ∀ gb, Good gb → Io gb.ppu)
+    (good_w : ∀ gb, Good gb → W gb.ppu) (settles : Settles W)
+    (w_ppu : ∀ u u' : Unit, u.ppu = u'.ppu → W u → W u') (q : Lag) (gb : Gb Unit A) (cart0 : Cart.Cart)
+    (n : Nat) (good : Good gb) :
+    (run_t n (Assembly.base q gb cart0)).ppu.ppu.lcdc = gb.ppu.ppu.lcdc ∧
+      (run_t n (Assembly.base q gb cart0)).ppu.ppu.vram_bank = gb.ppu.ppu.vram_bank ∧
+      (run_t n (Assembly.base q gb cart0)).ppu.ppu.vram = gb.ppu.ppu.vram := by
     have r := run_ppu (A := A)
       (fun _ p => ∀ u : Unit, u.ppu = p → W u ∧ Io u ∧ p.lcdc = gb.ppu.ppu.lcdc ∧
         p.vram_bank = gb.ppu.ppu.vram_bank ∧ p.vram = gb.ppu.ppu.vram)
@@ -864,13 +870,30 @@ theorem io_laws (Good : Gb Unit A → Prop) (W : Unit → Prop) (good_io : ∀ g
           ⟨⟨e' ▸ t.refreshed, fun on => e' ▸ t.settled (e' ▸ on)⟩, e' ▸ t.evly⟩, rfl, rfl, rfl⟩)
       (Nat.le_refl _)
     have z := r (run_t n (Assembly.base q gb cart0)).ppu rfl
-    refine ⟨z.2.1.toCaught, z.2.2.1, ?_⟩
+    exact ⟨z.2.2.1, z.2.2.2.1, z.2.2.2.2⟩
+
+/-- **`CaseIo.IoLaws`** for the concrete PPU, from what the T-cycles keep (`keep`, with room) and
+from `EvLy` and `Refreshed` with the LCD on (`line`). -/
+theorem io_laws_of (Good : Gb Unit A → Prop)
+    (keep : ∀ (q : Lag) (gb : Gb Unit A) (cart0 : Cart.Cart) (n : Nat), Good gb →
+      gb.ppu.ppu.cc.toNat + 2 * (n * ticks_per_t gb) < ROOM →
+      (run_t n (Assembly.base q gb cart0)).ppu.ppu.lcdc = gb.ppu.ppu.lcdc ∧
+      (run_t n (Assembly.base q gb cart0)).ppu.ppu.vram_bank = gb.ppu.ppu.vram_bank ∧
+      (run_t n (Assembly.base q gb cart0)).ppu.ppu.vram = gb.ppu.ppu.vram)
+    (line : ∀ gb, Good gb → (gb.ppu.ppu.lcdc &&& 0x80 == 0) = false →
+      EvLy gb.ppu.ppu.toCore ∧ Refreshed gb.ppu.ppu.toCore)
+    (good_put : ∀ (gb : Gb Unit A) i v, Good gb → Good { gb with ppu := CaseIo.put gb.ppu i v })
+    (vblank : RunPutVblank A Good) :
+    CaseIo.IoLaws (P := Unit) (A := A) Good Idle Caught where
+  run_keep q gb cart0 n a good room := by
+    have z := keep q gb cart0 n good room
+    refine ⟨z.1, ?_⟩
     show Lcd.vram_index (run_t n (Assembly.base q gb cart0)).ppu.ppu.toCore a = Lcd.vram_index gb.ppu.ppu.toCore a
     unfold Lcd.vram_index
-    rw [show (run_t n (Assembly.base q gb cart0)).ppu.ppu.toCore.vram_bank = gb.ppu.ppu.toCore.vram_bank from z.2.2.2.1,
-      show (run_t n (Assembly.base q gb cart0)).ppu.ppu.toCore.vram = gb.ppu.ppu.toCore.vram from z.2.2.2.2]
-  run_line q gb cart0 n good _ lt := by
-    have t := good_io gb good
+    rw [show (run_t n (Assembly.base q gb cart0)).ppu.ppu.toCore.vram_bank = gb.ppu.ppu.toCore.vram_bank from z.2.1,
+      show (run_t n (Assembly.base q gb cart0)).ppu.ppu.toCore.vram = gb.ppu.ppu.toCore.vram from z.2.2]
+  run_line q gb cart0 n good on _ lt := by
+    have t := line gb good on
     have lag : CaseIo.lag_dots gb n = dotsIn gb.tick_phase.toNat (n * ticks_per_t gb) := hits_two _ _
     rw [lag] at lt ⊢
     change gb.ppu.ppu.cc.toNat + (if gb.ppu.ppu.ds then 2 else 1) * _ < gb.ppu.ppu.ly_time.toNat at lt
@@ -903,7 +926,7 @@ theorem io_laws (Good : Gb Unit A → Prop) (W : Unit → Prop) (good_io : ∀ g
           (congrArg Core.ds e).trans (d.ds.trans h4), (congrArg Core.ly e).trans (line.1.trans h5),
           (congrArg Core.ly_time e).trans (line.2.trans h6)⟩)
       n 0 (Assembly.base q gb cart0)
-      ⟨t.evly, t.refreshed, by simp [Assembly.base], rfl, rfl, rfl⟩ (by rw [Nat.zero_add]; exact Nat.le_refl _)
+      ⟨t.1, t.2, by simp [Assembly.base], rfl, rfl, rfl⟩ (by rw [Nat.zero_add]; exact Nat.le_refl _)
     have z : dotsIn (Assembly.base q gb cart0).tick_phase.toNat (n * ticks_per_t (Assembly.base q gb cart0)) =
         dotsIn gb.tick_phase.toNat (n * ticks_per_t gb) := rfl
     rw [z, Nat.zero_add] at r
@@ -926,10 +949,7 @@ theorem io_laws (Good : Gb Unit A → Prop) (W : Unit → Prop) (good_io : ∀ g
       rw [show (run_t n (Assembly.base q gb cart0)).ppu.ppu.toCore.ds = gb.ppu.ppu.toCore.ds from h4,
         show (run_t n (Assembly.base q gb cart0)).ppu.ppu.toCore.ly = gb.ppu.ppu.toCore.ly from h5,
         show (run_t n (Assembly.base q gb cart0)).ppu.ppu.toCore.ly_time = gb.ppu.ppu.toCore.ly_time from h6]
-  halted_keep p b _ :=
-    ⟨fun c => ⟨c.refreshed.of_eq rfl rfl rfl,
-        fun on => ⟨(c.settled on).ahead, (c.settled on).spent, (c.settled on).now⟩⟩,
-      rfl, rfl, rfl, rfl, fun _ => rfl, rfl⟩
+  halted_keep p b _ := ⟨rfl, rfl, rfl, rfl, fun _ => rfl, rfl⟩
   ly_read p c on lt := by
     have r : Ppu.read p.ppu 0xFF44 = (p.ppu, Lcd.ly_value p.ppu.toCore p.ppu.cc) := by
       rw [read_ly_before p.ppu on lt, c.refreshed.eq]
@@ -984,5 +1004,15 @@ theorem io_laws (Good : Gb Unit A → Prop) (W : Unit → Prop) (good_io : ∀ g
   hdma_put _ _ _ := rfl
   good_put gb i v h := good_put gb i v h
   idle_put _ _ _ h := h
+
+/-- **`CaseIo.IoLaws`** for the concrete PPU from `Io`, `W` and `Settles` (the form `quick_laws` uses). -/
+theorem io_laws (Good : Gb Unit A → Prop) (W : Unit → Prop) (good_io : ∀ gb, Good gb → Io gb.ppu)
+    (good_w : ∀ gb, Good gb → W gb.ppu)
+    (good_put : ∀ (gb : Gb Unit A) i v, Good gb → Good { gb with ppu := CaseIo.put gb.ppu i v })
+    (settles : Settles W)
+    (w_ppu : ∀ u u' : Unit, u.ppu = u'.ppu → W u → W u') (vblank : RunPutVblank A Good) :
+    CaseIo.IoLaws (P := Unit) (A := A) Good Idle Caught :=
+  io_laws_of Good (fun q gb cart0 n good _ => keep_of_settles Good W good_io good_w settles w_ppu q gb cart0 n good)
+    (fun gb g _ => ⟨(good_io gb g).evly, (good_io gb g).refreshed⟩) good_put vblank
 
 end Ratboy.Ppu

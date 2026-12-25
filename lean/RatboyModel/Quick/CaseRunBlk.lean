@@ -543,7 +543,7 @@ theorem blk_mid_real (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P �
     (hat : ∀ j, j < k → LagW Good q.lag (msteps q (vram_base gb) j gb) (n + 4 * j) →
       (real chunk q.lag (msteps q (vram_base gb) j gb), out) =
         Sim.iter (fun s => Ratboy.Gb.cycle m_cycle s.1 input s.2) j (real chunk q.lag gb, out) →
-      StepAtV chunk Idle q c0 (msteps q (vram_base gb) j gb) (n + 4 * j)) :
+      StepAtV chunk Idle Caught q c0 (msteps q (vram_base gb) j gb) (n + 4 * j)) :
     ∀ j, j ≤ k →
       (real chunk q.lag (msteps q (vram_base gb) j gb), out) =
           Sim.iter (fun s => Ratboy.Gb.cycle m_cycle s.1 input s.2) j (real chunk q.lag gb, out) ∧

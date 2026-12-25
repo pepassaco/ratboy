@@ -45,6 +45,7 @@ import RatboyModel.Ppu.GoodCall
 import RatboyModel.Ppu.GoodDot
 import RatboyModel.Ppu.GoodKeeps
 import RatboyModel.Ppu.GoodPpu
+import RatboyModel.Ppu.GoodObs
 import RatboyModel.Ppu.GoodLink
 import RatboyModel.Ppu.GoodSync
 import RatboyModel.Ppu.GoodUpd
@@ -68,8 +69,18 @@ import RatboyModel.Ppu.GoodIrq
 import RatboyModel.Ppu.GoodOam
 import RatboyModel.Ppu.GoodIrqW
 import RatboyModel.Ppu.GoodHdma
+import RatboyModel.Ppu.GoodIo
+import RatboyModel.Ppu.GoodSched
+import RatboyModel.Ppu.GoodFlip
 import RatboyModel.Ppu.GoodWSimple
 import RatboyModel.Ppu.GoodWr
+import RatboyModel.Ppu.GoodWMine
+import RatboyModel.Ppu.GoodWLyc
+import RatboyModel.Ppu.GoodWLcdc
+import RatboyModel.Ppu.GoodWrite
+import RatboyModel.Ppu.GoodWriteLaw
+import RatboyModel.Ppu.GoodIoLaws
+import RatboyModel.Ppu.GoodCaughtOn
 /-! Axiom audit of the display unit's theorems (`RatboyModel/Ppu/`): `lake build` prints the axioms
 each depends on; only `propext` and `Quot.sound` are allowed. -/
 
@@ -598,3 +609,53 @@ each depends on; only `propext` and `Quot.sound` are allowed. -/
 #print axioms Ratboy.Ppu.GoodPpu.kc_mode3
 #print axioms Ratboy.Ppu.GoodPpu.lyc_sched_lag
 #print axioms Ratboy.Ppu.GoodPpu.kc_pred_slot
+#print axioms Ratboy.Ppu.GoodPpu.obs_laws_good
+#print axioms Ratboy.Ppu.GoodSched.pre_schedule_all
+#print axioms Ratboy.Ppu.GoodPpu.good_set_double_speed
+#print axioms Ratboy.Ppu.GoodPpu.kc_wy
+#print axioms Ratboy.Ppu.GoodPpu.kc_scx
+#print axioms Ratboy.Ppu.GoodPpu.kc_wx
+#print axioms Ratboy.Ppu.GoodPpu.kc_cpu_write_oam
+#print axioms Ratboy.Ppu.GoodPpu.kw_lyc
+#print axioms Ratboy.Ppu.GoodPpu.kw_write_stat
+#print axioms Ratboy.Ppu.GoodPpu.kw_write_lcdc
+#print axioms Ratboy.Ppu.GoodPpu.good_write
+#print axioms Ratboy.Ppu.GoodPpu.good_write_nr
+#print axioms Ratboy.Ppu.GoodPpu.dot_fields
+#print axioms Ratboy.Ppu.GoodPpu.caught_core
+#print axioms Ratboy.Ppu.GoodPpu.caught_ppu
+#print axioms Ratboy.Ppu.GoodPpu.caught_of_off
+#print axioms Ratboy.Ppu.GoodPpu.caught_afterDot
+#print axioms Ratboy.Ppu.GoodPpu.settles_good
+#print axioms Ratboy.Ppu.GoodPpu.caught_of_fields
+#print axioms Ratboy.Ppu.GoodPpu.caught_set_halted
+#print axioms Ratboy.Ppu.GoodPpu.caught_vram_dma_write
+#print axioms Ratboy.Ppu.GoodPpu.caught_dma_write
+#print axioms Ratboy.Ppu.GoodPpu.caught_take_hdma_request
+#print axioms Ratboy.Ppu.GoodPpu.caught_set_hdma_in_progress
+#print axioms Ratboy.Ppu.GoodPpu.caught_irq_lines
+#print axioms Ratboy.Ppu.GoodPpu.caught_put
+#print axioms Ratboy.Ppu.GoodPpu.caught_lt
+#print axioms Ratboy.Ppu.GoodPpu.caught_of_refresh
+#print axioms Ratboy.Ppu.GoodPpu.caught_disable_hdma
+#print axioms Ratboy.Ppu.GoodPpu.same_pred
+#print axioms Ratboy.Ppu.GoodPpu.CC.same
+#print axioms Ratboy.Ppu.GoodPpu.CC.fix
+#print axioms Ratboy.Ppu.GoodPpu.caught_cc
+#print axioms Ratboy.Ppu.GoodPpu.caught_of_same
+#print axioms Ratboy.Ppu.GoodPpu.same_m0
+#print axioms Ratboy.Ppu.GoodPpu.settled_now
+#print axioms Ratboy.Ppu.GoodPpu.m0_after
+#print axioms Ratboy.Ppu.GoodPpu.caught_set_stopped
+#print axioms Ratboy.Ppu.GoodPpu.caught_hdma_period
+#print axioms Ratboy.Ppu.GoodPpu.caught_vram_write
+#print axioms Ratboy.Ppu.GoodPpu.caught_enable_hdma
+#print axioms Ratboy.Ppu.GoodPpu.caught_set_oam_dma
+#print axioms Ratboy.Ppu.GoodPpu.run_good
+#print axioms Ratboy.Ppu.GoodPpu.caught_run_t4
+#print axioms Ratboy.Ppu.GoodPpu.write_law
+#print axioms Ratboy.Ppu.GoodPpu.caught_set_render
+#print axioms Ratboy.Ppu.GoodPpu.caught_power_on
+#print axioms Ratboy.Ppu.GoodPpu.caught_start
+#print axioms Ratboy.Ppu.io_laws_of
+#print axioms Ratboy.Ppu.GoodPpu.io_laws_good

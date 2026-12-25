@@ -490,7 +490,7 @@ theorem lagw_halted_cycle {Good Idle : Gb P A → Prop} (law : Laws Good Idle) {
   rw [halted_cycle_some gb g' hc hph]
   have ha := lagw_advhc law h hroom howed
   exact { good := law.good_halted _ _ ha.good, sync := ha.sync, cart := ha.cart, len := ha.len,
-          owed := ha.owed, tick := ha.tick,
+          owed := ha.owed, tick := ha.tick, apu := ha.apu,
           clock := by show (DmaPpu.cc (DmaPpu.set_halted (advhc gb).ppu _)).toNat ≤ _; rw [law.cc_halted]; exact ha.clock }
 
 /-- **`halted_cycle` is a reference M-cycle of the real state.** -/
@@ -526,7 +526,7 @@ theorem halted_cycle_step_w (chunk : Bool) {Good Idle : Gb P A → Prop} (law : 
   have ha := lagw_advhc law h hroom howed
   have hflag : LagW Good q { advhc gb with ppu := DmaPpu.set_halted (advhc gb).ppu (held (advhc gb)) }
       (n + 4) := { good := law.good_halted _ _ ha.good, sync := ha.sync, cart := ha.cart,
-                   len := ha.len, owed := ha.owed, tick := ha.tick,
+                   len := ha.len, owed := ha.owed, tick := ha.tick, apu := ha.apu,
                    clock := by show (DmaPpu.cc (DmaPpu.set_halted (advhc gb).ppu _)).toNat ≤ _; rw [law.cc_halted]; exact ha.clock }
   have hidle' : Idle (base q (advhc gb) c0) := by
     show Idle (Uh gb (base q gb c0))

@@ -291,6 +291,7 @@ fn hdma_period(gb: &mut Gb) -> bool
     ensures answer {
         result ≡ specs.machineabs.timing.hdma_period_result (specs.machineabs.gb gb.old).ppu
     }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     gb.ppu.hdma_period()
 }
@@ -301,6 +302,7 @@ pub fn write(gb: &mut Gb, addr: u16, v: u8)
         specs.machineabs.gb gb.new ≡ specs.busmachine.hdma_write specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) addr v
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     match addr {
         0xFF51 | 0xFF52 | 0xFF53 | 0xFF54 => gb.hdma.address(addr, v),
@@ -316,6 +318,7 @@ fn write5(gb: &mut Gb, v: u8)
         specs.machineabs.gb gb.new ≡ specs.busmachine.write5 specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) v
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     gb.hdma.ff55 = v & 0x7F;
     if gb.ppu.hdma_enabled() || gb.hdma.off_active {
@@ -352,6 +355,7 @@ pub fn poll(gb: &mut Gb)
     ensures machine {
         specs.machineabs.gb gb.new ≡ specs.dmamachine.poll specs.machineabs.port (specs.machineabs.gb gb.old)
     }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     // r717 `LCD::flagHdmaReq` drops the request while the CPU is halted; the wake-up path asks
     // the PPU again (`isHdmaPeriod`).
@@ -373,6 +377,7 @@ pub fn track_halt(gb: &mut Gb)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     poll(gb);
     let halted = crate::clock::held(gb);
@@ -396,6 +401,7 @@ pub fn halt_check(gb: &mut Gb)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let high = !matches!(gb.hdma.request, Request::Hblank) && gb.ppu.hdma_enabled() && hdma_period(gb);
     gb.hdma.note_check(high);
@@ -412,6 +418,7 @@ pub fn speed_switch(gb: &mut Gb)
             specs.machineabs.gb gb.new ≡ specs.dmamachine.speed_switch specs.machineabs.port specs.machineabs.timing (specs.busmachine.reads specs.machineabs.timing specs.machineabs.apu_ops) (specs.machineabs.gb gb.old)
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     poll(gb);
     let skip = matches!(gb.hdma.request, Request::Hblank);
@@ -441,6 +448,7 @@ pub fn start(gb: &mut Gb, opcode: u8)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     let lcd_on = gb.ppu.lcd_on();
     gb.hdma.begin_service(opcode, lcd_on);
@@ -476,6 +484,8 @@ fn copy_byte(gb: &mut Gb, out: &mut Output, oam_step: bool)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
 {
     // The counters first: nothing below reads them, and the write to VRAM has no contract.
     let src = gb.hdma.take_source();
@@ -496,6 +506,8 @@ fn copy_if_left(gb: &mut Gb, out: &mut Output, oam_step: bool)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
 {
     if gb.hdma.bytes_left > 0 {
         copy_byte(gb, out, oam_step);
@@ -516,6 +528,8 @@ pub fn copy_cycle(gb: &mut Gb, out: &mut Output) -> bool
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
+    ensures sent { out.new.serial ≡ out.old.serial }
 {
     let pending = crate::clock::M_T;
     if gb.double_speed {
@@ -545,6 +559,7 @@ pub fn finish(gb: &mut Gb)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     gb.hdma.end_service();
     // r717 `Memory::dma` ends with `ackDmaReq`: a request the PPU raised during the transfer is
@@ -569,6 +584,7 @@ pub fn lcd_turned_on(gb: &mut Gb)
         specs.machineabs.gb gb.new ≡ specs.busmachine.lcd_turned_on specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old)
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
+    ensures powered { gb.new.powered ≡ gb.old.powered }
 {
     if gb.hdma.off_active && gb.ppu.lcd_on() {
         gb.hdma.off_active = false;

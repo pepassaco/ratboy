@@ -195,10 +195,11 @@ structure LagW (Good : Gb P A → Prop) (q : Lag) (gb : Gb P A) (n : Nat) : Prop
   owed : q.apu_owed.toNat + hits gb.tick_phase.toNat (n * ticks_per_t gb) 2 < 2 ^ 64
   clock : (DmaPpu.cc gb.ppu).toNat ≤ 2 * q.synced.toNat + 2 ^ 19
   tick : gb.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18
+  apu : QuickApu.wf gb.apu
 
 theorem lagw_of_lagok {Good : Gb P A → Prop} {q : Lag} {gb : Gb P A} {n : Nat} {cart0 : Cart.Cart}
     (h : LagOk Good q gb n cart0) : LagW Good q gb n :=
-  ⟨h.good, h.sync, h.cart, h.len, h.owed, h.clock, h.tick⟩
+  ⟨h.good, h.sync, h.cart, h.len, h.owed, h.clock, h.tick, h.apu⟩
 
 theorem good_Sc {Good Idle : Gb P A → Prop} (law : Laws Good Idle) (gb : Gb P A) (k : Cart.Cart)
     (h : Good gb) : Good (Sc k gb) :=
@@ -206,7 +207,7 @@ theorem good_Sc {Good Idle : Gb P A → Prop} (law : Laws Good Idle) (gb : Gb P 
 
 theorem lagw_Sc {Good Idle : Gb P A → Prop} (law : Laws Good Idle) {q : Lag} {gb : Gb P A} {n : Nat}
     (h : LagW Good q gb n) (k : Cart.Cart) : LagW Good q (Sc k gb) n :=
-  ⟨good_Sc law gb k h.good, h.sync, h.cart, h.len, h.owed, h.clock, h.tick⟩
+  ⟨good_Sc law gb k h.good, h.sync, h.cart, h.len, h.owed, h.clock, h.tick, h.apu⟩
 
 /-- The console with the crystal that stands at `c` at `synced`, at `cart_at`. -/
 def lagcart (q : Lag) (gb : Gb P A) (c : Cart.Cart) : Gb P A :=
@@ -214,7 +215,7 @@ def lagcart (q : Lag) (gb : Gb P A) (c : Cart.Cart) : Gb P A :=
 
 theorem lagok_lagcart {Good Idle : Gb P A → Prop} (law : Laws Good Idle) {q : Lag} {gb : Gb P A}
     {n : Nat} (h : LagW Good q gb n) (c : Cart.Cart) : LagOk Good q (lagcart q gb c) n c :=
-  ⟨good_Sc law gb _ h.good, h.sync, h.cart, h.len, rfl, h.owed, h.clock, h.tick⟩
+  ⟨good_Sc law gb _ h.good, h.sync, h.cart, h.len, rfl, h.owed, h.clock, h.tick, h.apu⟩
 
 /-! ## 1. The lag after `cart_sync` -/
 
@@ -257,7 +258,7 @@ theorem lagok_cart_sync (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws
     have hs := h.sync
     have hc := h.cart
     rw [eq, eg]
-    exact ⟨good_Sc law gb _ h.good, Nat.le_trans hs hc, Nat.le_refl _, h.len, cr, h.owed, h.clock, h.tick⟩
+    exact ⟨good_Sc law gb _ h.good, Nat.le_trans hs hc, Nat.le_refl _, h.len, cr, h.owed, h.clock, h.tick, h.apu⟩
   refine ⟨lag, fe, ?_, ?_, cr, ?_⟩
   · unfold real; rw [fe]
   · rw [eq]
@@ -433,7 +434,7 @@ theorem synced_facts (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Go
   · have hs := h.sync
     have hc := h.cart
     rw [hq, hg]
-    exact ⟨good_Sc law gb _ h.good, Nat.le_trans hs hc, Nat.le_refl _, h.len, h.owed, h.clock, h.tick⟩
+    exact ⟨good_Sc law gb _ h.good, Nat.le_trans hs hc, Nat.le_refl _, h.len, h.owed, h.clock, h.tick, h.apu⟩
   · rw [hq, hg]; rfl
   · unfold real; rw [← fe]
 

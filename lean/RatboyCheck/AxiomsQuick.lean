@@ -1,4 +1,5 @@
 /- ratboy formal model checks. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.Quick.BodyLaws
 import RatboyModel.Quick.Sim
 import RatboyModel.Quick.PlainBus
 import RatboyModel.Quick.Steps
@@ -31,6 +32,9 @@ import RatboyModel.Quick.AssembleStall
 import RatboyModel.Quick.AssembleDma
 import RatboyModel.Quick.RunSide
 import RatboyModel.Quick.AssembleRun
+import RatboyModel.Quick.QuickPre
+import RatboyModel.Quick.QuickStart
+import RatboyModel.Quick.QuickUnit
 /-! Axiom audit of the quick = cycle theorems (lean-qproof). No `sorryAx` may appear. -/
 
 #print axioms Ratboy.Quick.Sim.reaches_unique
@@ -203,3 +207,36 @@ import RatboyModel.Quick.AssembleRun
 #print axioms Ratboy.Quick.RunSide.acc_side
 #print axioms Ratboy.Quick.RunSide.qcycle_side
 #print axioms Ratboy.Quick.RunSide.blk_side
+
+#print axioms Ratboy.Quick.BodyLaws.good_body
+#print axioms Ratboy.Quick.BodyLaws.keep_flag
+#print axioms Ratboy.Quick.BodyLaws.cc_body
+#print axioms Ratboy.Quick.BodyLaws.serial_body
+#print axioms Ratboy.Quick.BodyLaws.map_body
+#print axioms Ratboy.Machine.Reach.fin_cycle_out
+#print axioms Ratboy.Machine.Reach.m_cycle_apu
+#print axioms Ratboy.Machine.Reach.body_apu
+#print axioms Ratboy.Machine.Reach.cycle_apu
+#print axioms Ratboy.Machine.Reach.power_on_apu
+#print axioms Ratboy.Quick.QuickThm.init_x
+#print axioms Ratboy.Quick.QuickThm.quick_eq_cycle_x
+#print axioms Ratboy.Quick.QuickThm.slow_of_quick_x
+#print axioms Ratboy.Quick.QuickThm.quick_eq_cycle_sane
+#print axioms Ratboy.Quick.QuickThm.slow_of_quick_sane
+#print axioms Ratboy.Quick.QuickUnit.env
+#print axioms Ratboy.Quick.QuickUnit.hyps
+#print axioms Ratboy.Quick.QuickUnit.quick_eq_cycle
+#print axioms Ratboy.Quick.QuickUnit.cycle_eq_quick
+#print axioms Ratboy.Quick.QuickUnit.quick_eq_cycle_sane
+#print axioms Ratboy.Quick.QuickUnit.cycle_eq_quick_sane
+#print axioms Ratboy.Quick.Loop.quick_cycle_opt_eq
+#print axioms Ratboy.Quick.Sound.step_kind
+#print axioms Ratboy.Quick.AssembleRun.ref_step
+#print axioms Ratboy.Quick.AssembleRun.fall_run
+#print axioms Ratboy.Quick.QuickPre.pre_ok
+#print axioms Ratboy.Quick.QuickPre.run_cleared
+#print axioms Ratboy.Ppu.GoodPpu.ds_power_on
+#print axioms Ratboy.Quick.QuickUnit.real_laws
+#print axioms Ratboy.Quick.QuickUnit.apu_bulk
+#print axioms Ratboy.Quick.QuickUnit.body_laws
+#print axioms Ratboy.Quick.QuickUnit.ly_start

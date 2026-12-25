@@ -186,6 +186,17 @@ theorem stop_eq_obs (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Goo
 
 /-! ## What one step of `quick::run` is -/
 
+/-- What the fast part of `step` leaves when it did not run: the state it was given, or the state
+a `quick_run` that ran no M-cycle left (`leave_halt`'s clearing, a refusal's side effects). -/
+inductive Fall (blk : Blk P A) (q : Quick) (gb : Gb P A) (input : Input) (stop : Stop) :
+    Quick → Gb P A → Prop
+  | same : Fall blk q gb input stop q gb
+  | run (g0 : Gb P A) (q' : Quick) (g' : Gb P A) : input.power = true → gb.powered = true →
+      plain gb input = true → ¬ gb.stall > 0 → gb.cpu.phase ≠ .halted →
+      (if runnable gb then some gb else leave_halt gb) = some g0 →
+      quick_run blk q g0 stop = (q', g') → g'.counters.cycles = gb.counters.cycles →
+      Fall blk q gb input stop q' g'
+
 /-- The kinds of step lib.rt's `step` takes, with what it checked. -/
 inductive StepKind (chunk : Bool) (blk : Blk P A) (q : Quick) (gb : Gb P A) (input : Input)
     (out : Output) (stop : Stop) : Quick × Gb P A × Output → Prop
@@ -205,82 +216,81 @@ inductive StepKind (chunk : Bool) (blk : Blk P A) (q : Quick) (gb : Gb P A) (inp
       (if runnable gb then some gb else leave_halt gb) = some g0 →
       quick_run blk q g0 stop = (q', g') → g'.counters.cycles ≠ gb.counters.cycles →
       StepKind chunk blk q gb input out stop (q', g', out)
-  | behind : input.power = true → gb.powered = true → gb.joypad.buttons = input.buttons →
-      hdma_on gb = false → StepKind chunk blk q gb input out stop (behind_cycle chunk q gb out)
-  | whole : StepKind chunk blk q gb input out stop
-      (resynced (Loop.settle chunk q gb).1 (whole input (Loop.settle chunk q gb).2 out).1,
-       (whole input (Loop.settle chunk q gb).2 out).1, (whole input (Loop.settle chunk q gb).2 out).2)
+  | behind (q1 : Quick) (g1 : Gb P A) : Fall blk q gb input stop q1 g1 →
+      input.power = true → g1.powered = true → g1.joypad.buttons = input.buttons →
+      hdma_on g1 = false → StepKind chunk blk q gb input out stop (behind_cycle chunk q1 g1 out)
+  | whole (q1 : Quick) (g1 : Gb P A) : Fall blk q gb input stop q1 g1 →
+      StepKind chunk blk q gb input out stop
+      (resynced (Loop.settle chunk q1 g1).1 (whole input (Loop.settle chunk q1 g1).2 out).1,
+       (whole input (Loop.settle chunk q1 g1).2 out).1, (whole input (Loop.settle chunk q1 g1).2 out).2)
+
+/-- The fast part of `step` either ran (a fast kind of step) or fell through (`Fall`). -/
+theorem fast_cases (chunk : Bool) (blk : Blk P A) (q : Quick) (gb : Gb P A) (input : Input)
+    (out : Output) (stop : Stop) (r : Bool × Quick × Gb P A) (hr : fast blk q gb input stop = r) :
+    (r.1 = true ∧ StepKind chunk blk q gb input out stop (r.2.1, r.2.2, out)) ∨
+      (r.1 = false ∧ Fall blk q gb input stop r.2.1 r.2.2) := by
+  unfold fast at hr
+  split at hr
+  · rename_i hc
+    simp only [Bool.and_eq_true] at hc
+    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hc
+    cases hd : dma_cycle gb with
+    | none => rw [hd] at hr; subst hr; exact Or.inr ⟨rfl, Fall.same⟩
+    | some g => rw [hd] at hr; subst hr; exact Or.inl ⟨rfl, StepKind.dma _ h1 h2 h3 h4 hd⟩
+  · split at hr
+    · rename_i hc2
+      simp only [Bool.and_eq_true] at hc2
+      obtain ⟨⟨h1, h2⟩, h3⟩ := hc2
+      split at hr
+      · rename_i hst
+        cases hs : skip_stall gb q.next_event stop with
+        | none => rw [hs] at hr; subst hr; exact Or.inr ⟨rfl, Fall.same⟩
+        | some g => rw [hs] at hr; subst hr; exact Or.inl ⟨rfl, StepKind.stall _ h1 h2 h3 hst hs⟩
+      · rename_i hst
+        split at hr
+        · rename_i hph
+          have hph' : gb.cpu.phase = .halted := by
+            cases e : gb.cpu.phase <;> simp_all
+          cases hk : skip_halt gb q.next_event stop with
+          | some g =>
+            rw [hk] at hr; subst hr; exact Or.inl ⟨rfl, StepKind.skip _ h1 h2 h3 hst hph' hk⟩
+          | none =>
+            rw [hk] at hr
+            cases hc3 : halted_cycle gb with
+            | none => rw [hc3] at hr; subst hr; exact Or.inr ⟨rfl, Fall.same⟩
+            | some g =>
+              rw [hc3] at hr; subst hr; exact Or.inl ⟨rfl, StepKind.halted _ h1 h2 h3 hst hph' hk hc3⟩
+        · rename_i hph
+          have hph' : gb.cpu.phase ≠ .halted := by
+            intro e; rw [e] at hph; exact hph rfl
+          split at hr
+          · rename_i g0 hg0
+            subst hr
+            by_cases hne : (quick_run blk q g0 stop).2.counters.cycles = gb.counters.cycles
+            · refine Or.inr ⟨?_, Fall.run g0 _ _ h1 h2 h3 hst hph' hg0 rfl hne⟩
+              simp [hne]
+            · refine Or.inl ⟨?_, StepKind.run g0 _ _ h1 h2 h3 hst hph' hg0 rfl hne⟩
+              simp [hne]
+          · subst hr; exact Or.inr ⟨rfl, Fall.same⟩
+    · subst hr; exact Or.inr ⟨rfl, Fall.same⟩
 
 /-- **Every step of `quick::run` is one of these.** -/
 theorem step_kind (chunk : Bool) (blk : Blk P A) (q : Quick) (gb : Gb P A) (input : Input)
     (out : Output) (stop : Stop) :
     StepKind chunk blk q gb input out stop (step chunk blk q gb input out stop) := by
-  -- the slow paths, when no fast path applies
-  have slow : StepKind chunk blk q gb input out stop
-      (if (input.power && gb.powered && gb.joypad.buttons == input.buttons && !hdma_on gb) = true then
-        behind_cycle chunk q gb out
-      else
-        ((resynced (Loop.settle chunk q gb).1 (whole input (Loop.settle chunk q gb).2 out).1),
-          (whole input (Loop.settle chunk q gb).2 out).1, (whole input (Loop.settle chunk q gb).2 out).2)) := by
+  unfold step
+  dsimp only
+  rcases fast_cases chunk blk q gb input out stop _ rfl with ⟨h1, hk⟩ | ⟨h1, hf⟩
+  · rw [if_pos h1]; exact hk
+  · rw [if_neg (by rw [h1]; decide)]
+    generalize (fast blk q gb input stop).2.1 = q1 at hf ⊢
+    generalize (fast blk q gb input stop).2.2 = g1 at hf ⊢
     split
     · rename_i hc
       simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hc
       obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hc
-      exact StepKind.behind h1 h2 h3 h4
-    · exact StepKind.whole
-  unfold step
-  dsimp only
-  split
-  · rename_i r hr
-    obtain ⟨q', g'⟩ := r
-    split at hr
-    · rename_i hc
-      simp only [Bool.and_eq_true] at hc
-      obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hc
-      cases hd : dma_cycle gb with
-      | none => rw [hd] at hr; cases hr
-      | some g => rw [hd] at hr; cases hr; exact StepKind.dma _ h1 h2 h3 h4 hd
-    · rename_i _ hc
-      split at hr
-      · rename_i hc2
-        simp only [Bool.and_eq_true] at hc2
-        obtain ⟨⟨h1, h2⟩, h3⟩ := hc2
-        split at hr
-        · rename_i hst
-          cases hs : skip_stall gb q.next_event stop with
-          | none => rw [hs] at hr; cases hr
-          | some g => rw [hs] at hr; cases hr; exact StepKind.stall _ h1 h2 h3 hst hs
-        · rename_i hst
-          split at hr
-          · rename_i hph
-            have hph' : gb.cpu.phase = .halted := by
-              cases e : gb.cpu.phase <;> simp_all
-            cases hk : skip_halt gb q.next_event stop with
-            | some g =>
-              rw [hk] at hr; cases hr; exact StepKind.skip _ h1 h2 h3 hst hph' hk
-            | none =>
-              rw [hk] at hr
-              cases hc3 : halted_cycle gb with
-              | none => rw [hc3] at hr; cases hr
-              | some g => rw [hc3] at hr; cases hr; exact StepKind.halted _ h1 h2 h3 hst hph' hk hc3
-          · rename_i hph
-            have hph' : gb.cpu.phase ≠ .halted := by
-              intro e; rw [e] at hph; exact hph rfl
-            split at hr
-            · rename_i g0 hg0
-              generalize hqr : quick_run blk q g0 stop = r at hr
-              obtain ⟨qr, gr⟩ := r
-              dsimp only at hr
-              split at hr
-              · rename_i hne
-                injection hr with hr
-                injection hr with e1 e2
-                subst e1 e2
-                exact StepKind.run g0 _ _ h1 h2 h3 hst hph' hg0 hqr (by simpa using hne)
-              · cases hr
-            · cases hr
-      · cases hr
-  · exact slow
+      exact StepKind.behind q1 g1 hf h1 h2 h3 h4
+    · exact StepKind.whole q1 g1 hf
 
 /-! ## From the cases to `Sim.Sound` -/
 

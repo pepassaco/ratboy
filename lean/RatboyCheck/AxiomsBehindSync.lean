@@ -11,3 +11,5 @@ import RatboyModel.Quick.BehindSyncLink
 #print axioms Ratboy.Quick.Behind.sync_quick_abs
 #print axioms Ratboy.Quick.Behind.apu_flush_abs
 #print axioms Ratboy.Quick.Behind.sync_owed_abs
+#print axioms Ratboy.Quick.Behind.sync_absU_of
+#print axioms Ratboy.Quick.Behind.sync_serial_bound

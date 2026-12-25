@@ -365,9 +365,9 @@ theorem tm_set_ev {q : Core} (T : Tm q) (i : Nat) (hi : i < 8) (h3 : i ≠ 3) (w
     · subst hj; rw [if_pos rfl]; exact evAt_set_ev_self q j w (by rw [T.sz]; exact hi)
     · rw [if_neg hj]; exact evAt_set_ev q i j w (Ne.symm hj)
   refine ⟨T.neg, T.lo, T.lag, T.lead, T.ahead, T.nowly, T.soon, T.big, T.par, fun j hj => ?_, T.dsl,
-    by rw [he 3, if_neg (Ne.symm h3)]; exact T.lyc, hs, ?_, T.soon1⟩
+    by rw [he 3, if_neg (Ne.symm h3)]; exact T.lyc, hs, ?_, T.soon1, T.cyc, T.cpar⟩
   · rw [he j]; split
-    · exact hw
+    · exact Nat.le_of_lt hw.2
     · exact T.evs j hj
   · show q.ly_time.toNat ≤ _ + 456 * stepN q
     rw [he 3, if_neg (Ne.symm h3)]; exact T.lyev

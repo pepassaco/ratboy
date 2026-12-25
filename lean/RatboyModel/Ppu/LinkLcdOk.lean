@@ -90,7 +90,7 @@ theorem update_link_gen (p : Core) (cc : UInt64)
 
 /-! ## `UpL` from the renderer bounds and the LY time -/
 
-theorem m2_of (q : Core) (hly : q.ly.toNat ≤ 153) (h1 : 12 ≤ q.ly_time.toNat)
+theorem m2_of (q : Core) (hly : q.ly.toNat ≤ 153) (h1 : 6 * CatchUp.stepN q ≤ q.ly_time.toNat)
     (h2 : q.ly_time.toNat < 2 ^ 62) : (next_m2_time q).toNat < 9223372036854775808 := by
   have hm := Ratboy.Ppu.CatchUp.nm2_toNat q (by omega) h1 h2
   have hs : Ratboy.Ppu.CatchUp.stepN q = 1 ∨ Ratboy.Ppu.CatchUp.stepN q = 2 := by
@@ -101,7 +101,7 @@ theorem m2_of (q : Core) (hly : q.ly.toNat ≤ 153) (h1 : 12 ≤ q.ly_time.toNat
   rcases hs with h | h <;> rw [h] <;> (repeat' split) <;> omega
 
 theorem upL_ok (p : Core) (t : UInt64) (hb : RunBounds.Bnd p) (hly : p.ly.toNat ≤ 153)
-    (h1 : 12 ≤ p.ly_time.toNat) (h2 : p.ly_time.toNat < 2 ^ 62) : UpL p t := by
+    (h1 : 6 * CatchUp.stepN p ≤ p.ly_time.toNat) (h2 : p.ly_time.toNat < 2 ^ 62) : UpL p t := by
   unfold UpL
   refine update_link_gen p t (fun q e => ?_)
   subst e
@@ -112,82 +112,87 @@ theorem upL_ok (p : Core) (t : UInt64) (hb : RunBounds.Bnd p) (hly : p.ly.toNat 
 
 /-! ## The LY time through the event loop -/
 
-/-- `p` has LY time `L`. -/
-structure Lt (L : UInt64) (c : UInt8) (p : Core) : Prop where
+/-- `p` has LY time `L`, LCDC `c` and speed `d`. -/
+structure Lt (L : UInt64) (c : UInt8) (d : Bool) (p : Core) : Prop where
   t : p.ly_time = L
   c : p.lcdc = c
+  d : p.ds = d
 
 section LtS
-variable {L : UInt64} {k : UInt8}
+variable {L : UInt64} {k : UInt8} {D : Bool}
 
-theorem Lt.of_view {p q : Core} (h : Lt L k p) (hv : q.lcdView = p.lcdView) : Lt L k q :=
-  ⟨(congrArg LcdView.ly_time hv).trans h.t, (congrArg LcdView.lcdc hv).trans h.c⟩
+theorem Lt.of_view {p q : Core} (h : Lt L k D p) (hv : q.lcdView = p.lcdView) : Lt L k D q :=
+  ⟨(congrArg LcdView.ly_time hv).trans h.t, (congrArg LcdView.lcdc hv).trans h.c,
+    (congrArg LcdView.ds hv).trans h.d⟩
 
-theorem Lt.set_ev {p : Core} (h : Lt L k p) (i : Nat) (w : UInt64) : Lt L k (Lcd.set_ev p i w) :=
-  ⟨h.t, h.c⟩
+theorem Lt.set_ev {p : Core} (h : Lt L k D p) (i : Nat) (w : UInt64) : Lt L k D (Lcd.set_ev p i w) :=
+  ⟨h.t, h.c, h.d⟩
 
-theorem Lt.flag_irq {p : Core} (h : Lt L k p) (c : UInt8) (t : UInt64) : Lt L k (Lcd.flag_irq p c t) :=
-  ⟨h.t, h.c⟩
+theorem Lt.flag_irq {p : Core} (h : Lt L k D p) (c : UInt8) (t : UInt64) : Lt L k D (Lcd.flag_irq p c t) :=
+  ⟨h.t, h.c, h.d⟩
 
-theorem Lt.ite {c0 : Prop} [Decidable c0] {x y : Core} (hx : Lt L k x) (hy : Lt L k y) :
-    Lt L k (if c0 then x else y) := by split <;> assumption
+theorem Lt.ite {c0 : Prop} [Decidable c0] {x y : Core} (hx : Lt L k D x) (hy : Lt L k D y) :
+    Lt L k D (if c0 then x else y) := by split <;> assumption
 
-theorem Lt.predict {p : Core} (h : Lt L k p) (x : UInt32) : Lt L k (Predict.predicted_next_xpos_time p x).1 :=
+theorem Lt.predict {p : Core} (h : Lt L k D p) (x : UInt32) : Lt L k D (Predict.predicted_next_xpos_time p x).1 :=
   h.of_view (Predict.predicted_next_xpos_time_lcdView p x)
 
-theorem Lt.mode3 {p : Core} (h : Lt L k p) : Lt L k (Lcd.mode3_cycles_change p) := by
+theorem Lt.mode3 {p : Core} (h : Lt L k D p) : Lt L k D (Lcd.mode3_cycles_change p) := by
   unfold Lcd.mode3_cycles_change
   dsimp only
-  have h0 : Lt L k { p with next_m0_time := 0 } := ⟨h.t, h.c⟩
-  have key : ∀ q : Core, Lt L k q → Lt L k (if (q.evAt EV_HDMA != DISABLED && q.evAt EV_HDMA > q.last_m0_time) = true then
+  have h0 : Lt L k D { p with next_m0_time := 0 } := ⟨h.t, h.c, h.d⟩
+  have key : ∀ q : Core, Lt L k D q → Lt L k D (if (q.evAt EV_HDMA != DISABLED && q.evAt EV_HDMA > q.last_m0_time) = true then
       Lcd.set_ev { (Predict.predicted_next_xpos_time q 167).1 with
         next_m0_time := (Predict.predicted_next_xpos_time q 167).2 } EV_HDMA
         (Predict.predicted_next_xpos_time q 167).2
     else q) := by
     intro q h1
     refine Lt.ite (Lt.set_ev ?_ EV_HDMA _) h1
-    exact ⟨(h1.predict 167).t, (h1.predict 167).c⟩
+    exact ⟨(h1.predict 167).t, (h1.predict 167).c, (h1.predict 167).d⟩
   exact key _ (Lt.ite ((h0.predict 166).set_ev EV_M0IRQ _) h0)
 
-theorem Lt.mem_event {p : Core} (h : Lt L k p) (idx : Nat) (t : UInt64) :
-    Lt L k (Lcd.mem_event p idx t) := by
+theorem Lt.mem_event {p : Core} (h : Lt L k D p) (idx : Nat) (t : UInt64) :
+    Lt L k D (Lcd.mem_event p idx t) := by
   unfold Lcd.mem_event
   split
-  · exact ⟨h.t, h.c⟩
-  · have h1 : Lt L k (Irqs.lyc_do_event p).1 := ⟨h.t, h.c⟩
+  · exact ⟨h.t, h.c, h.d⟩
+  · have h1 : Lt L k D (Irqs.lyc_do_event p).1 := ⟨h.t, h.c, h.d⟩
     exact (Lt.ite (h1.flag_irq 2 t) h1).set_ev _ _
-  · have h1 : Lt L k (Sprites.do_event p t).1 := h.of_view (Sprites.do_event_lcdView p t)
+  · have h1 : Lt L k D (Sprites.do_event p t).1 := h.of_view (Sprites.do_event_lcdView p t)
     exact (h1.set_ev _ _).mode3
-  · have h1 : Lt L k (Lcd.flag_hdma_video p) := by
+  · have h1 : Lt L k D (Lcd.flag_hdma_video p) := by
       unfold Lcd.flag_hdma_video; split
-      · exact ⟨h.t, h.c⟩
+      · exact ⟨h.t, h.c, h.d⟩
       · exact h
     have h2 := h1.predict 167
     dsimp only
     refine Lt.set_ev ?_ EV_HDMA _
-    exact ⟨h2.t, h2.c⟩
+    exact ⟨h2.t, h2.c, h2.d⟩
   · unfold Lcd.mode2_irq_event
     dsimp only
     refine Lt.set_ev ?_ _ _
-    refine Lt.ite (Lt.flag_irq ?_ _ _) ?_ <;> exact ⟨h.t, h.c⟩
+    refine Lt.ite (Lt.flag_irq ?_ _ _) ?_ <;> exact ⟨h.t, h.c, h.d⟩
   · dsimp only
-    have h1 : Lt L k (Irqs.ms_do_m0 p p.ly p.stat_reg p.lyc_src).1 := ⟨h.t, h.c⟩
-    have h2 : Lt L k (if (Irqs.ms_do_m0 p p.ly p.stat_reg p.lyc_src).2 = true then
+    have h1 : Lt L k D (Irqs.ms_do_m0 p p.ly p.stat_reg p.lyc_src).1 := ⟨h.t, h.c, h.d⟩
+    have h2 : Lt L k D (if (Irqs.ms_do_m0 p p.ly p.stat_reg p.lyc_src).2 = true then
         Lcd.flag_irq (Irqs.ms_do_m0 p p.ly p.stat_reg p.lyc_src).1 2 t
       else (Irqs.ms_do_m0 p p.ly p.stat_reg p.lyc_src).1) := Lt.ite (h1.flag_irq 2 t) h1
     exact Lt.ite ((h2.predict 166).set_ev _ _) (h2.set_ev _ _)
   · exact (h.flag_irq 2 0).set_ev _ _
   · dsimp only
     refine Lt.set_ev (Lt.mode3 ?_) _ _
-    exact ⟨h.t, h.c⟩
+    exact ⟨h.t, h.c, h.d⟩
 
 end LtS
 
 theorem mem_lt (p : Core) (idx : Nat) (t : UInt64) : (Lcd.mem_event p idx t).ly_time = p.ly_time :=
-  (Lt.mem_event (show Lt p.ly_time p.lcdc p from ⟨rfl, rfl⟩) idx t).t
+  (Lt.mem_event (show Lt p.ly_time p.lcdc p.ds p from ⟨rfl, rfl, rfl⟩) idx t).t
 
 theorem mem_lcdc (p : Core) (idx : Nat) (t : UInt64) : (Lcd.mem_event p idx t).lcdc = p.lcdc :=
-  (Lt.mem_event (show Lt p.ly_time p.lcdc p from ⟨rfl, rfl⟩) idx t).c
+  (Lt.mem_event (show Lt p.ly_time p.lcdc p.ds p from ⟨rfl, rfl, rfl⟩) idx t).c
+
+theorem mem_dsp (p : Core) (idx : Nat) (t : UInt64) : (Lcd.mem_event p idx t).ds = p.ds :=
+  (Lt.mem_event (show Lt p.ly_time p.lcdc p.ds p from ⟨rfl, rfl, rfl⟩) idx t).d
 
 theorem render_lt (p : Core) (t : UInt64) : (Render.update p t).ly_time = p.ly_time :=
   congrArg LcdView.ly_time (Render.update_lcdView p t)
@@ -198,7 +203,7 @@ theorem render_lt (p : Core) (t : UInt64) : (Render.update p t).ly_time = p.ly_t
 structure Inv (n : Nat) (q : Core) : Prop where
   bnd : RunBounds.Bnd q
   ly : q.ly.toNat ≤ 153
-  lo : 12 ≤ q.ly_time.toNat
+  lo : 6 * CatchUp.stepN q ≤ q.ly_time.toNat
   hi : q.ly_time.toNat + 912 * n < 2 ^ 62
 
 /-- What the loop needs of the events: they keep the renderer bounds. -/
@@ -207,6 +212,14 @@ def MemBnd : Prop := ∀ (q : Core) (i : Nat) (t : UInt64), RunBounds.Bnd q → 
 theorem ly_event_bnd' (q : Core) (h : RunBounds.Bnd q) :
     RunBounds.Bnd { Lycnt.ly_event q with ev_ly := (Lycnt.ly_event q).ly_time } :=
   h.congr rfl rfl rfl rfl rfl rfl rfl
+
+theorem step_ds (q : Core) (idx : Nat) (f : Bool) (t : UInt64) : (step q idx f t).ds = q.ds := by
+  cases f
+  · exact mem_dsp q idx t
+  · have e : (step q idx true t).ds = (Lycnt.ly_event q).ds := rfl
+    rw [e]
+    unfold Lycnt.ly_event
+    rfl
 
 theorem step_inv (mb : MemBnd) (n : Nat) (q : Core) (idx : Nat) (f : Bool) (t : UInt64)
     (h : Inv (n + 1) q) : Inv n (step (Render.update q t) idx f t) ∧
@@ -217,12 +230,16 @@ theorem step_inv (mb : MemBnd) (n : Nat) (q : Core) (idx : Nat) (f : Bool) (t : 
   have ht := render_lt q t
   have hi := h.hi
   have lo := h.lo
+  have rd : (Render.update q t).ds = q.ds := congrArg LcdView.ds (Render.update_lcdView q t)
+  have sd : CatchUp.stepN (step (Render.update q t) idx f t) = CatchUp.stepN q := by
+    unfold CatchUp.stepN; rw [step_ds, rd]
   cases f
   · have e : step (Render.update q t) idx false t = Lcd.mem_event (Render.update q t) idx t := rfl
     have e2 : (Lcd.mem_event (Render.update q t) idx t).ly_time.toNat = q.ly_time.toNat := by
       rw [mem_lt, ht]
     rw [e]
-    refine ⟨⟨mb _ _ _ hb, ?_, by rw [e2]; exact lo, by rw [e2]; omega⟩, by rw [e2]; omega, by rw [e2]; omega⟩
+    rw [e] at sd
+    refine ⟨⟨mb _ _ _ hb, ?_, by rw [sd, e2]; exact lo, by rw [e2]; omega⟩, by rw [e2]; omega, by rw [e2]; omega⟩
     rw [bk_mem_ly]; exact hl
   · have et : (Lycnt.ly_event (Render.update q t)).ly_time.toNat = q.ly_time.toNat +
         (if q.ds then 912 else 456) := by
@@ -240,7 +257,7 @@ theorem step_inv (mb : MemBnd) (n : Nat) (q : Core) (idx : Nat) (f : Bool) (t : 
     rw [elt] at ⊢
     refine ⟨⟨eb, ?_, ?_, ?_⟩, ?_, ?_⟩
     · rw [ely]; exact Ratboy.Ppu.LinkLcdOps.ly_event_le _ hl
-    · rw [elt, et]; omega
+    · rw [sd, elt, et]; omega
     · rw [elt, et]; omega
     · rw [et]; omega
     · rw [et]; omega
@@ -287,11 +304,28 @@ theorem loop_lcdc (cc : UInt64) : ∀ (n : Nat) (p : Core), (Lcd.update_loop n p
         congrArg LcdView.lcdc (Render.update_lcdView _ _)
       exact (step_lcdc _ _ _ _).trans r
 
+theorem loop_ds (cc : UInt64) : ∀ (n : Nat) (p : Core), (Lcd.update_loop n p cc).ds = p.ds
+  | 0, _ => rfl
+  | n + 1, p => by
+    rw [Ratboy.Ppu.LinkLcdOps.update_loop_succ]
+    split
+    · rfl
+    · refine (loop_ds cc n _).trans ?_
+      have r : (Render.update p (next_time p)).ds = p.ds :=
+        congrArg LcdView.ds (Render.update_lcdView _ _)
+      exact (step_ds _ _ _ _).trans r
+
+theorem update_ds (p : Core) (cc : UInt64) : (Lcd.update p cc).ds = p.ds := by
+  unfold Lcd.update
+  split
+  · rfl
+  · exact (congrArg LcdView.ds (Render.update_lcdView _ cc)).trans (loop_ds cc 10000 p)
+
 /-! ## `CatchL` -/
 
 /-- With the LCD on: LY time in `[912, 2^61)`. -/
 def LtOk (p : Core) : Prop :=
-  (p.lcdc &&& 0x80 == 0) = false → 12 ≤ p.ly_time.toNat ∧ p.ly_time.toNat < 2 ^ 61
+  (p.lcdc &&& 0x80 == 0) = false → 6 * CatchUp.stepN p ≤ p.ly_time.toNat ∧ p.ly_time.toNat < 2 ^ 61
 
 theorem catchL_ok (mb : MemBnd) (p : Core) (cc : UInt64) (hb : RunBounds.Bnd p)
     (hl : p.ly.toNat ≤ 153) (ht : LtOk p) : CatchL p cc := by
@@ -305,7 +339,7 @@ theorem catchL_ok (mb : MemBnd) (p : Core) (cc : UInt64) (hb : RunBounds.Bnd p)
 /-- What `Lcd.update` leaves: the bounds, LY, and an LY time that moved forward by less than
 `2^24`. -/
 theorem update_ok (mb : MemBnd) (p : Core) (cc : UInt64) (hb : RunBounds.Bnd p)
-    (hl : p.ly.toNat ≤ 153) (ht : (p.lcdc &&& 0x80 == 0) = false → 12 ≤ p.ly_time.toNat ∧
+    (hl : p.ly.toNat ≤ 153) (ht : (p.lcdc &&& 0x80 == 0) = false → 6 * CatchUp.stepN p ≤ p.ly_time.toNat ∧
       p.ly_time.toNat < 2 ^ 62 - 2 ^ 24) :
     RunBounds.Bnd (Lcd.update p cc) ∧ (Lcd.update p cc).ly.toNat ≤ 153 ∧
       (Lcd.update p cc).lcdc = p.lcdc ∧
@@ -343,7 +377,7 @@ room for `n` catch-ups of `2^24` each. -/
 structure Ok (n : Nat) (p : Core) : Prop where
   bnd : RunBounds.Bnd p
   ly : p.ly.toNat ≤ 153
-  lt : (p.lcdc &&& 0x80 == 0) = false → 12 ≤ p.ly_time.toNat ∧ p.ly_time.toNat + n * 2 ^ 24 < 2 ^ 62
+  lt : (p.lcdc &&& 0x80 == 0) = false → 6 * CatchUp.stepN p ≤ p.ly_time.toNat ∧ p.ly_time.toNat + n * 2 ^ 24 < 2 ^ 62
 
 /-- `GoodKeeps` gives both. -/
 theorem keeps : Keeps :=
@@ -361,35 +395,38 @@ structure Ko (p q : Core) : Prop where
   ly : q.ly = p.ly
   lt : q.ly_time = p.ly_time
   lcdc : q.lcdc = p.lcdc
+  ds : q.ds = p.ds
   bnd : RunBounds.Bnd p → RunBounds.Bnd q
 
-theorem Ko.refl (p : Core) : Ko p p := ⟨rfl, rfl, rfl, id⟩
+theorem Ko.refl (p : Core) : Ko p p := ⟨rfl, rfl, rfl, rfl, id⟩
 
 theorem Ko.trans {a b c : Core} (h : Ko a b) (k : Ko b c) : Ko a c :=
-  ⟨k.ly.trans h.ly, k.lt.trans h.lt, k.lcdc.trans h.lcdc, fun x => k.bnd (h.bnd x)⟩
+  ⟨k.ly.trans h.ly, k.lt.trans h.lt, k.lcdc.trans h.lcdc, k.ds.trans h.ds, fun x => k.bnd (h.bnd x)⟩
 
 /-- A write to fields `Bnd`, LY, the LY time and LCDC do not read. -/
-theorem Ko.of {p q : Core} (a : q.ly = p.ly) (b : q.ly_time = p.ly_time) (c : q.lcdc = p.lcdc)
+theorem Ko.of {p q : Core} (a : q.ly = p.ly) (b : q.ly_time = p.ly_time) (c : q.lcdc = p.lcdc) (s : q.ds = p.ds)
     (d1 : q.sprite_num = p.sprite_num) (d2 : q.sp_x = p.sp_x) (d3 : q.next_sprite = p.next_sprite)
     (d4 : q.xpos = p.xpos) (d5 : q.endx = p.endx) (d6 : q.current_sprite = p.current_sprite)
     (d7 : q.state = p.state) : Ko p q :=
-  ⟨a, b, c, fun h => h.congr d1 d2 d3 d4 d5 d6 d7⟩
+  ⟨a, b, c, s, fun h => h.congr d1 d2 d3 d4 d5 d6 d7⟩
 
 theorem Ko.ite {c0 : Prop} [Decidable c0] {p x y : Core} (hx : Ko p x) (hy : Ko p y) :
     Ko p (if c0 then x else y) := by split <;> assumption
 
 theorem Ko.set_ev (p : Core) (i : Nat) (w : UInt64) : Ko p (Lcd.set_ev p i w) :=
-  Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
 
 theorem Ko.flag_irq (p : Core) (c : UInt8) (t : UInt64) : Ko p (Lcd.flag_irq p c t) :=
-  Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
 
 theorem Ko.predict (kb : Keeps) (p : Core) (x : UInt32) : Ko p (Predict.predicted_next_xpos_time p x).1 :=
   have hv := Predict.predicted_next_xpos_time_lcdView p x
-  ⟨congrArg LcdView.ly hv, congrArg LcdView.ly_time hv, congrArg LcdView.lcdc hv, kb.pred p x⟩
+  ⟨congrArg LcdView.ly hv, congrArg LcdView.ly_time hv, congrArg LcdView.lcdc hv, congrArg LcdView.ds hv, kb.pred p x⟩
 
 theorem Ok.ko {n : Nat} {p q : Core} (h : Ok n p) (k : Ko p q) : Ok n q :=
-  ⟨k.bnd h.bnd, by rw [k.ly]; exact h.ly, by rw [k.lt, k.lcdc]; exact h.lt⟩
+  ⟨k.bnd h.bnd, by rw [k.ly]; exact h.ly, by
+    have e : CatchUp.stepN q = CatchUp.stepN p := by unfold CatchUp.stepN; rw [k.ds]
+    rw [k.lt, k.lcdc, e]; exact h.lt⟩
 
 theorem catchL_of (kb : Keeps) {n : Nat} (p : Core) (cc : UInt64) (h : Ok (n + 1) p) : CatchL p cc := by
   by_cases o : (p.lcdc &&& 0x80 == 0) = true
@@ -416,6 +453,8 @@ theorem ok_update (kb : Keeps) {n : Nat} (p : Core) (cc : UInt64) (h : Ok (n + 1
   have a := h.lt o
   have b := r.2.2.2 o
   have : (n + 1) * 2 ^ 24 = n * 2 ^ 24 + 2 ^ 24 := Nat.succ_mul n _
+  have e : CatchUp.stepN (Lcd.update p cc) = CatchUp.stepN p := by unfold CatchUp.stepN; rw [update_ds]
+  rw [e]
   exact ⟨by omega, by omega⟩
 
 theorem ok_m0 (kb : Keeps) {n : Nat} (p : Core) (cc : UInt64) (h : Ok (n + 1) p) :
@@ -424,7 +463,7 @@ theorem ok_m0 (kb : Keeps) {n : Nat} (p : Core) (cc : UInt64) (h : Ok (n + 1) p)
   dsimp only
   split
   · have u := ok_update kb p cc h
-    exact u.ko ((Ko.predict kb _ 167).trans (Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl))
+    exact u.ko ((Ko.predict kb _ 167).trans (Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl))
   · exact h.mono (Nat.le_succ n)
 
 
@@ -517,7 +556,8 @@ theorem on_ne (p : Core) (o : (p.lcdc &&& 0x80 == 0) = false) : (p.lcdc &&& 0x80
 set_option maxRecDepth 100000 in
 /-- With the LCD on, `set_lcdc` keeps LY and the LY time. -/
 theorem set_lcdc_lt (p : Core) (d : UInt8) (cc : UInt64) (o : (p.lcdc &&& 0x80 == 0) = false) :
-    (Render.set_lcdc p d cc).ly = p.ly ∧ (Render.set_lcdc p d cc).ly_time = p.ly_time := by
+    (Render.set_lcdc p d cc).ly = p.ly ∧ (Render.set_lcdc p d cc).ly_time = p.ly_time ∧
+      (Render.set_lcdc p d cc).ds = p.ds := by
   let rising : Core :=
     let a := { p with now := cc, last_m0_time := 0 }
     let b := Sprites.enable_display (Lycnt.reset a 0 cc) cc
@@ -546,29 +586,32 @@ theorem set_lcdc_lt (p : Core) (d : UInt8) (cc : UInt64) (o : (p.lcdc &&& 0x80 =
     dsimp only [q]
     rw [nr]; rfl
   rw [eq] at m
-  have ho : other.ly = p.ly ∧ other.ly_time = p.ly_time := by
+  have ho : other.ly = p.ly ∧ other.ly_time = p.ly_time ∧ other.ds = p.ds := by
     dsimp only [other]
     repeat' split
-    all_goals exact ⟨rfl, rfl⟩
-  have hl : ∀ q : Core, (last q).ly = q.ly ∧ (last q).ly_time = q.ly_time := by
+    all_goals exact ⟨rfl, rfl, rfl⟩
+  have hl : ∀ q : Core, (last q).ly = q.ly ∧ (last q).ly_time = q.ly_time ∧ (last q).ds = q.ds := by
     intro q
     dsimp only [last]
     split
     · show (if (q.lcdc &&& d &&& 0x80 != 0) = true then Sprites.change q cc else q).ly = q.ly ∧
-        (if (q.lcdc &&& d &&& 0x80 != 0) = true then Sprites.change q cc else q).ly_time = q.ly_time
+        (if (q.lcdc &&& d &&& 0x80 != 0) = true then Sprites.change q cc else q).ly_time = q.ly_time ∧
+        (if (q.lcdc &&& d &&& 0x80 != 0) = true then Sprites.change q cc else q).ds = q.ds
       split
       · exact ⟨congrArg LcdView.ly (Sprites.change_lcdView q cc),
-          congrArg LcdView.ly_time (Sprites.change_lcdView q cc)⟩
-      · exact ⟨rfl, rfl⟩
-    · exact ⟨rfl, rfl⟩
+          congrArg LcdView.ly_time (Sprites.change_lcdView q cc),
+          congrArg LcdView.ds (Sprites.change_lcdView q cc)⟩
+      · exact ⟨rfl, rfl, rfl⟩
+    · exact ⟨rfl, rfl, rfl⟩
   rw [m]
-  exact ⟨(hl other).1.trans ho.1, (hl other).2.trans ho.2⟩
+  exact ⟨(hl other).1.trans ho.1, (hl other).2.1.trans ho.2.1, (hl other).2.2.trans ho.2.2⟩
 
 theorem ok_set_lcdc {n : Nat} (p : Core) (d : UInt8) (cc : UInt64) (h : Ok n p)
     (o : (p.lcdc &&& 0x80 == 0) = false) : Ok n (Render.set_lcdc p d cc) := by
   have e := set_lcdc_lt p d cc o
   refine ⟨RunBounds.set_lcdc_bnd p d cc h.bnd, by rw [e.1]; exact h.ly, fun _ => ?_⟩
-  rw [e.2]; exact h.lt o
+  have es : CatchUp.stepN (Render.set_lcdc p d cc) = CatchUp.stepN p := by unfold CatchUp.stepN; rw [e.2.2]
+  rw [e.2.1, es]; exact h.lt o
 
 /-! ## The run hypotheses of the LCD links -/
 
@@ -592,7 +635,7 @@ theorem readL_of (kb : Keeps) (p : Core) (addr : UInt16) (h : Ok (n + 2) p) : Re
     · exact regReadL_of kb p addr _ h
 
 theorem ok_wy (kb : Keeps) (p : Core) (v : UInt8) (cc : UInt64) (h : Ok (n + 1) p) : Ok n (wy_q p v cc) :=
-  (ok_update kb p _ h).ko (Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
+  (ok_update kb p _ h).ko (Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
 
 theorem wyL_of (kb : Keeps) (p : Core) (v : UInt8) (cc : UInt64) (h : Ok (n + 2) p) : WyL p v cc :=
   ⟨catchL_of kb p _ h, fun _ => catchL_of kb _ _ (ok_wy kb p v cc h)⟩
@@ -607,12 +650,12 @@ theorem colorL_of (kb : Keeps) (p : Core) (bg : Bool) (v : UInt8) (cc : UInt64) 
 theorem ko_lyc_reg (p : Core) (stat lyc : UInt8) (cc : UInt64) : Ko p (Irqs.lyc_reg_change p stat lyc cc) := by
   unfold Irqs.lyc_reg_change
   dsimp only
-  (repeat' split) <;> exact Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+  (repeat' split) <;> exact Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
 
 theorem ok_stat_mid (kb : Keeps) (p : Core) (data : UInt8) (cc : UInt64) (h : Ok (n + 1) p) :
     Ok n (stat_mid p data cc) := by
   have a : Ok n ({ Lcd.update p cc with stat_reg := data } : Core) :=
-    (ok_update kb p cc h).ko (Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
+    (ok_update kb p cc h).ko (Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
   exact a.ko (ko_lyc_reg _ _ _ _)
 
 theorem ok_stat_m0 (kb : Keeps) (q : Core) (data : UInt8) (cc : UInt64) (h : Ok (n + 1) q) :
@@ -703,7 +746,7 @@ theorem writeL_of (kb : Keeps) (p : Core) (addr : UInt16) (v : UInt8) (h : Ok (n
     · exact regWriteL_of kb p addr v p.cc h
 
 theorem ok_clocked (p : Core) (h : Ok n p) : Ok n (clocked p) :=
-  h.ko (Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
+  h.ko (Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
 
 theorem dotL_of (kb : Keeps) (p : Core) (h : Ok (n + 1) p) : DotL p := by
   intro o
@@ -723,7 +766,7 @@ LY time in `[912, 2^61)`. lean-ppu's `Good` with the clock room implies it. -/
 structure LcdOk (p : Core) : Prop where
   bnd : RunBounds.Bnd p
   ly : p.ly.toNat ≤ 153
-  lt : (p.lcdc &&& 0x80 == 0) = false → 12 ≤ p.ly_time.toNat ∧ p.ly_time.toNat < 2 ^ 61
+  lt : (p.lcdc &&& 0x80 == 0) = false → 6 * CatchUp.stepN p ≤ p.ly_time.toNat ∧ p.ly_time.toNat < 2 ^ 61
 
 theorem LcdOk.ok {p : Core} (h : LcdOk p) : Ok 8 p :=
   ⟨h.bnd, h.ly, fun o => by have := h.lt o; exact ⟨this.1, by omega⟩⟩
@@ -781,7 +824,7 @@ theorem oam_bug_ok (p : Ratboy.Ppu.Ppu) (addr : UInt16) (kind : UInt8) (h : LcdO
     absCore (Ratboy.Ppu.Ppu.oam_bug p addr kind).toCore =
       PpuPortLcd.oam_bug (absCore p.toCore) addr.toNat kind.toNat := by
   let q : Core := { p.toCore with accessed_oam_row := Ratboy.Ppu.OamBug.accessed_row p.toCore }
-  have hq : Ok 8 q := h.ok.ko (Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
+  have hq : Ok 8 q := h.ok.ko (Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
   exact oam_bug_link p addr kind q rfl h.ly (m0L_of keeps q q.cc (n := 6) hq)
     (m0L_of keeps _ q.cc (n := 4) (ok_oam_writable keeps q q.cc hq))
 
@@ -898,7 +941,7 @@ theorem trigger_ok (p : Core) (addr : UInt16) (kind : UInt8) (h : LcdOk p) :
     absCore (Ratboy.Ppu.OamBug.trigger p addr kind) =
       PpuOamBug.trigger (absCore p) addr.toNat kind.toNat := by
   let q : Core := { p with accessed_oam_row := Ratboy.Ppu.OamBug.accessed_row p }
-  have hq : Ok 8 q := h.ok.ko (Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
+  have hq : Ok 8 q := h.ok.ko (Ko.of rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl)
   exact Ratboy.Ppu.LinkPortLcd.trigger_link_lcd p addr kind q rfl h.ly (m0L_of keeps q q.cc (n := 6) hq)
     (m0L_of keeps _ q.cc (n := 4) (ok_oam_writable keeps q q.cc hq))
 

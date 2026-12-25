@@ -40,7 +40,8 @@ theorem lagok_adv4 {Good Idle : Gb P A → Prop} (L : Lag) (B : Gb P A)
     (hs : L.synced = B.counters.ticks) (hc : L.cart_at = B.counters.ticks)
     (hg : Good (adv4 B)) (howe : L.apu_owed.toNat < 2 ^ 62)
     (hclock : (DmaPpu.cc B.ppu).toNat ≤ 2 * B.counters.ticks.toNat + 2 ^ 19)
-    (ht : B.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18) : LagOk Good L (adv4 B) 4 B.cart := by
+    (ht : B.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18) (hw : QuickApu.wf B.apu) :
+    LagOk Good L (adv4 B) 4 B.cart := by
   have hT := adv4_ticks B (by omega)
   have htpt : ticks_per_t (adv4 B) = ticks_per_t B := rfl
   have hle := tpt_le B
@@ -59,7 +60,8 @@ theorem lagok_adv4 {Good Idle : Gb P A → Prop} (L : Lag) (B : Gb P A)
     clock := by
       show (DmaPpu.cc B.ppu).toNat ≤ 2 * L.synced.toNat + 2 ^ 19
       rw [hs]; exact hclock
-    tick := by rw [hT]; omega }
+    tick := by rw [hT]; omega
+    apu := hw }
 
 /-- **After the body, four T-cycles behind.** `B` is the body's result at the access's tick count
 `T`; nothing but the sound unit lags at `T`. Then the console one M-cycle on stands for the four
@@ -68,20 +70,20 @@ theorem flushed_adv4 (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Go
     (L : Lag) (B : Gb P A) (hs : L.synced = B.counters.ticks) (hc : L.cart_at = B.counters.ticks)
     (hg : Good (adv4 B)) (howe : L.apu_owed.toNat < 2 ^ 62)
     (hclock : (DmaPpu.cc B.ppu).toNat ≤ 2 * B.counters.ticks.toNat + 2 ^ 19)
-    (ht : B.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18) :
+    (ht : B.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18) (hw : QuickApu.wf B.apu) :
     flushed chunk L (adv4 B) =
       run_t 4 { B with apu := iter ClockApu.tick L.apu_owed.toNat B.apu } := by
-  rw [flushed_base chunk law (lagok_adv4 (Idle := Idle) L B hs hc hg howe hclock ht)]
+  rw [flushed_base chunk law (lagok_adv4 (Idle := Idle) L B hs hc hg howe hclock ht hw)]
   unfold base adv4
   rw [hs]
 
 /-- `Apu::run` in `apu_flush` is that many ticks. -/
-theorem apu_flush_apu (ap : BulkApu A) (L : Lag) (g : Gb P A) :
+theorem apu_flush_apu (ap : BulkApu A) (L : Lag) (g : Gb P A) (hw : QuickApu.wf g.apu) :
     (apu_flush L g).2 = { g with apu := iter ClockApu.tick L.apu_owed.toNat g.apu } := by
   unfold apu_flush
   dsimp only
   split
-  · rw [ap]
+  · rw [ap.run _ _ hw]
   · rename_i h
     have e : L.apu_owed = 0 := by
       simp only [gt_iff_lt, UInt64.lt_iff_toNat_lt, UInt64.toNat_zero] at h
@@ -142,7 +144,7 @@ caught up. -/
 theorem body_real (chunk : Bool) (ap : BulkApu A) (q : Lag) (gb : Gb P A) (out out' : Output)
     (B : Gb P A) (ran : Bool)
     (hc : q.synced.toNat ≤ q.cart_at.toNat ∧ q.cart_at.toNat ≤ gb.counters.ticks.toNat)
-    (hb : m_cycle_body (tail (pre chunk q gb).2) out = (B, out', ran)) :
+    (hb : m_cycle_body (tail (pre chunk q gb).2) out = (B, out', ran)) (hw : QuickApu.wf gb.apu) :
     m_cycle_body (real chunk q gb) out =
       ({ B with apu := iter ClockApu.tick (pre chunk q gb).1.apu_owed.toNat B.apu }, out', ran) := by
   cases ht : touches_apu (pre chunk q gb).2
@@ -154,7 +156,7 @@ theorem body_real (chunk : Bool) (ap : BulkApu A) (q : Lag) (gb : Gb P A) (out o
     have ha : (flushed chunk q gb).apu = iter ClockApu.tick (pre chunk q gb).1.apu_owed.toNat B.apu := by
       rw [hB, pre_calm chunk q gb hc ht]
       show (apu_flush (sync chunk q gb).1 (sync chunk q gb).2).2.apu = _
-      rw [apu_flush_apu ap]
+      rw [apu_flush_apu ap _ _ (by rw [sync_apu]; exact hw)]
     rw [hbs, ← ha]
     rfl
   · rw [real_touch chunk q gb hc ht, pre_touch_owed chunk q gb hc ht, hb]
@@ -191,16 +193,20 @@ theorem map_real (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good I
 
 /-- What the behind step needs of `m_cycle_body` and of the catch-up, beyond `Assembly.Laws`.
 The PPU parts come from lean-ppu's per-operation lemmas; the rest is the console. -/
-structure BodyLaws (Good : Gb P A → Prop) : Prop where
+structure BodyLaws (Good Pre : Gb P A → Prop) : Prop where
   /-- The body does not move the PPU's halt flag. -/
   keep_flag : ∀ (g : Gb P A) (out : Output),
     DmaPpu.set_halted (m_cycle_body (tail g) out).1.ppu (held g) = (m_cycle_body (tail g) out).1.ppu
-  good_body : ∀ (g : Gb P A) (out : Output), Good g → Good (m_cycle_body g out).1
+  /-- The body keeps the PPU invariant, from a state `Pre` admits (for the concrete PPU: the
+  catch-up's result from a reachable state). -/
+  good_body : ∀ (g : Gb P A) (out : Output), Good g → Pre g → Good (m_cycle_body g out).1
   cc_body : ∀ (g : Gb P A) (out : Output), DmaPpu.cc (m_cycle_body g out).1.ppu = DmaPpu.cc g.ppu
   serial_body : ∀ (g : Gb P A) (out : Output), CaseObs.SerialOk g → CaseObs.SerialOk (m_cycle_body g out).1
   /-- An M-cycle that does not write keeps the memory map. -/
   map_body : ∀ (g : Gb P A) (out : Output), wrote g = false →
     MapEq g (m_cycle_body g out).1
+  /-- The body keeps the sound unit well formed. -/
+  apu_body : ∀ (g : Gb P A) (out : Output), QuickApu.wf g.apu → QuickApu.wf (m_cycle_body g out).1.apu
 
 theorem cart_sync_owed (q : Lag) (g : Gb P A) : (cart_sync q g).1.apu_owed = q.apu_owed := by
   unfold cart_sync; dsimp only; split <;> rfl
@@ -223,7 +229,7 @@ theorem sync_owed (chunk : Bool) (q : Lag) (g : Gb P A) (hs : q.synced.toNat ≤
 
 /-- What the catch-up before the body keeps. -/
 theorem pre_facts (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good Idle)
-    (ol : CaseObs.ObsLaws Good) (BL : BodyLaws Good) {q : Lag} {gb : Gb P A} {n : Nat}
+    (ol : CaseObs.ObsLaws Good) {Pre : Gb P A → Prop} (BL : BodyLaws Good Pre) {q : Lag} {gb : Gb P A} {n : Nat}
     (w : LagW Good q gb n) (howe : q.apu_owed.toNat ≤ q.synced.toNat) :
     Good (pre chunk q gb).2 ∧
       (DmaPpu.cc (pre chunk q gb).2.ppu).toNat ≤ 2 * gb.counters.ticks.toNat + 2 ^ 19 ∧
@@ -247,6 +253,34 @@ theorem pre_facts (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good 
     · show (0 : UInt64).toNat ≤ _; exact Nat.zero_le _
     · intro h; rw [flush_snd]; exact s1 h
   · exact ⟨g1, by omega, by omega, s1⟩
+
+/-- The catch-up before the body keeps the sound unit well formed. -/
+theorem pre_wf (chunk : Bool) (ap : BulkApu A) (q : Lag) (gb : Gb P A)
+    (hc : q.synced.toNat ≤ q.cart_at.toNat ∧ q.cart_at.toNat ≤ gb.counters.ticks.toNat)
+    (hw : QuickApu.wf gb.apu) : QuickApu.wf (pre chunk q gb).2.apu := by
+  rw [pre_eq chunk q gb hc]
+  split
+  · exact ap.flush_wf _ _ (by rw [sync_apu]; exact hw)
+  · rw [sync_apu]; exact hw
+
+theorem tail_tail (ht : ∀ (p : P) (a b : Bool), DmaPpu.set_halted (DmaPpu.set_halted p a) b = DmaPpu.set_halted p b)
+    (g : Gb P A) : tail (tail g) = tail g := by
+  unfold tail
+  show ({ g with ppu := DmaPpu.set_halted (DmaPpu.set_halted g.ppu (held g)) (held g) } : Gb P A) = _
+  rw [ht]
+
+/-- The console the body runs on is the real state with another sound unit, told whether the
+CPU is held. -/
+theorem pre_form (ht : ∀ (p : P) (a b : Bool), DmaPpu.set_halted (DmaPpu.set_halted p a) b = DmaPpu.set_halted p b)
+    (chunk : Bool) (q : Lag) (gb : Gb P A)
+    (hc : q.synced.toNat ≤ q.cart_at.toNat ∧ q.cart_at.toNat ≤ gb.counters.ticks.toNat) :
+    tail (pre chunk q gb).2 =
+      tail { (real chunk q gb) with apu := (pre chunk q gb).2.apu, tick_phase := (real chunk q gb).tick_phase } := by
+  have r := real_pre chunk q gb hc
+  generalize real chunk q gb = R at r ⊢
+  subst r
+  show tail (pre chunk q gb).2 = tail (tail (pre chunk q gb).2)
+  exact (tail_tail ht _).symm
 
 /-! ## The behind step -/
 
@@ -290,9 +324,12 @@ theorem not_bne {a b : Bool} (h : ¬ ((a != b) = true)) : a = b := by
 
 set_option maxHeartbeats 2000000 in
 theorem case_behind (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owned Sane : Gb P A → Prop}
-    (E : Cases.Env chunk input stop Good Idle Owned Sane) (BL : BodyLaws Good) (f0 : UInt64) (s0 : Nat)
+    (E : Cases.Env chunk input stop Good Idle Owned Sane) {Pre : Gb P A → Prop} (BL : BodyLaws Good Pre)
+    (pre_ok : ∀ (g : Gb P A) (a : A) (ph : UInt8), Sane g → g.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18 →
+      Pre (tail { g with apu := a, tick_phase := ph }))
+    (f0 : UInt64) (s0 : Nat)
     (q : Quick) (gb : Gb P A) (out : Output) (hx : Cases.InvX chunk Good Sane (q, gb, out))
-    (hs : should_stop gb out stop f0 s0 = false) (hi : input.power = true) (hpw : gb.powered = true)
+    (hst : gb.counters.ticks.toNat < stop.ticks.toNat) (hi : input.power = true) (hpw : gb.powered = true)
     (hjb : gb.joypad.buttons = input.buttons) :
     Sound.CaseOk chunk input stop f0 s0 (Cases.InvX chunk Good Sane) (q, gb, out)
       (behind_cycle chunk q gb out) := by
@@ -305,7 +342,7 @@ theorem case_behind (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owne
   have hc : q.lag.synced.toNat ≤ q.lag.cart_at.toNat ∧ q.lag.cart_at.toNat ≤ gb.counters.ticks.toNat :=
     ⟨w.sync, w.cart⟩
   have hT : gb.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18 := by
-    have := (CaseHalt.not_stopped hs).1; have := E.ticks; omega
+    have := hst; have := E.ticks; omega
   obtain ⟨pg, pc, po, ps⟩ := pre_facts chunk E.law E.obs BL w hown
   obtain ⟨pl1, pl2, pl3⟩ := pre_lag chunk q.lag gb hc
   have rr := AssemblyW.rest_real_w chunk E.law w
@@ -322,12 +359,15 @@ theorem case_behind (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owne
   rw [behind_eq]
   unfold bnf
   rcases hbody : m_cycle_body (tail (pre chunk q.lag gb).2) out with ⟨B, out', ran⟩
-  have hbr := body_real chunk E.law.apu q.lag gb out out' B ran hc hbody
+  have hbr := body_real chunk E.law.apu q.lag gb out out' B ran hc hbody w.apu
+  have hwB : QuickApu.wf B.apu := by
+    have := BL.apu_body (tail (pre chunk q.lag gb).2) out (pre_wf chunk E.law.apu q.lag gb hc w.apu)
+    rw [hbody] at this; exact this
   cases ran
   · -- an HDMA service: quick takes the reference M-cycle whole
     rw [if_neg (show ¬ ((B, out', false).2.2 = true) from Bool.false_ne_true)]
     dsimp only
-    have hfl := apu_flush_apu E.law.apu (pre chunk q.lag gb).1 B
+    have hfl := apu_flush_apu E.law.apu (pre chunk q.lag gb).1 B hwB
     generalize hgF : m_cycle_tail (m_cycle_hdma (apu_flush (pre chunk q.lag gb).1 B).2) = gF
     have href : m_cycle (real chunk q.lag gb) out = (gF, out') := by
       unfold m_cycle; rw [hbr, ← hgF, hfl]; rfl
@@ -341,7 +381,7 @@ theorem case_behind (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owne
     refine ⟨1, Nat.one_pos, ?_, fun j h1 h2 => absurd h2 (by omega), ?_⟩
     · show (real chunk _ gF, out') = whole input (real chunk q.lag gb) out
       rw [hreal', hwm, href]
-    · refine { inv := CaseObs.resynced_inv E.quiet E.obs _ gF out' sfF.good ?_ sfF.clock,
+    · refine { inv := CaseObs.resynced_inv E.quiet E.obs _ gF out' sfF.good ?_ sfF.clock sfF.apu,
                sane := ?_, serial := sfF.serial, owed := ?_ }
       · rw [hRt] at hstep; omega
       · show Sane (real chunk _ gF); rw [hreal']; exact hsane
@@ -353,7 +393,10 @@ theorem case_behind (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owne
       rw [hbody] at this; exact this.trans pl3
     have hBt' := congrArg UInt64.toNat hBt
     have hgB : Good B := by
-      have := BL.good_body (tail (pre chunk q.lag gb).2) out (E.law.good_halted _ _ pg)
+      have hpre : Pre (tail (pre chunk q.lag gb).2) := by
+        rw [pre_form E.law.halted_twice chunk q.lag gb hc]
+        exact pre_ok _ _ _ hx.sane (by rw [hRt]; omega)
+      have := BL.good_body (tail (pre chunk q.lag gb).2) out (E.law.good_halted _ _ pg) hpre
       rw [hbody] at this; exact this
     have hgA : Good (adv4 B) :=
       E.law.good_cpu B B.cpu B.wram B.hram B.counters.cycles B.counters.instructions
@@ -368,8 +411,8 @@ theorem case_behind (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owne
     have hs1 : (pre chunk q.lag gb).1.synced = B.counters.ticks := by rw [pl1, hBt]
     have hc1 : (pre chunk q.lag gb).1.cart_at = B.counters.ticks := by rw [pl2, hBt]
     have hT1 : B.counters.ticks.toNat + 8 < 2 ^ 59 - 2 ^ 18 := by rw [hBt]; exact hT
-    have hfl := flushed_adv4 chunk E.law _ B hs1 hc1 hgA howA hcB hT1
-    have w4 := lagw_of_lagok (lagok_adv4 (Idle := Idle) _ B hs1 hc1 hgA howA hcB hT1)
+    have hfl := flushed_adv4 chunk E.law _ B hs1 hc1 hgA howA hcB hT1 hwB
+    have w4 := lagw_of_lagok (lagok_adv4 (Idle := Idle) _ B hs1 hc1 hgA howA hcB hT1 hwB)
     have href : m_cycle (real chunk q.lag gb) out =
         (m_cycle_tail (run_t 4 { B with apu := iter ClockApu.tick (pre chunk q.lag gb).1.apu_owed.toNat B.apu }), out') := by
       unfold m_cycle; rw [hbr]; rfl
@@ -403,17 +446,19 @@ theorem case_behind (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owne
       obtain ⟨g2, s2, c2⟩ := CaseObs.sync_keeps chunk E.law E.obs _ (adv4 B) hgA hroom
       rw [hsub] at c2
       have o2 := sync_owed chunk (pre chunk q.lag gb).1 (adv4 B) (by omega) (by omega)
-      generalize hS : sync chunk (pre chunk q.lag gb).1 (adv4 B) = S at sb1 sb2 st1 st2 g2 s2 c2 o2 ⊢
+      have hw2 : QuickApu.wf (sync chunk (pre chunk q.lag gb).1 (adv4 B)).2.apu := by
+        rw [sync_apu]; exact hwB
+      generalize hS : sync chunk (pre chunk q.lag gb).1 (adv4 B) = S at sb1 sb2 st1 st2 g2 s2 c2 o2 hw2 ⊢
       obtain ⟨L2, G2⟩ := S
-      dsimp only at sb1 sb2 st1 st2 g2 s2 c2 o2 ⊢
+      dsimp only at sb1 sb2 st1 st2 g2 s2 c2 o2 hw2 ⊢
       have hflS : flushed chunk L2 G2 = run_t 4 { B with apu := iter ClockApu.tick (pre chunk q.lag gb).1.apu_owed.toNat B.apu } := by
         have := Final.flushed_sync chunk (pre chunk q.lag gb).1 (adv4 B)
         rw [hS] at this; rw [this, hfl]
       have hreal : real chunk L2 (m_cycle_tail G2) = (whole input (real chunk q.lag gb) out).1 := by
         rw [hwm, href]
         unfold real
-        rw [Final.flushed_apu chunk L2 _ (by rw [sb1]; rfl), apu_flush_apu E.law.apu]
-        rw [Final.flushed_apu chunk L2 _ sb1, apu_flush_apu E.law.apu] at hflS
+        rw [Final.flushed_apu chunk L2 _ (by rw [sb1]; rfl), apu_flush_apu E.law.apu L2 (m_cycle_tail G2) hw2]
+        rw [Final.flushed_apu chunk L2 _ sb1, apu_flush_apu E.law.apu L2 G2 hw2] at hflS
         rw [← hflS]
         unfold tail m_cycle_tail
         simp only [E.law.halted_twice]
@@ -430,7 +475,8 @@ theorem case_behind (chunk : Bool) {input : Input} {stop : Stop} {Good Idle Owne
           show (DmaPpu.cc G2.ppu).toNat ≤ _
           have : (DmaPpu.cc (adv4 B).ppu).toNat = (DmaPpu.cc B.ppu).toNat := rfl
           omega
-        tick := by show G2.counters.ticks.toNat < _; rw [st1, hA]; omega }
+        tick := by show G2.counters.ticks.toNat < _; rw [st1, hA]; omega
+        apu := hw2 }
       have mF : MapEq (adv4 B) (m_cycle_tail G2) := by
         have m1 := map_real chunk E.law w4
         have m2 := map_real chunk E.law wF

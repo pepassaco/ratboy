@@ -19,6 +19,10 @@ import RatboyModel.Machine.ReachFetch
 import RatboyModel.Machine.ReachFin
 import RatboyModel.Machine.ReachG
 import RatboyModel.Machine.ReachLeave
+import RatboyModel.Machine.ReachReady
+import RatboyModel.Machine.ReachLink
+import RatboyModel.Machine.RenderFreeLink
+import RatboyModel.Machine.ReachKeep
 /-! Axiom audit of the whole-machine theorems (`RatboyModel/Machine*.lean`), printed by
 `lake build`. Only `propext` and `Quot.sound` may appear. -/
 
@@ -123,3 +127,36 @@ import RatboyModel.Machine.ReachLeave
 #print axioms Ratboy.Machine.Reach.sane_cleared
 #print axioms Ratboy.Machine.Reach.finOk_cleared
 #print axioms Ratboy.Machine.Link.peek_plain_link
+
+-- the run invariant and `Ready` from it (`ReachRun`, `ReachStp`, `ReachYoung`, `ReachNear`, `ReachReady`)
+#print axioms Ratboy.Machine.ReachRun.after_clock_stop
+#print axioms Ratboy.Machine.ReachRun.stp_cycle
+#print axioms Ratboy.Machine.ReachRun.cpy_cycle
+#print axioms Ratboy.Machine.ReachRun.stp_power_on
+#print axioms Ratboy.Machine.ReachRun.cpy_power_on
+#print axioms Ratboy.Machine.ReachRun.young_calm
+#print axioms Ratboy.Machine.ReachRun.young_runs
+#print axioms Ratboy.Machine.ReachRun.near_model
+#print axioms Ratboy.Machine.ReachRun.body_copying
+#print axioms Ratboy.Machine.ReachResume.resume_G4
+#print axioms Ratboy.Machine.Link.Real.ready_of
+-- the run theorem (`ReachPowerUp`, `ReachCycle`, `ReachLink`)
+#print axioms Ratboy.Machine.ReachRun.young_power_up
+#print axioms Ratboy.Machine.ReachRun.young_power_on
+#print axioms Ratboy.Machine.ReachRun.ds_power_up
+#print axioms Ratboy.Machine.ReachRun.m_cycle_run_inv
+#print axioms Ratboy.Machine.ReachRun.run_inv_cycle
+#print axioms Ratboy.Machine.Link.Real.ready_of'
+#print axioms Ratboy.Machine.Link.Real.laws
+#print axioms Ratboy.Machine.Link.Real.write_law
+#print axioms Ratboy.Machine.Link.Real.run_link_real
+#print axioms Ratboy.Machine.Link.Real.run_link_from_power_on
+-- render independence (`RenderFree`, `RenderFreeLink`)
+#print axioms Ratboy.Machine.RenderFree.cycle_same
+#print axioms Ratboy.Machine.RenderFree.run_same
+#print axioms Ratboy.Machine.RenderFree.headless_run_same
+#print axioms Ratboy.Machine.RenderFree.headless_observe
+#print axioms Ratboy.Machine.RenderFree.run_link_headless
+-- render-agnostic cycle invariant (`ReachKeep`)
+#print axioms Ratboy.Machine.ReachRun.cycle_keeps
+#print axioms Ratboy.Machine.ReachRun.m_cycle_keeps

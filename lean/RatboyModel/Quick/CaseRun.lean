@@ -39,8 +39,13 @@ structure LoopHyps {S : Type} (blk : Blk P A) (stop : Stop) (limit : UInt64) (lo
       g'.counters.cycles.toNat = g.counters.cycles.toNat + k ∧ g'.cpu.phase = .fetch
   /-- A `quick_cycle` pass. -/
   cyc_step : ∀ q g passes q' g', J q g → Head stop limit look passes g → PhaseOk g →
-    quick_cycle q g m = some (q', g') → J q' g' ∧ R q' g' = f (R q g) ∧
+    quick_cycle q g m = (true, q', g') → J q' g' ∧ R q' g' = f (R q g) ∧
       g'.counters.cycles.toNat = g.counters.cycles.toNat + 1
+  /-- A refused `quick_cycle`: what it leaves (the IF cache filled, the cartridge crystal caught
+  up) keeps the invariant and the real state. -/
+  ref_step : ∀ q g passes q' g', J q g → Head stop limit look passes g → PhaseOk g →
+    quick_cycle q g m = (false, q', g') → J q' g' ∧ R q' g' = R q g ∧
+      g'.counters.cycles.toNat = g.counters.cycles.toNat
   /-- A state the loop head lets through is not a stop point. -/
   clear : ∀ q g passes, J q g → 0 < passes → Head stop limit look passes g → Clear (R q g)
 
@@ -147,11 +152,16 @@ theorem loop_sim {S : Type} (blk : Blk P A) (stop : Stop) (limit : UInt64) (look
       · rw [if_neg hk]
         dsimp only
         generalize hc : quick_cycle q g m = c
-        cases c with
-        | none => exact stay
-        | some r =>
-          obtain ⟨q2, g2⟩ := r
-          dsimp only
+        obtain ⟨ok, q2, g2⟩ := c
+        dsimp only
+        cases ok with
+        | false =>
+          rw [if_pos (show (!false) = true from rfl)]
+          obtain ⟨a1, a2, a4⟩ := H.ref_step q g passes q2 g2 hj hh hpo hc
+          exact ⟨a1, 0, a4, a2, fun h => absurd h (Nat.lt_irrefl 0),
+            fun j h1 h2 => absurd (Nat.lt_trans h1 h2) (Nat.lt_irrefl 0)⟩
+        | true =>
+          rw [if_neg (by decide)]
           obtain ⟨a1, a2, a4⟩ := H.cyc_step q g passes q2 g2 hj hh hpo hc
           split
           · refine ⟨a1, 1, a4, a2, fun _ => hh, fun j h1 h2 => absurd h2 (Nat.not_lt.mpr h1)⟩
@@ -164,11 +174,16 @@ theorem loop_sim {S : Type} (blk : Blk P A) (stop : Stop) (limit : UInt64) (look
     · rw [if_neg hf]
       dsimp only
       generalize hc : quick_cycle q g m = c
-      cases c with
-      | none => exact stay
-      | some r =>
-        obtain ⟨q2, g2⟩ := r
-        dsimp only
+      obtain ⟨ok, q2, g2⟩ := c
+      dsimp only
+      cases ok with
+      | false =>
+        rw [if_pos (show (!false) = true from rfl)]
+        obtain ⟨a1, a2, a4⟩ := H.ref_step q g passes q2 g2 hj hh hpo hc
+        exact ⟨a1, 0, a4, a2, fun h => absurd h (Nat.lt_irrefl 0),
+          fun j h1 h2 => absurd (Nat.lt_trans h1 h2) (Nat.lt_irrefl 0)⟩
+      | true =>
+        rw [if_neg (by decide)]
         obtain ⟨a1, a2, a4⟩ := H.cyc_step q g passes q2 g2 hj hh hpo hc
         split
         · refine ⟨a1, 1, a4, a2, fun _ => hh, fun j h1 h2 => absurd h2 (Nat.not_lt.mpr h1)⟩

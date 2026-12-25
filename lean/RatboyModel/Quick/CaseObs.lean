@@ -10,6 +10,30 @@ import RatboyModel.Quick.AssemblyW
   `ticks < next_event`;
 * `whole_inv`: `Sound.Inv` after lib.rt's slow path (`settle`, whole `Gb::cycle`, `resynced`). -/
 
+namespace Ratboy.Quick.Behind
+
+open Ratboy.Gb Ratboy.Gb.Clock
+
+variable {P A : Type} [QuickPpu P] [QuickApu A]
+
+theorem BulkApu.iter_wf (ap : BulkApu A) :
+    ∀ (n : Nat) (a : A), QuickApu.wf a → QuickApu.wf (iter ClockApu.tick n a)
+  | 0, _, h => h
+  | n + 1, a, h => BulkApu.iter_wf ap n (ClockApu.tick a) (ap.tick a h)
+
+/-- `apu_flush` keeps the sound unit well formed. -/
+theorem BulkApu.flush_wf (ap : BulkApu A) (q : Lag) (gb : Gb P A)
+    (hw : QuickApu.wf gb.apu) : QuickApu.wf (apu_flush q gb).2.apu := by
+  unfold apu_flush
+  dsimp only
+  split
+  · show QuickApu.wf (QuickApu.run gb.apu q.apu_owed)
+    rw [ap.run _ _ hw]; exact ap.iter_wf _ _ hw
+  · exact hw
+
+
+end Ratboy.Quick.Behind
+
 namespace Ratboy.Quick.CaseObs
 
 open Ratboy.Gb Ratboy.Gb.Clock Ratboy.Quick.Behind Ratboy.Quick.Lib Ratboy.Quick.Loop
@@ -23,8 +47,9 @@ structure ObsLaws (Good : Gb P A → Prop) : Prop where
   good_phase : ∀ (gb : Gb P A) ph, Good gb → Good { gb with tick_phase := ph }
   /-- Nor on the APU. -/
   good_apu : ∀ (gb : Gb P A) a, Good gb → Good { gb with apu := a }
-  /-- The PPU's next event is not absurdly far off. -/
-  horizon : ∀ (gb : Gb P A) ie k, Good gb → next_ppu_dot gb ie = some k → k.toNat < 2 ^ 60
+  /-- While the clock has room, the PPU's next event is not absurdly far off. -/
+  horizon : ∀ (gb : Gb P A) ie k, Good gb → (DmaPpu.cc gb.ppu).toNat < ROOM →
+    next_ppu_dot gb ie = some k → k.toNat < 2 ^ 60
 
 /-- The PPU's quiet laws: before its next event no dot sets an enabled IF bit, ends a frame or puts
 an enabled request on hold. -/
@@ -135,7 +160,7 @@ theorem quiet_fresh {Good : Gb P A → Prop} (quiet : Quiets Good) (law : ObsLaw
     omega
   have snd := next_event_sound Good quiet.ppu gb q.lag gb.ie j hg (by omega) room (fun k hk => by
     have a := next_ppu_dot_pos gb gb.ie k hk
-    have b := law.horizon gb gb.ie k hg hk
+    have b := law.horizon gb gb.ie k hg (by show _ < 2 ^ 60; omega) hk
     exact ⟨a, by omega⟩) hj
   dsimp only at snd
   have e : run_t j (base q.lag gb c) = run_t j (Sc c (Sa (iter ClockApu.tick q.lag.apu_owed.toNat gb.apu)
@@ -162,7 +187,7 @@ theorem hold_fresh {Good : Gb P A → Prop} (quiet : Quiets Good) (law : ObsLaws
     omega
   have snd := next_event_hold Good quiet.hold gb q.lag gb.ie j hg room (fun k hk => by
     have a := next_ppu_dot_pos gb gb.ie k hk
-    have b := law.horizon gb gb.ie k hg hk
+    have b := law.horizon gb gb.ie k hg (by show _ < 2 ^ 60; omega) hk
     exact ⟨a, by omega⟩) hj
   dsimp only at snd
   have e : run_t j (base q.lag gb c) = run_t j (Sc c (Sa (iter ClockApu.tick q.lag.apu_owed.toNat gb.apu)
@@ -185,7 +210,7 @@ theorem win_fresh {Good : Gb P A → Prop} (quiet : Quiets Good) (law : ObsLaws 
   have hk : ∀ k, next_ppu_dot gb ie = some k → 1 ≤ k.toNat ∧ q.lag.synced.toNat + 2 * k.toNat < 2 ^ 63 :=
     fun k hk => by
       have a := next_ppu_dot_pos gb ie k hk
-      have b := law.horizon gb ie k hg hk
+      have b := law.horizon gb ie k hg (by show _ < 2 ^ 60; omega) hk
       exact ⟨a, by omega⟩
   have snd := next_event_sound Good quiet.ppu gb q.lag ie j hg (by omega) room hk hj
   have hld := next_event_hold Good quiet.hold gb q.lag ie j hg room hk hj
@@ -421,9 +446,10 @@ theorem inv_fresh {Good : Gb P A → Prop} (quiet : Quiets Good) (ol : ObsLaws G
       q.rom_hi = g.cart.rom_offset 0x4000 ∧ q.wram_hi = wram_index g 0xD000)
     (hroom : g.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18)
     (hclock : (DmaPpu.cc g.ppu).toNat ≤ 2 * g.counters.ticks.toNat + 2 ^ 19)
-    (hif : q.if_valid = false) : Sound.Inv Good (q, g, out) := by
+    (hif : q.if_valid = false) (hw : QuickApu.wf g.apu) : Sound.Inv Good (q, g, out) := by
   refine { lag := ⟨0, ?_⟩, quiet := ?_, map := hmap, room := hroom, hold := ?_, vq := ?_, ifc := ?_ }
-  · refine { good := hg, sync := ?_, cart := ?_, len := ?_, owed := ?_, tick := hroom, clock := ?_ }
+  · refine { good := hg, sync := ?_, cart := ?_, len := ?_, owed := ?_, tick := hroom, clock := ?_,
+             apu := hw }
     · show q.lag.synced.toNat ≤ q.lag.cart_at.toNat
       rw [hs, hc]; exact Nat.le_refl _
     · show q.lag.cart_at.toNat ≤ g.counters.ticks.toNat
@@ -501,9 +527,10 @@ theorem catch_up_inv (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Go
   exact inv_fresh quiet ol _ _ out k.1 b.1 b.2 rfl hmap room (by
     show (DmaPpu.cc (sync chunk q.lag gb).2.ppu).toNat ≤ 2 * (sync chunk q.lag gb).2.counters.ticks.toNat + 2 ^ 19
     rw [t]; have := k.2.2; rw [hL] at this; have := w.clock; have := w.sync; have := w.cart; omega) rfl
+    (by show QuickApu.wf (sync chunk q.lag gb).2.apu; rw [sync_apu]; exact w.apu)
 
 /-- The second half of the loop head: `cart_sync` and `apu_flush` right after a `catch_up`. -/
-theorem peek_inv {Good : Gb P A → Prop} (quiet : Quiets Good) (ol : ObsLaws Good)
+theorem peek_inv {Good : Gb P A → Prop} (quiet : Quiets Good) (ol : ObsLaws Good) (ap : BulkApu A)
     {q : Quick} {g : Gb P A} {out : Output} (c : Caught Good q g out) :
     Sound.Inv Good
         ({ q with lag := (apu_flush (cart_sync q.lag g).1 (cart_sync q.lag g).2).1 },
@@ -514,12 +541,14 @@ theorem peek_inv {Good : Gb P A → Prop} (quiet : Quiets Good) (ol : ObsLaws Go
   rw [cs]
   dsimp only
   have l : (apu_flush q.lag g).1 = { q.lag with apu_owed := 0 } := rfl
-  obtain ⟨a, e⟩ := apu_flush_snd q.lag g
-  rw [l, e]
-  refine ⟨?_, rfl, id⟩
   obtain ⟨n, w⟩ := c.inv.lag
   have w : LagW Good q.lag g n := w
-  refine inv_fresh quiet ol _ _ out (ol.good_apu g a w.good) c.synced c.cart_at ?_ c.inv.map c.inv.room ?_ c.ifv
+  have fw := ap.flush_wf q.lag g w.apu
+  obtain ⟨a, e⟩ := apu_flush_snd q.lag g
+  rw [e] at fw
+  rw [l, e]
+  refine ⟨?_, rfl, id⟩
+  refine inv_fresh quiet ol _ _ out (ol.good_apu g a w.good) c.synced c.cart_at ?_ c.inv.map c.inv.room ?_ c.ifv fw
   · show q.next_event = _
     rw [c.fresh]
     rfl
@@ -542,7 +571,7 @@ theorem obs_inv (chunk : Bool) (stop : Lib.Stop) {Good Idle : Gb P A → Prop} (
   rw [e1]
   dsimp only
   split
-  · exact (peek_inv quiet ol (catch_up_inv chunk law quiet ol q1 gb1 out i1).1).1
+  · exact (peek_inv quiet ol law.apu (catch_up_inv chunk law quiet ol q1 gb1 out i1).1).1
   · exact i1
 
 theorem caught_lt {Good : Gb P A → Prop} (ol : ObsLaws Good) {q : Quick} {g : Gb P A} {out : Output}
@@ -551,7 +580,8 @@ theorem caught_lt {Good : Gb P A → Prop} (ol : ObsLaws Good) {q : Quick} {g : 
   obtain ⟨n, w⟩ := c.inv.lag
   have w : LagW Good q.lag g n := w
   have a := next_event_ahead g q.lag g.ie (by rw [c.synced]; exact c.inv.room)
-    (fun k hk => ol.horizon g g.ie k w.good hk) hs
+    (fun k hk => ol.horizon g g.ie k w.good (by
+      show _ < 2 ^ 60; have := w.clock; have := w.tick; have := w.sync; have := w.cart; omega) hk) hs
   rw [c.fresh]
   unfold Behind.next_event
   rwa [c.synced] at a
@@ -583,7 +613,7 @@ theorem obs_lt (chunk : Bool) (stop : Lib.Stop) {Good Idle : Gb P A → Prop} (l
   dsimp only
   split
   · have c := catch_up_inv chunk law quiet ol q1 gb1 out i1
-    have p := peek_inv quiet ol c.1
+    have p := peek_inv quiet ol law.apu c.1
     have lt := caught_lt ol c.1 (c.2.2 s1)
     refine ⟨?_, p.2.2 (c.2.2 s1)⟩
     show (apu_flush (cart_sync (catch_up chunk q1 gb1).1.lag (catch_up chunk q1 gb1).2).1
@@ -599,8 +629,9 @@ theorem obs_lt (chunk : Bool) (stop : Lib.Stop) {Good Idle : Gb P A → Prop} (l
 theorem resynced_inv {Good : Gb P A → Prop} (quiet : Quiets Good) (ol : ObsLaws Good)
     (q : Quick) (g : Gb P A) (out : Output) (hg : Good g)
     (hroom : g.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18)
-    (hclock : (DmaPpu.cc g.ppu).toNat ≤ 2 * g.counters.ticks.toNat + 2 ^ 19) : Sound.Inv Good (resynced q g, g, out) :=
-  inv_fresh quiet ol _ _ out hg rfl rfl rfl ⟨rfl, rfl, rfl, rfl⟩ hroom hclock rfl
+    (hclock : (DmaPpu.cc g.ppu).toNat ≤ 2 * g.counters.ticks.toNat + 2 ^ 19) (hw : QuickApu.wf g.apu) :
+    Sound.Inv Good (resynced q g, g, out) :=
+  inv_fresh quiet ol _ _ out hg rfl rfl rfl ⟨rfl, rfl, rfl, rfl⟩ hroom hclock rfl hw
 
 /-- **The invariant after lib.rt's slow path** (`StepKind.whole`). -/
 theorem whole_inv (chunk : Bool) {Good : Gb P A → Prop} (quiet : Quiets Good) (ol : ObsLaws Good)
@@ -608,11 +639,12 @@ theorem whole_inv (chunk : Bool) {Good : Gb P A → Prop} (quiet : Quiets Good) 
     (hg : Good (whole input (Loop.settle chunk q gb).2 out).1)
     (hroom : (whole input (Loop.settle chunk q gb).2 out).1.counters.ticks.toNat < 2 ^ 59 - 2 ^ 18)
     (hclock : (DmaPpu.cc (whole input (Loop.settle chunk q gb).2 out).1.ppu).toNat ≤
-      2 * (whole input (Loop.settle chunk q gb).2 out).1.counters.ticks.toNat + 2 ^ 19) :
+      2 * (whole input (Loop.settle chunk q gb).2 out).1.counters.ticks.toNat + 2 ^ 19)
+    (hw : QuickApu.wf (whole input (Loop.settle chunk q gb).2 out).1.apu) :
     Sound.Inv Good
       (resynced (Loop.settle chunk q gb).1 (whole input (Loop.settle chunk q gb).2 out).1,
         (whole input (Loop.settle chunk q gb).2 out).1,
         (whole input (Loop.settle chunk q gb).2 out).2) :=
-  resynced_inv quiet ol _ _ _ hg hroom hclock
+  resynced_inv quiet ol _ _ _ hg hroom hclock hw
 
 end Ratboy.Quick.CaseObs

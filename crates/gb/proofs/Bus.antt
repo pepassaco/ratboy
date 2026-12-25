@@ -41,7 +41,7 @@ from Rattle.apu.specs.ApuAbs use apu
 from Rattle.gb.crate.needs use
     bus-byte-returns-goal, bus-set_byte-returns-goal, bus-write_plain-returns-clause-machine-goal, bus-write_plain-returns-clause-hw-goal,
     bus-cpu_write-returns-then-addr-lt65280-clause-machine-goal, bus-cpu_write-returns-clause-machine-goal,
-    hdma-copy_byte-returns-clause-machine-goal, hdma-speed_switch-returns-clause-machine-goal,
+    hdma-copy_byte-returns-clause-machine-goal, hdma-copy_byte-returns-clause-sent-goal, hdma-speed_switch-returns-clause-machine-goal,
     hdma-copy_if_left-returns-clause-machine-goal, hdma-copy_cycle-returns-clause-machine-goal,
     hdma-copy_cycle-returns-clause-answer-goal
 
@@ -717,3 +717,14 @@ hdma-copy_cycle-returns-clause-answer known = λ hw.
                 (window_single port timing apu_ops bus g)) d)
     ] in
   ap (λ x. eqb x.hdma.bytes_left 0) main
+
+-- The VRAM address the byte goes to is not SC's, so nothing is sent.
+pub hdma-copy_byte-returns-clause-sent {𝓁} : hdma-copy_byte-returns-clause-sent-goal {𝓁}
+hdma-copy_byte-returns-clause-sent known =
+  let g = gb known.args.gb.old in
+  let dst : known.take_dest-dst.result ≡ dest_address g.hdma =
+    known.take_dest-dst.ensures.value.0
+      ∙ ap dest_address known.take_source-src.ensures.value.1 in
+  let range = bus-dest_vram g.hdma in
+  let hi : known.take_dest-dst.result < 40960 = subst (λ d. d < 40960) (sym dst) range.1 in
+  grind (known.write_plain.ensures.sent, hi)

@@ -26,10 +26,10 @@ theorem li_of_tm {q : Core} (T : Tm q) (hr : q.r717_pixels = false) (hb : RunBou
   have hss := stepN_cases q
   have hl := T.lo
   refine ⟨hr, hb, hly, hev, T.neg, ?_, ?_, ?_, Nat.le_of_lt T.nowly, ?_, T.big, T.par,
-    fun i hi => Nat.le_of_lt (T.evs i hi).2, room, T.lyc, hB1, hB3, T.sz, T.lyev,
+    fun i hi => T.evs i hi, room, T.lyc, hB1, hB3, T.sz, T.lyev,
     fun hd => Or.inl (by
       have h1 : stepN q = 1 := by unfold stepN; rw [hd]; rfl
-      have := T.soon1 hd; rw [h1] at hB2; omega)⟩
+      have := T.soon1 hd; rw [h1] at hB2; omega), ⟨by omega, T.cyc⟩, T.cpar⟩
   · generalize (q.cycles.toInt) = y at hl ⊢
     generalize stepN q = s at hl hB2 hss ⊢
     rcases hss with e | e <;> subst e <;> omega
@@ -99,7 +99,7 @@ theorem far_update {q : Core} (P : Pre q) (c : UInt64)
       (q.ds = true → (Lcd.update q c).now.toNat % 2 = (Lcd.update q c).ly_time.toNat % 2) ∧
       (Lcd.update q c).cc = q.cc ∧ (Lcd.update q c).lcdc = q.lcdc ∧ (Lcd.update q c).ds = q.ds ∧
       (Lcd.update q c).ly.toNat < 154 ∧ EvLy (Lcd.update q c) ∧
-      (Lcd.update q c).r717_pixels = false ∧ 12 ≤ (Lcd.update q c).ly_time.toNat := by
+      (Lcd.update q c).r717_pixels = false ∧ 6 * CatchUp.stepN (Lcd.update q c) ≤ (Lcd.update q c).ly_time.toNat := by
   have hss := stepN_cases q
   have L := li_of_tm P.tm P.r717 P.bnd P.ly P.evly c (max c.toNat (q.cc.toNat + 8) + 456 * stepN q) hc1
     hc2 (by omega) (by omega) (by omega) (by rcases hss with e | e <;> rw [e] <;> omega)
@@ -118,6 +118,6 @@ theorem far_update {q : Core} (P : Pre q) (c : UInt64)
   exact ⟨h1, h2, by rw [e2]; exact hly, by rw [e2]; exact hsn, h3, h5,
     fun hd => by rw [e2]; exact h6 (by rw [kds]; exact hd), by rw [e6, kcc], by rw [e8, klc],
     by rw [e5, kds], by rw [e1]; exact L'.ly, by show _ = _; rw [e3, e2]; exact L'.evly,
-    by rw [e7]; exact L'.r717, by rw [e2]; exact hbg⟩
+    by rw [e7]; exact L'.r717, by rw [e2]; unfold CatchUp.stepN; rw [e5]; exact hbg⟩
 
 end Ratboy.Ppu.GoodDot
