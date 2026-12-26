@@ -15,6 +15,7 @@ import RatboyCheck.AxiomsDma
 import RatboyCheck.MachineDump
 import RatboyCheck.AxiomsMachine
 import RatboyCheck.AxiomsQuick
+import RatboyCheck.AxiomsLoad
 import RatboyCheck.AxiomsQuickLib
 import RatboyCheck.AxiomsQuickBlocks
 import RatboyCheck.AxiomsBlockLink

@@ -23,9 +23,14 @@ line), starting at `Gb::power_on`; the bounds are on the clock (about 2^56 M-cyc
 - **The picture** of a drawing console is carried through the machine-level theorem
   (`Video.run_video_from_power_on`). A headless run claims no picture.
 - **Totality.** Every crate under `crates/` is `#![total]`: no panic, overflow abort or endless loop.
+- **Loaded save states** (after v0.1.0). `Gb::load_state` accepts exactly the states of the reachable-state
+  invariant (`Load.load_ok_iff`), every state a run reaches passes (`Load.saved_passes`), and quick = cycle
+  and the whole-machine link hold from every accepted state (`Load.quick_eq_cycle_loaded`,
+  `Load.run_link_loaded`). See "Loaded save states" below.
 
-Not claimed: the front-end program (`src/`: files, movies, dumps, PNG), loading a save state, and that the
-model is the hardware (that rests on the test ROM suites and differential tests).
+Not claimed: the front-end program (`src/`: files, movies, dumps, PNG), the byte decoding of the console
+and cartridge sections of a save state (tested, see below), and that the model is the hardware (that rests
+on the test ROM suites and differential tests).
 
 ## Status
 
@@ -1031,7 +1036,7 @@ Axioms `propext` and `Quot.sound` (audit `RatboyCheck/AxiomsQuick.lean`).
   satisfies `SaneU`, with fewer than 2^58 ticks. `SaneU` is machine-link's `Reach.Sane`,
   `Reach.FinOk` (the fetch boundary), lean-ppu's `Good`, lean-apu's `Apu.WF`, the LY event near at
   double speed (`GoodLy.G 4`), run-thm's `ReachRun.RunInv`, and `Caught` (the display unit caught up
-  between M-cycles). Loading a savestate stays outside the theorems for v0.1.0.
+  between M-cycles). Loaded save states satisfy it (next section).
 - Supporting files: `Machine/ReachApu.lean` (any invariant of the sound unit closed under its
   console operations holds on every reachable console; `Apu.WF` is, `QuickUnit.apu_closed`),
   `Quick/QuickPre.lean` (`pre_ok`: good-body's `Pre` from `Reach.Sane`, `RunInv` and the LY grade,
@@ -1077,6 +1082,36 @@ wanted, with or without sound, the specification of `run`'s picture is the displ
 the reference run (`Final.slow_run_model`), whose picture `Machine.Link.Video.run_video_from_power_on` states as
 `GbCycle.cycle_picture`. Same hypotheses (`stop.ticks ≤ 2^58`, the ROM size `Cart::new` gives); axioms `propext`,
 `Quot.sound` (`RatboyCheck/AxiomsQuick.lean`). Headless (`want_video = false`) claims no picture.
+
+### Loaded save states (`Quick/LoadState.lean`, `Load/*.lean`)
+
+`Gb::load_state` (crates/gb/src/state.rt) decodes the bytes, then refuses the state unless it passes the
+reachable-state check: `reach::console_ok` (crates/gb/src/reach.rt), `ppu::reach::good_ok`
+(crates/ppu/src/reach.rt) and `Apu::wf_ok` (crates/apu/src/state.rt), which carry contracts against
+`GbLoad.antt`, `PpuLoad.antt` and `ApuLoad.antt` (exported to `Spec/GbLoad.lean`, `Spec/PpuLoad.lean`,
+`Spec/ApuLoad.lean`; each specification function is the Lean definition of the same name). Its contract
+`reachable`: `result ≡ Ok tt → specs.load.load_ok (specs.machineabs.gb self.new) ≡ true`.
+
+| Theorem | Statement |
+|---|---|
+| `LoadState.LoadInv` | `SaneU` without its input-dependent `FinOk`, and `Reach.Start` of a powered console |
+| `LoadState.load_inv_start`, `load_inv_cycle`, `load_inv_run` | `LoadInv` at power-on (picture on or off), kept by every `Gb::cycle` below the tick bound, so on every console a run reaches |
+| `LoadState.sane_first_load` | the first cycle from a `LoadInv` state ends in `SaneU` of its input |
+| `LoadState.quick_eq_cycle_load`, `cycle_eq_quick_load` | quick = cycle from every `LoadInv` state with at most 2^58 ticks |
+| `LoadState.run_link_load` | `Machine.run` is the specification's run from every `LoadInv` state, rendering or not (`Any.cycle_link_any`) |
+| `Load.wf_ok_iff`, `ly_near_iff`, `good_ok_iff`, `console_ok_iff` | each part of the check is exactly its Lean invariant (`Apu.WF`; `GoodLy.G k`; `Good ∧ G 4 ∧ Caught`; `Sane ∧ RunInv ∧ Start ∧ ticks ≤ 2^58`) |
+| `Load.load_ok_iff` | `load_ok (absGS g) = true ↔ LoadInv g ∧ ticks ≤ 2^58` |
+| `Load.saved_passes` | every console a run from power-on reaches (fewer than 2^55 inputs) passes the check |
+| `Load.quick_eq_cycle_loaded`, `cycle_eq_quick_loaded`, `run_link_loaded` | the corollaries for every state the loader accepts |
+
+Audit: `RatboyCheck/AxiomsLoad.lean`. The finite form of `GoodC`'s `pipe ∧ fal` (for every `n`) is
+`(render → fifo.cc + step < 2^64) ∧ (render ∧ ds → fifo.cc ≡ cc (mod 2) ∨ max_target ≤ fifo.cc)`.
+Round trip: `Ppu.load_save` and `Apu.load_save` cover the chips' sections; the console and cartridge
+sections are not modelled in Lean and are checked by test (`ratboy selftest`, tests/test_state_load.py).
+Corpus (not in the repository): 164,533 version-2 states saved at many points of 4,690 test-ROM runs (both
+engines, picture on and off, both models) and of three game movies (CGB and DMG, quick engine and
+mid-instruction M-cycle points) all pass the check and load back to the same machine; from 10,430 of them,
+v0.1.0 and the checking loader run on identically.
 
 ### The simulation relation
 

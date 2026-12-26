@@ -16,6 +16,7 @@ pub mod init;
 pub mod joypad;
 pub mod key;
 pub mod power;
+pub mod reach;
 pub mod serial;
 pub mod speed;
 pub mod state;
@@ -386,8 +387,12 @@ impl Gb {
         state::save(self, out);
     }
 
-    /// Loads a state written by `save_state`. On error the machine is unchanged.
-    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), state::StateError> {
+    /// Loads a state written by `save_state`. On error the machine is unchanged. A state no console
+    /// reaches from power-on is refused (`StateError::Unreachable`): what is loaded satisfies the
+    /// reachable-state invariant the theorems start from (crates/gb/src/reach.rt).
+    pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), state::StateError>
+        ensures reachable { result ≡ Ok tt → specs.load.load_ok (specs.machineabs.gb self.new) ≡ true }
+    {
         state::load(self, bytes)
     }
 

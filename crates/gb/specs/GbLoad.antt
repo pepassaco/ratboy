@@ -1,0 +1,178 @@
+-- What a loaded console must hold (crates/gb/src/reach.rt): the Lean model's reachable-state facts
+-- of the console (`Reach.Sane`, `ReachRun.RunInv`, a powered console at a fetch boundary or as power
+-- came up: `Reach.Start`), the tick bound of the theorems, and the display and sound units' own
+-- checks (crates/ppu/specs/PpuLoad.antt, crates/apu/specs/ApuLoad.antt). Every console reached from
+-- power-on holds it (lean/RatboyModel/Quick/LoadState.lean), so `Gb::load_state` refuses a state
+-- that does not. Each function is the Lean definition of the same name.
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option, none, some
+from Rattle.cpu.specs.State use Core, Phase, Access, PFetch, PExec, PInterrupt, PHalted, PStopped, PLocked, ARead, AWrite, AIdle
+from Rattle.gb.specs.GbMachine use GbCore
+from Rattle.gb.specs.GbDma use GbDmaSrc, SOff, SRom, SSram, SVram, SWram, SInvalid
+from Rattle.gb.specs.GbHdma use GbHdmaCore, GbReq, RqNone, RqHblank, RqGeneral, held
+from Rattle.ppu.specs.PpuState use PpuState
+from Rattle.ppu.specs.PpuLoad use good_ok, ly_near
+from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.apu.specs.ApuLoad use wf_ok
+
+abbrev pub ph_fetch : Phase → Bool
+ph_fetch PFetch = true
+ph_fetch PExec = false
+ph_fetch PInterrupt = false
+ph_fetch PHalted = false
+ph_fetch PStopped = false
+ph_fetch PLocked = false
+
+abbrev pub ph_exec : Phase → Bool
+ph_exec PFetch = false
+ph_exec PExec = true
+ph_exec PInterrupt = false
+ph_exec PHalted = false
+ph_exec PStopped = false
+ph_exec PLocked = false
+
+abbrev pub ph_interrupt : Phase → Bool
+ph_interrupt PFetch = false
+ph_interrupt PExec = false
+ph_interrupt PInterrupt = true
+ph_interrupt PHalted = false
+ph_interrupt PStopped = false
+ph_interrupt PLocked = false
+
+abbrev pub ph_halted : Phase → Bool
+ph_halted PFetch = false
+ph_halted PExec = false
+ph_halted PInterrupt = false
+ph_halted PHalted = true
+ph_halted PStopped = false
+ph_halted PLocked = false
+
+abbrev pub ph_stopped : Phase → Bool
+ph_stopped PFetch = false
+ph_stopped PExec = false
+ph_stopped PInterrupt = false
+ph_stopped PHalted = false
+ph_stopped PStopped = true
+ph_stopped PLocked = false
+
+abbrev pub acc_idle : Access → Bool
+acc_idle (ARead a) = false
+acc_idle (AWrite a v) = false
+acc_idle AIdle = true
+
+abbrev pub acc_write : Access → Bool
+acc_write (ARead a) = false
+acc_write (AWrite a v) = true
+acc_write AIdle = false
+
+abbrev pub acc_reads : Access → ℕ → Bool
+acc_reads (ARead a) x = eqb a x
+acc_reads (AWrite a v) x = false
+acc_reads AIdle x = false
+
+abbrev pub opt_none : Option ℕ → Bool
+opt_none none = true
+opt_none (some v) = false
+
+abbrev pub opt_is : Option ℕ → ℕ → Bool
+opt_is none x = false
+opt_is (some v) x = eqb v x
+
+abbrev pub src_rom : GbDmaSrc → Bool
+src_rom SOff = false
+src_rom SRom = true
+src_rom SSram = false
+src_rom SVram = false
+src_rom SWram = false
+src_rom SInvalid = false
+
+abbrev pub req_none : GbReq → Bool
+req_none RqNone = true
+req_none RqHblank = false
+req_none RqGeneral = false
+
+-- `Reach.HaltOk`: a halted CPU has idle pins and no IDU address.
+abbrev pub halt_ok : Core → Bool
+halt_ok c = not (ph_halted c.phase) || (acc_idle c.next && opt_none c.idu_addr)
+
+-- `Reach.StepOk`: a dispatch is at step 1 to 4; HALT's and STOP's cycles show no write.
+abbrev pub step_ok : Core → Bool
+step_ok c =
+    (not (ph_interrupt c.phase) || (leb 1 c.step && leb c.step 4))
+        && (not (ph_exec c.phase && eqb c.opcode 118) || not (acc_write c.next))
+        && (not (ph_stopped c.phase || (ph_exec c.phase && eqb c.opcode 16)) || not (acc_write c.next))
+
+-- `Reach.FetchOk`: at a fetch the pins read PC, the step is 0, the IDU address is PC (or none,
+-- before the first fetch, at PC 0).
+abbrev pub fetch_ok : Core → Bool
+fetch_ok c =
+    not (ph_fetch c.phase)
+        || (acc_reads c.next c.pc && eqb c.step 0
+            && (opt_is c.idu_addr c.pc || (opt_none c.idu_addr && eqb c.pc 0)))
+
+-- `Reach.Fin`: at a fetch the IDU address is PC.
+abbrev pub fin : Core → Bool
+fin c = not (ph_fetch c.phase) || opt_is c.idu_addr c.pc
+
+-- `Reach.Inv`.
+abbrev pub inv_ok : GbCore PpuState ApuCore → Bool
+inv_ok g =
+    halt_ok g.cpu && opt_none g.cpu.irq_ack && (not (src_rom g.dma.src) || ltb g.dma.reg 128)
+        && step_ok g.cpu && fetch_ok g.cpu
+
+-- `Dma.held`: the CPU is in HALT, a speed switch's pause or STOP mode.
+abbrev pub held_now : GbCore PpuState ApuCore → Bool
+held_now g = held (ph_halted g.cpu.phase) (ph_stopped g.cpu.phase) g.switch_pause g.stop_mode
+
+-- `Reach.Sane`: `Inv`, the PPU's halt flag (`FlagOk`), the OAM DMA flags (`idle`, `pending`), a
+-- running serial transfer has time left (`SerialBound`), the PPU clock (`ClockOk`).
+abbrev pub sane_ok : GbCore PpuState ApuCore → Bool
+sane_ok g =
+    inv_ok g
+        && cond g.ppu.core.cpu_halted (held_now g) (not (held_now g))
+        && (g.dma.running || not g.ppu.core.oam_dma)
+        && (not (g.dma.running && not g.ppu.core.oam_dma) || not (eqb g.dma.start_pos 0) || leb 254 g.dma.pos)
+        && (not g.serial.active || (ltb 0 g.serial.left && leb g.serial.left 4096))
+        && leb g.ppu.core.cc (2 * g.counters.ticks + 300000)
+
+-- The HBlank DMA registers as power left them, but for the addresses.
+abbrev pub hdma_fresh : GbHdmaCore → Bool
+hdma_fresh h =
+    eqb h.ff55 255 && req_none h.request && not h.copying && eqb h.bytes_left 0 && eqb h.after_len 0
+        && not h.tail && not h.resume && eqb h.fetched 0 && not h.was_halted && eqb h.halt_state 0
+        && eqb h.halt_snapshot 0 && not h.short && not h.no_irq && eqb h.halt_opcode 0
+        && not h.prefetched && not h.off_active
+
+-- `ReachRun.Young`: as power came up.
+abbrev pub young : GbCore PpuState ApuCore → Bool
+young g =
+    ph_fetch g.cpu.phase && opt_none g.cpu.irq_ack && eqb g.stall 0 && hdma_fresh g.hdma
+        && not g.stop_mode && not g.ppu.core.hdma_request
+
+-- `ReachRun.RunInv`: `StopOk`, `CopyOk`, `Young` before clock 2, `StopG`.
+abbrev pub run_ok : GbCore PpuState ApuCore → Bool
+run_ok g =
+    (not (ph_stopped g.cpu.phase) || ltb 0 g.switch_pause || g.stop_mode || not (g.cgb_mode && g.speed_armed))
+        && (not g.hdma.copying || not (ph_exec g.cpu.phase && eqb g.cpu.opcode 16))
+        && (not (ltb g.ppu.core.cc 2) || young g)
+        && (not (ph_exec g.cpu.phase && eqb g.cpu.opcode 16) || (ly_near g.ppu.core 0 && leb 2 g.ppu.core.cc))
+
+-- `Reach.Start`: at a fetch boundary, or as power came up before the first fetch.
+abbrev pub start_ok : GbCore PpuState ApuCore → Bool
+start_ok g =
+    fin g.cpu
+        || (eqb g.stall 0 && eqb g.hdma.src 0 && eqb g.hdma.dst 0 && hdma_fresh g.hdma && not g.stop_mode
+            && ph_fetch g.cpu.phase && not g.ppu.core.hdma_request)
+
+-- The console's part: `Sane`, `RunInv`, `Start` when powered, at most 2^58 ticks.
+abbrev pub console_ok : GbCore PpuState ApuCore → Bool
+console_ok g =
+    sane_ok g && run_ok g && (not g.powered || start_ok g) && leb g.counters.ticks 288230376151711744
+
+-- The whole check.
+abbrev pub load_ok : GbCore PpuState ApuCore → Bool
+load_ok g = console_ok g && good_ok g.ppu && wf_ok g.apu

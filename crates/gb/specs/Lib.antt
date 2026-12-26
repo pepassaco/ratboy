@@ -17,6 +17,7 @@ pub mod GbDmaMachine
 pub mod GbHdma
 pub mod GbHdmaAbs
 pub mod GbIrq
+pub mod GbLoad
 pub mod GbMachine
 pub mod GbPower
 pub mod GbMachineAbs
@@ -24,6 +25,7 @@ pub mod GbTimer
 
 pub use Rattle.gb.specs.GbAbs as abs
 pub use Rattle.gb.specs.GbIrq as irq
+pub use Rattle.gb.specs.GbLoad as load
 pub use Rattle.gb.specs.GbConsole as console
 pub use Rattle.gb.specs.GbConsoleAbs as consoleabs
 pub use Rattle.gb.specs.GbTimer as timer

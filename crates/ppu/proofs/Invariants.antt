@@ -16,6 +16,7 @@ from Rattle.ppu.specs.PpuStateIo use le_onto, bytes_onto, bools_onto, words_onto
 from Rattle.ppu.crate.given use state-in_bounds-given, palette-set_dmg-given, palette-refresh_palettes-given,
     palette-power_on_palettes-given, palette-copy_cgb_palettes_to_dmg-given
 from Rattle.ppu.crate.given use lcd-next_mem_event-given
+from Rattle.ppu.crate.given use reach-nums_fit-given
 from Rattle.ppu.specs.PpuLcd use next_mem_event_upto
 from Rattle.ppu.specs.PpuAbs use core
 from Rattle.ppu.specs.PpuPalette use set_dmg_upto, refresh_cgb_upto, power_on_bg_upto,
@@ -666,4 +667,12 @@ abbrev pub impl-Ppu-next_event_cc {𝓁} : impl-Ppu-next_event_cc-given {𝓁, _
 impl-Ppu-next_event_cc = record {
   loop-i = λ now. now.i ≤ 8;
   loop-i-measure = λ now. 8 - now.i;
+}
+
+-- reach.rt
+
+abbrev pub reach-nums_fit {𝓁} : reach-nums_fit-given {𝓁, _}
+reach-nums_fit = record {
+  loop-i = λ now. (now.i ≤ 144) × (nums_ok now.p.now.sprite_num now.i ≡ now.ok);
+  loop-i-measure = λ now. 144 - now.i;
 }

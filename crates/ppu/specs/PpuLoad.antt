@@ -1,0 +1,161 @@
+-- What a loaded display unit must hold (crates/ppu/src/state.rt `good_ok`): the Lean model's
+-- reachable-state invariant of the display unit, `GoodPpu.Good` (lean/RatboyModel/Ppu/GoodPpu.lean),
+-- with the LY event near at double speed (`GoodLy.G 4`) and the unit caught up between M-cycles
+-- (`QuickAssembly.Caught`). Every display unit a console reaches from power-on holds it, so a
+-- genuine save state passes; `Gb::load_state` refuses one that does not. Each function here is the
+-- Lean definition of the same name, word for word (`u64` values are numbers, `i64` integers).
+-- SPDX-License-Identifier: GPL-2.0-only.
+
+from Prim.Native.Nat use bit_and, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌
+from RattleIntegers.Integer use ℤ, pos, leb_ℤ, ltb_ℤ, ◌-ℤ◌, ◌*ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from Rattle.ppu.specs.PpuState use
+    PpuCore, PpuFifo, PpuState, PpuPState,
+    PsM2Ly0, PsM2LyNon0F0, PsM2LyNon0F1, PsM3StartF0, PsM3StartF1, PsTile0, PsTile1, PsTile2, PsTile3, PsTile4, PsTile5, PsLoad0, PsLoad1, PsLoad2, PsLoad3, PsLoad4, PsLoad5, PsWin0, PsWin1, PsWin2, PsWin3, PsWin4, PsWin5
+from Rattle.ppu.specs.PpuIrqs use ev_at
+from Rattle.ppu.specs.PpuPalette use at
+from Rattle.ppu.specs.PpuPort use ev_min_upto, ppu_disabled, ppu_lcd_on
+from Rattle.ppu.specs.PpuStateIo use nums_ok
+
+-- Clock units per dot: 2 at double speed (`CatchUp.stepN`).
+abbrev pub stepn : PpuCore → ℕ
+stepn p = cond p.ds 2 1
+
+-- `Refreshed`: `ev_next` is the earliest of the LY event and the eight events.
+abbrev pub refreshed : PpuCore → Bool
+refreshed p = eqb (ev_min_upto 8 p) p.ev_next
+
+-- `RunBounds.F n p` without its `num` and `sz` (which `bnd` checks): entry `n` of the sprite list
+-- is the sentinel and the next sprite is not past it; `ld_at` adds `Ld`'s current sprite before it.
+abbrev pub sent_at : PpuCore → ℕ → Bool
+sent_at p n = eqb (at p.sp_x n) 255 && leb p.next_sprite n
+
+abbrev pub sent : PpuCore → Bool
+sent p =
+    sent_at p 0 || sent_at p 1 || sent_at p 2 || sent_at p 3 || sent_at p 4 || sent_at p 5
+        || sent_at p 6 || sent_at p 7 || sent_at p 8 || sent_at p 9 || sent_at p 10
+
+abbrev pub ld_at : PpuCore → ℕ → Bool
+ld_at p n = sent_at p n && ltb p.current_sprite n
+
+abbrev pub ld_sent : PpuCore → Bool
+ld_sent p =
+    ld_at p 0 || ld_at p 1 || ld_at p 2 || ld_at p 3 || ld_at p 4 || ld_at p 5
+        || ld_at p 6 || ld_at p 7 || ld_at p 8 || ld_at p 9 || ld_at p 10
+
+abbrev pub mid : PpuCore → Bool
+mid p = ltb p.xpos p.endx && leb p.endx 168 && leb p.endx (p.xpos + 8)
+
+abbrev pub pre : PpuCore → Bool
+pre p = ltb p.xpos 168 && leb p.xpos p.endx && leb p.endx 168 && leb p.endx (p.xpos + 8)
+
+abbrev pub tl : PpuCore → ℕ → Bool
+tl p k = mid p && (eqb p.endx 168 || leb (p.xpos + (6 - k)) p.endx) && sent p
+
+-- `RunBounds.Shape`.
+abbrev pub shape : PpuCore → PpuPState → Bool
+shape p PsM2Ly0 = true
+shape p PsM2LyNon0F0 = true
+shape p PsM2LyNon0F1 = true
+shape p PsM3StartF0 = true
+shape p PsM3StartF1 = true
+shape p PsTile0 = pre p && sent p
+shape p PsWin0 = pre p && sent p
+shape p PsTile1 = tl p 1
+shape p PsTile2 = tl p 2
+shape p PsTile3 = tl p 3
+shape p PsTile4 = tl p 4
+shape p PsTile5 = mid p && sent p
+shape p PsWin1 = mid p && sent p
+shape p PsWin2 = mid p && sent p
+shape p PsWin3 = mid p && sent p
+shape p PsWin4 = mid p && sent p
+shape p PsWin5 = mid p && sent p
+shape p PsLoad0 = mid p && ld_sent p
+shape p PsLoad1 = mid p && ld_sent p
+shape p PsLoad2 = mid p && ld_sent p
+shape p PsLoad3 = mid p && ld_sent p
+shape p PsLoad4 = mid p && ld_sent p
+shape p PsLoad5 = mid p && ld_sent p
+
+-- `RunBounds.Bnd`.
+abbrev pub bnd : PpuCore → Bool
+bnd p =
+    nums_ok p.sprite_num (length p.sprite_num) && ltb 10 (length p.sp_x) && leb p.xpos 168
+        && leb p.next_sprite 10 && shape p p.state
+
+-- `GoodPpu.GoodU`.
+abbrev pub good_u : PpuCore → Bool
+good_u p =
+    not p.r717_pixels && eqb p.pend_n 0 && ltb p.ly 154
+        && (not (ppu_lcd_on p) || eqb p.ev_ly p.ly_time) && refreshed p && bnd p
+        && (not (eqb p.irq 0) || eqb p.irq_time ppu_disabled)
+
+-- The renderer's next action, `now - stepN * cycles`.
+abbrev pub ahead : PpuCore → ℤ
+ahead p = pos p.now -ℤ pos (stepn p) *ℤ p.cycles
+
+-- No event is before the renderer's clock (`Tm.evs`).
+abbrev pub evs_after : PpuCore → Bool
+evs_after p =
+    leb p.now (ev_at p 0) && leb p.now (ev_at p 1) && leb p.now (ev_at p 2) && leb p.now (ev_at p 3)
+        && leb p.now (ev_at p 4) && leb p.now (ev_at p 5) && leb p.now (ev_at p 6) && leb p.now (ev_at p 7)
+
+-- `GoodDot.Tm`, field by field.
+abbrev pub tm : PpuCore → Bool
+tm p =
+    ltb_ℤ p.cycles (pos 0)
+        && leb_ℤ (ahead p) (pos (p.cc + 1048576))
+        && leb p.now (p.cc + 8)
+        && leb p.cc (p.now + 2)
+        && leb p.cc p.ly_time
+        && ltb p.now p.ly_time
+        && leb p.ly_time (p.cc + 456 * stepn p + 8)
+        && leb (6 * stepn p) p.ly_time
+        && (not p.ds || eqb (p.now % 2) (p.ly_time % 2))
+        && evs_after p
+        && (not p.ds || leb p.now (p.cc + 8))
+        && eqb (ev_at p 3) p.lyc_time
+        && eqb (length p.ev) 8
+        && leb p.ly_time (ev_at p 3 + 456 * stepn p)
+        && (p.ds || leb p.ly_time (p.cc + 458))
+        && leb_ℤ (ahead p) (pos (p.cc + 262144 * stepn p))
+        && (not p.ds || eqb (p.cc % 2) (p.ly_time % 2))
+
+-- The highest target the pipeline runs to below clock 2^62 (`FifoSplit.target`, double speed).
+abbrev pub max_target : ℕ → ℕ
+max_target clk = cond (eqb (clk % 2) 1) 4611686018427387899 4611686018427387898
+
+-- `GoodC.pipe` and `GoodC.fal` together (`FifoSplit.PipeOk` and `Fal`, for every `n`).
+abbrev pub pipe : PpuCore → Bool → PpuFifo → Bool
+pipe p render f =
+    (not render || ltb (f.cc + stepn p) 18446744073709551616)
+        && (not (render && p.ds) || eqb (f.cc % 2) (p.cc % 2) || leb (max_target p.cc) f.cc)
+
+-- `GoodPpu.GoodC`.
+abbrev pub good_c : PpuCore → Bool → PpuFifo → Bool
+good_c p render f =
+    (not (ppu_lcd_on p) || tm p)
+        && (not (ppu_lcd_on p) || leb (ev_at p 2) (p.cc + 210672))
+        && pipe p render f
+        && (not (p.ds && ppu_lcd_on p) || leb 2 p.cc)
+
+-- `GoodLy.G k`: at double speed with the LCD on, the LY event is at most `912 + k` after the clock.
+abbrev pub ly_near : PpuCore → ℕ → Bool
+ly_near p k = not (p.ds && ppu_lcd_on p) || leb p.ly_time (p.cc + 912 + k)
+
+-- `QuickAssembly.Caught`.
+abbrev pub caught : PpuCore → Bool
+caught p =
+    refreshed p
+        && (not (ppu_lcd_on p)
+            || (ltb p.cc p.ev_next && ltb_ℤ p.cycles (pos 0)
+                && (eqb p.now p.cc || (p.ds && eqb (p.now + 1) p.cc))))
+
+-- The whole check: `Good` (its timing part below the clock room 2^60), `G 4`, `Caught`.
+abbrev pub good_ok : PpuState → Bool
+good_ok s =
+    good_u s.core && (leb 1152921504606846976 s.core.cc || good_c s.core s.render s.fifo)
+        && ly_near s.core 4 && caught s.core

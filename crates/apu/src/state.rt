@@ -323,6 +323,18 @@ impl Apu {
         ok
     }
 
+    /// Whether the unit is well formed (`Apu.WF` of the Lean model): both square channels count a
+    /// nonzero period. Every unit a console reaches is, so `Gb::load_state` refuses a state whose
+    /// unit is not.
+    #[total]
+    pub fn wf_ok(&self) -> bool
+        ensures { result ≡ specs.load.wf_ok (specs.abs.apu self.now) }
+    {
+        match self {
+            Apu::Gambatte(g) => g.ch1.period != 0 && g.ch2.period != 0,
+        }
+    }
+
     /// The bytes that decide future behaviour: all of them (no absolute times, no output).
     pub fn key(&self, out: &mut Vec<u8>)
         ensures { out.new ≡ specs.flat.apu_save (specs.abs.apu self.now) out.old }

@@ -524,6 +524,10 @@ pub enum StateError {
     Section(u8),
     /// Bytes left over at the end.
     Trailing,
+    /// Well formed, but no console reaches it from power-on: it fails the reachable-state check
+    /// (`section`: 0 console and CPU, 1 PPU, 2 APU; crates/gb/src/reach.rt), so the theorems would
+    /// not cover a run from it.
+    Unreachable(u8),
 }
 
 /// The console: 0 DMG, 1 CGB, 2 Game Boy Advance family (a CGB with `agb`). A state loads only
@@ -559,8 +563,34 @@ pub fn save(gb: &Gb, out: &mut Vec<u8>) {
 }
 
 /// Reads what `save` wrote into `gb`, which must have been made with the same ROM (and boot ROM
-/// and power-on data, for later resets). On error `gb` is unchanged.
-pub fn load(gb: &mut Gb, bytes: &[u8]) -> Result<(), StateError> {
+/// and power-on data, for later resets), and refuses a state no console reaches (`reach.rt`). On
+/// error `gb` is unchanged.
+pub fn load(gb: &mut Gb, bytes: &[u8]) -> Result<(), StateError>
+    ensures reachable { result ≡ Ok tt → specs.load.load_ok (specs.machineabs.gb gb.new) ≡ true }
+{
+    let next = decode(gb, bytes)?;
+    accept(gb, next)
+}
+
+/// `next` becomes the machine if it passes the reachable-state check.
+fn accept(gb: &mut Gb, next: Gb) -> Result<(), StateError>
+    ensures reachable { result ≡ Ok tt → specs.load.load_ok (specs.machineabs.gb gb.new) ≡ true }
+{
+    if !crate::reach::console_ok(&next) {
+        return Err(StateError::Unreachable(0));
+    }
+    if !ppu::reach::good_ok(&next.ppu) {
+        return Err(StateError::Unreachable(1));
+    }
+    if !next.apu.wf_ok() {
+        return Err(StateError::Unreachable(2));
+    }
+    *gb = next;
+    Ok(())
+}
+
+/// The machine `bytes` describe, built on `gb` (whose ROM, boot ROM and power-on data it keeps).
+fn decode(gb: &Gb, bytes: &[u8]) -> Result<Gb, StateError> {
     let mut next = gb.clone();
     let mut r = Reader::new(bytes);
     let mut magic = [0u8; 4];
@@ -600,8 +630,7 @@ pub fn load(gb: &mut Gb, bytes: &[u8]) -> Result<(), StateError> {
     if at != bytes.len() {
         return Err(StateError::Trailing);
     }
-    *gb = next;
-    Ok(())
+    Ok(next)
 }
 
 /// The search key: what decides future behaviour, every time relative to the chips' clocks.

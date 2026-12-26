@@ -457,6 +457,16 @@ fn build(o: &Options, movie_model: &str) -> Option<Gb> {
                     o.load_state, v, gb::state::VERSION));
                 return None;
             }
+            if let gb::state::StateError::Unreachable(s) = e {
+                let part = match s {
+                    0 => "console",
+                    1 => "display unit",
+                    _ => "sound unit",
+                };
+                say(&format!("ratboy: cannot load state {}: Unreachable({}): no console reaches it from power-on (its {} fails the reachable-state check)\n",
+                    o.load_state, s, part));
+                return None;
+            }
             say(&format!("ratboy: cannot load state {}: {:?}\n", o.load_state, e));
             return None;
         }

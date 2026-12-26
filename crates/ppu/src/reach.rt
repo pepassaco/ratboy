@@ -1,0 +1,255 @@
+//! The reachable-state check of a loaded display unit (`good_ok`): the Lean model's invariant
+//! `GoodPpu.Good`, with the LY event near at double speed (`GoodLy.G 4`) and the unit caught up
+//! between M-cycles (`Caught`). Every display unit a console reaches from power-on holds it (proved
+//! in lean/RatboyModel/Quick/LoadState.lean), so `Gb::load_state` refuses a state whose unit does
+//! not: the theorems that hold from power-on then hold from every loaded state. Specification:
+//! crates/ppu/specs/PpuLoad.antt, one function for each of its functions.
+#![dialect(Rust)]
+
+use crate::Ppu;
+use crate::PState;
+use crate::DISABLED;
+
+/// `Behind.ROOM`: below this clock `Good` asserts its timing part.
+const ROOM: u64 = 1152921504606846976;
+
+/// The earliest of the LY event and the eight events.
+#[total]
+fn ev_min(p: &Ppu) -> u64
+    ensures { result ≡ specs.port.ev_min_upto 8 (specs.ppu_abs.core p.now) }
+{
+    let mut m = p.ev_ly;
+    if p.ev[0] < m {
+        m = p.ev[0];
+    }
+    if p.ev[1] < m {
+        m = p.ev[1];
+    }
+    if p.ev[2] < m {
+        m = p.ev[2];
+    }
+    if p.ev[3] < m {
+        m = p.ev[3];
+    }
+    if p.ev[4] < m {
+        m = p.ev[4];
+    }
+    if p.ev[5] < m {
+        m = p.ev[5];
+    }
+    if p.ev[6] < m {
+        m = p.ev[6];
+    }
+    if p.ev[7] < m {
+        m = p.ev[7];
+    }
+    m
+}
+
+#[total]
+fn refreshed(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.refreshed (specs.ppu_abs.core p.now) }
+{
+    ev_min(p) == p.ev_next
+}
+
+#[total]
+fn lcd_on(p: &Ppu) -> bool
+    ensures { result ≡ specs.port.ppu_lcd_on (specs.ppu_abs.core p.now) }
+{
+    p.lcdc & 0x80 != 0
+}
+
+/// Entry `n` of the sprite list is the sentinel and the next sprite is not past it.
+#[total]
+fn sent_at(p: &Ppu, n: usize) -> bool
+    requires { n < 11 }
+    ensures { result ≡ specs.load.sent_at (specs.ppu_abs.core p.now) n }
+{
+    p.sp_x[n] == 0xFF && (p.next_sprite as usize) <= n
+}
+
+#[total]
+fn sent(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.sent (specs.ppu_abs.core p.now) }
+{
+    sent_at(p, 0) || sent_at(p, 1) || sent_at(p, 2) || sent_at(p, 3) || sent_at(p, 4)
+        || sent_at(p, 5) || sent_at(p, 6) || sent_at(p, 7) || sent_at(p, 8) || sent_at(p, 9)
+        || sent_at(p, 10)
+}
+
+/// `sent_at`, with the sprite being loaded before entry `n`.
+#[total]
+fn ld_at(p: &Ppu, n: usize) -> bool
+    requires { n < 11 }
+    ensures { result ≡ specs.load.ld_at (specs.ppu_abs.core p.now) n }
+{
+    sent_at(p, n) && (p.current_sprite as usize) < n
+}
+
+#[total]
+fn ld_sent(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.ld_sent (specs.ppu_abs.core p.now) }
+{
+    ld_at(p, 0) || ld_at(p, 1) || ld_at(p, 2) || ld_at(p, 3) || ld_at(p, 4) || ld_at(p, 5)
+        || ld_at(p, 6) || ld_at(p, 7) || ld_at(p, 8) || ld_at(p, 9) || ld_at(p, 10)
+}
+
+/// In the middle of a tile.
+#[total]
+fn mid(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.mid (specs.ppu_abs.core p.now) }
+{
+    p.xpos < p.endx && p.endx <= 168 && (p.endx as u16) <= (p.xpos as u16) + 8
+}
+
+/// Before a tile's end is set.
+#[total]
+fn pre(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.pre (specs.ppu_abs.core p.now) }
+{
+    p.xpos < 168 && p.xpos <= p.endx && p.endx <= 168 && (p.endx as u16) <= (p.xpos as u16) + 8
+}
+
+/// Fetching a tile, step `k` (1 to 4).
+#[total]
+fn tl(p: &Ppu, k: u16) -> bool
+    requires { k ≤ 6 }
+    ensures { result ≡ specs.load.tl (specs.ppu_abs.core p.now) k }
+{
+    mid(p) && (p.endx == 168 || (p.xpos as u16) + (6 - k) <= (p.endx as u16)) && sent(p)
+}
+
+/// What the renderer's state says of its pixel and sprite counters.
+#[total]
+fn shape(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.shape (specs.ppu_abs.core p.now) (specs.ppu_abs.core p.now).state }
+{
+    match p.state {
+        PState::M2Ly0 => true,
+        PState::M2LyNon0F0 => true,
+        PState::M2LyNon0F1 => true,
+        PState::M3StartF0 => true,
+        PState::M3StartF1 => true,
+        PState::Tile0 => pre(p) && sent(p),
+        PState::Win0 => pre(p) && sent(p),
+        PState::Tile1 => tl(p, 1),
+        PState::Tile2 => tl(p, 2),
+        PState::Tile3 => tl(p, 3),
+        PState::Tile4 => tl(p, 4),
+        PState::Tile5 => mid(p) && sent(p),
+        PState::Win1 => mid(p) && sent(p),
+        PState::Win2 => mid(p) && sent(p),
+        PState::Win3 => mid(p) && sent(p),
+        PState::Win4 => mid(p) && sent(p),
+        PState::Win5 => mid(p) && sent(p),
+        PState::Load0 => mid(p) && ld_sent(p),
+        PState::Load1 => mid(p) && ld_sent(p),
+        PState::Load2 => mid(p) && ld_sent(p),
+        PState::Load3 => mid(p) && ld_sent(p),
+        PState::Load4 => mid(p) && ld_sent(p),
+        PState::Load5 => mid(p) && ld_sent(p),
+    }
+}
+
+/// Every sprite count of the sprite map is at most 10.
+#[total]
+fn nums_fit(p: &Ppu) -> bool
+    ensures { result ≡ specs.state.nums_ok p.now.sprite_num (length p.now.sprite_num) }
+{
+    let mut ok = true;
+    let mut i: usize = 0;
+    while i < 144 {
+        ok = ok && p.sprite_num[i] & 0x7F <= 10;
+        i = i + 1;
+    }
+    ok
+}
+
+#[total]
+fn bnd(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.bnd (specs.ppu_abs.core p.now) }
+{
+    nums_fit(p) && p.sp_x.len() > 10 && p.xpos <= 168 && p.next_sprite <= 10 && shape(p)
+}
+
+#[total]
+fn good_u(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.good_u (specs.ppu_abs.core p.now) }
+{
+    !p.r717_pixels && p.pend_n == 0 && p.ly < 154 && (!lcd_on(p) || p.ev_ly == p.ly_time)
+        && refreshed(p) && bnd(p) && (p.irq != 0 || p.irq_time == DISABLED)
+}
+
+/// No event is before the renderer's clock.
+#[total]
+fn evs_after(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.evs_after (specs.ppu_abs.core p.now) }
+{
+    p.now <= p.ev[0] && p.now <= p.ev[1] && p.now <= p.ev[2] && p.now <= p.ev[3]
+        && p.now <= p.ev[4] && p.now <= p.ev[5] && p.now <= p.ev[6] && p.now <= p.ev[7]
+}
+
+/// The renderer and LCD timing between dots, with the LCD on (`GoodDot.Tm`).
+#[total]
+fn tm(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.tm (specs.ppu_abs.core p.now) }
+{
+    let step: i128 = if p.ds { 2 } else { 1 };
+    let cc = p.cc as i128;
+    let now = p.now as i128;
+    let ly = p.ly_time as i128;
+    let ahead = now - step * (p.cycles as i128);
+    p.cycles < 0 && ahead <= cc + 1048576 && now <= cc + 8 && cc <= now + 2 && cc <= ly && now < ly
+        && ly <= cc + 456 * step + 8 && 6 * step <= ly && (!p.ds || p.now % 2 == p.ly_time % 2)
+        && evs_after(p) && (!p.ds || now <= cc + 8) && p.ev[3] == p.lyc_time && p.ev.len() == 8
+        && ly <= (p.ev[3] as i128) + 456 * step && (p.ds || ly <= cc + 458)
+        && ahead <= cc + 262144 * step && (!p.ds || p.cc % 2 == p.ly_time % 2)
+}
+
+/// The pipeline: room for a dot, and at double speed on the dot grid of every target below 2^62.
+#[total]
+fn pipe(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.pipe (specs.ppu_abs.core p.now) p.now.render (specs.ppu_abs.fifo p.now.fifo) }
+{
+    let step: u128 = if p.ds { 2 } else { 1 };
+    let max_target: u64 = if p.cc % 2 == 1 { 4611686018427387899 } else { 4611686018427387898 };
+    (!p.render || (p.fifo.cc as u128) + step < 18446744073709551616)
+        && (!(p.render && p.ds) || p.fifo.cc % 2 == p.cc % 2 || max_target <= p.fifo.cc)
+}
+
+#[total]
+fn good_c(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.good_c (specs.ppu_abs.core p.now) p.now.render (specs.ppu_abs.fifo p.now.fifo) }
+{
+    (!lcd_on(p) || tm(p)) && (!lcd_on(p) || (p.ev[2] as u128) <= (p.cc as u128) + 210672)
+        && pipe(p) && (!(p.ds && lcd_on(p)) || p.cc >= 2)
+}
+
+/// At double speed with the LCD on, the LY event is at most `912 + k` after the clock (`GoodLy.G k`).
+#[total]
+pub fn ly_near(p: &Ppu, k: u64) -> bool
+    requires { k ≤ 8 }
+    ensures { result ≡ specs.load.ly_near (specs.ppu_abs.core p.now) k }
+{
+    !(p.ds && lcd_on(p)) || (p.ly_time as u128) <= (p.cc as u128) + 912 + (k as u128)
+}
+
+/// Caught up between M-cycles: the event cache fresh and, with the LCD on, the renderer settled.
+#[total]
+fn caught(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.caught (specs.ppu_abs.core p.now) }
+{
+    refreshed(p)
+        && (!lcd_on(p)
+            || (p.cc < p.ev_next && p.cycles < 0
+                && (p.now == p.cc || (p.ds && (p.now as u128) + 1 == (p.cc as u128)))))
+}
+
+/// The whole check (crates/ppu/specs/PpuLoad.antt `good_ok`).
+#[total]
+pub fn good_ok(p: &Ppu) -> bool
+    ensures { result ≡ specs.load.good_ok (specs.ppu_abs.ppu p.now) }
+{
+    good_u(p) && (p.cc >= ROOM || good_c(p)) && ly_near(p, 4) && caught(p)
+}

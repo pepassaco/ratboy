@@ -37,6 +37,7 @@ pub mod lycnt;
 pub mod oam_bug;
 pub mod palette;
 pub mod predict;
+pub mod reach;
 pub mod render;
 pub mod sprites;
 pub mod state;

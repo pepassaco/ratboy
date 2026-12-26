@@ -1,0 +1,9 @@
+-- What a loaded sound unit must hold: the Lean model's `Apu.WF` (both square channels count a
+-- nonzero period), which every unit a console reaches has. SPDX-License-Identifier: GPL-2.0-only.
+
+from native.Bool use ltb
+from std.Bool use Bool, ◌&&◌
+from Rattle.apu.specs.ApuState use ApuCore
+
+abbrev pub wf_ok : ApuCore → Bool
+wf_ok a = ltb 0 a.ch1.period && ltb 0 a.ch2.period

@@ -31,10 +31,10 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 # Module names are shared by all of them: lean/RatboyModel/Spec/ is flat.
 CRATES = {
     "cpu": ["Alu", "Regs", "Step"],
-    "apu": ["ApuChannels", "ApuUnits", "ApuSquare", "ApuGsr", "ApuIface", "ApuRun", "ApuFlat"],
+    "apu": ["ApuChannels", "ApuUnits", "ApuSquare", "ApuGsr", "ApuIface", "ApuRun", "ApuFlat", "ApuLoad"],
     "cart": ["CartBoard"],
-    "gb": ["GbTimer", "GbDma", "GbHdma", "GbConsole", "GbIrq", "GbMachine", "GbClock", "GbDmaMachine", "GbBoot", "GbBusMachine", "GbCycle", "GbPower"],
-    "ppu": ["PpuState", "PpuStateIo", "PpuPort", "PpuLycnt", "PpuIrqs", "PpuPalette", "PpuVideo", "PpuRender", "PpuOamBug", "PpuSprites", "PpuPredict", "PpuRenderRun", "PpuLcd", "PpuFast", "PpuFifoA", "PpuFifoB", "PpuPortLcd"],
+    "ppu": ["PpuState", "PpuStateIo", "PpuPort", "PpuLycnt", "PpuIrqs", "PpuPalette", "PpuVideo", "PpuRender", "PpuOamBug", "PpuSprites", "PpuPredict", "PpuRenderRun", "PpuLcd", "PpuFast", "PpuFifoA", "PpuFifoB", "PpuPortLcd", "PpuLoad"],
+    "gb": ["GbTimer", "GbDma", "GbHdma", "GbConsole", "GbIrq", "GbMachine", "GbClock", "GbDmaMachine", "GbBoot", "GbBusMachine", "GbCycle", "GbPower", "GbLoad"],
     "quick": ["QuickTimer", "QuickSync", "QuickBlock", "QuickBlockExec", "QuickBlockRun", "QuickBehind", "QuickLib", "QuickLibStep", "QuickMachine", "QuickStep", "QuickGbStep", "QuickRun"],
 }
 

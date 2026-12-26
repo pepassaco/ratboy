@@ -130,15 +130,19 @@ All Lean proofs use only the standard axioms `propext` and `Quot.sound`, checked
 - *Fast engine.* From power-on, with the picture on or off and with or without sound, the default fast
   engine returns exactly what the cycle-by-cycle reference returns, for runs up to 2^58 clock ticks
   (about 2,000 years of emulated time); the same holds from any state satisfying the reachable-state
-  invariant. The code of the engine's run loop is linked to this theorem.
+  invariant, and so from every loaded save state. The code of the engine's run loop is linked to this
+  theorem.
+- *Save states.* Loading checks that the state satisfies the reachable-state invariant and refuses it
+  otherwise; that check is proved to be exactly the invariant, every state a run reaches passes it, and
+  the fast-engine and whole-machine theorems hold from every state that loads.
 - *Display invariant.* The display unit's internal invariant holds at power-on and is kept by every
   operation: every register write including both LCD edges, both DMA starts and the speed switch.
 
 **Release criterion, met in v0.1.0.** Every row above is complete: the whole machine modelled as one
 system, every component formally linked and total, and the system-level theorems (determinism, hard reset,
 save survival across power loss, frame structure, state-key soundness and `quick = cycle`) proved.
-Loading a save state is outside the theorems in this release: a loaded state is checked for safety, but
-not yet shown to satisfy the reachable-state invariant.
+Since then, loading a save state is inside the theorems too: a state loads only if it satisfies the
+reachable-state invariant, which every state ratboy saves does.
 
 Why it matters: a recorded speedrun shows that a time is possible; a proof about the machine can show that
 nothing faster exists. See [Lean model](docs/lean.md) for the details and how to check the proofs yourself.

@@ -275,7 +275,25 @@ console (0 DMG, 1 CGB, 2 Game Boy Advance family), the power-on counter, the hos
 console, PPU, APU and cartridge sections. Version 2 added the console code 2 and the sound unit's
 `agb` byte after its `cgb` byte. A state loads only into the console it was saved on
 (`StateError::Model`); a state of another version, such as version 1, is refused
-(`StateError::Version`), never read with the wrong layout.
+(`StateError::Version`), never read with the wrong layout. A malformed section is refused with
+`StateError::Section(n)` (0 console, 1 PPU, 2 APU, 3 cartridge), bytes left over with `Trailing`.
+
+**Loaded states are reachable states.** After reading a state, `Gb::load_state` applies the
+reachable-state check (`crates/gb/src/reach.rt`, with `ppu::reach::good_ok` and `Apu::wf_ok`;
+specifications `crates/gb/specs/GbLoad.antt`, `crates/ppu/specs/PpuLoad.antt`,
+`crates/apu/specs/ApuLoad.antt`) and refuses a state that fails it with `StateError::Unreachable(n)`
+(0 console and CPU, 1 PPU, 2 APU). The check is the Lean model's invariant of every console a run from
+power-on reaches: the CPU between M-cycles (no acknowledgement pending, a dispatch at step 1 to 4, at a
+fetch the pins read PC), the OAM DMA and halt flags the PPU holds agree with the console's, a running
+serial transfer has time left, the PPU clock within twice the tick count plus the boot's dots, the
+speed-switch and HBlank-DMA facts of `RunInv`, a powered console at an instruction boundary or as power
+came up, at most 2^58 ticks; the display unit's `Good` (event cache fresh, renderer counters and sprite
+list in shape, LCD timing near the clock, the pixel pipeline on the dot grid), the LY event near at
+double speed and the unit caught up; both square channels of the sound unit with a nonzero period. The
+contract `reachable` of `load_state` states it; `lean/RatboyModel/Load/LoadCheck.lean` proves the check
+equal to the invariant and that every state a run reaches passes it (docs/lean.md "Loaded save
+states"). The order is: magic, version, console, the sections, trailing bytes, then the check; on any
+error the machine is unchanged.
 
 ## Requests
 

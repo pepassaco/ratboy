@@ -5,6 +5,7 @@
 -- compiler's types and is not exported.
 
 pub mod PpuLcd
+pub mod PpuLoad
 pub mod PpuAbs
 pub mod PpuIrqs
 pub mod PpuLycnt
@@ -35,6 +36,7 @@ pub use Rattle.ppu.specs.PpuRender as render
 pub use Rattle.ppu.specs.PpuRenderRun as render_run
 pub use Rattle.ppu.specs.PpuFast as fast
 pub use Rattle.ppu.specs.PpuLcd as lcd
+pub use Rattle.ppu.specs.PpuLoad as load
 pub use Rattle.ppu.specs.PpuVideo as video
 pub use Rattle.ppu.specs.PpuVideoAbs as video_abs
 pub use Rattle.ppu.specs.PpuFifoA as fifo_a

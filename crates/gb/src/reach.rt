@@ -1,0 +1,178 @@
+//! The reachable-state check of a loaded console: the Lean model's facts about every console
+//! reached from power-on (`Reach.Sane`, `ReachRun.RunInv`, `Reach.Start` when powered), the tick
+//! bound of the theorems, the display unit's check (`ppu::reach::good_ok`) and the sound unit's
+//! (`Apu::wf_ok`). `state::load` refuses a state that fails it, so the theorems that hold from
+//! power-on hold from every state it accepts (lean/RatboyModel/Quick/LoadState.lean). Every state
+//! a console reaches passes. Specification: crates/gb/specs/GbLoad.antt, function for function.
+#![dialect(Rust)]
+
+use cpu::{Access, Phase};
+
+use crate::dma::DmaSrc;
+use crate::hdma::Request;
+use crate::{Gb, Hdma};
+
+#[total]
+fn idu_none(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.opt_none (specs.machineabs.gb gb.now).cpu.idu_addr }
+{
+    match gb.cpu.idu_addr {
+        Some(_) => false,
+        None => true,
+    }
+}
+
+#[total]
+fn idu_is_pc(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.opt_is (specs.machineabs.gb gb.now).cpu.idu_addr (specs.machineabs.gb gb.now).cpu.pc }
+{
+    match gb.cpu.idu_addr {
+        Some(a) => a == gb.cpu.pc,
+        None => false,
+    }
+}
+
+#[total]
+fn ack_none(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.opt_none (specs.machineabs.gb gb.now).cpu.irq_ack }
+{
+    match gb.cpu.irq_ack {
+        Some(_) => false,
+        None => true,
+    }
+}
+
+#[total]
+fn writes(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.acc_write (specs.machineabs.gb gb.now).cpu.next }
+{
+    match gb.cpu.next {
+        Access::Read(_) => false,
+        Access::Write(_, _) => true,
+        Access::Idle => false,
+    }
+}
+
+#[total]
+fn reads_pc(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.acc_reads (specs.machineabs.gb gb.now).cpu.next (specs.machineabs.gb gb.now).cpu.pc }
+{
+    match gb.cpu.next {
+        Access::Read(a) => a == gb.cpu.pc,
+        Access::Write(_, _) => false,
+        Access::Idle => false,
+    }
+}
+
+/// A halted CPU has idle pins and no IDU address.
+#[total]
+fn halt_ok(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.halt_ok (specs.machineabs.gb gb.now).cpu }
+{
+    !matches!(gb.cpu.phase, Phase::Halted) || (matches!(gb.cpu.next, Access::Idle) && idu_none(gb))
+}
+
+/// A dispatch is at step 1 to 4; HALT's and STOP's cycles show no write.
+#[total]
+fn step_ok(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.step_ok (specs.machineabs.gb gb.now).cpu }
+{
+    let exec = matches!(gb.cpu.phase, Phase::Exec);
+    (!matches!(gb.cpu.phase, Phase::Interrupt) || (gb.cpu.step >= 1 && gb.cpu.step <= 4))
+        && (!(exec && gb.cpu.opcode == 0x76) || !writes(gb))
+        && (!(matches!(gb.cpu.phase, Phase::Stopped) || (exec && gb.cpu.opcode == 0x10)) || !writes(gb))
+}
+
+/// At a fetch the pins read PC, the step is 0 and the IDU address is PC (or none at PC 0, before
+/// the first fetch).
+#[total]
+fn fetch_ok(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.fetch_ok (specs.machineabs.gb gb.now).cpu }
+{
+    !matches!(gb.cpu.phase, Phase::Fetch)
+        || (reads_pc(gb) && gb.cpu.step == 0 && (idu_is_pc(gb) || (idu_none(gb) && gb.cpu.pc == 0)))
+}
+
+/// At a fetch the IDU address is PC: the CPU is at an instruction boundary.
+#[total]
+fn fin(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.fin (specs.machineabs.gb gb.now).cpu }
+{
+    !matches!(gb.cpu.phase, Phase::Fetch) || idu_is_pc(gb)
+}
+
+#[total]
+fn inv_ok(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.inv_ok (specs.machineabs.gb gb.now) }
+{
+    halt_ok(gb) && ack_none(gb) && (!matches!(gb.dma.src, DmaSrc::Rom) || gb.dma.reg < 0x80)
+        && step_ok(gb) && fetch_ok(gb)
+}
+
+/// The CPU is in HALT, a speed switch's pause or STOP mode.
+#[total]
+fn held_now(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.held_now (specs.machineabs.gb gb.now) }
+{
+    matches!(gb.cpu.phase, Phase::Halted)
+        || (matches!(gb.cpu.phase, Phase::Stopped) && (gb.switch_pause != 0 || gb.stop_mode))
+}
+
+#[total]
+fn sane_ok(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.sane_ok (specs.machineabs.gb gb.now) }
+{
+    inv_ok(gb) && gb.ppu.cpu_halted == held_now(gb) && (gb.dma.running || !gb.ppu.oam_dma)
+        && (!(gb.dma.running && !gb.ppu.oam_dma) || gb.dma.start_pos != 0 || gb.dma.pos >= 0xFE)
+        && (!gb.serial.active || (gb.serial.left > 0 && gb.serial.left <= 4096))
+        && (gb.ppu.cc as u128) <= 2 * (gb.counters.ticks as u128) + 300000
+}
+
+/// The HBlank DMA registers as power left them, but for the addresses.
+#[total]
+fn hdma_fresh(h: &Hdma) -> bool
+    ensures { result ≡ specs.load.hdma_fresh (specs.hdmaabs.hdma h.now) }
+{
+    h.ff55 == 0xFF && matches!(h.request, Request::None) && !h.copying && h.bytes_left == 0
+        && h.after_len == 0 && !h.tail && !h.resume && h.fetched == 0 && !h.was_halted
+        && h.halt_state == 0 && h.halt_snapshot == 0 && !h.short && !h.no_irq && h.halt_opcode == 0
+        && !h.prefetched && !h.off_active
+}
+
+/// As power came up.
+#[total]
+fn young(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.young (specs.machineabs.gb gb.now) }
+{
+    matches!(gb.cpu.phase, Phase::Fetch) && ack_none(gb) && gb.stall == 0 && hdma_fresh(&gb.hdma)
+        && !gb.stop_mode && !gb.ppu.hdma_request
+}
+
+#[total]
+fn run_ok(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.run_ok (specs.machineabs.gb gb.now) }
+{
+    let stop_exec = matches!(gb.cpu.phase, Phase::Exec) && gb.cpu.opcode == 0x10;
+    (!matches!(gb.cpu.phase, Phase::Stopped) || gb.switch_pause > 0 || gb.stop_mode
+        || !(gb.cgb_mode && gb.speed_armed))
+        && (!gb.hdma.copying || !stop_exec)
+        && (gb.ppu.cc >= 2 || young(gb))
+        && (!stop_exec || (ppu::reach::ly_near(&gb.ppu, 0) && gb.ppu.cc >= 2))
+}
+
+#[total]
+fn start_ok(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.start_ok (specs.machineabs.gb gb.now) }
+{
+    fin(gb)
+        || (gb.stall == 0 && gb.hdma.src == 0 && gb.hdma.dst == 0 && hdma_fresh(&gb.hdma)
+            && !gb.stop_mode && matches!(gb.cpu.phase, Phase::Fetch) && !gb.ppu.hdma_request)
+}
+
+/// The console's part of the check.
+#[total]
+pub fn console_ok(gb: &Gb) -> bool
+    ensures { result ≡ specs.load.console_ok (specs.machineabs.gb gb.now) }
+{
+    sane_ok(gb) && run_ok(gb) && (!gb.powered || start_ok(gb)) && gb.counters.ticks <= 288230376151711744
+}
