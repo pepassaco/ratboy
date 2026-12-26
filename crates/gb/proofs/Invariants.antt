@@ -14,8 +14,9 @@ from Rattle.gb.crate.given use
     power-copy_from-given, power-fresh-given
 from Rattle.gb.specs.GbPower use least
 from Rattle.cart.specs.CartAbs use cart, hardware
-from Rattle.gb.specs.GbMachineAbs use gb, port, timing, apu_ops
-from Rattle.gb.specs.GbClock use counter_t, ticks_n, run_t
+from Rattle.gb.specs.GbMachineAbs use gb, port, timing, apu_ops, picture
+from Rattle.ppu.specs.PpuVideoAbs use video as abs_video
+from Rattle.gb.specs.GbClock use counter_t, ticks_n, run_t, ticks_n_picture, run_t_picture
 from Rattle.gb.specs.GbBoot use io_hram, logo_hram, stack_hram, title_sum, palettes, put_from, row_scan, title_row, zero_bank2
 from Rattle.cart.specs.CartHuc3 use byte_at
 from Rattle.gb.specs.GbIrq use low, shifted
@@ -98,7 +99,11 @@ clock-run_t = record {
               × hardware now.gb.old.cart.mbc)
           × (now.out.old.want_video ≡ now.args.out.old.want_video)
           × (now.gb.old.powered ≡ now.args.gb.old.powered)
-          × (now.out.old.serial ≡ now.args.out.old.serial);
+          × (now.out.old.serial ≡ now.args.out.old.serial)
+          × (now.out.old.audio ≡ now.args.out.old.audio)
+          × (now.out.old.want_audio ≡ now.args.out.old.want_audio)
+          × (hardware now.args.gb.old.cart.mbc
+              → abs_video now.out.old.video ≡ run_t_picture now.i port timing apu_ops picture (gb now.args.gb.old) now.args.out.old.want_video (abs_video now.args.out.old.video));
 }
 
 -- `t_cycle`: the counter, then `i` of its ticks.
@@ -110,7 +115,11 @@ clock-t_cycle = record {
               × hardware now.gb.old.cart.mbc)
           × (now.out.old.want_video ≡ now.args.out.old.want_video)
           × (now.gb.old.powered ≡ now.args.gb.old.powered)
-          × (now.out.old.serial ≡ now.args.out.old.serial);
+          × (now.out.old.serial ≡ now.args.out.old.serial)
+          × (now.out.old.audio ≡ now.args.out.old.audio)
+          × (now.out.old.want_audio ≡ now.args.out.old.want_audio)
+          × (hardware now.args.gb.old.cart.mbc
+              → abs_video now.out.old.video ≡ ticks_n_picture now.i port timing apu_ops picture (counter_t (gb now.args.gb.old)) now.args.out.old.want_video (abs_video now.args.out.old.video));
 }
 
 -- The copies write one byte a turn, as far as both sides reach.

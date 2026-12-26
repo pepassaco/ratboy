@@ -1,6 +1,7 @@
 """Running a list of ROM cases and comparing the result with the expected list.
 
-ratboy has one behaviour (a CPU CGB-C, a DMG-B), so there is one profile: each test ROM's own
+ratboy has one behaviour per console (a CPU CGB-C, a DMG-B, the Game Boy Advance family), so there
+is one profile: each test ROM's own
 CGB-C / DMG-B expectation is the hardware result. tests/applicability.txt says which cases have
 such an expectation; the others (written for another console or revision, or with
 no verdict) are not run. The boot ROMs run when they are available
@@ -66,7 +67,10 @@ def emulate(case, *args):
 
 def boot_args(model, poweron=True):
     """The options that start the console through its boot ROM; [] is the post-boot state
-    (no boot ROM for this model). Without `poweron`, RAM and OAM start zeroed."""
+    (no boot ROM for this model). Without `poweron`, RAM and OAM start zeroed. The Game Boy
+    Advance family (agb) runs the CGB boot ROM image with the CGB's power-on data."""
+    if model == "agb":
+        model = "cgb"
     boot = os.path.join(GAMES, model + "_boot.bin")
     if not os.path.exists(boot):
         return []

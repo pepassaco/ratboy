@@ -143,7 +143,7 @@ def get_noise : R Noise := do
   pure { env, length, nr3, counter, reg, cd, live, nr4, master }
 
 def put_gsr (out : List UInt8) (g : Gsr) : List UInt8 :=
-  let out := b_ (b_ (b_ (b_ out g.cgb) g.double_speed) g.lu_odd) g.dot_phase
+  let out := b_ (b_ (b_ (b_ (b_ out g.cgb) g.agb) g.double_speed) g.lu_odd) g.dot_phase
   let out := out ++ [g.skip]
   let out := u16_ out g.cc
   let out := b_ out g.enabled
@@ -157,6 +157,7 @@ def put_gsr (out : List UInt8) (g : Gsr) : List UInt8 :=
 /-- `get_gsr` overwrites every field, so the old value is not an argument. -/
 def get_gsr : R Gsr := do
   let cgb ← R.b
+  let agb ← R.b
   let double_speed ← R.b
   let lu_odd ← R.b
   let dot_phase ← R.b
@@ -169,7 +170,7 @@ def get_gsr : R Gsr := do
   let sweep ← get_sweep
   let ch3 ← get_wave
   let ch4 ← get_noise
-  pure { cgb, double_speed, lu_odd, dot_phase, skip, cc, enabled, regs, ch1, ch2, sweep, ch3, ch4 }
+  pure { cgb, agb, double_speed, lu_odd, dot_phase, skip, cc, enabled, regs, ch1, ch2, sweep, ch3, ch4 }
 
 /-- Every field, flat, appended to `out`. -/
 def Apu.save_state : Apu → List UInt8 → List UInt8

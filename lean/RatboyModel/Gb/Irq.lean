@@ -64,15 +64,16 @@ def Irqs.t_cycle (s : Irqs) : Irqs :=
   let (t, e) := s.timer.tick (apu_bit false) 0
   ({ s with timer := t }).apply_edges e
 
-/-- A CPU write to the timer and interrupt registers ($FF04-$FF07, $FF0F, $FFFF). -/
-def Irqs.write (s : Irqs) (addr : UInt16) (v : UInt8) : Irqs :=
+/-- A CPU write to the timer and interrupt registers ($FF04-$FF07, $FF0F, $FFFF); `agb`: the Game
+Boy Advance family's TAC write. -/
+def Irqs.write (s : Irqs) (addr : UInt16) (v : UInt8) (agb : Bool := false) : Irqs :=
   if addr == 0xFF04 then
     let (t, e) := s.timer.write_div (apu_bit false) 0
     ({ s with timer := t }).request e.irq 0x04
   else if addr == 0xFF05 then { s with timer := s.timer.write_tima v }
   else if addr == 0xFF06 then { s with timer := s.timer.write_tma v }
   else if addr == 0xFF07 then
-    let (t, irq) := s.timer.write_tac v false
+    let (t, irq) := s.timer.write_tac v agb
     ({ s with timer := t }).request irq 0x04
   else if addr == 0xFF0F then s.write_if v
   else if addr == 0xFFFF then s.write_ie v

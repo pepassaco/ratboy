@@ -175,7 +175,7 @@ theorem get_noise_enc (n : Noise) (rest : List UInt8) :
   rfl
 
 def enc_gsr (g : Gsr) : List UInt8 :=
-  encB g.cgb ++ encB g.double_speed ++ encB g.lu_odd ++ encB g.dot_phase ++ [g.skip]
+  encB g.cgb ++ encB g.agb ++ encB g.double_speed ++ encB g.lu_odd ++ encB g.dot_phase ++ [g.skip]
     ++ enc16 g.cc ++ encB g.enabled ++ g.regs.toList ++ enc_square g.ch1 ++ enc_square g.ch2
     ++ enc_sweep g.sweep ++ enc_wave g.ch3 ++ enc_noise g.ch4
 
@@ -187,7 +187,7 @@ theorem get_gsr_enc (g : Gsr) (rest : List UInt8) : get_gsr (enc_gsr g ++ rest) 
   unfold get_gsr enc_gsr
   simp only [List.append_assoc]
   rw [R.bind_eq (get_b _ _), R.bind_eq (get_b _ _), R.bind_eq (get_b _ _), R.bind_eq (get_b _ _),
-    R.bind_eq (get_u8 _ _), R.bind_eq (get_u16 _ _), R.bind_eq (get_b _ _),
+    R.bind_eq (get_b _ _), R.bind_eq (get_u8 _ _), R.bind_eq (get_u16 _ _), R.bind_eq (get_b _ _),
     R.bind_eq (get_bytes _ _), R.bind_eq (get_square_enc _ _), R.bind_eq (get_square_enc _ _),
     R.bind_eq (get_sweep_enc _ _), R.bind_eq (get_wave_enc _ _), R.bind_eq (get_noise_enc _ _)]
   rfl

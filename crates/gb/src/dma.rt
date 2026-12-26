@@ -201,7 +201,8 @@ pub fn step_during_hdma(gb: &mut Gb, src: u16, v: u8)
         let i = (src & 0xFF) as usize;
         if i < 160 {
             gb.ppu.oam[i] = v;
-        } else {
+        } else if !gb.config.is_agb() {
+            // The Game Boy Advance family has no RAM at $FEA0-$FEFF (bus.rt `read_unusable`).
             gb.fea0[i - 160] = v;
         }
     } else if gb.dma.pos == OAM_SIZE {

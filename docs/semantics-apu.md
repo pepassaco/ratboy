@@ -42,6 +42,11 @@ faded to volume 0 with channel 1 still on, channel 1's phase, the noise counter,
 the boot ROM's wave RAM (tests/test_apu_handover.py compares the two states). `boot_handover_after`
 adds the extra time a boot takes with some cartridge headers.
 
+On the Game Boy Advance family (`ApuModel::Agb`, `--model agb`) wave RAM cannot be reached while
+channel 3 plays: reads return $FF and writes are ignored (`Gsr::wave_ram_index`; Pan Docs "Audio
+Registers", from SameSuite apu/channel_3/channel_3_wave_ram_locked_write.asm). No measurement of an
+AGB on disk pins it (UNPINNED); tests/test_hw_agb.py checks the documented behaviour.
+
 ## Tests
 
 Unit tests: `src/tests.rt`. The pinned Rattle

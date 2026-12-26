@@ -1,0 +1,1978 @@
+-- crates/quick: the picture clauses of lib.rt `step`, and what follows them. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod StepPicture ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from RattleGenerated.Prelude use inl, inr
+from native.List use length, get_elem?-eq-none, set_of_length-le
+from std.Path use subst
+from Prim.Native.Nat use ◌≤◌
+from Rattle.quick.crate.needs use block-byte-returns-goal, block-put-returns-goal
+from Rattle.quick.crate.needs use block-word-returns-goal
+from std.Bool use Bool, true, false, not
+from std.Path use ◌≡◌, ap, sym, subst
+from Rattle.quick.crate.needs use block-run-returns-then-not-at_fetch-clause-cycles-goal, block-run-returns-then-not-at_fetch-clause-cpu-goal, block-run-returns-then-not-at_fetch-clause-wram-goal, block-run-returns-then-not-at_fetch-clause-hram-goal, block-run-returns-then-not-at_fetch-clause-vram-goal, block-run-returns-then-not-at_fetch-clause-counters-goal
+from Rattle.quick.crate.needs use block-run-returns-clause-cycles-goal, block-run-returns-clause-cpu-goal, block-run-returns-clause-wram-goal, block-run-returns-clause-hram-goal, block-run-returns-clause-vram-goal, block-run-returns-clause-counters-goal
+from Rattle.quick.crate.needs use block-run-returns-then-not-at_fetch-clause-machine-goal, block-run-returns-clause-machine-goal
+from Rattle.quick.specs.QuickGbStep use blk_done, blk_left, blk_ctx as blk_ctx_g, blk_st as blk_st_g
+from Rattle.gb.specs.GbMachineAbs use counters as mcounters
+from Rattle.cpu.specs.Abs use phase
+from Rattle.cpu.specs.Step use is_fetch
+from Rattle.cpu.types use Exec, Fetch, Halted, Interrupt, Locked, Phase, Stopped
+from Rattle.quick.specs.QuickBlockAbs use fetching
+from std.Bool use ◌&&◌
+from std.Path use ◌∙◌
+from Rattle.quick.crate.needs use block-run-invariant_of-gb-goal
+from Rattle.quick.specs.QuickBlockAbs use enters, run_ctx, run_st, state
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use List
+from Rattle.gb.types use Gb, Counters
+from Rattle.cpu.specs.Abs use core
+from Rattle.cpu.specs.State use Core
+from Rattle.quick.specs.QuickBlockRun use entered, left_of, pick, added_to, run_loop, RunCtx, RunSt
+from Rattle.quick.crate.needs use behind-ppu_dots-loop-left-preserved-goal
+from Rattle.quick.crate.needs use behind-ppu_dots-returns-goal
+from Rattle.quick.crate.needs use behind-sync-returns-clause-machine-goal, behind-sync-returns-clause-quick-goal
+from Rattle.quick.types use Quick
+from Rattle.gb.specs.GbAbs use timer
+from Rattle.gb.types use Gb
+from Rattle.gb.specs.GbTimer use TimerCore
+from Rattle.gb.specs.GbConsole use GbSerialCore
+from Rattle.quick.specs.QuickTimer use run
+from Rattle.quick.specs.QuickBehind use serial_run
+from Rattle.quick.specs.QuickSync use timer_sync, serial_sync, counters_sync, sync_gb, phased, behind_len, dots_done, behind_dots, before_dots, owed
+from Prim.Native.Nat use bit_or, bit_and, ◌/◌, ◌%◌, ◌+◌, ◌^◌
+from Rattle.gb.specs.GbMachineAbs use gb as mgb, port, timing, blank_video
+from Rattle.gb.specs.GbMachine use GbCore
+from Rattle.ppu.specs.PpuState use PpuState
+from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.quick.specs.QuickSync use ppu_dots, chunk, stepped, skipped, after_dot
+from Rattle.quick.specs.QuickSync use ppu_dots_picture, stepped_picture, after_dot_picture
+from Rattle.gb.specs.GbMachineAbs use picture as mpic
+from Rattle.quick.crate.needs use behind-ppu_dots-returns-clause-picture-goal
+from Rattle.quick.crate.needs use slow_run-returns-clause-rise_picture-goal, run-returns-then-not-supported-clause-rise_picture-goal, run-returns-clause-rise_picture-goal
+from Rattle.quick.crate.needs use step-returns-then-skip_stall-clause-rise_picture-goal, step-returns-then-skip_halt-clause-rise_picture-goal, step-returns-then-halted_cycle-clause-rise_picture-goal, step-returns-then-n-gt0-clause-rise_picture-goal, step-returns-then-not-hdma_on-clause-rise_picture-goal, step-returns-clause-rise_picture-goal
+from Rattle.quick.crate.needs use run-returns-clause-picture-goal, run-returns-then-not-supported-clause-picture-goal
+from Rattle.quick.specs.QuickRun use rloop_picture, headed_picture, at_event_picture, before_peek_picture, run_picture, quick_whole_picture, slow_run_picture
+from Rattle.quick.specs.QuickStep use catch_up_picture
+from Rattle.quick.crate.needs use slow_run-returns-clause-picture-goal
+from Rattle.quick.specs.QuickRun use sloop_picture
+from Rattle.ppu.types use Video
+from Rattle.quick.crate.needs use step-returns-then-skip_stall-clause-picture-goal, step-returns-then-skip_halt-clause-picture-goal, step-returns-then-halted_cycle-clause-picture-goal, step-returns-then-n-gt0-clause-picture-goal, step-returns-then-not-hdma_on-clause-picture-goal, step-returns-clause-picture-goal
+from Rattle.quick.specs.QuickRun use step_picture, slow_picture, whole_picture
+from Rattle.quick.specs.QuickStep use behind_cycle_picture, settle_picture
+from Rattle.gb.specs.GbCycle use cycle_picture
+from Rattle.quick.crate.needs use behind_serve-returns-clause-picture-goal, behind_cycle-returns-clause-picture-goal
+from Rattle.quick.specs.QuickStep use served_picture, bodied_picture, after_body_picture, caught_picture
+from Rattle.gb.specs.GbCycle use m_cycle_hdma_picture, body_picture
+from Rattle.ppu.specs.PpuAbs use ppu
+from Rattle.ppu.specs.PpuVideoAbs use video as abs_video
+from Rattle.ppu.specs.PpuVideo use PpuVideo
+from Rattle.ppu.specs.PpuPortLcd use dot_core, dot_fifo
+from std.Path use sym
+from Rattle.quick.crate.proofs.Indep use dot_fifo_same
+from Prim.Native.Nat use ℕ, suc, zero, ◌-◌
+from native.Bool use eqb
+from std.Bool use cond
+from Rattle.cart.specs.CartAbs use hardware
+from Rattle.ppu.specs.PpuPort use ppu_set_halted
+from Rattle.quick.specs.QuickAbs use qall, qstop
+from Rattle.quick.specs.QuickStep use both, resynced_q, served, bodied, after_body, finished, caught_up, ticked_m, wrote_bank
+from Rattle.gb.specs.GbCycle use m_cycle_hdma, rendered, body_after, body_runs
+from Rattle.gb.specs.GbClock use m_cycle_tail, held_g
+from Rattle.gb.specs.GbMachineAbs use apu_ops
+from Rattle.quick.crate.needs use behind_serve-returns-clause-machine-goal, behind_serve-returns-clause-hw-goal
+from Rattle.quick.crate.needs use behind_cycle-returns-then-m_cycle_body-clause-machine-goal, behind_cycle-returns-clause-machine-goal, behind_cycle-returns-clause-hw-goal
+from Rattle.quick.specs.QuickRun use Fast, Stepped, fast, fast_from, fast_of, no_fast, plain_path, halted_path, quick_path, ran_quick, left_halt, runnable_g, plain_g, plain_but_dma_g, hdma_on_g, dma_first, dma_tried, behind_ok, behind_sent, whole, slow, step as spec_step, quick_run as spec_quick_run
+from Rattle.quick.specs.QuickMachine use dma_cycle as spec_dma_cycle, Taken
+from Rattle.quick.specs.QuickGbStep use skip_stall_g, skip_halt_g, halted_cycle_g, leave_halt_g
+from Rattle.quick.specs.QuickAbs use qstop
+from Rattle.quick.specs.QuickStep use QAll, QStop, Held, settle as spec_settle, behind_cycle as spec_behind_cycle
+from Rattle.gb.specs.GbCycle use cycle_video, cycle_video_sent
+from Rattle.gb.specs.GbBusMachine use sent_after
+from Rattle.cpu.specs.Step use is_halted
+from std.Option use Option, none
+from native.Bool use ltb
+from Rattle.quick.crate.needs use step-returns-then-dma_cycle-clause-machine-goal, step-returns-then-skip_stall-clause-machine-goal, step-returns-then-skip_stall-clause-rise-goal, step-returns-then-skip_halt-clause-machine-goal, step-returns-then-skip_halt-clause-rise-goal, step-returns-then-halted_cycle-clause-machine-goal, step-returns-then-halted_cycle-clause-rise-goal, step-returns-then-n-gt0-clause-machine-goal, step-returns-then-n-gt0-clause-rise-goal, step-returns-then-not-hdma_on-clause-machine-goal, step-returns-then-not-hdma_on-clause-rise-goal, step-returns-clause-machine-goal, step-returns-clause-rise-goal
+from Rattle.gb.specs.GbPower use power_up
+from RattleGenerated.Prelude use ◌⊎◌
+from Rattle.gb.types use Output
+from Rattle.quick.crate.needs use quick_run-returns-then-not-plain_pc-clause-machine-goal, quick_run-returns-then-at_stop_pc-clause-machine-goal
+from Rattle.quick.crate.needs use quick_run-loop-passes-preserved-goal, quick_run-loop-passes-preserved-2-goal
+from Rattle.quick.crate.needs use quick_run-returns-then-not-quick_cycle-clause-machine-goal, quick_run-returns-then-not-quick_cycle-clause-hw-goal
+from Rattle.quick.crate.needs use quick_run-returns-then-not-matches-clause-machine-goal, quick_run-returns-then-not-matches-clause-hw-goal
+from Rattle.quick.crate.needs use quick_run-returns-clause-machine-goal, quick_run-returns-then-not-quick_cycle-clause-powered-goal, quick_run-returns-then-not-matches-clause-powered-goal
+from Rattle.quick.specs.QuickRun use RunCx, qloop, run_cx, quick_run as qrun_spec, qstate_of, merged, keeps_running, watched_stop, after_cycle, cycled, blocked as qblocked, wsub64
+from Rattle.quick.specs.QuickAbs use qstop
+from Rattle.quick.specs.QuickStep use QAll, Held, at_stop_pc as sat_stop, at_boundary
+from Rattle.quick.specs.QuickMachine use quick_cycle as scycle, Step as QStep
+from Rattle.quick.specs.QuickLibStep use plain_pc as splain_pc
+from Rattle.quick.specs.QuickBlock use BPlan, BRes, res, took, fail, with_rd, imm, imm2, on_ok, add_write, writable, plan0, past, mrd
+from Rattle.quick.specs.QuickBlockRun use Turn, turn, turn_op, decided, committed, stopped, tried, near_ok, near_cpu, far_cpu, restore, last_at, blocked as blk_blocked
+from Rattle.quick.specs.QuickBlockExec use exec, dispatch, sized, fetched, enabled
+from Rattle.quick.specs.QuickBlockLow use low, row0, store_sp, jr, indirect, indirect_load, indirect_store, indirect_addr, inc_dec_op, inc_dec_reg, inc_dec_mem, load_rr_imm, inc_rr, imm_store, load_imm
+from Rattle.quick.specs.QuickBlockLoad use load, load_from, load_to, alu_r
+from Rattle.quick.specs.QuickBlockHigh use high, high0, high1, high2, high3, push_at, push2, pop2, pop_ok, pop_cpu, call, call_taken, call_cc, ldh, ldh_at, absolute, jump, jumped, ret_to, row5, alu_imm, rst
+from Rattle.quick.specs.QuickBlockCb use cb_second, cb_reg, cb_mem, cb_done, prefixed
+from Rattle.quick.specs.QuickGbStep use blk_run_g, BlkRun
+from Rattle.cpu.specs.Regs use inc16, dec16, hi8, lo8, set_r, set_rr, condition
+from Rattle.cpu.specs.Alu use pair, signed
+from Rattle.cpu.specs.Step use arith
+from Rattle.quick.specs.QuickBlockHigh use add_sp, hl_sp, returned, popped, push_value
+from Rattle.quick.specs.QuickBlockLow use reg_of
+from Rattle.cpu.specs.Regs use get_r
+from Rattle.cpu.specs.Step use step_res
+from Rattle.quick.specs.QuickBlockCb use apply_res
+from Prim.Native.Nat use ◌*◌, ◌<◌
+from RattleGenerated.Prelude use ◌⊎◌
+from native.Bool use leb, ltb
+from std.Bool use ◌||◌
+from std.Option use Option, none, some
+from Rattle.gb.specs.GbMachine use GbPpuPort, GbPpuCore, GbApuOps
+from Rattle.gb.specs.GbBusMachine use sent_after
+from Rattle.gb.specs.GbCycle use cycle_video, cycle_video_sent
+from Rattle.gb.specs.GbPower use power_up
+from Rattle.quick.specs.QuickStep use should_stop
+from Rattle.quick.specs.QuickRun use RunIn, Slow, sloop, sloop_audio, slow_audio, sampled
+from Rattle.quick.specs.QuickAbs use heard
+from Rattle.apu.types use Levels
+from Rattle.apu.specs.ApuAbs use levels
+from Rattle.apu.specs.ApuState use ApuLevels
+from Rattle.gb.specs.GbMachineAbs use levels_of
+from std.List use ◌∷◌, ◌++◌, []
+from Rattle.quick.crate.needs use slow_run-loop-guard-init-goal, slow_run-loop-guard-preserved-goal
+from Rattle.quick.crate.needs use slow_run-returns-clause-machine-goal, slow_run-returns-clause-rise-goal
+from Rattle.gb.types use Output
+from Rattle.apu.specs.ApuAbs use apu
+from Rattle.cart.specs.CartAbs use cart
+from native.Bool use leb
+from Prim.Native.Nat use ◌<◌
+from Rattle.quick.specs.QuickStep use QAll, QStop, Held, flushed, flushed_apu, cart_synced, catch_up, settle
+from Rattle.quick.specs.QuickBehind use cart_ticks, cart_periods
+from Rattle.quick.specs.QuickLibStep use plain_pc
+from Rattle.quick.specs.QuickRun use rloop, at_event, before_peek, headed, quick_whole, settled_ran, Ran, Stepped
+from Rattle.quick.specs.QuickRun use step as sstep, first as sfirst, run as srun, slow_run as sslow
+from Rattle.quick.crate.needs use slow_run-returns-clause-audio-goal, slow_run-returns-clause-rise_audio-goal, slow_run-returns-clause-audio_quiet-goal, run-returns-clause-audio-goal, run-returns-clause-rise_audio-goal, run-returns-clause-audio_quiet-goal, run-returns-clause-want_audio-goal, run-returns-then-not-supported-clause-audio-goal, run-returns-then-not-supported-clause-rise_audio-goal
+from Rattle.quick.crate.needs use run-loop-guard-init-goal, run-loop-guard-preserved-goal
+from Rattle.quick.crate.needs use run-returns-clause-machine-goal, run-returns-clause-rise-goal, run-returns-clause-video-goal
+from Rattle.quick.crate.needs use run-returns-then-not-supported-clause-machine-goal, run-returns-then-not-supported-clause-rise-goal
+from Rattle.quick.crate.proofs.Step use dma-no, and4-off1, and4-off2, and4-off3, and4-off4, dma-yes, and4-on, and3-on, fast-plain, plain-stall, plain-halted, halted-skipped, halted-ran, left-runnable, left-leave, plain-quick, quick-ran, quick-refused, and3-off1, and3-off2, and3-off3, fast-none, bool-split, step-slow, slow-whole, whole-h
+from Rattle.quick.crate.proofs.Run use run_audio, sloop_zero, sloop_stop, sloop_at, sp, sp_zero, sp_stop, sp_at, by_bool, rl, rp, Moved, ev_yes, ev_no, leb_of, pk_yes, leb_not, and_not, pk_no, evp_yes, evp_no, pkp_yes, pkp_no, rl_stop, rp_stop, rl_zero, rp_zero, first_state, run_quiet
+
+-- ---- lib.rt `step`: the picture ----
+
+pub step-pic-fast : (up : GbCore PpuState ApuCore → GbCore PpuState ApuCore) → (want : Bool) → (q : QAll) →
+  (g : GbCore PpuState ApuCore) → (buttons : ℕ) → (power : Bool) → (s : QStop) → (q2 : QAll) →
+  (g2 : GbCore PpuState ApuCore) → (v : PpuVideo) →
+  (fast port timing apu_ops q g buttons power s ≡ record { go = true; q = q2; gb = g2; }) →
+  step_picture port timing apu_ops mpic up want q g buttons power s v ≡ v
+step-pic-fast up want q g buttons power s q2 g2 v e =
+  ap (λ (f : Fast). cond f.go v (slow_picture port timing apu_ops mpic up want f.q f.gb buttons power v)) e
+
+pub step-pic-slow : (up : GbCore PpuState ApuCore → GbCore PpuState ApuCore) → (want : Bool) → (q : QAll) →
+  (g : GbCore PpuState ApuCore) → (buttons : ℕ) → (power : Bool) → (s : QStop) → (q2 : QAll) →
+  (g2 : GbCore PpuState ApuCore) → (v : PpuVideo) →
+  (fast port timing apu_ops q g buttons power s ≡ record { go = false; q = q2; gb = g2; }) →
+  step_picture port timing apu_ops mpic up want q g buttons power s v
+    ≡ slow_picture port timing apu_ops mpic up want q2 g2 buttons power v
+step-pic-slow up want q g buttons power s q2 g2 v e =
+  ap (λ (f : Fast). cond f.go v (slow_picture port timing apu_ops mpic up want f.q f.gb buttons power v)) e
+
+pub slow-pic-behind : (up : GbCore PpuState ApuCore → GbCore PpuState ApuCore) → (want : Bool) → (q : QAll) →
+  (g : GbCore PpuState ApuCore) → (buttons : ℕ) → (power : Bool) → (v : PpuVideo) → (behind_ok power g buttons ≡ true) →
+  slow_picture port timing apu_ops mpic up want q g buttons power v
+    ≡ behind_cycle_picture port timing apu_ops mpic want q g v
+slow-pic-behind up want q g buttons power v c =
+  ap (λ (b : Bool). cond b (behind_cycle_picture port timing apu_ops mpic want q g v)
+      (whole_picture port timing apu_ops mpic up want (spec_settle port timing want q g) buttons power
+        (settle_picture port timing mpic want q g v))) c
+
+pub slow-pic-whole : (up : GbCore PpuState ApuCore → GbCore PpuState ApuCore) → (want : Bool) → (q : QAll) →
+  (g : GbCore PpuState ApuCore) → (buttons : ℕ) → (power : Bool) → (v : PpuVideo) → (behind_ok power g buttons ≡ false) →
+  slow_picture port timing apu_ops mpic up want q g buttons power v
+    ≡ whole_picture port timing apu_ops mpic up want (spec_settle port timing want q g) buttons power
+        (settle_picture port timing mpic want q g v)
+slow-pic-whole up want q g buttons power v c =
+  ap (λ (b : Bool). cond b (behind_cycle_picture port timing apu_ops mpic want q g v)
+      (whole_picture port timing apu_ops mpic up want (spec_settle port timing want q g) buttons power
+        (settle_picture port timing mpic want q g v))) c
+
+pub step-returns-then-skip_stall-clause-picture {𝓁} : step-returns-then-skip_stall-clause-picture-goal {𝓁}
+step-returns-then-skip_stall-clause-picture known = λ hw dp.
+  let old = known.args.gb.old in
+  let G0 = mgb old in
+  let Q0 = qall known.args.q.old in
+  let B = known.args.input.buttons in
+  let P = known.args.input.power in
+  let S = qstop known.args.stop.now in
+  let want = known.args.out.old.want_video in
+  let ser = known.args.out.old.serial in
+  let ntp = known.not-then-power.gb in
+  let n1 : (dma_tried port timing P G0 B ≡ record { ok = false; gb = mgb ntp; }) × (hardware ntp.cart.mbc) × (ntp.powered ≡ old.powered) =
+    elim known.not-then-power.branch [
+      inl w ↦
+        ( dma-no P G0 B (and4-off1 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+    | inr r ↦
+      elim r [
+        inl w ↦
+          ( dma-no P G0 B (and4-off2 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+      | inr r2 ↦
+        elim r2 [
+          inl w ↦
+            ( dma-no P G0 B (and4-off3 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+        | inr r3 ↦
+          elim r3 [
+            inl w ↦
+              ( dma-no P G0 B (and4-off4 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+          | inr w ↦
+              ( dma-yes P G0 B (and4-on P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ w.dma_cycle.ensures.machine hw
+          ∙ ap (λ (c : Bool). record { ok = c; gb = mgb w.borrow-dma_cycle.new; }) w.if-dma_cycle.is
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) (w.dma_cycle.ensures.hw hw)
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ w.dma_cycle.ensures.powered )
+          ]
+        ]
+      ]
+    ] in
+  let (D, hw1, pw1) = n1 in
+  let G1 = mgb ntp in
+  let c = and3-on P G1.powered (plain_g G1 B) known.if-power-2.is known.if-powered-then-power.is (sym known.plain.ensures.value ∙ known.if-plain.is) in
+  let fp = fast-plain Q0 G0 G1 B P S D c in
+  let lt : ltb 0 G1.stall ≡ true = grind only (known.if-stall-gt0.is) in
+  let t : skip_stall_g G1 Q0.next_event S ≡ record { ok = true; gb = mgb known.borrow-skip_stall.new; } =
+    known.skip_stall.ensures.machine hw1
+      ∙ ap (λ (b : Bool). record { ok = b; gb = mgb known.borrow-skip_stall.new; }) known.if-skip_stall.is in
+  let fe0 = fp ∙ plain-stall Q0 G1 S (record { ok = true; gb = mgb known.borrow-skip_stall.new; }) lt t in
+  let fe : fast port timing apu_ops Q0 G0 B P S ≡ record { go = true; q = qall known.args.q.new; gb = mgb known.args.gb.new; } =
+    fe0
+      ∙ ap (λ (x : Quick). record { go = true; q = qall x; gb = mgb known.borrow-skip_stall.new; }) (sym known.end-q)
+      ∙ ap (λ (x : Gb). record { go = true; q = qall known.args.q.new; gb = mgb x; }) (sym known.end-gb) in
+  let hwn = subst (λ (x : Gb). hardware x.cart.mbc) (sym known.end-gb) (known.skip_stall.ensures.hw hw1) in
+  let pe = step-pic-fast (λ (g : GbCore PpuState ApuCore). g) want Q0 G0 B P S (qall known.args.q.new) (mgb known.args.gb.new) (abs_video known.args.out.old.video) fe in
+  subst (λ (o : Output). abs_video o.video ≡ step_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). g) want Q0 G0 B P S (abs_video known.args.out.old.video)) (sym known.end-out) (sym pe)
+
+pub step-returns-then-skip_halt-clause-picture {𝓁} : step-returns-then-skip_halt-clause-picture-goal {𝓁}
+step-returns-then-skip_halt-clause-picture known = λ hw dp.
+  let old = known.args.gb.old in
+  let G0 = mgb old in
+  let Q0 = qall known.args.q.old in
+  let B = known.args.input.buttons in
+  let P = known.args.input.power in
+  let S = qstop known.args.stop.now in
+  let want = known.args.out.old.want_video in
+  let ser = known.args.out.old.serial in
+  let ntp = known.not-then-power.gb in
+  let n1 : (dma_tried port timing P G0 B ≡ record { ok = false; gb = mgb ntp; }) × (hardware ntp.cart.mbc) × (ntp.powered ≡ old.powered) =
+    elim known.not-then-power.branch [
+      inl w ↦
+        ( dma-no P G0 B (and4-off1 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+    | inr r ↦
+      elim r [
+        inl w ↦
+          ( dma-no P G0 B (and4-off2 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+      | inr r2 ↦
+        elim r2 [
+          inl w ↦
+            ( dma-no P G0 B (and4-off3 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+        | inr r3 ↦
+          elim r3 [
+            inl w ↦
+              ( dma-no P G0 B (and4-off4 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+          | inr w ↦
+              ( dma-yes P G0 B (and4-on P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ w.dma_cycle.ensures.machine hw
+          ∙ ap (λ (c : Bool). record { ok = c; gb = mgb w.borrow-dma_cycle.new; }) w.if-dma_cycle.is
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) (w.dma_cycle.ensures.hw hw)
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ w.dma_cycle.ensures.powered )
+          ]
+        ]
+      ]
+    ] in
+  let (D, hw1, pw1) = n1 in
+  let G1 = mgb ntp in
+  let c = and3-on P G1.powered (plain_g G1 B) known.if-power-2.is known.if-powered-then-power.is (sym known.plain.ensures.value ∙ known.if-plain.is) in
+  let fp = fast-plain Q0 G0 G1 B P S D c in
+  let lt : ltb 0 G1.stall ≡ false = grind only (known.if-stall-gt0.is) in
+  let ish : is_halted G1.cpu.phase ≡ true =
+    elim known.matches!match-phase.branch [
+      inl y ↦ ap (λ (p : Phase). is_halted (phase p)) y.matches!in-Halted.is
+    | inr y ↦ grind only (y.value-is, known.if-matches.is)
+    ] in
+  let g2 = known.borrow-skip_halt.new in
+  let t : skip_halt_g G1 Q0.next_event S ≡ record { ok = true; gb = mgb g2; } =
+    known.skip_halt.ensures.machine hw1
+      ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g2; }) known.if-skip_halt.is in
+  let fe0 = fp ∙ plain-halted Q0 G1 S lt ish
+    ∙ halted-skipped Q0 G1 S (record { ok = true; gb = mgb g2; }) t (λ i. true) in
+  let fe : fast port timing apu_ops Q0 G0 B P S ≡ record { go = true; q = qall known.args.q.new; gb = mgb known.args.gb.new; } =
+    fe0
+      ∙ ap (λ (x : Quick). record { go = true; q = qall x; gb = mgb g2; }) (sym known.end-q)
+      ∙ ap (λ (x : Gb). record { go = true; q = qall known.args.q.new; gb = mgb x; }) (sym known.end-gb) in
+  let hwn = subst (λ (x : Gb). hardware x.cart.mbc) (sym known.end-gb) (known.skip_halt.ensures.hw hw1) in
+  let pe = step-pic-fast (λ (g : GbCore PpuState ApuCore). g) want Q0 G0 B P S (qall known.args.q.new) (mgb known.args.gb.new) (abs_video known.args.out.old.video) fe in
+  subst (λ (o : Output). abs_video o.video ≡ step_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). g) want Q0 G0 B P S (abs_video known.args.out.old.video)) (sym known.end-out) (sym pe)
+
+pub step-returns-then-halted_cycle-clause-picture {𝓁} : step-returns-then-halted_cycle-clause-picture-goal {𝓁}
+step-returns-then-halted_cycle-clause-picture known = λ hw dp.
+  let old = known.args.gb.old in
+  let G0 = mgb old in
+  let Q0 = qall known.args.q.old in
+  let B = known.args.input.buttons in
+  let P = known.args.input.power in
+  let S = qstop known.args.stop.now in
+  let want = known.args.out.old.want_video in
+  let ser = known.args.out.old.serial in
+  let ntp = known.not-then-power.gb in
+  let n1 : (dma_tried port timing P G0 B ≡ record { ok = false; gb = mgb ntp; }) × (hardware ntp.cart.mbc) × (ntp.powered ≡ old.powered) =
+    elim known.not-then-power.branch [
+      inl w ↦
+        ( dma-no P G0 B (and4-off1 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+    | inr r ↦
+      elim r [
+        inl w ↦
+          ( dma-no P G0 B (and4-off2 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+      | inr r2 ↦
+        elim r2 [
+          inl w ↦
+            ( dma-no P G0 B (and4-off3 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+        | inr r3 ↦
+          elim r3 [
+            inl w ↦
+              ( dma-no P G0 B (and4-off4 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+          | inr w ↦
+              ( dma-yes P G0 B (and4-on P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ w.dma_cycle.ensures.machine hw
+          ∙ ap (λ (c : Bool). record { ok = c; gb = mgb w.borrow-dma_cycle.new; }) w.if-dma_cycle.is
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) (w.dma_cycle.ensures.hw hw)
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ w.dma_cycle.ensures.powered )
+          ]
+        ]
+      ]
+    ] in
+  let (D, hw1, pw1) = n1 in
+  let G1 = mgb ntp in
+  let c = and3-on P G1.powered (plain_g G1 B) known.if-power-2.is known.if-powered-then-power.is (sym known.plain.ensures.value ∙ known.if-plain.is) in
+  let fp = fast-plain Q0 G0 G1 B P S D c in
+  let lt : ltb 0 G1.stall ≡ false = grind only (known.if-stall-gt0.is) in
+  let ish : is_halted G1.cpu.phase ≡ true =
+    elim known.matches!match-phase.branch [
+      inl y ↦ ap (λ (p : Phase). is_halted (phase p)) y.matches!in-Halted.is
+    | inr y ↦ grind only (y.value-is, known.if-matches.is)
+    ] in
+  let g2 = known.borrow-skip_halt.new in
+  let g3 = known.borrow-halted_cycle.new in
+  let hwg2 = known.skip_halt.ensures.hw hw1 in
+  let t2 : skip_halt_g G1 Q0.next_event S ≡ record { ok = false; gb = mgb g2; } =
+    known.skip_halt.ensures.machine hw1
+      ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g2; }) known.if-skip_halt.is in
+  let t3 : halted_cycle_g port timing (mgb g2) ≡ record { ok = true; gb = mgb g3; } =
+    known.halted_cycle.ensures.machine hwg2
+      ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g3; }) known.if-halted_cycle.is in
+  let fe0 = fp ∙ plain-halted Q0 G1 S lt ish
+    ∙ halted-ran Q0 G1 (mgb g2) S (record { ok = true; gb = mgb g3; }) t2 t3 in
+  let fe : fast port timing apu_ops Q0 G0 B P S ≡ record { go = true; q = qall known.args.q.new; gb = mgb known.args.gb.new; } =
+    fe0
+      ∙ ap (λ (x : Quick). record { go = true; q = qall x; gb = mgb g3; }) (sym known.end-q)
+      ∙ ap (λ (x : Gb). record { go = true; q = qall known.args.q.new; gb = mgb x; }) (sym known.end-gb) in
+  let hwn = subst (λ (x : Gb). hardware x.cart.mbc) (sym known.end-gb) (known.halted_cycle.ensures.hw hwg2) in
+  let pe = step-pic-fast (λ (g : GbCore PpuState ApuCore). g) want Q0 G0 B P S (qall known.args.q.new) (mgb known.args.gb.new) (abs_video known.args.out.old.video) fe in
+  subst (λ (o : Output). abs_video o.video ≡ step_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). g) want Q0 G0 B P S (abs_video known.args.out.old.video)) (sym known.end-out) (sym pe)
+
+pub step-returns-then-n-gt0-clause-picture {𝓁} : step-returns-then-n-gt0-clause-picture-goal {𝓁}
+step-returns-then-n-gt0-clause-picture known = λ hw dp.
+  let old = known.args.gb.old in
+  let G0 = mgb old in
+  let Q0 = qall known.args.q.old in
+  let B = known.args.input.buttons in
+  let P = known.args.input.power in
+  let S = qstop known.args.stop.now in
+  let want = known.args.out.old.want_video in
+  let ser = known.args.out.old.serial in
+  let ntp = known.not-then-power.gb in
+  let n1 : (dma_tried port timing P G0 B ≡ record { ok = false; gb = mgb ntp; }) × (hardware ntp.cart.mbc) × (ntp.powered ≡ old.powered) =
+    elim known.not-then-power.branch [
+      inl w ↦
+        ( dma-no P G0 B (and4-off1 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+    | inr r ↦
+      elim r [
+        inl w ↦
+          ( dma-no P G0 B (and4-off2 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+      | inr r2 ↦
+        elim r2 [
+          inl w ↦
+            ( dma-no P G0 B (and4-off3 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+        | inr r3 ↦
+          elim r3 [
+            inl w ↦
+              ( dma-no P G0 B (and4-off4 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+          | inr w ↦
+              ( dma-yes P G0 B (and4-on P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ w.dma_cycle.ensures.machine hw
+          ∙ ap (λ (c : Bool). record { ok = c; gb = mgb w.borrow-dma_cycle.new; }) w.if-dma_cycle.is
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) (w.dma_cycle.ensures.hw hw)
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ w.dma_cycle.ensures.powered )
+          ]
+        ]
+      ]
+    ] in
+  let (D, hw1, pw1) = n1 in
+  let G1 = mgb ntp in
+  let c = and3-on P G1.powered (plain_g G1 B) known.if-power-2.is known.if-powered-then-power.is (sym known.plain.ensures.value ∙ known.if-plain.is) in
+  let fp = fast-plain Q0 G0 G1 B P S D c in
+  let lt : ltb 0 G1.stall ≡ false = grind only (known.if-stall-gt0.is) in
+  let ish : is_halted G1.cpu.phase ≡ false =
+    elim known.matches!match-phase.branch [
+      inl y ↦ grind only (y.value-is, known.if-matches.is)
+    | inr y ↦
+        elim y.matches!in_default.is [
+          inl z ↦ ap (λ (p : Phase). is_halted (phase p)) z.is
+        | inr z ↦
+          elim z [
+            inl z1 ↦ ap (λ (p : Phase). is_halted (phase p)) z1.is
+          | inr z2 ↦
+            elim z2 [
+              inl z3 ↦ ap (λ (p : Phase). is_halted (phase p)) z3.is
+            | inr z4 ↦
+              elim z4 [
+                inl z5 ↦ ap (λ (p : Phase). is_halted (phase p)) z5.is
+              | inr z6 ↦ ap (λ (p : Phase). is_halted (phase p)) z6.is
+              ]
+            ]
+          ]
+        ]
+    ] in
+  let rn : runnable_g G1 ≡ known.runnable.result = sym known.runnable.ensures.value in
+  let e = known.after-if-runnable-else-matches in
+  let nl : (left_halt G1 ≡ record { ok = true; gb = mgb e.gb; }) × (hardware e.gb.cart.mbc) =
+    elim e.branch [
+      inl u ↦
+        ( left-runnable G1 (mgb e.gb) (rn ∙ u.if-runnable.is) (ap (λ (x : Gb). mgb x) u.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym u.gb-is) hw1 )
+    | inr u ↦
+        let t : leave_halt_g G1 ≡ record { ok = true; gb = mgb e.gb; } =
+          u.leave_halt.ensures.machine hw1
+            ∙ ap (λ (b : Bool). record { ok = b; gb = mgb u.borrow-leave_halt.new; }) u.if-leave_halt.is
+            ∙ ap (λ (x : Gb). record { ok = true; gb = mgb x; }) (sym u.gb-is) in
+        ( left-leave G1 (record { ok = true; gb = mgb e.gb; }) (rn ∙ u.if-runnable.is) t
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym u.gb-is) (u.leave_halt.ensures.hw hw1) )
+    ] in
+  let (lh, hwe) = nl in
+  let gn = known.borrow-quick_run.new in
+  let qn = known.borrow-quick_run-then-leave_halt.new in
+  let run = known.quick_run.ensures.machine hwe in
+  let z : eqb gn.counters.cycles ntp.counters.cycles ≡ false = grind (known.wrapping_sub-n.ensures.exact, known.if-n-gt0.is) in
+  let fe1 = fp ∙ plain-quick Q0 G1 S lt ish
+    ∙ quick-ran Q0 G1 (mgb e.gb) S (both (qall qn) (mgb gn)) lh run
+    ∙ ap (λ (b : Bool). record { go = not b; q = qall qn; gb = mgb gn; }) z in
+  let fe : fast port timing apu_ops Q0 G0 B P S ≡ record { go = true; q = qall known.args.q.new; gb = mgb known.args.gb.new; } =
+    fe1
+      ∙ ap (λ (x : QAll). record { go = true; q = x; gb = mgb gn; }) (sym (ap (λ (x : Quick). qall x) known.end-q))
+      ∙ ap (λ (x : Gb). record { go = true; q = qall known.args.q.new; gb = mgb x; }) (sym known.end-gb) in
+  let hwn = subst (λ (x : Gb). hardware x.cart.mbc) (sym known.end-gb) (known.quick_run.ensures.hw hwe) in
+  let pe = step-pic-fast (λ (g : GbCore PpuState ApuCore). g) want Q0 G0 B P S (qall known.args.q.new) (mgb known.args.gb.new) (abs_video known.args.out.old.video) fe in
+  subst (λ (o : Output). abs_video o.video ≡ step_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). g) want Q0 G0 B P S (abs_video known.args.out.old.video)) (sym known.end-out) (sym pe)
+
+pub step-returns-then-not-hdma_on-clause-picture {𝓁} : step-returns-then-not-hdma_on-clause-picture-goal {𝓁}
+step-returns-then-not-hdma_on-clause-picture known = λ hw dp.
+  let old = known.args.gb.old in
+  let G0 = mgb old in
+  let Q0 = qall known.args.q.old in
+  let B = known.args.input.buttons in
+  let P = known.args.input.power in
+  let S = qstop known.args.stop.now in
+  let want = known.args.out.old.want_video in
+  let ser = known.args.out.old.serial in
+  let ntp = known.not-then-power.gb in
+  let n1 : (dma_tried port timing P G0 B ≡ record { ok = false; gb = mgb ntp; }) × (hardware ntp.cart.mbc) × (ntp.powered ≡ old.powered) =
+    elim known.not-then-power.branch [
+      inl w ↦
+        ( dma-no P G0 B (and4-off1 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+    | inr r ↦
+      elim r [
+        inl w ↦
+          ( dma-no P G0 B (and4-off2 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+      | inr r2 ↦
+        elim r2 [
+          inl w ↦
+            ( dma-no P G0 B (and4-off3 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+        | inr r3 ↦
+          elim r3 [
+            inl w ↦
+              ( dma-no P G0 B (and4-off4 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+          | inr w ↦
+              ( dma-yes P G0 B (and4-on P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ w.dma_cycle.ensures.machine hw
+          ∙ ap (λ (c : Bool). record { ok = c; gb = mgb w.borrow-dma_cycle.new; }) w.if-dma_cycle.is
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) (w.dma_cycle.ensures.hw hw)
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ w.dma_cycle.ensures.powered )
+          ]
+        ]
+      ]
+    ] in
+  let (D, hw1, pw1) = n1 in
+  let G1 = mgb ntp in
+  let a2 = known.after-if-power-2 in
+  let n2 : (fast port timing apu_ops Q0 G0 B P S ≡ record { go = false; q = qall a2.q; gb = mgb a2.gb; }) × (hardware a2.gb.cart.mbc) × (a2.gb.powered ≡ old.powered) =
+    elim a2.branch [
+      inl w ↦
+        let c = and3-on P G1.powered (plain_g G1 B) w.if-power-2.is w.if-powered-then-power.is (sym w.plain.ensures.value ∙ w.if-plain.is) in
+        let fp = fast-plain Q0 G0 G1 B P S D c in
+        let sg = w.if-stall-gt0 in
+        let np : (plain_path port timing apu_ops Q0 G1 S ≡ record { go = false; q = qall sg.q; gb = mgb sg.gb; }) × (hardware sg.gb.cart.mbc) × (sg.gb.powered ≡ ntp.powered) =
+          elim sg.branch [
+            inl s ↦
+              let lt : ltb 0 G1.stall ≡ true = grind only (s.if-stall-gt0.is) in
+              let t2 : skip_stall_g G1 Q0.next_event S ≡ record { ok = false; gb = mgb s.borrow-skip_stall.new; } =
+                s.skip_stall.ensures.machine hw1
+                  ∙ ap (λ (b : Bool). record { ok = b; gb = mgb s.borrow-skip_stall.new; }) s.if-skip_stall.is in
+              ( plain-stall Q0 G1 S (record { ok = false; gb = mgb s.borrow-skip_stall.new; }) lt t2
+                  ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb s.borrow-skip_stall.new; }) (sym s.q-is)
+                  ∙ ap (λ (x : Gb). record { go = false; q = qall sg.q; gb = mgb x; }) (sym s.gb-is)
+              , subst (λ (x : Gb). hardware x.cart.mbc) (sym s.gb-is) (s.skip_stall.ensures.hw hw1)
+              , ap (λ (x : Gb). x.powered) s.gb-is ∙ s.skip_stall.ensures.powered )
+          | inr s ↦
+              let lt : ltb 0 G1.stall ≡ false = grind only (s.if-stall-gt0.is) in
+              let im = s.if-matches in
+              let nm : (plain_path port timing apu_ops Q0 G1 S ≡ record { go = false; q = qall im.q; gb = mgb im.gb; }) × (hardware im.gb.cart.mbc) × (im.gb.powered ≡ ntp.powered) =
+                elim im.branch [
+                  inl m ↦
+                    let ish : is_halted G1.cpu.phase ≡ true =
+                      elim s.matches!match-phase.branch [
+                        inl y ↦ ap (λ (p : Phase). is_halted (phase p)) y.matches!in-Halted.is
+                      | inr y ↦ grind only (y.value-is, m.if-matches.is)
+                      ] in
+                    let g2 = m.borrow-skip_halt.new in
+                    let g3 = m.borrow-halted_cycle.new in
+                    let hwg2 = m.skip_halt.ensures.hw hw1 in
+                    let t2 : skip_halt_g G1 Q0.next_event S ≡ record { ok = false; gb = mgb g2; } =
+                      m.skip_halt.ensures.machine hw1
+                        ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g2; }) m.if-skip_halt.is in
+                    let t3 : halted_cycle_g port timing (mgb g2) ≡ record { ok = false; gb = mgb g3; } =
+                      m.halted_cycle.ensures.machine hwg2
+                        ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g3; }) m.if-halted_cycle.is in
+                    ( plain-halted Q0 G1 S lt ish
+                        ∙ halted-ran Q0 G1 (mgb g2) S (record { ok = false; gb = mgb g3; }) t2 t3
+                        ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb g3; }) (sym m.q-is)
+                        ∙ ap (λ (x : Gb). record { go = false; q = qall im.q; gb = mgb x; }) (sym m.gb-is)
+                    , subst (λ (x : Gb). hardware x.cart.mbc) (sym m.gb-is) (m.halted_cycle.ensures.hw hwg2)
+                    , ap (λ (x : Gb). x.powered) m.gb-is ∙ m.halted_cycle.ensures.powered ∙ m.skip_halt.ensures.powered )
+                | inr m ↦
+                    let ish : is_halted G1.cpu.phase ≡ false =
+                      elim s.matches!match-phase.branch [
+                        inl y ↦ grind only (y.value-is, m.if-matches.is)
+                      | inr y ↦
+                          elim y.matches!in_default.is [
+                            inl z ↦ ap (λ (p : Phase). is_halted (phase p)) z.is
+                          | inr z ↦
+                            elim z [
+                              inl z1 ↦ ap (λ (p : Phase). is_halted (phase p)) z1.is
+                            | inr z2 ↦
+                              elim z2 [
+                                inl z3 ↦ ap (λ (p : Phase). is_halted (phase p)) z3.is
+                              | inr z4 ↦
+                                elim z4 [
+                                  inl z5 ↦ ap (λ (p : Phase). is_halted (phase p)) z5.is
+                                | inr z6 ↦ ap (λ (p : Phase). is_halted (phase p)) z6.is
+                                ]
+                              ]
+                            ]
+                          ]
+                      ] in
+                    let rn : runnable_g G1 ≡ m.runnable.result = sym m.runnable.ensures.value in
+                    let air = m.after-if-runnable in
+                    let nq : (quick_path port timing apu_ops Q0 G1 S ≡ record { go = false; q = qall air.q; gb = mgb air.gb; }) × (hardware air.gb.cart.mbc) × (air.gb.powered ≡ ntp.powered) =
+                      elim air.branch [
+                        inl r ↦
+                          let e = r.after-if-runnable-else-matches in
+                          let nl : (left_halt G1 ≡ record { ok = true; gb = mgb e.gb; }) × (hardware e.gb.cart.mbc) × (e.gb.powered ≡ ntp.powered) =
+                            elim e.branch [
+                              inl u ↦
+                                ( left-runnable G1 (mgb e.gb) (rn ∙ u.if-runnable.is) (ap (λ (x : Gb). mgb x) u.gb-is)
+                                , subst (λ (x : Gb). hardware x.cart.mbc) (sym u.gb-is) hw1
+                                , ap (λ (x : Gb). x.powered) u.gb-is )
+                            | inr u ↦
+                                let t : leave_halt_g G1 ≡ record { ok = true; gb = mgb e.gb; } =
+                                  u.leave_halt.ensures.machine hw1
+                                    ∙ ap (λ (b : Bool). record { ok = b; gb = mgb u.borrow-leave_halt.new; }) u.if-leave_halt.is
+                                    ∙ ap (λ (x : Gb). record { ok = true; gb = mgb x; }) (sym u.gb-is) in
+                                ( left-leave G1 (record { ok = true; gb = mgb e.gb; }) (rn ∙ u.if-runnable.is) t
+                                , subst (λ (x : Gb). hardware x.cart.mbc) (sym u.gb-is) (u.leave_halt.ensures.hw hw1)
+                                , ap (λ (x : Gb). x.powered) u.gb-is ∙ u.leave_halt.ensures.powered )
+                            ] in
+                          let (lh, hwe, pwe) = nl in
+                          let gn = r.borrow-quick_run.new in
+                          let qn = r.borrow-quick_run-then-leave_halt.new in
+                          let run = r.quick_run.ensures.machine hwe in
+                          let z : eqb gn.counters.cycles ntp.counters.cycles ≡ true = grind (r.wrapping_sub-n.ensures.exact, r.wrapping_sub-n.ensures.low_bits, r.if-n-gt0.is) in
+                          ( quick-ran Q0 G1 (mgb e.gb) S (both (qall qn) (mgb gn)) lh run
+                              ∙ ap (λ (b : Bool). record { go = not b; q = qall qn; gb = mgb gn; }) z
+                              ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb gn; }) (sym r.q-is)
+                              ∙ ap (λ (x : Gb). record { go = false; q = qall air.q; gb = mgb x; }) (sym r.gb-is)
+                          , subst (λ (x : Gb). hardware x.cart.mbc) (sym r.gb-is) (r.quick_run.ensures.hw hwe)
+                          , ap (λ (x : Gb). x.powered) r.gb-is ∙ r.quick_run.ensures.powered ∙ pwe )
+                      | inr l ↦
+                          let g2 = l.borrow-leave_halt.new in
+                          let t : leave_halt_g G1 ≡ record { ok = false; gb = mgb g2; } =
+                            l.leave_halt.ensures.machine hw1
+                              ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g2; }) l.if-leave_halt.is in
+                          ( quick-refused Q0 G1 (mgb g2) S (left-leave G1 (record { ok = false; gb = mgb g2; }) (rn ∙ l.if-runnable.is) t)
+                              ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb g2; }) (sym l.q-is)
+                              ∙ ap (λ (x : Gb). record { go = false; q = qall air.q; gb = mgb x; }) (sym l.gb-is)
+                          , subst (λ (x : Gb). hardware x.cart.mbc) (sym l.gb-is) (l.leave_halt.ensures.hw hw1)
+                          , ap (λ (x : Gb). x.powered) l.gb-is ∙ l.leave_halt.ensures.powered )
+                      ] in
+                    let (qe, hwq, pwq) = nq in
+                    ( plain-quick Q0 G1 S lt ish ∙ qe
+                        ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb air.gb; }) (sym m.q-is)
+                        ∙ ap (λ (x : Gb). record { go = false; q = qall im.q; gb = mgb x; }) (sym m.gb-is)
+                    , subst (λ (x : Gb). hardware x.cart.mbc) (sym m.gb-is) hwq
+                    , ap (λ (x : Gb). x.powered) m.gb-is ∙ pwq )
+                ] in
+              let (me, hwm, pwm) = nm in
+              ( me
+                  ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb im.gb; }) (sym s.q-is)
+                  ∙ ap (λ (x : Gb). record { go = false; q = qall sg.q; gb = mgb x; }) (sym s.gb-is)
+              , subst (λ (x : Gb). hardware x.cart.mbc) (sym s.gb-is) hwm
+              , ap (λ (x : Gb). x.powered) s.gb-is ∙ pwm )
+          ] in
+        let (pe, hws, pws) = np in
+        ( fp ∙ pe
+              ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb sg.gb; }) (sym w.q-is)
+              ∙ ap (λ (x : Gb). record { go = false; q = qall a2.q; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hws
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ pws ∙ pw1 )
+    | inr w ↦
+        let c : (P && G1.powered && plain_g G1 B) ≡ false =
+          elim w.not-then-power-2.branch [
+            inl u ↦ and3-off1 P G1.powered (plain_g G1 B) u.if-power-2.is
+          | inr v ↦
+            elim v [
+              inl u ↦ and3-off2 P G1.powered (plain_g G1 B) u.if-power-2.is u.if-powered-then-power.is
+            | inr u ↦ and3-off3 P G1.powered (plain_g G1 B) u.if-power-2.is u.if-powered-then-power.is (sym u.plain.ensures.value ∙ u.if-plain.is)
+            ]
+          ] in
+        ( fast-none Q0 G0 G1 B P S D c
+            ∙ ap (λ (x : Gb). record { go = false; q = Q0; gb = mgb x; }) (sym w.gb-is)
+            ∙ ap (λ (x : QAll). record { go = false; q = x; gb = mgb a2.gb; })
+                (sym (ap (λ (x : Quick). qall x) w.q-is))
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw1
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ pw1 )
+    ] in
+  let (E, hw2, pw2) = n2 in
+  let g2 = a2.gb in
+  let G2 = mgb g2 in
+  let Q2 = qall a2.q in
+  let hn : hdma_on_g G2 ≡ false = sym known.hdma_on.ensures.value ∙ known.if-not-hdma_on.is in
+  let bt : eqb G2.joypad.buttons B ≡ true = grind (known.if-buttons-buttons.is) in
+  let ok : behind_ok P G2 B ≡ true =
+    and4-on P G2.powered (eqb G2.joypad.buttons B) (not (hdma_on_g G2)) known.if-power-3.is known.if-powered-then-power-2.is bt
+      (ap (λ (b : Bool). not b) hn) in
+  let pst = step-pic-slow (λ (g : GbCore PpuState ApuCore). g) want Q0 G0 B P S Q2 G2 (abs_video known.args.out.old.video) E
+    ∙ slow-pic-behind (λ (g : GbCore PpuState ApuCore). g) want Q2 G2 B P (abs_video known.args.out.old.video) ok in
+  known.behind_cycle.ensures.picture hw2 ∙ sym pst
+
+pub step-returns-clause-picture {𝓁} : step-returns-clause-picture-goal {𝓁}
+step-returns-clause-picture known = λ hw dp.
+  let old = known.args.gb.old in
+  let G0 = mgb old in
+  let Q0 = qall known.args.q.old in
+  let B = known.args.input.buttons in
+  let P = known.args.input.power in
+  let S = qstop known.args.stop.now in
+  let want = known.args.out.old.want_video in
+  let ser = known.args.out.old.serial in
+  let ntp = known.not-then-power.gb in
+  let n1 : (dma_tried port timing P G0 B ≡ record { ok = false; gb = mgb ntp; }) × (hardware ntp.cart.mbc) × (ntp.powered ≡ old.powered) =
+    elim known.not-then-power.branch [
+      inl w ↦
+        ( dma-no P G0 B (and4-off1 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+    | inr r ↦
+      elim r [
+        inl w ↦
+          ( dma-no P G0 B (and4-off2 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+      | inr r2 ↦
+        elim r2 [
+          inl w ↦
+            ( dma-no P G0 B (and4-off3 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+        | inr r3 ↦
+          elim r3 [
+            inl w ↦
+              ( dma-no P G0 B (and4-off4 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+          | inr w ↦
+              ( dma-yes P G0 B (and4-on P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ w.dma_cycle.ensures.machine hw
+          ∙ ap (λ (c : Bool). record { ok = c; gb = mgb w.borrow-dma_cycle.new; }) w.if-dma_cycle.is
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) (w.dma_cycle.ensures.hw hw)
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ w.dma_cycle.ensures.powered )
+          ]
+        ]
+      ]
+    ] in
+  let (D, hw1, pw1) = n1 in
+  let G1 = mgb ntp in
+  let a2 = known.after-if-power-2 in
+  let n2 : (fast port timing apu_ops Q0 G0 B P S ≡ record { go = false; q = qall a2.q; gb = mgb a2.gb; }) × (hardware a2.gb.cart.mbc) × (a2.gb.powered ≡ old.powered) =
+    elim a2.branch [
+      inl w ↦
+        let c = and3-on P G1.powered (plain_g G1 B) w.if-power-2.is w.if-powered-then-power.is (sym w.plain.ensures.value ∙ w.if-plain.is) in
+        let fp = fast-plain Q0 G0 G1 B P S D c in
+        let sg = w.if-stall-gt0 in
+        let np : (plain_path port timing apu_ops Q0 G1 S ≡ record { go = false; q = qall sg.q; gb = mgb sg.gb; }) × (hardware sg.gb.cart.mbc) × (sg.gb.powered ≡ ntp.powered) =
+          elim sg.branch [
+            inl s ↦
+              let lt : ltb 0 G1.stall ≡ true = grind only (s.if-stall-gt0.is) in
+              let t2 : skip_stall_g G1 Q0.next_event S ≡ record { ok = false; gb = mgb s.borrow-skip_stall.new; } =
+                s.skip_stall.ensures.machine hw1
+                  ∙ ap (λ (b : Bool). record { ok = b; gb = mgb s.borrow-skip_stall.new; }) s.if-skip_stall.is in
+              ( plain-stall Q0 G1 S (record { ok = false; gb = mgb s.borrow-skip_stall.new; }) lt t2
+                  ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb s.borrow-skip_stall.new; }) (sym s.q-is)
+                  ∙ ap (λ (x : Gb). record { go = false; q = qall sg.q; gb = mgb x; }) (sym s.gb-is)
+              , subst (λ (x : Gb). hardware x.cart.mbc) (sym s.gb-is) (s.skip_stall.ensures.hw hw1)
+              , ap (λ (x : Gb). x.powered) s.gb-is ∙ s.skip_stall.ensures.powered )
+          | inr s ↦
+              let lt : ltb 0 G1.stall ≡ false = grind only (s.if-stall-gt0.is) in
+              let im = s.if-matches in
+              let nm : (plain_path port timing apu_ops Q0 G1 S ≡ record { go = false; q = qall im.q; gb = mgb im.gb; }) × (hardware im.gb.cart.mbc) × (im.gb.powered ≡ ntp.powered) =
+                elim im.branch [
+                  inl m ↦
+                    let ish : is_halted G1.cpu.phase ≡ true =
+                      elim s.matches!match-phase.branch [
+                        inl y ↦ ap (λ (p : Phase). is_halted (phase p)) y.matches!in-Halted.is
+                      | inr y ↦ grind only (y.value-is, m.if-matches.is)
+                      ] in
+                    let g2 = m.borrow-skip_halt.new in
+                    let g3 = m.borrow-halted_cycle.new in
+                    let hwg2 = m.skip_halt.ensures.hw hw1 in
+                    let t2 : skip_halt_g G1 Q0.next_event S ≡ record { ok = false; gb = mgb g2; } =
+                      m.skip_halt.ensures.machine hw1
+                        ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g2; }) m.if-skip_halt.is in
+                    let t3 : halted_cycle_g port timing (mgb g2) ≡ record { ok = false; gb = mgb g3; } =
+                      m.halted_cycle.ensures.machine hwg2
+                        ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g3; }) m.if-halted_cycle.is in
+                    ( plain-halted Q0 G1 S lt ish
+                        ∙ halted-ran Q0 G1 (mgb g2) S (record { ok = false; gb = mgb g3; }) t2 t3
+                        ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb g3; }) (sym m.q-is)
+                        ∙ ap (λ (x : Gb). record { go = false; q = qall im.q; gb = mgb x; }) (sym m.gb-is)
+                    , subst (λ (x : Gb). hardware x.cart.mbc) (sym m.gb-is) (m.halted_cycle.ensures.hw hwg2)
+                    , ap (λ (x : Gb). x.powered) m.gb-is ∙ m.halted_cycle.ensures.powered ∙ m.skip_halt.ensures.powered )
+                | inr m ↦
+                    let ish : is_halted G1.cpu.phase ≡ false =
+                      elim s.matches!match-phase.branch [
+                        inl y ↦ grind only (y.value-is, m.if-matches.is)
+                      | inr y ↦
+                          elim y.matches!in_default.is [
+                            inl z ↦ ap (λ (p : Phase). is_halted (phase p)) z.is
+                          | inr z ↦
+                            elim z [
+                              inl z1 ↦ ap (λ (p : Phase). is_halted (phase p)) z1.is
+                            | inr z2 ↦
+                              elim z2 [
+                                inl z3 ↦ ap (λ (p : Phase). is_halted (phase p)) z3.is
+                              | inr z4 ↦
+                                elim z4 [
+                                  inl z5 ↦ ap (λ (p : Phase). is_halted (phase p)) z5.is
+                                | inr z6 ↦ ap (λ (p : Phase). is_halted (phase p)) z6.is
+                                ]
+                              ]
+                            ]
+                          ]
+                      ] in
+                    let rn : runnable_g G1 ≡ m.runnable.result = sym m.runnable.ensures.value in
+                    let air = m.after-if-runnable in
+                    let nq : (quick_path port timing apu_ops Q0 G1 S ≡ record { go = false; q = qall air.q; gb = mgb air.gb; }) × (hardware air.gb.cart.mbc) × (air.gb.powered ≡ ntp.powered) =
+                      elim air.branch [
+                        inl r ↦
+                          let e = r.after-if-runnable-else-matches in
+                          let nl : (left_halt G1 ≡ record { ok = true; gb = mgb e.gb; }) × (hardware e.gb.cart.mbc) × (e.gb.powered ≡ ntp.powered) =
+                            elim e.branch [
+                              inl u ↦
+                                ( left-runnable G1 (mgb e.gb) (rn ∙ u.if-runnable.is) (ap (λ (x : Gb). mgb x) u.gb-is)
+                                , subst (λ (x : Gb). hardware x.cart.mbc) (sym u.gb-is) hw1
+                                , ap (λ (x : Gb). x.powered) u.gb-is )
+                            | inr u ↦
+                                let t : leave_halt_g G1 ≡ record { ok = true; gb = mgb e.gb; } =
+                                  u.leave_halt.ensures.machine hw1
+                                    ∙ ap (λ (b : Bool). record { ok = b; gb = mgb u.borrow-leave_halt.new; }) u.if-leave_halt.is
+                                    ∙ ap (λ (x : Gb). record { ok = true; gb = mgb x; }) (sym u.gb-is) in
+                                ( left-leave G1 (record { ok = true; gb = mgb e.gb; }) (rn ∙ u.if-runnable.is) t
+                                , subst (λ (x : Gb). hardware x.cart.mbc) (sym u.gb-is) (u.leave_halt.ensures.hw hw1)
+                                , ap (λ (x : Gb). x.powered) u.gb-is ∙ u.leave_halt.ensures.powered )
+                            ] in
+                          let (lh, hwe, pwe) = nl in
+                          let gn = r.borrow-quick_run.new in
+                          let qn = r.borrow-quick_run-then-leave_halt.new in
+                          let run = r.quick_run.ensures.machine hwe in
+                          let z : eqb gn.counters.cycles ntp.counters.cycles ≡ true = grind (r.wrapping_sub-n.ensures.exact, r.wrapping_sub-n.ensures.low_bits, r.if-n-gt0.is) in
+                          ( quick-ran Q0 G1 (mgb e.gb) S (both (qall qn) (mgb gn)) lh run
+                              ∙ ap (λ (b : Bool). record { go = not b; q = qall qn; gb = mgb gn; }) z
+                              ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb gn; }) (sym r.q-is)
+                              ∙ ap (λ (x : Gb). record { go = false; q = qall air.q; gb = mgb x; }) (sym r.gb-is)
+                          , subst (λ (x : Gb). hardware x.cart.mbc) (sym r.gb-is) (r.quick_run.ensures.hw hwe)
+                          , ap (λ (x : Gb). x.powered) r.gb-is ∙ r.quick_run.ensures.powered ∙ pwe )
+                      | inr l ↦
+                          let g2 = l.borrow-leave_halt.new in
+                          let t : leave_halt_g G1 ≡ record { ok = false; gb = mgb g2; } =
+                            l.leave_halt.ensures.machine hw1
+                              ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g2; }) l.if-leave_halt.is in
+                          ( quick-refused Q0 G1 (mgb g2) S (left-leave G1 (record { ok = false; gb = mgb g2; }) (rn ∙ l.if-runnable.is) t)
+                              ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb g2; }) (sym l.q-is)
+                              ∙ ap (λ (x : Gb). record { go = false; q = qall air.q; gb = mgb x; }) (sym l.gb-is)
+                          , subst (λ (x : Gb). hardware x.cart.mbc) (sym l.gb-is) (l.leave_halt.ensures.hw hw1)
+                          , ap (λ (x : Gb). x.powered) l.gb-is ∙ l.leave_halt.ensures.powered )
+                      ] in
+                    let (qe, hwq, pwq) = nq in
+                    ( plain-quick Q0 G1 S lt ish ∙ qe
+                        ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb air.gb; }) (sym m.q-is)
+                        ∙ ap (λ (x : Gb). record { go = false; q = qall im.q; gb = mgb x; }) (sym m.gb-is)
+                    , subst (λ (x : Gb). hardware x.cart.mbc) (sym m.gb-is) hwq
+                    , ap (λ (x : Gb). x.powered) m.gb-is ∙ pwq )
+                ] in
+              let (me, hwm, pwm) = nm in
+              ( me
+                  ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb im.gb; }) (sym s.q-is)
+                  ∙ ap (λ (x : Gb). record { go = false; q = qall sg.q; gb = mgb x; }) (sym s.gb-is)
+              , subst (λ (x : Gb). hardware x.cart.mbc) (sym s.gb-is) hwm
+              , ap (λ (x : Gb). x.powered) s.gb-is ∙ pwm )
+          ] in
+        let (pe, hws, pws) = np in
+        ( fp ∙ pe
+              ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb sg.gb; }) (sym w.q-is)
+              ∙ ap (λ (x : Gb). record { go = false; q = qall a2.q; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hws
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ pws ∙ pw1 )
+    | inr w ↦
+        let c : (P && G1.powered && plain_g G1 B) ≡ false =
+          elim w.not-then-power-2.branch [
+            inl u ↦ and3-off1 P G1.powered (plain_g G1 B) u.if-power-2.is
+          | inr v ↦
+            elim v [
+              inl u ↦ and3-off2 P G1.powered (plain_g G1 B) u.if-power-2.is u.if-powered-then-power.is
+            | inr u ↦ and3-off3 P G1.powered (plain_g G1 B) u.if-power-2.is u.if-powered-then-power.is (sym u.plain.ensures.value ∙ u.if-plain.is)
+            ]
+          ] in
+        ( fast-none Q0 G0 G1 B P S D c
+            ∙ ap (λ (x : Gb). record { go = false; q = Q0; gb = mgb x; }) (sym w.gb-is)
+            ∙ ap (λ (x : QAll). record { go = false; q = x; gb = mgb a2.gb; })
+                (sym (ap (λ (x : Quick). qall x) w.q-is))
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw1
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ pw1 )
+    ] in
+  let (E, hw2, pw2) = n2 in
+  let g2 = a2.gb in
+  let G2 = mgb g2 in
+  let Q2 = qall a2.q in
+  let nb = known.not-then-power-3 in
+  let nok : behind_ok P G2 B ≡ false =
+    elim nb.branch [
+      inl u ↦ and4-off1 P G2.powered (eqb G2.joypad.buttons B) (not (hdma_on_g G2)) u.if-power-3.is
+    | inr v ↦
+      elim v [
+        inl u ↦ and4-off2 P G2.powered (eqb G2.joypad.buttons B) (not (hdma_on_g G2)) u.if-power-3.is u.if-powered-then-power-2.is
+      | inr v2 ↦
+        elim v2 [
+          inl u ↦ and4-off3 P G2.powered (eqb G2.joypad.buttons B) (not (hdma_on_g G2)) u.if-power-3.is u.if-powered-then-power-2.is
+              (grind (u.if-buttons-buttons.is))
+        | inr u ↦ and4-off4 P G2.powered (eqb G2.joypad.buttons B) (not (hdma_on_g G2)) u.if-power-3.is u.if-powered-then-power-2.is
+              (grind (u.if-buttons-buttons.is))
+              (ap (λ (b : Bool). not b) (sym u.hdma_on.ensures.value ∙ u.if-not-hdma_on.is))
+        ]
+      ]
+    ] in
+  let gs = known.borrow-settle-3.new in
+  let qs = known.borrow-settle-2.new in
+  let os = known.borrow-settle.new in
+  let gc = known.borrow-cycle-2.new in
+  let se : spec_settle port timing want Q2 G2 ≡ both (qall qs) (mgb gs) = known.settle.ensures.machine hw2 in
+  let hws = known.settle.ensures.hw hw2 in
+  let ew : os.want_video ≡ want = known.settle.ensures.video in
+  let es : os.serial ≡ ser = known.settle.ensures.sent in
+  let pws : gs.powered ≡ old.powered = known.settle.ensures.powered ∙ pw2 in
+  let gn : mgb gc ≡ mgb known.args.gb.new = ap (λ (x : Gb). mgb x) (sym known.end-gb) in
+  let vs = abs_video os.video in
+  let cp : abs_video known.args.out.new.video ≡ cycle_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). g) (mgb gs) B P want vs =
+    elim (bool-split gs.powered) [
+      inl pt ↦
+        subst (λ (w : Bool). abs_video known.args.out.new.video ≡ cycle_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). g) (mgb gs) B P w vs) ew
+          (known.cycle.ensures.picture hws pt)
+    | inr pf ↦
+        let off : P ≡ false = dp (sym pws ∙ pf) in
+        subst (λ (x : Bool). abs_video known.args.out.new.video ≡ cycle_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). g) (mgb gs) B x want vs) (sym off)
+          (ap abs_video (known.cycle.ensures.picture_off off))
+    ] in
+  let c3 = subst (λ (h : Held). abs_video known.args.out.new.video ≡ whole_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). g) want h B P vs) (sym se) cp in
+  let c4 = subst (λ (x : PpuVideo). abs_video known.args.out.new.video ≡ whole_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). g) want (spec_settle port timing want Q2 G2) B P x)
+    (known.settle.ensures.picture hw2) c3 in
+  let pst = step-pic-slow (λ (g : GbCore PpuState ApuCore). g) want Q0 G0 B P S Q2 G2 (abs_video known.args.out.old.video) E
+    ∙ slow-pic-whole (λ (g : GbCore PpuState ApuCore). g) want Q2 G2 B P (abs_video known.args.out.old.video) nok in
+  c4 ∙ sym pst
+pub run-returns-clause-audio {𝓁} : run-returns-clause-audio-goal {𝓁}
+run-returns-clause-audio known = λ hw hoff loud.
+  let (yy, nn) = known.supported.ensures.value in
+  absurd (grind only (yy loud, known.if-not-supported.is))
+
+pub run-returns-clause-rise_audio {𝓁} : run-returns-clause-rise_audio-goal {𝓁}
+run-returns-clause-rise_audio known = λ hw no on loud.
+  let (yy, nn) = known.supported.ensures.value in
+  absurd (grind only (yy loud, known.if-not-supported.is))
+
+pub run-returns-clause-audio_quiet {𝓁} : run-returns-clause-audio_quiet-goal {𝓁}
+run-returns-clause-audio_quiet known = λ q.
+  let a = known.args in
+  let out = known.loop-guard.out in
+  let (le, f0, s0, wv, pw, qa, ww, au, pv, inv) = known.loop-guard.invariant in
+  let la : known.after-loop-guard.out.audio ≡ a.out.old.audio =
+    elim known.after-loop-guard.branch [
+      inl way ↦
+        let a0 : way.if-ticks-next_event.out.audio ≡ out.audio =
+          elim way.if-ticks-next_event.branch [
+            inl w ↦ ap (λ (x : Output). x.audio) w.out-is ∙ w.catch_up.ensures.audio
+          | inr w ↦ ap (λ (x : Output). x.audio) w.out-is
+          ] in
+        let a1 : way.after-if-opcode-le255.out.audio ≡ out.audio =
+          elim way.after-if-opcode-le255.branch [
+            inl w ↦ ap (λ (x : Output). x.audio) w.out-is
+              ∙ w.catch_up-then-not-plain_pc.ensures.audio ∙ a0
+          | inr w ↦ ap (λ (x : Output). x.audio) w.out-is ∙ a0
+          ] in
+        ap (λ (x : Output). x.audio) way.out-is ∙ a1 ∙ au
+    | inr way ↦ ap (λ (x : Output). x.audio) way.out-is ∙ au
+    ] in
+  known.settle.ensures.audio ∙ la
+
+pub run-returns-clause-want_audio {𝓁} : run-returns-clause-want_audio-goal {𝓁}
+run-returns-clause-want_audio known =
+  let a = known.args in
+  let out = known.loop-guard.out in
+  let (le, f0, s0, wv, pw, qa, ww, au, pv, inv) = known.loop-guard.invariant in
+  let la : known.after-loop-guard.out.want_audio ≡ false =
+    elim known.after-loop-guard.branch [
+      inl way ↦
+        let w0 : way.if-ticks-next_event.out.want_audio ≡ false =
+          elim way.if-ticks-next_event.branch [
+            inl w ↦ ap (λ (x : Output). x.want_audio) w.out-is ∙ w.catch_up.ensures.want_audio ∙ ww
+          | inr w ↦ ap (λ (x : Output). x.want_audio) w.out-is ∙ ww
+          ] in
+        let w1 : way.after-if-opcode-le255.out.want_audio ≡ false =
+          elim way.after-if-opcode-le255.branch [
+            inl w ↦ ap (λ (x : Output). x.want_audio) w.out-is
+              ∙ w.catch_up-then-not-plain_pc.ensures.want_audio ∙ w0
+          | inr w ↦ ap (λ (x : Output). x.want_audio) w.out-is ∙ w0
+          ] in
+        ap (λ (x : Output). x.want_audio) way.out-is ∙ w1
+    | inr way ↦ ap (λ (x : Output). x.want_audio) way.out-is ∙ ww
+    ] in
+  known.settle.ensures.want_audio ∙ la ∙ sym qa
+
+pub run-returns-then-not-supported-clause-audio {𝓁} : run-returns-then-not-supported-clause-audio-goal {𝓁}
+run-returns-then-not-supported-clause-audio known = λ hw hoff loud.
+  known.slow_run.ensures.audio hw hoff loud
+
+pub run-returns-then-not-supported-clause-rise_audio {𝓁} : run-returns-then-not-supported-clause-rise_audio-goal {𝓁}
+run-returns-then-not-supported-clause-rise_audio known = λ hw off on loud.
+  let a = known.args in
+  let (p, ac, heard-eq, slow) = known.slow_run.ensures.rise_audio hw off on loud in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  (p, ac, heard-eq, run_audio I (λ g. power_up g p ac) a.out.old.want_audio (qall a.q.old) (qall a.q.new)
+      (mgb a.gb.old) (mgb a.gb.new) a.out.old.serial a.out.new.serial loud
+      (ap (λ (q : Quick). qall q) known.end-q) slow)
+
+pub step-returns-then-skip_stall-clause-rise_picture {𝓁} : step-returns-then-skip_stall-clause-rise_picture-goal {𝓁}
+step-returns-then-skip_stall-clause-rise_picture known = λ hw pf pt.
+  let old = known.args.gb.old in
+  let G0 = mgb old in
+  let Q0 = qall known.args.q.old in
+  let B = known.args.input.buttons in
+  let P = known.args.input.power in
+  let S = qstop known.args.stop.now in
+  let want = known.args.out.old.want_video in
+  let ser = known.args.out.old.serial in
+  let ntp = known.not-then-power.gb in
+  let n1 : (dma_tried port timing P G0 B ≡ record { ok = false; gb = mgb ntp; }) × (hardware ntp.cart.mbc) × (ntp.powered ≡ old.powered) =
+    elim known.not-then-power.branch [
+      inl w ↦
+        ( dma-no P G0 B (and4-off1 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+    | inr r ↦
+      elim r [
+        inl w ↦
+          ( dma-no P G0 B (and4-off2 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+      | inr r2 ↦
+        elim r2 [
+          inl w ↦
+            ( dma-no P G0 B (and4-off3 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+        | inr r3 ↦
+          elim r3 [
+            inl w ↦
+              ( dma-no P G0 B (and4-off4 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+          | inr w ↦
+              ( dma-yes P G0 B (and4-on P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ w.dma_cycle.ensures.machine hw
+          ∙ ap (λ (c : Bool). record { ok = c; gb = mgb w.borrow-dma_cycle.new; }) w.if-dma_cycle.is
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) (w.dma_cycle.ensures.hw hw)
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ w.dma_cycle.ensures.powered )
+          ]
+        ]
+      ]
+    ] in
+  let (D, hw1, pw1) = n1 in
+  grind only (known.if-powered-then-power.is, pw1, pf)
+
+pub step-returns-then-skip_halt-clause-rise_picture {𝓁} : step-returns-then-skip_halt-clause-rise_picture-goal {𝓁}
+step-returns-then-skip_halt-clause-rise_picture known = λ hw pf pt.
+  let old = known.args.gb.old in
+  let G0 = mgb old in
+  let Q0 = qall known.args.q.old in
+  let B = known.args.input.buttons in
+  let P = known.args.input.power in
+  let S = qstop known.args.stop.now in
+  let want = known.args.out.old.want_video in
+  let ser = known.args.out.old.serial in
+  let ntp = known.not-then-power.gb in
+  let n1 : (dma_tried port timing P G0 B ≡ record { ok = false; gb = mgb ntp; }) × (hardware ntp.cart.mbc) × (ntp.powered ≡ old.powered) =
+    elim known.not-then-power.branch [
+      inl w ↦
+        ( dma-no P G0 B (and4-off1 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+    | inr r ↦
+      elim r [
+        inl w ↦
+          ( dma-no P G0 B (and4-off2 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+      | inr r2 ↦
+        elim r2 [
+          inl w ↦
+            ( dma-no P G0 B (and4-off3 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+        | inr r3 ↦
+          elim r3 [
+            inl w ↦
+              ( dma-no P G0 B (and4-off4 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+          | inr w ↦
+              ( dma-yes P G0 B (and4-on P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ w.dma_cycle.ensures.machine hw
+          ∙ ap (λ (c : Bool). record { ok = c; gb = mgb w.borrow-dma_cycle.new; }) w.if-dma_cycle.is
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) (w.dma_cycle.ensures.hw hw)
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ w.dma_cycle.ensures.powered )
+          ]
+        ]
+      ]
+    ] in
+  let (D, hw1, pw1) = n1 in
+  grind only (known.if-powered-then-power.is, pw1, pf)
+
+pub step-returns-then-halted_cycle-clause-rise_picture {𝓁} : step-returns-then-halted_cycle-clause-rise_picture-goal {𝓁}
+step-returns-then-halted_cycle-clause-rise_picture known = λ hw pf pt.
+  let old = known.args.gb.old in
+  let G0 = mgb old in
+  let Q0 = qall known.args.q.old in
+  let B = known.args.input.buttons in
+  let P = known.args.input.power in
+  let S = qstop known.args.stop.now in
+  let want = known.args.out.old.want_video in
+  let ser = known.args.out.old.serial in
+  let ntp = known.not-then-power.gb in
+  let n1 : (dma_tried port timing P G0 B ≡ record { ok = false; gb = mgb ntp; }) × (hardware ntp.cart.mbc) × (ntp.powered ≡ old.powered) =
+    elim known.not-then-power.branch [
+      inl w ↦
+        ( dma-no P G0 B (and4-off1 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+    | inr r ↦
+      elim r [
+        inl w ↦
+          ( dma-no P G0 B (and4-off2 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+      | inr r2 ↦
+        elim r2 [
+          inl w ↦
+            ( dma-no P G0 B (and4-off3 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+        | inr r3 ↦
+          elim r3 [
+            inl w ↦
+              ( dma-no P G0 B (and4-off4 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+          | inr w ↦
+              ( dma-yes P G0 B (and4-on P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ w.dma_cycle.ensures.machine hw
+          ∙ ap (λ (c : Bool). record { ok = c; gb = mgb w.borrow-dma_cycle.new; }) w.if-dma_cycle.is
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) (w.dma_cycle.ensures.hw hw)
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ w.dma_cycle.ensures.powered )
+          ]
+        ]
+      ]
+    ] in
+  let (D, hw1, pw1) = n1 in
+  grind only (known.if-powered-then-power.is, pw1, pf)
+
+pub step-returns-then-n-gt0-clause-rise_picture {𝓁} : step-returns-then-n-gt0-clause-rise_picture-goal {𝓁}
+step-returns-then-n-gt0-clause-rise_picture known = λ hw pf pt.
+  let old = known.args.gb.old in
+  let G0 = mgb old in
+  let Q0 = qall known.args.q.old in
+  let B = known.args.input.buttons in
+  let P = known.args.input.power in
+  let S = qstop known.args.stop.now in
+  let want = known.args.out.old.want_video in
+  let ser = known.args.out.old.serial in
+  let ntp = known.not-then-power.gb in
+  let n1 : (dma_tried port timing P G0 B ≡ record { ok = false; gb = mgb ntp; }) × (hardware ntp.cart.mbc) × (ntp.powered ≡ old.powered) =
+    elim known.not-then-power.branch [
+      inl w ↦
+        ( dma-no P G0 B (and4-off1 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+    | inr r ↦
+      elim r [
+        inl w ↦
+          ( dma-no P G0 B (and4-off2 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+      | inr r2 ↦
+        elim r2 [
+          inl w ↦
+            ( dma-no P G0 B (and4-off3 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+        | inr r3 ↦
+          elim r3 [
+            inl w ↦
+              ( dma-no P G0 B (and4-off4 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+          | inr w ↦
+              ( dma-yes P G0 B (and4-on P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ w.dma_cycle.ensures.machine hw
+          ∙ ap (λ (c : Bool). record { ok = c; gb = mgb w.borrow-dma_cycle.new; }) w.if-dma_cycle.is
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) (w.dma_cycle.ensures.hw hw)
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ w.dma_cycle.ensures.powered )
+          ]
+        ]
+      ]
+    ] in
+  let (D, hw1, pw1) = n1 in
+  grind only (known.if-powered-then-power.is, pw1, pf)
+
+pub step-returns-then-not-hdma_on-clause-rise_picture {𝓁} : step-returns-then-not-hdma_on-clause-rise_picture-goal {𝓁}
+step-returns-then-not-hdma_on-clause-rise_picture known = λ hw pf pt.
+  let old = known.args.gb.old in
+  let G0 = mgb old in
+  let Q0 = qall known.args.q.old in
+  let B = known.args.input.buttons in
+  let P = known.args.input.power in
+  let S = qstop known.args.stop.now in
+  let want = known.args.out.old.want_video in
+  let ser = known.args.out.old.serial in
+  let ntp = known.not-then-power.gb in
+  let n1 : (dma_tried port timing P G0 B ≡ record { ok = false; gb = mgb ntp; }) × (hardware ntp.cart.mbc) × (ntp.powered ≡ old.powered) =
+    elim known.not-then-power.branch [
+      inl w ↦
+        ( dma-no P G0 B (and4-off1 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+    | inr r ↦
+      elim r [
+        inl w ↦
+          ( dma-no P G0 B (and4-off2 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+      | inr r2 ↦
+        elim r2 [
+          inl w ↦
+            ( dma-no P G0 B (and4-off3 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+        | inr r3 ↦
+          elim r3 [
+            inl w ↦
+              ( dma-no P G0 B (and4-off4 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+          | inr w ↦
+              ( dma-yes P G0 B (and4-on P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ w.dma_cycle.ensures.machine hw
+          ∙ ap (λ (c : Bool). record { ok = c; gb = mgb w.borrow-dma_cycle.new; }) w.if-dma_cycle.is
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) (w.dma_cycle.ensures.hw hw)
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ w.dma_cycle.ensures.powered )
+          ]
+        ]
+      ]
+    ] in
+  let (D, hw1, pw1) = n1 in
+  let G1 = mgb ntp in
+  let a2 = known.after-if-power-2 in
+  let n2 : (fast port timing apu_ops Q0 G0 B P S ≡ record { go = false; q = qall a2.q; gb = mgb a2.gb; }) × (hardware a2.gb.cart.mbc) × (a2.gb.powered ≡ old.powered) =
+    elim a2.branch [
+      inl w ↦
+        let c = and3-on P G1.powered (plain_g G1 B) w.if-power-2.is w.if-powered-then-power.is (sym w.plain.ensures.value ∙ w.if-plain.is) in
+        let fp = fast-plain Q0 G0 G1 B P S D c in
+        let sg = w.if-stall-gt0 in
+        let np : (plain_path port timing apu_ops Q0 G1 S ≡ record { go = false; q = qall sg.q; gb = mgb sg.gb; }) × (hardware sg.gb.cart.mbc) × (sg.gb.powered ≡ ntp.powered) =
+          elim sg.branch [
+            inl s ↦
+              let lt : ltb 0 G1.stall ≡ true = grind only (s.if-stall-gt0.is) in
+              let t2 : skip_stall_g G1 Q0.next_event S ≡ record { ok = false; gb = mgb s.borrow-skip_stall.new; } =
+                s.skip_stall.ensures.machine hw1
+                  ∙ ap (λ (b : Bool). record { ok = b; gb = mgb s.borrow-skip_stall.new; }) s.if-skip_stall.is in
+              ( plain-stall Q0 G1 S (record { ok = false; gb = mgb s.borrow-skip_stall.new; }) lt t2
+                  ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb s.borrow-skip_stall.new; }) (sym s.q-is)
+                  ∙ ap (λ (x : Gb). record { go = false; q = qall sg.q; gb = mgb x; }) (sym s.gb-is)
+              , subst (λ (x : Gb). hardware x.cart.mbc) (sym s.gb-is) (s.skip_stall.ensures.hw hw1)
+              , ap (λ (x : Gb). x.powered) s.gb-is ∙ s.skip_stall.ensures.powered )
+          | inr s ↦
+              let lt : ltb 0 G1.stall ≡ false = grind only (s.if-stall-gt0.is) in
+              let im = s.if-matches in
+              let nm : (plain_path port timing apu_ops Q0 G1 S ≡ record { go = false; q = qall im.q; gb = mgb im.gb; }) × (hardware im.gb.cart.mbc) × (im.gb.powered ≡ ntp.powered) =
+                elim im.branch [
+                  inl m ↦
+                    let ish : is_halted G1.cpu.phase ≡ true =
+                      elim s.matches!match-phase.branch [
+                        inl y ↦ ap (λ (p : Phase). is_halted (phase p)) y.matches!in-Halted.is
+                      | inr y ↦ grind only (y.value-is, m.if-matches.is)
+                      ] in
+                    let g2 = m.borrow-skip_halt.new in
+                    let g3 = m.borrow-halted_cycle.new in
+                    let hwg2 = m.skip_halt.ensures.hw hw1 in
+                    let t2 : skip_halt_g G1 Q0.next_event S ≡ record { ok = false; gb = mgb g2; } =
+                      m.skip_halt.ensures.machine hw1
+                        ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g2; }) m.if-skip_halt.is in
+                    let t3 : halted_cycle_g port timing (mgb g2) ≡ record { ok = false; gb = mgb g3; } =
+                      m.halted_cycle.ensures.machine hwg2
+                        ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g3; }) m.if-halted_cycle.is in
+                    ( plain-halted Q0 G1 S lt ish
+                        ∙ halted-ran Q0 G1 (mgb g2) S (record { ok = false; gb = mgb g3; }) t2 t3
+                        ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb g3; }) (sym m.q-is)
+                        ∙ ap (λ (x : Gb). record { go = false; q = qall im.q; gb = mgb x; }) (sym m.gb-is)
+                    , subst (λ (x : Gb). hardware x.cart.mbc) (sym m.gb-is) (m.halted_cycle.ensures.hw hwg2)
+                    , ap (λ (x : Gb). x.powered) m.gb-is ∙ m.halted_cycle.ensures.powered ∙ m.skip_halt.ensures.powered )
+                | inr m ↦
+                    let ish : is_halted G1.cpu.phase ≡ false =
+                      elim s.matches!match-phase.branch [
+                        inl y ↦ grind only (y.value-is, m.if-matches.is)
+                      | inr y ↦
+                          elim y.matches!in_default.is [
+                            inl z ↦ ap (λ (p : Phase). is_halted (phase p)) z.is
+                          | inr z ↦
+                            elim z [
+                              inl z1 ↦ ap (λ (p : Phase). is_halted (phase p)) z1.is
+                            | inr z2 ↦
+                              elim z2 [
+                                inl z3 ↦ ap (λ (p : Phase). is_halted (phase p)) z3.is
+                              | inr z4 ↦
+                                elim z4 [
+                                  inl z5 ↦ ap (λ (p : Phase). is_halted (phase p)) z5.is
+                                | inr z6 ↦ ap (λ (p : Phase). is_halted (phase p)) z6.is
+                                ]
+                              ]
+                            ]
+                          ]
+                      ] in
+                    let rn : runnable_g G1 ≡ m.runnable.result = sym m.runnable.ensures.value in
+                    let air = m.after-if-runnable in
+                    let nq : (quick_path port timing apu_ops Q0 G1 S ≡ record { go = false; q = qall air.q; gb = mgb air.gb; }) × (hardware air.gb.cart.mbc) × (air.gb.powered ≡ ntp.powered) =
+                      elim air.branch [
+                        inl r ↦
+                          let e = r.after-if-runnable-else-matches in
+                          let nl : (left_halt G1 ≡ record { ok = true; gb = mgb e.gb; }) × (hardware e.gb.cart.mbc) × (e.gb.powered ≡ ntp.powered) =
+                            elim e.branch [
+                              inl u ↦
+                                ( left-runnable G1 (mgb e.gb) (rn ∙ u.if-runnable.is) (ap (λ (x : Gb). mgb x) u.gb-is)
+                                , subst (λ (x : Gb). hardware x.cart.mbc) (sym u.gb-is) hw1
+                                , ap (λ (x : Gb). x.powered) u.gb-is )
+                            | inr u ↦
+                                let t : leave_halt_g G1 ≡ record { ok = true; gb = mgb e.gb; } =
+                                  u.leave_halt.ensures.machine hw1
+                                    ∙ ap (λ (b : Bool). record { ok = b; gb = mgb u.borrow-leave_halt.new; }) u.if-leave_halt.is
+                                    ∙ ap (λ (x : Gb). record { ok = true; gb = mgb x; }) (sym u.gb-is) in
+                                ( left-leave G1 (record { ok = true; gb = mgb e.gb; }) (rn ∙ u.if-runnable.is) t
+                                , subst (λ (x : Gb). hardware x.cart.mbc) (sym u.gb-is) (u.leave_halt.ensures.hw hw1)
+                                , ap (λ (x : Gb). x.powered) u.gb-is ∙ u.leave_halt.ensures.powered )
+                            ] in
+                          let (lh, hwe, pwe) = nl in
+                          let gn = r.borrow-quick_run.new in
+                          let qn = r.borrow-quick_run-then-leave_halt.new in
+                          let run = r.quick_run.ensures.machine hwe in
+                          let z : eqb gn.counters.cycles ntp.counters.cycles ≡ true = grind (r.wrapping_sub-n.ensures.exact, r.wrapping_sub-n.ensures.low_bits, r.if-n-gt0.is) in
+                          ( quick-ran Q0 G1 (mgb e.gb) S (both (qall qn) (mgb gn)) lh run
+                              ∙ ap (λ (b : Bool). record { go = not b; q = qall qn; gb = mgb gn; }) z
+                              ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb gn; }) (sym r.q-is)
+                              ∙ ap (λ (x : Gb). record { go = false; q = qall air.q; gb = mgb x; }) (sym r.gb-is)
+                          , subst (λ (x : Gb). hardware x.cart.mbc) (sym r.gb-is) (r.quick_run.ensures.hw hwe)
+                          , ap (λ (x : Gb). x.powered) r.gb-is ∙ r.quick_run.ensures.powered ∙ pwe )
+                      | inr l ↦
+                          let g2 = l.borrow-leave_halt.new in
+                          let t : leave_halt_g G1 ≡ record { ok = false; gb = mgb g2; } =
+                            l.leave_halt.ensures.machine hw1
+                              ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g2; }) l.if-leave_halt.is in
+                          ( quick-refused Q0 G1 (mgb g2) S (left-leave G1 (record { ok = false; gb = mgb g2; }) (rn ∙ l.if-runnable.is) t)
+                              ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb g2; }) (sym l.q-is)
+                              ∙ ap (λ (x : Gb). record { go = false; q = qall air.q; gb = mgb x; }) (sym l.gb-is)
+                          , subst (λ (x : Gb). hardware x.cart.mbc) (sym l.gb-is) (l.leave_halt.ensures.hw hw1)
+                          , ap (λ (x : Gb). x.powered) l.gb-is ∙ l.leave_halt.ensures.powered )
+                      ] in
+                    let (qe, hwq, pwq) = nq in
+                    ( plain-quick Q0 G1 S lt ish ∙ qe
+                        ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb air.gb; }) (sym m.q-is)
+                        ∙ ap (λ (x : Gb). record { go = false; q = qall im.q; gb = mgb x; }) (sym m.gb-is)
+                    , subst (λ (x : Gb). hardware x.cart.mbc) (sym m.gb-is) hwq
+                    , ap (λ (x : Gb). x.powered) m.gb-is ∙ pwq )
+                ] in
+              let (me, hwm, pwm) = nm in
+              ( me
+                  ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb im.gb; }) (sym s.q-is)
+                  ∙ ap (λ (x : Gb). record { go = false; q = qall sg.q; gb = mgb x; }) (sym s.gb-is)
+              , subst (λ (x : Gb). hardware x.cart.mbc) (sym s.gb-is) hwm
+              , ap (λ (x : Gb). x.powered) s.gb-is ∙ pwm )
+          ] in
+        let (pe, hws, pws) = np in
+        ( fp ∙ pe
+              ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb sg.gb; }) (sym w.q-is)
+              ∙ ap (λ (x : Gb). record { go = false; q = qall a2.q; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hws
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ pws ∙ pw1 )
+    | inr w ↦
+        let c : (P && G1.powered && plain_g G1 B) ≡ false =
+          elim w.not-then-power-2.branch [
+            inl u ↦ and3-off1 P G1.powered (plain_g G1 B) u.if-power-2.is
+          | inr v ↦
+            elim v [
+              inl u ↦ and3-off2 P G1.powered (plain_g G1 B) u.if-power-2.is u.if-powered-then-power.is
+            | inr u ↦ and3-off3 P G1.powered (plain_g G1 B) u.if-power-2.is u.if-powered-then-power.is (sym u.plain.ensures.value ∙ u.if-plain.is)
+            ]
+          ] in
+        ( fast-none Q0 G0 G1 B P S D c
+            ∙ ap (λ (x : Gb). record { go = false; q = Q0; gb = mgb x; }) (sym w.gb-is)
+            ∙ ap (λ (x : QAll). record { go = false; q = x; gb = mgb a2.gb; })
+                (sym (ap (λ (x : Quick). qall x) w.q-is))
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw1
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ pw1 )
+    ] in
+  let (E, hw2, pw2) = n2 in
+  grind only (known.if-powered-then-power-2.is, pw2, pf)
+
+pub step-returns-clause-rise_picture {𝓁} : step-returns-clause-rise_picture-goal {𝓁}
+step-returns-clause-rise_picture known = λ hw pf pt.
+  let old = known.args.gb.old in
+  let G0 = mgb old in
+  let Q0 = qall known.args.q.old in
+  let B = known.args.input.buttons in
+  let P = known.args.input.power in
+  let S = qstop known.args.stop.now in
+  let want = known.args.out.old.want_video in
+  let ser = known.args.out.old.serial in
+  let ntp = known.not-then-power.gb in
+  let n1 : (dma_tried port timing P G0 B ≡ record { ok = false; gb = mgb ntp; }) × (hardware ntp.cart.mbc) × (ntp.powered ≡ old.powered) =
+    elim known.not-then-power.branch [
+      inl w ↦
+        ( dma-no P G0 B (and4-off1 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+    | inr r ↦
+      elim r [
+        inl w ↦
+          ( dma-no P G0 B (and4-off2 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+      | inr r2 ↦
+        elim r2 [
+          inl w ↦
+            ( dma-no P G0 B (and4-off3 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is)
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+        | inr r3 ↦
+          elim r3 [
+            inl w ↦
+              ( dma-no P G0 B (and4-off4 P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw
+        , ap (λ (x : Gb). x.powered) w.gb-is )
+          | inr w ↦
+              ( dma-yes P G0 B (and4-on P G0.powered G0.dma.running (plain_but_dma_g G0 B) w.if-power.is w.if-powered.is w.if-running.is (sym w.plain_but_dma.ensures.value ∙ w.if-plain_but_dma.is))
+          ∙ w.dma_cycle.ensures.machine hw
+          ∙ ap (λ (c : Bool). record { ok = c; gb = mgb w.borrow-dma_cycle.new; }) w.if-dma_cycle.is
+          ∙ ap (λ (x : Gb). record { ok = false; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) (w.dma_cycle.ensures.hw hw)
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ w.dma_cycle.ensures.powered )
+          ]
+        ]
+      ]
+    ] in
+  let (D, hw1, pw1) = n1 in
+  let G1 = mgb ntp in
+  let a2 = known.after-if-power-2 in
+  let n2 : (fast port timing apu_ops Q0 G0 B P S ≡ record { go = false; q = qall a2.q; gb = mgb a2.gb; }) × (hardware a2.gb.cart.mbc) × (a2.gb.powered ≡ old.powered) =
+    elim a2.branch [
+      inl w ↦
+        let c = and3-on P G1.powered (plain_g G1 B) w.if-power-2.is w.if-powered-then-power.is (sym w.plain.ensures.value ∙ w.if-plain.is) in
+        let fp = fast-plain Q0 G0 G1 B P S D c in
+        let sg = w.if-stall-gt0 in
+        let np : (plain_path port timing apu_ops Q0 G1 S ≡ record { go = false; q = qall sg.q; gb = mgb sg.gb; }) × (hardware sg.gb.cart.mbc) × (sg.gb.powered ≡ ntp.powered) =
+          elim sg.branch [
+            inl s ↦
+              let lt : ltb 0 G1.stall ≡ true = grind only (s.if-stall-gt0.is) in
+              let t2 : skip_stall_g G1 Q0.next_event S ≡ record { ok = false; gb = mgb s.borrow-skip_stall.new; } =
+                s.skip_stall.ensures.machine hw1
+                  ∙ ap (λ (b : Bool). record { ok = b; gb = mgb s.borrow-skip_stall.new; }) s.if-skip_stall.is in
+              ( plain-stall Q0 G1 S (record { ok = false; gb = mgb s.borrow-skip_stall.new; }) lt t2
+                  ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb s.borrow-skip_stall.new; }) (sym s.q-is)
+                  ∙ ap (λ (x : Gb). record { go = false; q = qall sg.q; gb = mgb x; }) (sym s.gb-is)
+              , subst (λ (x : Gb). hardware x.cart.mbc) (sym s.gb-is) (s.skip_stall.ensures.hw hw1)
+              , ap (λ (x : Gb). x.powered) s.gb-is ∙ s.skip_stall.ensures.powered )
+          | inr s ↦
+              let lt : ltb 0 G1.stall ≡ false = grind only (s.if-stall-gt0.is) in
+              let im = s.if-matches in
+              let nm : (plain_path port timing apu_ops Q0 G1 S ≡ record { go = false; q = qall im.q; gb = mgb im.gb; }) × (hardware im.gb.cart.mbc) × (im.gb.powered ≡ ntp.powered) =
+                elim im.branch [
+                  inl m ↦
+                    let ish : is_halted G1.cpu.phase ≡ true =
+                      elim s.matches!match-phase.branch [
+                        inl y ↦ ap (λ (p : Phase). is_halted (phase p)) y.matches!in-Halted.is
+                      | inr y ↦ grind only (y.value-is, m.if-matches.is)
+                      ] in
+                    let g2 = m.borrow-skip_halt.new in
+                    let g3 = m.borrow-halted_cycle.new in
+                    let hwg2 = m.skip_halt.ensures.hw hw1 in
+                    let t2 : skip_halt_g G1 Q0.next_event S ≡ record { ok = false; gb = mgb g2; } =
+                      m.skip_halt.ensures.machine hw1
+                        ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g2; }) m.if-skip_halt.is in
+                    let t3 : halted_cycle_g port timing (mgb g2) ≡ record { ok = false; gb = mgb g3; } =
+                      m.halted_cycle.ensures.machine hwg2
+                        ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g3; }) m.if-halted_cycle.is in
+                    ( plain-halted Q0 G1 S lt ish
+                        ∙ halted-ran Q0 G1 (mgb g2) S (record { ok = false; gb = mgb g3; }) t2 t3
+                        ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb g3; }) (sym m.q-is)
+                        ∙ ap (λ (x : Gb). record { go = false; q = qall im.q; gb = mgb x; }) (sym m.gb-is)
+                    , subst (λ (x : Gb). hardware x.cart.mbc) (sym m.gb-is) (m.halted_cycle.ensures.hw hwg2)
+                    , ap (λ (x : Gb). x.powered) m.gb-is ∙ m.halted_cycle.ensures.powered ∙ m.skip_halt.ensures.powered )
+                | inr m ↦
+                    let ish : is_halted G1.cpu.phase ≡ false =
+                      elim s.matches!match-phase.branch [
+                        inl y ↦ grind only (y.value-is, m.if-matches.is)
+                      | inr y ↦
+                          elim y.matches!in_default.is [
+                            inl z ↦ ap (λ (p : Phase). is_halted (phase p)) z.is
+                          | inr z ↦
+                            elim z [
+                              inl z1 ↦ ap (λ (p : Phase). is_halted (phase p)) z1.is
+                            | inr z2 ↦
+                              elim z2 [
+                                inl z3 ↦ ap (λ (p : Phase). is_halted (phase p)) z3.is
+                              | inr z4 ↦
+                                elim z4 [
+                                  inl z5 ↦ ap (λ (p : Phase). is_halted (phase p)) z5.is
+                                | inr z6 ↦ ap (λ (p : Phase). is_halted (phase p)) z6.is
+                                ]
+                              ]
+                            ]
+                          ]
+                      ] in
+                    let rn : runnable_g G1 ≡ m.runnable.result = sym m.runnable.ensures.value in
+                    let air = m.after-if-runnable in
+                    let nq : (quick_path port timing apu_ops Q0 G1 S ≡ record { go = false; q = qall air.q; gb = mgb air.gb; }) × (hardware air.gb.cart.mbc) × (air.gb.powered ≡ ntp.powered) =
+                      elim air.branch [
+                        inl r ↦
+                          let e = r.after-if-runnable-else-matches in
+                          let nl : (left_halt G1 ≡ record { ok = true; gb = mgb e.gb; }) × (hardware e.gb.cart.mbc) × (e.gb.powered ≡ ntp.powered) =
+                            elim e.branch [
+                              inl u ↦
+                                ( left-runnable G1 (mgb e.gb) (rn ∙ u.if-runnable.is) (ap (λ (x : Gb). mgb x) u.gb-is)
+                                , subst (λ (x : Gb). hardware x.cart.mbc) (sym u.gb-is) hw1
+                                , ap (λ (x : Gb). x.powered) u.gb-is )
+                            | inr u ↦
+                                let t : leave_halt_g G1 ≡ record { ok = true; gb = mgb e.gb; } =
+                                  u.leave_halt.ensures.machine hw1
+                                    ∙ ap (λ (b : Bool). record { ok = b; gb = mgb u.borrow-leave_halt.new; }) u.if-leave_halt.is
+                                    ∙ ap (λ (x : Gb). record { ok = true; gb = mgb x; }) (sym u.gb-is) in
+                                ( left-leave G1 (record { ok = true; gb = mgb e.gb; }) (rn ∙ u.if-runnable.is) t
+                                , subst (λ (x : Gb). hardware x.cart.mbc) (sym u.gb-is) (u.leave_halt.ensures.hw hw1)
+                                , ap (λ (x : Gb). x.powered) u.gb-is ∙ u.leave_halt.ensures.powered )
+                            ] in
+                          let (lh, hwe, pwe) = nl in
+                          let gn = r.borrow-quick_run.new in
+                          let qn = r.borrow-quick_run-then-leave_halt.new in
+                          let run = r.quick_run.ensures.machine hwe in
+                          let z : eqb gn.counters.cycles ntp.counters.cycles ≡ true = grind (r.wrapping_sub-n.ensures.exact, r.wrapping_sub-n.ensures.low_bits, r.if-n-gt0.is) in
+                          ( quick-ran Q0 G1 (mgb e.gb) S (both (qall qn) (mgb gn)) lh run
+                              ∙ ap (λ (b : Bool). record { go = not b; q = qall qn; gb = mgb gn; }) z
+                              ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb gn; }) (sym r.q-is)
+                              ∙ ap (λ (x : Gb). record { go = false; q = qall air.q; gb = mgb x; }) (sym r.gb-is)
+                          , subst (λ (x : Gb). hardware x.cart.mbc) (sym r.gb-is) (r.quick_run.ensures.hw hwe)
+                          , ap (λ (x : Gb). x.powered) r.gb-is ∙ r.quick_run.ensures.powered ∙ pwe )
+                      | inr l ↦
+                          let g2 = l.borrow-leave_halt.new in
+                          let t : leave_halt_g G1 ≡ record { ok = false; gb = mgb g2; } =
+                            l.leave_halt.ensures.machine hw1
+                              ∙ ap (λ (b : Bool). record { ok = b; gb = mgb g2; }) l.if-leave_halt.is in
+                          ( quick-refused Q0 G1 (mgb g2) S (left-leave G1 (record { ok = false; gb = mgb g2; }) (rn ∙ l.if-runnable.is) t)
+                              ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb g2; }) (sym l.q-is)
+                              ∙ ap (λ (x : Gb). record { go = false; q = qall air.q; gb = mgb x; }) (sym l.gb-is)
+                          , subst (λ (x : Gb). hardware x.cart.mbc) (sym l.gb-is) (l.leave_halt.ensures.hw hw1)
+                          , ap (λ (x : Gb). x.powered) l.gb-is ∙ l.leave_halt.ensures.powered )
+                      ] in
+                    let (qe, hwq, pwq) = nq in
+                    ( plain-quick Q0 G1 S lt ish ∙ qe
+                        ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb air.gb; }) (sym m.q-is)
+                        ∙ ap (λ (x : Gb). record { go = false; q = qall im.q; gb = mgb x; }) (sym m.gb-is)
+                    , subst (λ (x : Gb). hardware x.cart.mbc) (sym m.gb-is) hwq
+                    , ap (λ (x : Gb). x.powered) m.gb-is ∙ pwq )
+                ] in
+              let (me, hwm, pwm) = nm in
+              ( me
+                  ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb im.gb; }) (sym s.q-is)
+                  ∙ ap (λ (x : Gb). record { go = false; q = qall sg.q; gb = mgb x; }) (sym s.gb-is)
+              , subst (λ (x : Gb). hardware x.cart.mbc) (sym s.gb-is) hwm
+              , ap (λ (x : Gb). x.powered) s.gb-is ∙ pwm )
+          ] in
+        let (pe, hws, pws) = np in
+        ( fp ∙ pe
+              ∙ ap (λ (x : Quick). record { go = false; q = qall x; gb = mgb sg.gb; }) (sym w.q-is)
+              ∙ ap (λ (x : Gb). record { go = false; q = qall a2.q; gb = mgb x; }) (sym w.gb-is)
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hws
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ pws ∙ pw1 )
+    | inr w ↦
+        let c : (P && G1.powered && plain_g G1 B) ≡ false =
+          elim w.not-then-power-2.branch [
+            inl u ↦ and3-off1 P G1.powered (plain_g G1 B) u.if-power-2.is
+          | inr v ↦
+            elim v [
+              inl u ↦ and3-off2 P G1.powered (plain_g G1 B) u.if-power-2.is u.if-powered-then-power.is
+            | inr u ↦ and3-off3 P G1.powered (plain_g G1 B) u.if-power-2.is u.if-powered-then-power.is (sym u.plain.ensures.value ∙ u.if-plain.is)
+            ]
+          ] in
+        ( fast-none Q0 G0 G1 B P S D c
+            ∙ ap (λ (x : Gb). record { go = false; q = Q0; gb = mgb x; }) (sym w.gb-is)
+            ∙ ap (λ (x : QAll). record { go = false; q = x; gb = mgb a2.gb; })
+                (sym (ap (λ (x : Quick). qall x) w.q-is))
+        , subst (λ (x : Gb). hardware x.cart.mbc) (sym w.gb-is) hw1
+        , ap (λ (x : Gb). x.powered) w.gb-is ∙ pw1 )
+    ] in
+  let (E, hw2, pw2) = n2 in
+  let g2 = a2.gb in
+  let G2 = mgb g2 in
+  let Q2 = qall a2.q in
+  let nb = known.not-then-power-3 in
+  let nok : behind_ok P G2 B ≡ false =
+    elim nb.branch [
+      inl u ↦ and4-off1 P G2.powered (eqb G2.joypad.buttons B) (not (hdma_on_g G2)) u.if-power-3.is
+    | inr v ↦
+      elim v [
+        inl u ↦ and4-off2 P G2.powered (eqb G2.joypad.buttons B) (not (hdma_on_g G2)) u.if-power-3.is u.if-powered-then-power-2.is
+      | inr v2 ↦
+        elim v2 [
+          inl u ↦ and4-off3 P G2.powered (eqb G2.joypad.buttons B) (not (hdma_on_g G2)) u.if-power-3.is u.if-powered-then-power-2.is
+              (grind (u.if-buttons-buttons.is))
+        | inr u ↦ and4-off4 P G2.powered (eqb G2.joypad.buttons B) (not (hdma_on_g G2)) u.if-power-3.is u.if-powered-then-power-2.is
+              (grind (u.if-buttons-buttons.is))
+              (ap (λ (b : Bool). not b) (sym u.hdma_on.ensures.value ∙ u.if-not-hdma_on.is))
+        ]
+      ]
+    ] in
+  let gs = known.borrow-settle-3.new in
+  let qs = known.borrow-settle-2.new in
+  let os = known.borrow-settle.new in
+  let gc = known.borrow-cycle-2.new in
+  let se : spec_settle port timing want Q2 G2 ≡ both (qall qs) (mgb gs) = known.settle.ensures.machine hw2 in
+  let hws = known.settle.ensures.hw hw2 in
+  let ew : os.want_video ≡ want = known.settle.ensures.video in
+  let es : os.serial ≡ ser = known.settle.ensures.sent in
+  let pws : gs.powered ≡ old.powered = known.settle.ensures.powered ∙ pw2 in
+  let gn : mgb gc ≡ mgb known.args.gb.new = ap (λ (x : Gb). mgb x) (sym known.end-gb) in
+  let (p, a, mc, hwc, pic, sent) = known.cycle.ensures.rise_all hws (pws ∙ pf) pt in
+  let st = step-slow (λ (g : GbCore PpuState ApuCore). power_up g p a) want Q0 G0 B P S Q2 G2 E
+    ∙ slow-whole (λ (g : GbCore PpuState ApuCore). power_up g p a) want Q2 G2 B P (both (qall qs) (mgb gs)) nok se in
+  let mc2 : mgb gc ≡ cycle_video port timing apu_ops (λ (g : GbCore PpuState ApuCore). power_up g p a) (mgb gs) B P want =
+    subst (λ (w : Bool). mgb gc ≡ cycle_video port timing apu_ops (λ (g : GbCore PpuState ApuCore). power_up g p a) (mgb gs) B P w) ew mc in
+  let rs = known.resynced.ensures.spec hwc in
+  let sn : known.args.out.new.serial ≡ sent_after ser (cycle_video_sent port timing (λ (g : GbCore PpuState ApuCore). power_up g p a) (mgb gs) B P want) =
+    subst (λ (w : Bool). known.args.out.new.serial ≡ sent_after ser (cycle_video_sent port timing (λ (g : GbCore PpuState ApuCore). power_up g p a) (mgb gs) B P w)) ew
+      (subst (λ (z : List ℕ). known.args.out.new.serial ≡ sent_after z (cycle_video_sent port timing (λ (g : GbCore PpuState ApuCore). power_up g p a) (mgb gs) B P os.want_video)) es
+        sent) in
+  let hh : (spec_step port timing apu_ops (λ (g : GbCore PpuState ApuCore). power_up g p a) want Q0 G0 B P S).h ≡ both (qall known.args.q.new) (mgb known.args.gb.new) =
+    ap (λ (s : Stepped). s.h) st
+      ∙ whole-h (λ (g : GbCore PpuState ApuCore). power_up g p a) want (qall qs) (mgb gs) B P (qall known.args.q.new) (mgb gc) mc2 rs
+      ∙ ap (λ (x : GbCore PpuState ApuCore). both (qall known.args.q.new) x) gn in
+  let vs = abs_video os.video in
+  let cp : abs_video known.args.out.new.video ≡ cycle_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). power_up g p a) (mgb gs) B P want vs =
+    subst (λ (w : Bool). abs_video known.args.out.new.video ≡ cycle_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). power_up g p a) (mgb gs) B P w vs) ew pic in
+  let c3 = subst (λ (h : Held). abs_video known.args.out.new.video ≡ whole_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). power_up g p a) want h B P vs) (sym se) cp in
+  let c4 = subst (λ (x : PpuVideo). abs_video known.args.out.new.video ≡ whole_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). power_up g p a) want (spec_settle port timing want Q2 G2) B P x)
+    (known.settle.ensures.picture hw2) c3 in
+  let pst = step-pic-slow (λ (g : GbCore PpuState ApuCore). power_up g p a) want Q0 G0 B P S Q2 G2 (abs_video known.args.out.old.video) E
+    ∙ slow-pic-whole (λ (g : GbCore PpuState ApuCore). power_up g p a) want Q2 G2 B P (abs_video known.args.out.old.video) nok in
+  ( p, a
+  , hh
+  , sn ∙ sym (ap (λ (s : Stepped). sent_after ser s.sent) st)
+  , subst (λ (x : Gb). hardware x.cart.mbc) (sym known.end-gb) hwc
+  , c4 ∙ sym pst )
+
+pub slow_run-returns-clause-rise_picture {𝓁} : slow_run-returns-clause-rise_picture-goal {𝓁}
+slow_run-returns-clause-rise_picture known = λ hw no on.
+  let a = known.args in
+  let cur = known.loop-guard.gb in
+  let out = known.loop-guard.out in
+  let guard = known.loop-guard.guard in
+  let e = known.cycle.ensures in
+  let (le, f0, s0, wv, pw, wa, aq, au, pv, inv) = known.loop-guard.invariant in
+  let (hwc, eq) = inv hw in
+  let (p, ac, eg, hwn, pic, es) = e.rise_all hw no on in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  let done : sloop port timing apu_ops (λ x. x) I (18446744073709551615 - guard) out.serial (mgb cur)
+      ≡ record { gb = mgb cur; serial = out.serial; } =
+    elim known.not-then-guard-lt18446744073709551615.branch [
+      inl way ↦ sloop_zero (18446744073709551615 - guard) I out.serial (mgb cur)
+        (grind (way.if-guard-lt18446744073709551615.is, le))
+    | inr way ↦ sloop_stop (18446744073709551615 - guard) I out.serial (mgb cur)
+        (subst (λ n. should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames n ≡ true) (known.len-serial0.ensures.value)
+          (sym (way.should_stop.ensures.machine hwc) ∙ way.if-not-should_stop.is))
+    ] in
+  let start = sloop_at I known.borrow-cycle.new.serial _ (mgb known.borrow-cycle-2.new) _ es eg in
+  let end : record { gb = mgb cur; serial = out.serial; }
+      ≡ record { gb = mgb a.gb.new; serial = a.out.new.serial; } =
+    λ j. record { gb = mgb (sym known.end-gb j); serial = (sym known.end-out j).serial; } in
+  let donep : sp I (18446744073709551615 - guard) out.serial (mgb cur) (abs_video out.video) ≡ abs_video out.video =
+    elim known.not-then-guard-lt18446744073709551615.branch [
+      inl way ↦ sp_zero (18446744073709551615 - guard) I out.serial (mgb cur) (abs_video out.video)
+        (grind (way.if-guard-lt18446744073709551615.is, le))
+    | inr way ↦ sp_stop (18446744073709551615 - guard) I out.serial (mgb cur) (abs_video out.video)
+        (subst (λ n. should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames n ≡ true) (known.len-serial0.ensures.value)
+          (sym (way.should_stop.ensures.machine hwc) ∙ way.if-not-should_stop.is))
+    ] in
+  let endp : abs_video out.video ≡ abs_video a.out.new.video =
+    λ j. abs_video (sym known.end-out j).video in
+  let startp = sp_at 18446744073709551615 I known.borrow-cycle.new.serial _ (mgb known.borrow-cycle-2.new) _
+      (abs_video known.borrow-cycle.new.video) _ es eg pic in
+  (p, ac, start ∙ sym eq ∙ done ∙ end,
+    subst (λ (g : Gb). hardware g.cart.mbc) (sym known.end-gb) hwc,
+    sym (startp ∙ sym (pv hw) ∙ donep ∙ endp))
+
+pub run-returns-then-not-supported-clause-rise_picture {𝓁} : run-returns-then-not-supported-clause-rise_picture-goal {𝓁}
+run-returns-then-not-supported-clause-rise_picture known = λ hw off on.
+  let a = known.args in
+  let (yy, nn) = known.supported.ensures.value in
+  let loud : a.out.old.want_audio ≡ true =
+    by_bool a.out.old.want_audio (λ y. y)
+      (λ n. absurd (grind only (nn n, known.if-not-supported.is))) in
+  let (p, ac, slow, hwn, pic) = known.slow_run.ensures.rise_picture hw off on in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  (p, ac, run_audio I (λ (g : GbCore PpuState ApuCore). power_up g p ac) a.out.old.want_audio (qall a.q.old) (qall a.q.new)
+      (mgb a.gb.old) (mgb a.gb.new) a.out.old.serial a.out.new.serial loud
+      (ap (λ (q : Quick). qall q) known.end-q) slow,
+    hwn,
+    pic ∙ sym (ap (λ (b : Bool). run_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). power_up g p ac) b I (qall a.q.old) (mgb a.gb.old)
+        a.out.old.serial (abs_video a.out.old.video)) loud))
+
+pub run-returns-clause-rise_picture {𝓁} : run-returns-clause-rise_picture-goal {𝓁}
+run-returns-clause-rise_picture known = λ hw no on.
+  let a = known.args in
+  let cq = known.loop-guard.q in
+  let cur = known.loop-guard.gb in
+  let out = known.loop-guard.out in
+  let guard = known.loop-guard.guard in
+  let (le, f0, s0, wv, pw, qa, ww, au, pv, inv) = known.loop-guard.invariant in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  let (hwc, eq) = inv hw in
+  let aq = known.after-loop-guard.q in
+  let ag = known.after-loop-guard.gb in
+  let ao = known.after-loop-guard.out in
+  let done : (rl I (18446744073709551615 - guard) out.serial (both (qall cq) (mgb cur))
+        ≡ record { h = both (qall aq) (mgb ag); serial = ao.serial; })
+      × (hardware ag.cart.mbc) × (ao.want_video ≡ a.out.old.want_video)
+      × (rp I (18446744073709551615 - guard) out.serial (both (qall cq) (mgb cur)) (abs_video out.video) ≡ abs_video ao.video) =
+    elim known.after-loop-guard.branch [
+      inl way ↦
+        let next = way.wrapping_add-guard.result in
+        let fuel : 18446744073709551615 - guard ≡ suc (18446744073709551615 - next) =
+          let nx : next ≡ guard + 1 = way.wrapping_add-guard.ensures.exact
+            (grind (way.wrapping_add-guard.ensures.value, way.wrapping_add-guard.ensures.low_bits,
+              known.wide_words.address_space, way.loop-guard-test.is)) in
+          grind (nx, way.loop-guard-test.is) in
+        let qt = way.if-ticks-next_event.q in
+        let gt = way.if-ticks-next_event.gb in
+        let ot = way.if-ticks-next_event.out in
+        let qp = way.after-if-opcode-le255.q in
+        let gp = way.after-if-opcode-le255.gb in
+        let op = way.after-if-opcode-le255.out in
+        let ev : Moved (at_event port timing a.out.old.want_video) (both (qall cq) (mgb cur)) cur gt qt
+            out ot a.out.old.want_video =
+          elim way.if-ticks-next_event.branch [
+            inl w ↦ ev_yes cq w.borrow-catch_up-then-ticks-next_event.new qt cur
+              w.borrow-catch_up-then-ticks-next_event-2.new gt out w.borrow-catch_up.new ot
+              a.out.old.want_video wv hwc w.if-ticks-next_event.is w.catch_up.ensures.machine
+              w.catch_up.ensures.hw w.catch_up.ensures.video w.catch_up.ensures.sent
+              w.catch_up.ensures.powered w.q-is w.gb-is w.out-is
+          | inr w ↦ ev_no cq qt cur gt out ot a.out.old.want_video wv hwc w.if-ticks-next_event.is
+              w.q-is w.gb-is w.out-is
+          ] in
+        let (ev1, hwt, st, pt, wt) = ev in
+        let pk : Moved (before_peek port timing a.out.old.want_video (qstop a.stop))
+            (both (qall qt) (mgb gt)) gt gp qp ot op a.out.old.want_video =
+          elim way.after-if-opcode-le255.branch [
+            inl w ↦
+              let lop : leb a.stop.opcode 255 ≡ true = leb_of a.stop.opcode 255 w.if-opcode-le255.is in
+              let np : plain_pc gt.cpu.pc ≡ false =
+                sym w.plain_pc.ensures.value ∙ w.if-not-plain_pc.is in
+              pk_yes qt w.borrow-catch_up-then-not-plain_pc-2.new w.borrow-cart_sync-then-not-plain_pc.new
+                w.borrow-apu_flush-then-not-plain_pc.new qp gt w.borrow-catch_up-then-not-plain_pc-3.new
+                w.borrow-cart_sync.new w.borrow-apu_flush.new gp ot w.borrow-catch_up-then-not-plain_pc.new
+                op a.out.old.want_video (qstop a.stop) wt hwt (λ j. lop j && not (np j))
+                w.catch_up-then-not-plain_pc.ensures.machine w.catch_up-then-not-plain_pc.ensures.hw
+                w.catch_up-then-not-plain_pc.ensures.video w.catch_up-then-not-plain_pc.ensures.sent
+                w.catch_up-then-not-plain_pc.ensures.powered w.cart_sync.ensures.value.0
+                w.cart_sync.ensures.value.1 w.cart_sync.ensures.value.2 w.cart_sync.ensures.powered
+                w.apu_flush.ensures.value.0 w.apu_flush.ensures.value.1 w.apu_flush.ensures.value.2
+                w.apu_flush.ensures.powered w.q-is w.gb-is w.out-is
+          | inr w ↦
+              let off : (leb a.stop.opcode 255 && not (plain_pc gt.cpu.pc)) ≡ false =
+                elim w.not-then-opcode-le255.branch [
+                  inl v ↦
+                    let big : leb a.stop.opcode 255 ≡ false = leb_not a.stop.opcode 255 v.if-opcode-le255.is in
+                    ap (λ b. b && not (plain_pc gt.cpu.pc)) big
+                | inr v ↦ and_not (leb a.stop.opcode 255) (plain_pc gt.cpu.pc)
+                    (sym v.plain_pc.ensures.value ∙ v.if-not-plain_pc.is)
+                ] in
+              pk_no qt qp gt gp ot op a.out.old.want_video (qstop a.stop) wt hwt off w.q-is w.gb-is
+                w.out-is
+          ] in
+        let (pk1, hwp, sp0, pp0, wp) = pk in
+        let sp : op.serial ≡ out.serial = sp0 ∙ st in
+        let h0 : Held = both (qall cq) (mgb cur) in
+        let hp : Held = both (qall qp) (mgb gp) in
+        let eh : headed port timing I.want I.stop h0 ≡ hp =
+          ap (λ (x : Held). before_peek port timing a.out.old.want_video (qstop a.stop) x) ev1 ∙ pk1 in
+        let ss : way.should_stop.result
+            ≡ should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+                a.gb.old.counters.frames (length a.out.old.serial) =
+          subst (λ n. way.should_stop.result
+              ≡ should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+                  a.gb.old.counters.frames n) (known.len-serial0.ensures.value)
+            (way.should_stop.ensures.machine hwp
+              ∙ ap (λ (l : List ℕ). should_stop timing apu_ops (mgb gp) (length l) (qstop a.stop)
+                  a.gb.old.counters.frames known.len-serial0.result) sp) in
+
+        let go : should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames (length a.out.old.serial) ≡ true =
+          sym ss ∙ way.if-should_stop.is in
+        let v0p = abs_video out.video in
+        let evp : at_event_picture port timing mpic a.out.old.want_video (both (qall cq) (mgb cur)) v0p ≡ abs_video ot.video =
+          elim way.if-ticks-next_event.branch [
+            inl w ↦ evp_yes cq cur out ot a.out.old.want_video w.borrow-catch_up.new.video wv hwc
+              w.if-ticks-next_event.is w.catch_up.ensures.picture (ap (λ (x : Output). x.video) w.out-is)
+          | inr w ↦ evp_no cq cur out ot a.out.old.want_video w.if-ticks-next_event.is w.out-is
+          ] in
+        let pkp : before_peek_picture port timing mpic a.out.old.want_video (qstop a.stop) (both (qall qt) (mgb gt))
+            (abs_video ot.video) ≡ abs_video op.video =
+          elim way.after-if-opcode-le255.branch [
+            inl w ↦
+              let lop : leb a.stop.opcode 255 ≡ true = leb_of a.stop.opcode 255 w.if-opcode-le255.is in
+              let np : plain_pc gt.cpu.pc ≡ false =
+                sym w.plain_pc.ensures.value ∙ w.if-not-plain_pc.is in
+              pkp_yes qt gt ot w.borrow-catch_up-then-not-plain_pc.new op a.out.old.want_video (qstop a.stop) wt hwt
+                (λ j. lop j && not (np j)) w.catch_up-then-not-plain_pc.ensures.picture w.out-is
+          | inr w ↦
+              let off : (leb a.stop.opcode 255 && not (plain_pc gt.cpu.pc)) ≡ false =
+                elim w.not-then-opcode-le255.branch [
+                  inl v ↦
+                    let big : leb a.stop.opcode 255 ≡ false = leb_not a.stop.opcode 255 v.if-opcode-le255.is in
+                    ap (λ b. b && not (plain_pc gt.cpu.pc)) big
+                | inr v ↦ and_not (leb a.stop.opcode 255) (plain_pc gt.cpu.pc)
+                    (sym v.plain_pc.ensures.value ∙ v.if-not-plain_pc.is)
+                ] in
+              pkp_no qt gt ot op a.out.old.want_video (qstop a.stop) off w.out-is
+          ] in
+        let ep : headed_picture port timing mpic I.want I.stop h0 v0p ≡ abs_video op.video =
+          (λ j. before_peek_picture port timing mpic a.out.old.want_video (qstop a.stop) (ev1 j) (evp j)) ∙ pkp in
+        let stop = rl_stop (18446744073709551615 - guard) (18446744073709551615 - next) I
+            out.serial h0 hp fuel eh go in
+        let ser : ao.serial ≡ out.serial = ap (λ (x : Output). x.serial) way.out-is ∙ sp in
+        (stop ∙ (λ j. record {
+            h = both (qall (sym way.q-is j)) (mgb (sym way.gb-is j));
+            serial = sym ser j;
+          }),
+          subst (λ (x : Gb). hardware x.cart.mbc) (sym way.gb-is) hwp,
+          ap (λ (x : Output). x.want_video) way.out-is ∙ wp,
+          rp_stop (18446744073709551615 - guard) (18446744073709551615 - next) I out.serial h0 hp v0p (abs_video op.video) fuel eh ep go
+            ∙ ap (λ (x : Output). abs_video x.video) (sym way.out-is))
+    | inr way ↦
+        let zz : 18446744073709551615 - guard ≡ zero = grind (way.loop-guard-test.is, le) in
+        (rl_zero (18446744073709551615 - guard) I out.serial (both (qall cq) (mgb cur)) zz
+          ∙ (λ j. record {
+              h = both (qall (sym way.q-is j)) (mgb (sym way.gb-is j));
+              serial = (sym way.out-is j).serial;
+            }),
+          subst (λ (x : Gb). hardware x.cart.mbc) (sym way.gb-is) hwc,
+          ap (λ (x : Output). x.want_video) way.out-is ∙ wv,
+          rp_zero (18446744073709551615 - guard) I out.serial (both (qall cq) (mgb cur)) (abs_video out.video) zz
+            ∙ ap (λ (x : Output). abs_video x.video) (sym way.out-is))
+    ] in
+  let (dn, hwa, wa, dnp) = done in
+  let et : settle port timing a.out.old.want_video (qall aq) (mgb ag)
+      ≡ both (qall a.q.new) (mgb a.gb.new) =
+    subst (λ x. settle port timing x (qall aq) (mgb ag) ≡ both (qall a.q.new) (mgb a.gb.new)) wa
+      (known.settle.ensures.machine hwa) in
+  let (yy, nn) = known.supported.ensures.value in
+  let quiet : a.out.old.want_audio ≡ false =
+    by_bool a.out.old.want_audio
+      (λ y. absurd (grind only (yy y, known.if-not-supported.is))) (λ n. n) in
+  let (p, ac, eg, hw1, pic, es) = known.cycle.ensures.rise_all hw no on in
+  let qr = known.borrow-resynced.new in
+  let c2 = known.borrow-cycle-2.new in
+  let o1 = known.borrow-cycle.new in
+  let rs = known.resynced.ensures.spec hw1 in
+  let fs = first_state I (λ (g : GbCore PpuState ApuCore). power_up g p ac) (qall a.q.old) (qall qr) (mgb a.gb.old) (mgb c2) eg rs in
+  let quietrun = run_quiet I (λ (g : GbCore PpuState ApuCore). power_up g p ac) a.out.old.want_audio (qall a.q.old) (mgb a.gb.old)
+      a.out.old.serial o1.serial (both (qall qr) (mgb c2)) (both (qall aq) (mgb ag))
+      (both (qall a.q.new) (mgb a.gb.new)) ao.serial quiet es fs (sym eq ∙ dn) et in
+  let all = quietrun ∙ (λ j. record {
+      h = both (qall a.q.new) (mgb a.gb.new); serial = sym known.settle.ensures.sent j;
+    }) in
+  let s1 = sent_after a.out.old.serial (cycle_video_sent port timing (λ (g : GbCore PpuState ApuCore). power_up g p ac) (mgb a.gb.old) a.input.buttons a.input.power a.out.old.want_video) in
+  let f1 = sfirst port timing apu_ops (λ (g : GbCore PpuState ApuCore). power_up g p ac) I (qall a.q.old) (mgb a.gb.old) in
+  let v1 = cycle_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). power_up g p ac) (mgb a.gb.old) a.input.buttons a.input.power a.out.old.want_video (abs_video a.out.old.video) in
+  let rlq : rl I 18446744073709551615 s1 f1 ≡ record { h = both (qall aq) (mgb ag); serial = ao.serial; } =
+    (λ j. rl I 18446744073709551615 (sym es j) (fs j)) ∙ sym eq ∙ dn in
+  let rpq : rp I 18446744073709551615 s1 f1 v1 ≡ abs_video ao.video =
+    (λ j. rp I 18446744073709551615 (sym es j) (fs j) (sym pic j)) ∙ sym (pv hw) ∙ dnp in
+  let pset : abs_video a.out.new.video ≡ settle_picture port timing mpic a.out.old.want_video (qall aq) (mgb ag) (abs_video ao.video) =
+    subst (λ x. abs_video a.out.new.video ≡ settle_picture port timing mpic x (qall aq) (mgb ag) (abs_video ao.video)) wa
+      (known.settle.ensures.picture hwa) in
+  let whole : run_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). power_up g p ac) a.out.old.want_audio I (qall a.q.old) (mgb a.gb.old)
+      a.out.old.serial (abs_video a.out.old.video)
+      ≡ quick_whole_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). power_up g p ac) I (qall a.q.old) (mgb a.gb.old) a.out.old.serial (abs_video a.out.old.video) =
+    ap (λ b. cond b (slow_run_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). power_up g p ac) I (mgb a.gb.old) a.out.old.serial (abs_video a.out.old.video))
+        (quick_whole_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). power_up g p ac) I (qall a.q.old) (mgb a.gb.old) a.out.old.serial (abs_video a.out.old.video))) quiet in
+  let fin : quick_whole_picture port timing apu_ops mpic (λ (g : GbCore PpuState ApuCore). power_up g p ac) I (qall a.q.old) (mgb a.gb.old) a.out.old.serial (abs_video a.out.old.video)
+      ≡ abs_video a.out.new.video =
+    (λ j. settle_picture port timing mpic a.out.old.want_video (rlq j).h.q (rlq j).h.gb (rpq j)) ∙ sym pset in
+  (p, ac, all, known.settle.ensures.hw hwa, sym (whole ∙ fin))

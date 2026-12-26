@@ -85,6 +85,7 @@ jobs:
             echo "- No ROM, boot ROM or save file is included: bring your own dumps."
             echo "- Licence: GPL-2.0-only (parts derived from Gambatte-Speedrun r717); see LICENSE and THIRD_PARTY_NOTICES.md."
             echo
+            if [ -f "docs/releases/$TAG.md" ]; then cat "docs/releases/$TAG.md"; echo; fi
             echo "## Changes since the previous release"
             prev=$(git tag --sort=-creatordate | grep -v "^$TAG$" | head -1 || true)
             if [ -n "$prev" ]; then git log --pretty='- %s' "$prev..$TAG" 2>/dev/null || true; fi

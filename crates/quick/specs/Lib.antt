@@ -65,3 +65,6 @@ pub use Rattle.gb.specs.GbBusMachine as busmachine
 pub use Rattle.ppu.specs.PpuState as ppustate
 pub use Rattle.apu.specs.ApuState as apustate
 pub use Rattle.gb.specs.GbPower as power
+pub use Rattle.ppu.specs.PpuVideoAbs as videoabs
+pub use Rattle.gb.specs.GbClock as clock
+pub use Rattle.gb.specs.GbCycle as mcycle

@@ -171,18 +171,29 @@ tac_disabled_old t new =
         (cond (tac_falls t new) (glitch (cancel t)) (cancel t))
         t
 
--- The Game Boy Player quirk (r717 "timer quirk").
+-- The Game Boy Advance family's extra tick on a write that enables the timer (timer.rt
+-- `agb_tac_tick`).
+abbrev pub counter_bit : ℕ → ℕ → Bool
+counter_bit c b = not (eqb (bit_and c b) 0)
+
+abbrev pub tac_one_two : ℕ → ℕ → Bool
+tac_one_two old new = eqb (bit_and old 3) 1 && eqb (bit_and new 3) 2
+
+abbrev pub agb_tick : ℕ → ℕ → ℕ → Bool
+agb_tick old new c =
+    cond (eqb (bit_and old 4) 0)
+        (counter_bit c (tac_bit old)
+            && (not (counter_bit c (tac_bit new)) || (tac_one_two old new && not (counter_bit c 512))))
+        (counter_bit c (tac_bit old) && tac_one_two old new && counter_bit c (tac_bit new)
+            && not (counter_bit c 512))
+
 abbrev pub tac_quirk : TimerCore → ℕ → Bool → Bool
-tac_quirk t new agb =
-    not (eqb (bit_and new 4) 0) && agb && selected t t.tac && not (selected t new)
+tac_quirk t new agb = not (eqb (bit_and new 4) 0) && agb && agb_tick t.tac new t.counter
 
 abbrev pub tac_changed : TimerCore → ℕ → Bool → TimerCore
 tac_changed t new agb =
     cond (tac_quirk t new agb)
-        (record (tac_disabled_old t new) {
-            tima = ((tac_disabled_old t new).tima + 1) % 256;
-            tac = new;
-        })
+        (record (increment (tac_disabled_old t new)) { tac = new })
         (record (tac_disabled_old t new) { tac = new })
 
 abbrev pub write_tac : TimerCore → ℕ → Bool → TimerCore

@@ -88,11 +88,22 @@ pub fn m_cycle(gb: &mut Gb, out: &mut Output)
         specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.m_cycle specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.mcycle.rendered specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) out.old.want_video)) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.mcycle.m_cycle_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (specs.mcycle.rendered specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) out.old.want_video) out.old.want_video (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent {
         specs.cartabs.hardware gb.old.cart.mbc →
             out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.mcycle.m_cycle_sent specs.machineabs.port specs.machineabs.timing (specs.mcycle.rendered specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) out.old.want_video))
     }
+    ensures audio {
+        out.old.want_audio ≡ true →
+            (l : _) × (out.new.audio ≡ out.old.audio ++ [ l ])
+                × (specs.apuabs.levels l ≡ specs.machineabs.levels_of (specs.apuabs.apu gb.new.apu))
+    }
+    ensures audio_quiet { out.old.want_audio ≡ false → out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     if m_cycle_body(gb, out) {
         run_t(gb, M_T, out);
@@ -116,11 +127,17 @@ pub fn m_cycle_body(gb: &mut Gb, out: &mut Output) -> bool
             × (result ≡ specs.mcycle.body_runs specs.machineabs.port specs.machineabs.timing (specs.mcycle.rendered specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) out.old.want_video))) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.mcycle.body_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (specs.mcycle.rendered specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) out.old.want_video) (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent {
         specs.cartabs.hardware gb.old.cart.mbc →
             out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.mcycle.body_sent specs.machineabs.port specs.machineabs.timing (specs.mcycle.rendered specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) out.old.want_video))
     }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     render_switch(gb, out.want_video);
     prologue(gb);
@@ -251,8 +268,14 @@ fn window(gb: &mut Gb, out: &mut Output)
         specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.window specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.mcycle.window_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (specs.machineabs.gb gb.old) out.old.want_video (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     if hdma::copy_cycle(gb, out) {
         bytes_done(gb);
@@ -266,8 +289,14 @@ pub fn m_cycle_hdma(gb: &mut Gb, out: &mut Output)
         specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.m_cycle_hdma specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.mcycle.m_cycle_hdma_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (specs.machineabs.gb gb.old) out.old.want_video (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     if gb.hdma.copying {
         hdma_cycle(gb, out);
@@ -286,8 +315,16 @@ pub fn m_cycle_tail(gb: &mut Gb, out: &mut Output)
         specs.machineabs.gb gb.new ≡ specs.clock.m_cycle_tail specs.machineabs.port (specs.machineabs.gb gb.old)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture { out.new.video ≡ out.old.video }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio {
+        out.old.want_audio ≡ true →
+            (l : _) × (out.new.audio ≡ out.old.audio ++ [ l ])
+                × (specs.apuabs.levels l ≡ specs.machineabs.levels_of (specs.apuabs.apu gb.new.apu))
+    }
+    ensures audio_quiet { out.old.want_audio ≡ false → out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     gb.ppu.set_halted(held(gb));
     if out.want_audio {
@@ -319,8 +356,14 @@ fn resume_run(gb: &mut Gb, out: &mut Output)
         specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.resume_run specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.mcycle.resume_run_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (specs.machineabs.gb gb.old) out.old.want_video (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     // A transfer made inside a speed switch's pause: the CPU stays paused, and this step
     // takes no time (r717's unhalt time is fixed at the STOP; the byte windows and the
@@ -340,8 +383,14 @@ fn tail_cycle(gb: &mut Gb, out: &mut Output)
         specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.tail_cycle specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.clock.run_t_picture 4 specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (specs.machineabs.gb gb.old) out.old.want_video (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     run_t(gb, M_T, out);
     hdma::finish(gb);
@@ -358,8 +407,14 @@ fn hdma_cycle(gb: &mut Gb, out: &mut Output)
         specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.hdma_cycle specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.mcycle.hdma_cycle_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (specs.machineabs.gb gb.old) out.old.want_video (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     if gb.hdma.resume {
         resume_step(gb);
@@ -418,11 +473,17 @@ fn accessed(gb: &mut Gb, access: Access, prefetched: bool, out: &mut Output) -> 
                 × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.mcycle.accessed_picture specs.machineabs.picture (specs.machineabs.acc access) (specs.machineabs.gb gb.old) (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent {
         specs.cartabs.hardware gb.old.cart.mbc →
             out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.mcycle.access_sent (specs.machineabs.acc access) (specs.machineabs.gb gb.old))
     }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     let mut opcode_byte: u8 = 0xFF;
     match access {
@@ -472,11 +533,17 @@ fn cpu_access(gb: &mut Gb, out: &mut Output)
         specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.cpu_access specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.mcycle.cpu_access_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (specs.machineabs.gb gb.old) (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent {
         specs.cartabs.hardware gb.old.cart.mbc →
             out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.mcycle.cpu_access_sent specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old))
     }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     let access = gb.cpu.pins();
     let prefetched = before_access(gb);
@@ -611,8 +678,13 @@ fn acknowledge(gb: &mut Gb, out: &mut Output)
         specs.machineabs.gb gb.new ≡ specs.mcycle.acknowledge specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.videoabs.video out.new.video ≡ specs.mcycle.acknowledge_picture specs.machineabs.picture (specs.machineabs.gb gb.old) (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     if let Some(mask) = gb.cpu.ack() {
         ack_irq(gb, mask, out);
@@ -626,8 +698,14 @@ fn complete_cpu(gb: &mut Gb, opcode_byte: u8, out: &mut Output)
         specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.mcycle.complete_cpu specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old) opcode_byte) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.mcycle.complete_cpu_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.picture (specs.machineabs.gb gb.old) opcode_byte (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     clock_cpu(gb, opcode_byte);
     acknowledge(gb, out);
@@ -649,8 +727,13 @@ fn ack_irq(gb: &mut Gb, mask: u8, out: &mut Output)
         specs.machineabs.gb gb.new ≡ specs.clock.ack_irq specs.machineabs.port specs.machineabs.timing (specs.machineabs.gb gb.old) mask
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.videoabs.video out.new.video ≡ specs.clock.ack_irq_picture specs.machineabs.picture (specs.machineabs.gb gb.old) (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     let cgb: u32 = if gb.config.is_cgb() { 1 } else { 0 };
     latch_serial(gb, 3 + cgb);
@@ -789,8 +872,14 @@ pub fn run_t(gb: &mut Gb, n: u8, out: &mut Output)
         specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.clock.run_t n specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.clock.run_t_picture n specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (specs.machineabs.gb gb.old) out.old.want_video (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     for i in 0..n {
         t_cycle(gb, out);
@@ -815,8 +904,11 @@ fn counter_t(gb: &mut Gb, out: &mut Output)
         specs.machineabs.gb gb.new ≡ specs.clock.counter_t (specs.machineabs.gb gb.old)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture { out.new.video ≡ out.old.video }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     if !gb.stop_mode {
         let apu_mask = crate::timer::apu_bit(gb.double_speed);
@@ -835,8 +927,14 @@ fn t_cycle(gb: &mut Gb, out: &mut Output)
         specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.clock.t_cycle specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.clock.t_cycle_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (specs.machineabs.gb gb.old) out.old.want_video (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     counter_t(gb, out);
     let ticks = ticks_per_t(gb);
@@ -850,8 +948,11 @@ fn t_cycle(gb: &mut Gb, out: &mut Output)
 pub fn apply_edges(gb: &mut Gb, edges: crate::timer::Edges, out: &mut Output)
     ensures { gb.new ≡ record gb.old { iflag = specs.irq.request gb.old.iflag edges.irq 4 } }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture { out.new.video ≡ out.old.video }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     if edges.irq {
         gb.iflag = gb.iflag | 0x04;
@@ -867,8 +968,14 @@ fn tick(gb: &mut Gb, out: &mut Output)
         specs.cartabs.hardware gb.old.cart.mbc → (specs.machineabs.gb gb.new ≡ specs.clock.tick specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)) × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.clock.tick_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.picture (specs.machineabs.gb gb.old) out.old.want_video (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     gb.tick_phase = gb.tick_phase.wrapping_add(1);
     gb.counters.ticks = gb.counters.ticks.wrapping_add(1);
@@ -946,8 +1053,13 @@ pub fn blit(gb: &mut Gb, out: &mut Output)
         specs.machineabs.gb gb.new ≡ specs.clock.blit specs.machineabs.port (specs.machineabs.gb gb.old)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.videoabs.video out.new.video ≡ specs.clock.blit_picture specs.machineabs.port specs.machineabs.picture (specs.machineabs.gb gb.old) out.old.want_video (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     let lcden = gb.ppu.lcd_on();
     if out.want_video && (lcden || gb.blank_lcd) {
@@ -967,8 +1079,13 @@ fn dot(gb: &mut Gb, out: &mut Output)
         specs.machineabs.gb gb.new ≡ specs.clock.dot specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (specs.machineabs.gb gb.old)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.videoabs.video out.new.video ≡ specs.clock.dot_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.picture (specs.machineabs.gb gb.old) out.old.want_video (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     gb.ppu.dot(&mut out.video);
     take_ppu_irqs(gb);

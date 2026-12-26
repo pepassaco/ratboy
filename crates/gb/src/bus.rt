@@ -52,8 +52,13 @@ pub fn cpu_write(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.videoabs.video out.new.video ≡ specs.busmachine.cpu_write_picture specs.machineabs.picture (specs.machineabs.gb gb.old) addr (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.busmachine.sent_byte (specs.machineabs.gb gb.old) addr v) }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     if gb.dma.busy() {
         if addr >= 0xFE00 && addr < 0xFF00 {
@@ -208,8 +213,11 @@ pub fn read_other(gb: &Gb, addr: u16) -> u8
     }
 }
 
-/// $FEA0-$FEFF. DMG: $00, or $FF while the PPU blocks OAM. CGB revision E: the high nibble of
-/// the address's low byte, twice. CGB-C (and earlier): a small RAM in which address bits 3 and 4
+/// $FEA0-$FEFF. DMG: $00, or $FF while the PPU blocks OAM. CGB revision E and the Game Boy
+/// Advance family (`PowerOn::is_agb`): the high nibble of the address's low byte, twice (Pan Docs
+/// "Memory Map", "FEA0-FEFF range": "CGB revision E, AGB, AGS, and GBP"; gbc-hw-tests
+/// memory/oam_echo_ram_read, Game Boy Advance and Game Boy Advance SP dumps: $AA.. $FF after the
+/// area was written; r717's Game Boy Player mode keeps its RAM). CGB-C (and earlier): a small RAM in which address bits 3 and 4
 /// are ignored, so $FEA0-$FEBF is one 8-byte block, as are $FEC0-$FEDF and $FEE0-$FEFF (24 bytes;
 /// r717 keeps these bytes in its OAM/IO array, initialised from its dump, without the aliasing).
 /// Pinned by cgb-acid-hell (writes $55 to $FEA0, then $44 to $FEB8, and expects the alias);
@@ -224,7 +232,7 @@ fn read_unusable(gb: &Gb, addr: u16) -> u8
     match gb.config.model {
         Model::Dmg => 0x00,
         Model::Cgb => {
-            if gb.config.revision() >= 5 {
+            if gb.config.revision() >= 5 || gb.config.is_agb() {
                 let n = (addr as u8) & 0xF0;
                 n | (n >> 4)
             } else {
@@ -252,7 +260,10 @@ fn write_unusable(gb: &mut Gb, addr: u16, v: u8)
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
     ensures powered { gb.new.powered ≡ gb.old.powered }
 {
-    if gb.config.is_cgb() && gb.config.revision() < 5 && !gb.ppu.oam_write_blocked() {
+    // The Game Boy Advance family has no RAM there: writes are ignored (as `read_unusable`).
+    if gb.config.is_cgb() && !gb.config.is_agb() && gb.config.revision() < 5
+        && !gb.ppu.oam_write_blocked()
+    {
         set_byte(&mut gb.fea0, unusable_index(addr), v);
     }
 }
@@ -314,6 +325,10 @@ fn read_cgb(gb: &Gb, addr: u16) -> u8
         0xFF4C => if cgb { gb.key0 } else { 0xFF },
         0xFF4D => if cgb { speed::read_key1(gb) } else { 0xFF },
         0xFF55 => if cgb { gb.hdma.ff55 } else { 0xFF },
+        // RP: bits 2-5 read 1, and so does bit 1 (read data: no light seen). The same on the
+        // Game Boy Advance family, which has no infrared port (Pan Docs "CGB Registers", FF56;
+        // gbc-hw-tests memory/misc_rw_registers_gbc_mode, Game Boy Advance SP dump: every value
+        // reads back (v & $C1) | $3E). r717: `data | 0x3E`.
         0xFF56 => if cgb { (gb.rp & 0xC1) | 0x3E } else { 0xFF },
         0xFF70 => if cgb { 0xF8 | gb.svbk } else { 0xFF },
         _ => read_upper(gb, addr),
@@ -360,8 +375,13 @@ pub fn write_plain(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.videoabs.video out.new.video ≡ specs.busmachine.write_picture specs.machineabs.picture (specs.machineabs.gb gb.old) addr (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.busmachine.io_sent (specs.machineabs.gb gb.old) addr v) }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     if addr < 0x8000 {
         gb.cart.write(addr, v);
@@ -400,8 +420,13 @@ fn write_io(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.videoabs.video out.new.video ≡ specs.busmachine.write_picture specs.machineabs.picture (specs.machineabs.gb gb.old) addr (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.busmachine.io_sent (specs.machineabs.gb gb.old) addr v) }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     match addr {
         0xFF00 => joypad::write(gb, v),
@@ -501,7 +526,8 @@ fn write_latch(gb: &mut Gb, addr: u16, v: u8)
 fn write_irq_register(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
     ensures {
         (specs.abs.timer gb.new.timer
-            ≡ specs.irq.written_timer (specs.abs.timer gb.old.timer) gb.old.double_speed addr v)
+            ≡ specs.irq.written_timer (specs.abs.timer gb.old.timer) gb.old.double_speed
+            (specs.machineabs.is_agb gb.old.config) addr v)
         × (specs.consoleabs.serial gb.new.serial
             ≡ specs.irq.written_serial (specs.consoleabs.serial gb.old.serial)
                 gb.old.double_speed addr)
@@ -515,15 +541,21 @@ fn write_irq_register(gb: &mut Gb, addr: u16, v: u8, out: &mut Output)
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.videoabs.video out.new.video ≡ specs.busmachine.write_picture specs.machineabs.picture (specs.machineabs.gb gb.old) addr (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     match addr {
         0xFF04 => write_div(gb),
         0xFF05 => gb.timer.write_tima(v),
         0xFF06 => gb.timer.write_tma(v),
         0xFF07 => {
-            let agb = false;
+            // The Game Boy Advance family's TAC write quirk (timer.rt `write_tac`).
+            let agb = gb.config.is_agb();
             if gb.timer.write_tac(v, agb) {
                 gb.iflag = gb.iflag | 0x04;
             }
@@ -580,8 +612,13 @@ fn write_if(gb: &mut Gb, v: u8, out: &mut Output)
     }
     ensures keeps_cart { gb.new.cart ≡ gb.old.cart }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.videoabs.video out.new.video ≡ specs.busmachine.write_if_picture specs.machineabs.picture (specs.machineabs.gb gb.old) (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     let ahead: u32 = if gb.double_speed { 2 } else { 1 };
     crate::clock::latch_serial(gb, ahead);

@@ -212,17 +212,23 @@ def run (evs : Array Event) (l : Limits) (fuel : Nat) (gb : Gb P A) (d : Dumper)
     let at_b := boundary gb
     if !gb.powered then d := d.skip_to gb.counters.ticks
     else if at_b && !dispatch_due gb then d := d.sample gb last_frame
+    let resets := gb.counters.resets
     if at_b || !gb.powered then
       let (g, s) := apply_events evs gb st
       gb := g
       st := s
+    -- `main.rt` `forget_picture`: after a power cycle the last completed frame is all 0 and the
+    -- frame buffer (carried over the cut by `PpuPort.carry_output`) holds the blank colour
+    if gb.counters.resets != resets || !gb.powered then
+      last_frame := Array.replicate (160 * 144) 0
+      gb := { gb with ppu := DmaPpu.paint gb.ppu (if gb.config.is_cgb then 0x7FFF else 0) }
     if should_stop l gb at_b then break
     let (g, o) := Machine.cycle gb st.input
     gb := g
     serial := serial ++ o.serial.toArray
     if gb.counters.frames != frames then
       frames := gb.counters.frames
-      if !d.headless then last_frame := MachinePpu.frame gb.ppu
+      if !d.headless && gb.powered then last_frame := MachinePpu.frame gb.ppu
   return (gb, d.finish gb last_frame, serial.toList)
 
 /-! ## Command line -/
@@ -284,15 +290,15 @@ completed run (0), 2 for a bad invocation. -/
 def main (args : List String) : IO UInt32 := do
   let .ok o := parseArgs args {} | do IO.eprintln "ratboy-machine: bad options"; return 2
   if o.rom == "" || o.dump == "" then
-    IO.eprintln "usage: ratboy-machine ROM [--boot F] [--model dmg|cgb] [--poweron F] [--movie F] [--ticks N|--frames N|--cycles N] [--dump-every T] [--headless] --dump FILE"
+    IO.eprintln "usage: ratboy-machine ROM [--boot F] [--model dmg|cgb|agb] [--poweron F] [--movie F] [--ticks N|--frames N|--cycles N] [--dump-every T] [--headless] --dump FILE"
     return 2
   let rom ← IO.FS.readBinFile o.rom
   let cgbFlag : UInt8 := if rom.size > 0x143 then rom.get! 0x143 else 0
   let some model := (match o.model with
       | "dmg" => some Model.Dmg
-      | "cgb" => some Model.Cgb
+      | "cgb" | "agb" => some Model.Cgb
       | "" => some (if cgbFlag &&& 0x80 != 0 then Model.Cgb else Model.Dmg)
-      | _ => none) | do IO.eprintln "ratboy-machine: --model must be dmg or cgb"; return 2
+      | _ => none) | do IO.eprintln "ratboy-machine: --model must be dmg, cgb or agb"; return 2
   let .ok cart := Cart.Cart.new rom | do IO.eprintln "ratboy-machine: bad ROM"; return 2
   let boot ← readOpt o.boot
   let initFile ← readOpt o.poweron
@@ -304,7 +310,7 @@ def main (args : List String) : IO UInt32 := do
     | do IO.eprintln "ratboy-machine: bad movie"; return 2
   let l := if o.limits.ticks.isNone then { o.limits with ticks := len } else o.limits
   let l := if l.cycles.isNone && l.frames.isNone && l.ticks.isNone then { l with frames := some 600 } else l
-  let gb : Gb P A := Machine.power_on cart boot init { model := model }
+  let gb : Gb P A := Machine.power_on cart boot init { model := model, agb := o.model == "agb" }
   let some at_ := parseList o.dump_at | do IO.eprintln "ratboy-machine: bad --dump-at list"; return 2
   let d : Dumper := { headless := o.headless, every := o.every, next_sample := o.every, at_ := at_,
                       dir := o.dump_dir }

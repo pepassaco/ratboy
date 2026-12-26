@@ -173,6 +173,55 @@ pub fn run(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: Sto
             × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc → (gb.old.powered ≡ false → input.power ≡ false) →
+            specs.videoabs.video out.new.video ≡ specs.qrun.run_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (λ g. g) out.old.want_audio
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.qabs.qall q.old) (specs.machineabs.gb gb.old) out.old.serial (specs.videoabs.video out.old.video)
+    }
+    // With sound wanted (`slow_run`), one entry after each powered M-cycle; else none.
+    ensures audio {
+        specs.cartabs.hardware gb.old.cart.mbc → (gb.old.powered ≡ false → input.power ≡ false) →
+            out.old.want_audio ≡ true →
+            specs.qabs.heard out.new.audio ≡ specs.qrun.slow_audio specs.machineabs.port specs.machineabs.timing
+                specs.machineabs.apu_ops (λ g. g)
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.machineabs.gb gb.old) out.old.serial (specs.qabs.heard out.old.audio)
+    }
+    ensures rise_audio {
+        specs.cartabs.hardware gb.old.cart.mbc → gb.old.powered ≡ false → input.power ≡ true →
+            out.old.want_audio ≡ true →
+            (p : specs.ppustate.PpuState) × (a : specs.apustate.ApuCore) ×
+            (specs.qabs.heard out.new.audio ≡ specs.qrun.slow_audio specs.machineabs.port specs.machineabs.timing
+                specs.machineabs.apu_ops (λ g. specs.power.power_up g p a)
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.machineabs.gb gb.old) out.old.serial (specs.qabs.heard out.old.audio))
+            × ((specs.qrun.run specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops
+                (λ g. specs.power.power_up g p a) out.old.want_audio
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.qabs.qall q.old) (specs.machineabs.gb gb.old) out.old.serial)
+            ≡ record { h = specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new); serial = out.new.serial; })
+    }
+    ensures audio_quiet { out.old.want_audio ≡ false → out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
+    ensures rise_picture {
+        specs.cartabs.hardware gb.old.cart.mbc → gb.old.powered ≡ false → input.power ≡ true →
+            (p : specs.ppustate.PpuState) × (a : specs.apustate.ApuCore) ×
+            ((specs.qrun.run specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (λ g. specs.power.power_up g p a) out.old.want_audio
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.qabs.qall q.old) (specs.machineabs.gb gb.old) out.old.serial)
+            ≡ record { h = specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new); serial = out.new.serial; })
+            × (specs.cartabs.hardware gb.new.cart.mbc)
+            × (specs.videoabs.video out.new.video ≡ specs.qrun.run_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (λ g. specs.power.power_up g p a) out.old.want_audio
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.qabs.qall q.old) (specs.machineabs.gb gb.old) out.old.serial (specs.videoabs.video out.old.video))
+    }
 {
     if !supported(gb, out) {
         slow_run(gb, input, out, stop);
@@ -226,6 +275,54 @@ fn slow_run(gb: &mut Gb, input: Input, out: &mut Output, stop: Stop)
             × (specs.cartabs.hardware gb.new.cart.mbc)
     }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc → (gb.old.powered ≡ false → input.power ≡ false) →
+            specs.videoabs.video out.new.video ≡ specs.qrun.slow_run_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (λ g. g)
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.machineabs.gb gb.old) out.old.serial (specs.videoabs.video out.old.video)
+    }
+    ensures audio {
+        specs.cartabs.hardware gb.old.cart.mbc → (gb.old.powered ≡ false → input.power ≡ false) →
+            out.old.want_audio ≡ true →
+            specs.qabs.heard out.new.audio ≡ specs.qrun.slow_audio specs.machineabs.port specs.machineabs.timing
+                specs.machineabs.apu_ops (λ g. g)
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.machineabs.gb gb.old) out.old.serial (specs.qabs.heard out.old.audio)
+    }
+    ensures rise_audio {
+        specs.cartabs.hardware gb.old.cart.mbc → gb.old.powered ≡ false → input.power ≡ true →
+            out.old.want_audio ≡ true →
+            (p : specs.ppustate.PpuState) × (a : specs.apustate.ApuCore) ×
+            (specs.qabs.heard out.new.audio ≡ specs.qrun.slow_audio specs.machineabs.port specs.machineabs.timing
+                specs.machineabs.apu_ops (λ g. specs.power.power_up g p a)
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.machineabs.gb gb.old) out.old.serial (specs.qabs.heard out.old.audio))
+            × ((specs.qrun.slow_run specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops
+                (λ g. specs.power.power_up g p a)
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.machineabs.gb gb.old) out.old.serial)
+            ≡ record { gb = specs.machineabs.gb gb.new; serial = out.new.serial; })
+    }
+    ensures audio_quiet { out.old.want_audio ≡ false → out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
+    ensures rise_picture {
+        specs.cartabs.hardware gb.old.cart.mbc → gb.old.powered ≡ false → input.power ≡ true →
+            (p : specs.ppustate.PpuState) × (a : specs.apustate.ApuCore) ×
+            ((specs.qrun.slow_run specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (λ g. specs.power.power_up g p a)
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.machineabs.gb gb.old) out.old.serial)
+            ≡ record { gb = specs.machineabs.gb gb.new; serial = out.new.serial; })
+            × (specs.cartabs.hardware gb.new.cart.mbc)
+            × (specs.videoabs.video out.new.video ≡ specs.qrun.slow_run_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (λ g. specs.power.power_up g p a)
+                (specs.qrun.run_in input.buttons input.power out.old.want_video (specs.qabs.qstop stop)
+                    gb.old.counters.frames (length out.old.serial))
+                (specs.machineabs.gb gb.old) out.old.serial (specs.videoabs.video out.old.video))
+    }
 {
     let frame0 = gb.counters.frames;
     let serial0 = out.serial.len();
@@ -307,6 +404,12 @@ fn catch_up(q: &mut Quick, gb: &mut Gb, out: &mut Output)
     ensures video { out.new.want_video ≡ out.old.want_video }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.qstep.catch_up_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.picture out.old.want_video (specs.qabs.qall q.old) (specs.machineabs.gb gb.old) (specs.videoabs.video out.old.video)
+    }
 {
     q.stats.events = q.stats.events.wrapping_add(1);
     q.if_valid = false;
@@ -326,6 +429,12 @@ fn settle(q: &mut Quick, gb: &mut Gb, out: &mut Output)
     ensures video { out.new.want_video ≡ out.old.want_video }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.qstep.settle_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.picture out.old.want_video (specs.qabs.qall q.old) (specs.machineabs.gb gb.old) (specs.videoabs.video out.old.video)
+    }
 {
     behind::sync(q, gb, out);
     behind::cart_sync(q, gb);
@@ -413,6 +522,33 @@ fn step(q: &mut Quick, gb: &mut Gb, input: Input, out: &mut Output, stop: &Stop)
     }
     ensures line { gb.new.powered ≡ input.power }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc → (gb.old.powered ≡ false → input.power ≡ false) →
+            specs.videoabs.video out.new.video ≡ specs.qrun.step_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (λ g. g) out.old.want_video
+                (specs.qabs.qall q.old) (specs.machineabs.gb gb.old) input.buttons input.power (specs.qabs.qstop stop.now)
+                (specs.videoabs.video out.old.video)
+    }
+    // The quick paths capture no sound: they run only when none is wanted (`supported`).
+    ensures audio_quiet { out.old.want_audio ≡ false → out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
+    ensures rise_picture {
+        specs.cartabs.hardware gb.old.cart.mbc → gb.old.powered ≡ false → input.power ≡ true →
+            (p : specs.ppustate.PpuState) × (a : specs.apustate.ApuCore) ×
+            ((specs.qrun.step specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops
+                (λ g. specs.power.power_up g p a) out.old.want_video (specs.qabs.qall q.old)
+                (specs.machineabs.gb gb.old) input.buttons input.power (specs.qabs.qstop stop.now)).h
+            ≡ specs.qstep.both (specs.qabs.qall q.new) (specs.machineabs.gb gb.new))
+            × (out.new.serial ≡ specs.busmachine.sent_after out.old.serial
+                (specs.qrun.step specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops
+                    (λ g. specs.power.power_up g p a) out.old.want_video (specs.qabs.qall q.old)
+                    (specs.machineabs.gb gb.old) input.buttons input.power
+                    (specs.qabs.qstop stop.now)).sent)
+            × (specs.cartabs.hardware gb.new.cart.mbc)
+            × (specs.videoabs.video out.new.video ≡ specs.qrun.step_picture specs.machineabs.port specs.machineabs.timing
+                specs.machineabs.apu_ops specs.machineabs.picture (λ g. specs.power.power_up g p a) out.old.want_video
+                (specs.qabs.qall q.old) (specs.machineabs.gb gb.old) input.buttons input.power (specs.qabs.qstop stop.now)
+                (specs.videoabs.video out.old.video))
+    }
 {
     if input.power && gb.powered && gb.dma.running && plain_but_dma(gb, input) && dma_cycle(gb) {
         q.stats.quick = q.stats.quick.wrapping_add(1);
@@ -487,6 +623,12 @@ fn behind_cycle(q: &mut Quick, gb: &mut Gb, out: &mut Output)
                 (specs.qrun.behind_sent specs.machineabs.port specs.machineabs.timing out.old.want_video
                     (specs.qabs.qall q.old) (specs.machineabs.gb gb.old))
     }
+    ensures audio { out.old.want_audio ≡ false → out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.qstep.behind_cycle_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture out.old.want_video (specs.qabs.qall q.old) (specs.machineabs.gb gb.old) (specs.videoabs.video out.old.video)
+    }
 {
     behind_flush(q, gb, out);
     // Only a write can switch banks (cartridge registers, SVBK, FF50).
@@ -520,6 +662,12 @@ fn behind_flush(q: &mut Quick, gb: &mut Gb, out: &mut Output)
     ensures video { out.new.want_video ≡ out.old.want_video }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.qstep.caught_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.picture out.old.want_video (specs.qabs.qall q.old) (specs.machineabs.gb gb.old) (specs.videoabs.video out.old.video)
+    }
 {
     q.if_valid = false;
     behind::sync(q, gb, out);
@@ -545,6 +693,12 @@ fn behind_finish(q: &mut Quick, gb: &mut Gb, out: &mut Output, held: bool, wrote
     ensures video { out.new.want_video ≡ out.old.want_video }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.old.want_audio ≡ false → out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.qstep.caught_up_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.picture out.old.want_video held (specs.qstep.both (specs.qabs.qall q.old) (specs.qstep.ticked_m (specs.machineabs.gb gb.old))) (specs.videoabs.video out.old.video)
+    }
 {
     gb.counters.ticks = gb.counters.ticks.wrapping_add(m_ticks(gb));
     catch_if_changed(q, gb, out, held);
@@ -564,6 +718,12 @@ fn catch_if_changed(q: &mut Quick, gb: &mut Gb, out: &mut Output, held: bool)
     ensures video { out.new.want_video ≡ out.old.want_video }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.qstep.caught_up_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.picture out.old.want_video held (specs.qstep.both (specs.qabs.qall q.old) (specs.machineabs.gb gb.old)) (specs.videoabs.video out.old.video)
+    }
 {
     if clock::held(gb) != held {
         behind::sync(q, gb, out);
@@ -602,6 +762,12 @@ fn behind_serve(q: &mut Quick, gb: &mut Gb, out: &mut Output)
     ensures video { out.new.want_video ≡ out.old.want_video }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.old.want_audio ≡ false → out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.qstep.served_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture out.old.want_video (specs.qstep.both (specs.qabs.qall q.old) (specs.machineabs.gb gb.old)) (specs.videoabs.video out.old.video)
+    }
 {
     behind::apu_flush(q, gb);
     clock::m_cycle_hdma(gb, out);

@@ -21,3 +21,4 @@ import RatboyModel.Timer.Link
 #print axioms Ratboy.Timer.write_tma_abs
 #print axioms Ratboy.Timer.read_tac_abs
 #print axioms Ratboy.Timer.write_tac_abs
+#print axioms Ratboy.Timer.agb_tick_abs

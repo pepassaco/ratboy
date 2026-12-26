@@ -16,6 +16,7 @@ import RatboyCheck.MachineDump
 import RatboyCheck.AxiomsMachine
 import RatboyCheck.AxiomsQuick
 import RatboyCheck.AxiomsQuickLib
+import RatboyCheck.AxiomsQuickBlocks
 import RatboyCheck.AxiomsBlockLink
 import RatboyCheck.AxiomsBehindSync
 import RatboyCheck.AxiomsPpuPort

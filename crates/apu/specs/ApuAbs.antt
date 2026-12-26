@@ -40,7 +40,7 @@ sweep s = record { cd = s.cd; shadow = s.shadow; nr0 = s.nr0; neg = s.neg }
 
 abbrev pub core : Gsr → ApuCore
 core g = record {
-  cgb = g.cgb; double_speed = g.double_speed; lu_odd = g.lu_odd; dot_phase = g.dot_phase;
+  cgb = g.cgb; agb = g.agb; double_speed = g.double_speed; lu_odd = g.lu_odd; dot_phase = g.dot_phase;
   skip = g.skip; clk = g.cc; enabled = g.enabled; regs = g.regs; ch1 = square g.ch1;
   ch2 = square g.ch2; sweep = sweep g.sweep; ch3 = wave g.ch3; ch4 = noise g.ch4;
 }
@@ -57,6 +57,15 @@ is_cgb ApuModel.CgbB = true
 is_cgb ApuModel.CgbC = true
 is_cgb ApuModel.CgbD = true
 is_cgb ApuModel.CgbE = true
+is_cgb ApuModel.Agb = true
+
+abbrev pub is_agb : ApuModel → Bool
+is_agb ApuModel.Dmg = false
+is_agb ApuModel.CgbB = false
+is_agb ApuModel.CgbC = false
+is_agb ApuModel.CgbD = false
+is_agb ApuModel.CgbE = false
+is_agb ApuModel.Agb = true
 
 -- A reader's answer and the offset after it, as `specs/ApuFlat.antt` gives them (the offset after a
 -- failed read is not specified: the reader is dropped).

@@ -45,5 +45,6 @@ pub use Rattle.apu.specs.ApuAbs as apuabs
 pub use Rattle.apu.specs.ApuGsr as apugsr
 pub use Rattle.ppu.specs.PpuAbs as ppuabs
 pub use Rattle.ppu.specs.PpuPort as ppuport
+pub use Rattle.ppu.specs.PpuVideoAbs as videoabs
 pub use Rattle.ppu.specs.PpuState as ppustate
 pub use Rattle.apu.specs.ApuState as apustate

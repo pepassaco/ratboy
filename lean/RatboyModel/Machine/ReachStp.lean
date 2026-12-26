@@ -636,11 +636,11 @@ theorem cpy_cycle (g : Gb P A) (i : Input) (s : StopOk g) (c : CopyOk g) :
 
 theorem stp_power_on (cart : Cart.Cart) (boot : ByteArray) (init : InitData) (config : PowerOn) :
     StopOk (Machine.power_on cart boot init config : Gb P A) :=
-  (fresh_both cart (prepare_boot boot) init config {}).1
+  (fresh_both cart (prepare_boot boot config) init config {}).1
 
 theorem cpy_power_on (cart : Cart.Cart) (boot : ByteArray) (init : InitData) (config : PowerOn) :
     CopyOk (Machine.power_on cart boot init config : Gb P A) :=
-  (fresh_both cart (prepare_boot boot) init config {}).2
+  (fresh_both cart (prepare_boot boot config) init config {}).2
 
 #print axioms cycle_both
 #print axioms stp_power_on

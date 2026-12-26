@@ -18,13 +18,14 @@ equal byte for byte.
 
 Runs on Windows (the Lean executable) with the Rattle build in WSL. The sandbox has no Lean.
 """
+import hashlib
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 
-from harness import REQUIRE_ROMS, ROOT, ROMS
+from harness import REQUIRE_ROMS, ROOT, ROMS, assemble, rom as make_rom
 
 TICKS = int(os.environ.get("RATBOY_LEAN_MACHINE_TICKS", "1404480"))
 EVERY = int(os.environ.get("RATBOY_LEAN_MACHINE_EVERY", "70224"))
@@ -33,7 +34,7 @@ ALL = os.environ.get("RATBOY_LEAN_MACHINE_ALL") == "1"
 SUITES = "game-boy-test-roms"
 
 # (path under the suites, model). One of each kind: CPU, timer, interrupts, OAM DMA, PPU timing,
-# HDMA, speed switch, sound, both models.
+# HDMA, speed switch, sound, every console.
 SAMPLE = [
     ("blargg/cpu_instrs/individual/06-ld r,r.gb", "cgb"),
     ("blargg/instr_timing/instr_timing.gb", "dmg"),
@@ -43,6 +44,7 @@ SAMPLE = [
     ("mooneye-test-suite/acceptance/ppu/intr_2_0_timing.gb", "dmg"),
     ("gambatte/div/start_inc_1_cgb04c_out1E.gbc", "cgb"),
     ("gambatte/dma/dma_dst_wrap_1_cgb04c_out1.gbc", "cgb"),
+    ("mooneye-test-suite/misc/boot_div-A.gb", "agb"),
 ]
 MORE = [
     ("blargg/cpu_instrs/individual/01-special.gb", "cgb"),
@@ -155,6 +157,36 @@ class LeanMachine(unittest.TestCase):
     def test_roms_picture(self):
         """The same with the last completed frame's hash."""
         self.roms(True)
+
+    def test_power_cycle_picture(self):
+        """A movie with power cycles (one with an off time of some frames, one instant), with
+        pictures: after a cut no frame from before it may come back. Synthetic ROM, boot ROM and
+        movie: the boot ROM waits with the LCD off, then shows a plain non-blank background."""
+        frame = 140448
+        length = 27 * frame
+        for model, size, palette in (
+                ("cgb", 0x900, "ld a,$80\nldh ($68),a\nld a,$1f\nldh ($69),a\nxor a\nldh ($69),a\n"),
+                ("dmg", 0x100, "ld a,$ff\nldh ($47),a\n")):
+            with self.subTest(model=model), tempfile.TemporaryDirectory() as tmp:
+                boot = bytearray(size)
+                code = assemble("ld sp,$fffe\nld bc,$1800\nd: dec bc\nld a,b\nor c\njr nz,d\n"
+                                + palette + "ld a,$91\nldh ($40),a\nhang: jr hang", 0)[0]
+                boot[:len(code)] = code
+                image = make_rom("hang: jr hang", cgb=0x80 if model == "cgb" else 0)
+                movie = ("rbm 1\nmodel %s\nboot_rom yes\nrom_sha256 %s\nstart power-on\nlength %d\n"
+                         "p %d 0\np %d 1\np %d 0\np %d 1\n"
+                         % (model, hashlib.sha256(image).hexdigest(), length,
+                            10 * frame, 13 * frame + 1000, 20 * frame, 20 * frame))
+                paths = {n: os.path.join(tmp, n) for n in ("t.gb", "b.bin", "m.rbm")}
+                for name, data in (("t.gb", image), ("b.bin", bytes(boot)), ("m.rbm", movie.encode())):
+                    with open(paths[name], "wb") as f:
+                        f.write(data)
+                common = ["--model", model, "--ticks", str(length), "--dump-every", str(frame // 4)]
+                self.compare(paths["t.gb"],
+                             ["run", self.path(paths["t.gb"]), "--reference", "--boot",
+                              self.path(paths["b.bin"]), "--movie", self.path(paths["m.rbm"])] + common,
+                             ["--boot", paths["b.bin"], "--movie", paths["m.rbm"]] + common,
+                             "power cycle " + model, timeout=600)
 
     def test_movie(self):
         spec = os.environ.get("RATBOY_LEAN_MACHINE_MOVIE")

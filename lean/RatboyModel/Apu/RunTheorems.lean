@@ -144,7 +144,7 @@ theorem Gsr.WF_step_sweep {g : Gsr} (w : g.WF) : g.step_sweep.WF := by
       ({ h with sweep := s, ch1 := h.ch1.set_freq f } : Gsr).WF :=
     fun h f s wh hf => ⟨period_pos_of_bit f hf, wh.2⟩
   have w1 : ({ g with sweep := { g.sweep with cd := (due g.sweep.cd).1 } } : Gsr).WF := w
-  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
+  obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
   unfold Gsr.step_sweep
   dsimp only
   split
@@ -276,7 +276,7 @@ theorem Gsr.tick_tick (g : Gsr) (hp : g.dot_phase = true) (hs : g.skip = 0) : g.
   rw [hp, hs] at d
   rw [hs]
   generalize g.step = t at d ⊢
-  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := t
+  obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := t
   obtain ⟨d1, d2⟩ := d
   dsimp only at d1 d2
   subst d1 d2

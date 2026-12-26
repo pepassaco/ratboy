@@ -15,7 +15,8 @@ def model_of (m : UInt8) : ApuModel :=
   | 1 => .CgbB
   | 2 => .CgbC
   | 3 => .CgbD
-  | _ => .CgbE
+  | 4 => .CgbE
+  | _ => .Agb
 
 def hex (s : String) (b : UInt8) : String :=
   (s.push (hexDigit (b.toNat / 16))).push (hexDigit (b.toNat % 16))

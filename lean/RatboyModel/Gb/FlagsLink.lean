@@ -578,7 +578,7 @@ theorem write_timer_regs_abs (h : BusHooks P A) (gb : Gb P A) (v : UInt8) (out :
     ∀ addr : UInt16, addr = 0xFF04 ∨ addr = 0xFF05 ∨ addr = 0xFF06 ∨ addr = 0xFF07 →
       let r := (write_io_low h gb addr v out).1
       absTimer r.timer =
-        GbIrq.written_timer (absTimer gb.timer) gb.double_speed addr.toNat v.toNat ∧
+        GbIrq.written_timer (absTimer gb.timer) gb.double_speed gb.config.is_agb addr.toNat v.toNat ∧
       absSerial r.serial =
         GbIrq.written_serial (absSerial gb.serial) gb.double_speed addr.toNat ∧
       r.iflag.toNat =
@@ -598,9 +598,9 @@ theorem write_timer_regs_abs (h : BusHooks P A) (gb : Gb P A) (v : UInt8) (out :
     rw [request_if, irq]; rfl
   · exact ⟨Ratboy.Timer.write_tima_abs gb.timer v, rfl, rfl, rfl⟩
   · exact ⟨Ratboy.Timer.write_tma_abs gb.timer v, rfl, rfl, rfl⟩
-  · have w := Ratboy.Timer.write_tac_abs gb.timer v false
+  · have w := Ratboy.Timer.write_tac_abs gb.timer v gb.config.is_agb
     refine ⟨w.1, rfl, ?_, rfl⟩
-    show (if (gb.timer.write_tac v false).2 = true then gb.iflag ||| 0x04 else gb.iflag).toNat = _
+    show (if (gb.timer.write_tac v gb.config.is_agb).2 = true then gb.iflag ||| 0x04 else gb.iflag).toNat = _
     rw [request_if, w.2]; rfl
 
 /-- $FF0F, the whole of `write_if`, whatever the PPU asks, as long as taking its requests leaves
@@ -665,15 +665,15 @@ theorem read_high_abs (gb : Gb P A) :
   · rfl
 
 /-- `Irqs.write` of `Gb/Irq.lean` (normal speed, no serial port). -/
-theorem irqs_write_abs (s : Irqs) (v : UInt8) :
+theorem irqs_write_abs (s : Irqs) (v : UInt8) (agb : Bool) :
     ∀ addr : UInt16, addr = 0xFF04 ∨ addr = 0xFF05 ∨ addr = 0xFF06 ∨ addr = 0xFF07 ∨
         addr = 0xFF0F ∨ addr = 0xFFFF →
-      absTimer (s.write addr v).timer =
-        GbIrq.written_timer (absTimer s.timer) false addr.toNat v.toNat ∧
-      (s.write addr v).iflag.toNat =
+      absTimer (s.write addr v agb).timer =
+        GbIrq.written_timer (absTimer s.timer) false agb addr.toNat v.toNat ∧
+      (s.write addr v agb).iflag.toNat =
         (if addr = 0xFF0F then GbIrq.write_if_value v.toNat
           else GbIrq.written_if s.iflag.toNat (absTimer s.timer) addr.toNat v.toNat) ∧
-      (s.write addr v).ie.toNat = GbIrq.written_ie s.ie.toNat addr.toNat v.toNat := by
+      (s.write addr v agb).ie.toNat = GbIrq.written_ie s.ie.toNat addr.toNat v.toNat := by
   have req : ∀ (x : Irqs) (b : Bool),
       (x.request b 0x04).iflag.toNat = GbIrq.request x.iflag.toNat b 4 ∧
       (x.request b 0x04).ie = x.ie ∧ (x.request b 0x04).timer = x.timer :=
@@ -693,8 +693,8 @@ theorem irqs_write_abs (s : Irqs) (v : UInt8) :
     rw [irq]; rfl
   · exact ⟨Ratboy.Timer.write_tima_abs s.timer v, rfl, rfl⟩
   · exact ⟨Ratboy.Timer.write_tma_abs s.timer v, rfl, rfl⟩
-  · have w := Ratboy.Timer.write_tac_abs s.timer v false
-    have r := req { s with timer := (s.timer.write_tac v false).1 } (s.timer.write_tac v false).2
+  · have w := Ratboy.Timer.write_tac_abs s.timer v agb
+    have r := req { s with timer := (s.timer.write_tac v agb).1 } (s.timer.write_tac v agb).2
     refine ⟨(congrArg absTimer r.2.2).trans w.1, ?_, congrArg UInt8.toNat r.2.1⟩
     refine r.1.trans ?_
     rw [w.2]; rfl

@@ -10,6 +10,9 @@ from Rattle.quick.crate.given use selftest-left_out-given, selftest-by_cycles-gi
 from Rattle.quick.crate.given use timer-run-given
 from Rattle.gb.specs.GbMachineAbs use gb as mgb, port as mport, timing as mtiming
 from Rattle.quick.specs.QuickSync use ppu_dots as sync_dots
+from Rattle.quick.specs.QuickSync use ppu_dots_picture as sync_dots_picture
+from Rattle.gb.specs.GbMachineAbs use picture as mpicture
+from Rattle.ppu.specs.PpuVideoAbs use video as vabs
 from Rattle.quick.crate.given use run-given, slow_run-given
 from Rattle.quick.specs.QuickTimer use done, run_loop
 from Rattle.gb.specs.GbAbs use timer
@@ -17,7 +20,10 @@ from Rattle.gb.specs.GbConsoleAbs use serial as console_serial
 from Rattle.quick.specs.QuickBehind use cart_ticks, serial_run
 from Rattle.cart.specs.CartAbs use cart, hardware
 from Rattle.quick.crate.given use quick_run-given
-from Rattle.quick.specs.QuickRun use sloop, rloop, run_in
+from Rattle.quick.specs.QuickRun use sloop, rloop, run_in, sloop_audio
+from Rattle.quick.specs.QuickRun use sloop_picture, rloop_picture
+from Rattle.quick.specs.QuickAbs use heard
+from std.Bool use true, false
 from Rattle.quick.specs.QuickStep use both
 from native.List use length as list_length
 from Rattle.quick.specs.QuickRun use qloop, run_cx, run_limit, quick_run as qrun_spec
@@ -51,9 +57,15 @@ behind-ppu_dots = record {
       × (now.out.old.want_video ≡ now.args.out.old.want_video)
       × (now.gb.old.powered ≡ now.args.gb.old.powered)
       × (now.out.old.serial ≡ now.args.out.old.serial)
+      × (now.out.old.audio ≡ now.args.out.old.audio)
+      × (now.out.old.want_audio ≡ now.args.out.old.want_audio)
       × ((f : ℕ) × ((now.left ≤ f)
           × (sync_dots f mport mtiming now.args.out.old.want_video now.left (mgb now.gb.old)
-              ≡ sync_dots now.args.n mport mtiming now.args.out.old.want_video now.args.n (mgb now.args.gb.old))));
+              ≡ sync_dots now.args.n mport mtiming now.args.out.old.want_video now.args.n (mgb now.args.gb.old))
+          × (sync_dots_picture f mport mtiming mpicture now.args.out.old.want_video now.left (mgb now.gb.old)
+                (vabs now.out.old.video)
+              ≡ sync_dots_picture now.args.n mport mtiming mpicture now.args.out.old.want_video now.args.n
+                (mgb now.args.gb.old) (vabs now.args.out.old.video))));
   loop-left-measure = λ now. now.left;
 }
 
@@ -129,6 +141,22 @@ run = record {
       × (now.serial0 ≡ list_length now.args.out.old.serial)
       × (now.out.old.want_video ≡ now.args.out.old.want_video)
       × (now.gb.old.powered ≡ now.args.input.power)
+      -- The loop runs only with no sound wanted, and captures none.
+      × (now.args.out.old.want_audio ≡ false)
+      × (now.out.old.want_audio ≡ false)
+      × (now.out.old.audio ≡ now.args.out.old.audio)
+      -- The picture so far, then the rest of the loop's, is the specification's.
+      × (hardware now.args.gb.old.cart.mbc →
+          rloop_picture mport mtiming mapu mpicture (λ x. x)
+              (run_in now.args.input.buttons now.args.input.power now.args.out.old.want_video
+                  (qstop now.args.stop) now.args.gb.old.counters.frames (list_length now.args.out.old.serial))
+              (18446744073709551615 - now.guard) now.out.old.serial (both (qall now.q.old) (mgb now.gb.old))
+              (vabs now.out.old.video)
+            ≡ rloop_picture mport mtiming mapu mpicture (λ x. x)
+              (run_in now.args.input.buttons now.args.input.power now.args.out.old.want_video
+                  (qstop now.args.stop) now.args.gb.old.counters.frames (list_length now.args.out.old.serial))
+              18446744073709551615 now.out-initial.old.serial (both (qall now.q-initial.old) (mgb now.gb-initial.old))
+              (vabs now.out-initial.old.video))
       × (hardware now.args.gb.old.cart.mbc →
           (hardware now.gb.old.cart.mbc)
           × (rloop mport mtiming mapu (λ x. x)
@@ -153,6 +181,30 @@ slow_run = record {
       × (now.serial0 ≡ list_length now.args.out.old.serial)
       × (now.out.old.want_video ≡ now.args.out.old.want_video)
       × (now.gb.old.powered ≡ now.args.input.power)
+      × (now.out.old.want_audio ≡ now.args.out.old.want_audio)
+      × (now.args.out.old.want_audio ≡ false → now.out.old.audio ≡ now.args.out.old.audio)
+      -- The levels captured so far, then the rest of the loop's, are the specification's.
+      × (hardware now.args.gb.old.cart.mbc → now.args.out.old.want_audio ≡ true →
+          sloop_audio mport mtiming mapu (λ x. x)
+              (run_in now.args.input.buttons now.args.input.power now.args.out.old.want_video
+                  (qstop now.args.stop) now.args.gb.old.counters.frames (list_length now.args.out.old.serial))
+              (18446744073709551615 - now.guard) now.out.old.serial (mgb now.gb.old) (heard now.out.old.audio)
+            ≡ sloop_audio mport mtiming mapu (λ x. x)
+              (run_in now.args.input.buttons now.args.input.power now.args.out.old.want_video
+                  (qstop now.args.stop) now.args.gb.old.counters.frames (list_length now.args.out.old.serial))
+              18446744073709551615 now.out-initial.old.serial (mgb now.gb-initial.old)
+              (heard now.out-initial.old.audio))
+      -- The picture so far, then the rest of the loop's, is the specification's.
+      × (hardware now.args.gb.old.cart.mbc →
+          sloop_picture mport mtiming mapu mpicture (λ x. x)
+              (run_in now.args.input.buttons now.args.input.power now.args.out.old.want_video
+                  (qstop now.args.stop) now.args.gb.old.counters.frames (list_length now.args.out.old.serial))
+              (18446744073709551615 - now.guard) now.out.old.serial (mgb now.gb.old) (vabs now.out.old.video)
+            ≡ sloop_picture mport mtiming mapu mpicture (λ x. x)
+              (run_in now.args.input.buttons now.args.input.power now.args.out.old.want_video
+                  (qstop now.args.stop) now.args.gb.old.counters.frames (list_length now.args.out.old.serial))
+              18446744073709551615 now.out-initial.old.serial (mgb now.gb-initial.old)
+              (vabs now.out-initial.old.video))
       × (hardware now.args.gb.old.cart.mbc →
           (hardware now.gb.old.cart.mbc)
           × (sloop mport mtiming mapu (λ x. x)

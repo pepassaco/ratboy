@@ -14,9 +14,9 @@ open Ratboy.Quick.Behind (iter)
 def Apu.WF : Apu → Prop
   | .Gambatte g => g.WF
 
-theorem Apu.WF_power_on (cgb : Bool) : (Apu.power_on cgb).WF := Gsr.WF_power_on _ _
+theorem Apu.WF_power_on (cgb : Bool) : (Apu.power_on cgb).WF := Gsr.WF_power_on _ _ _
 theorem Apu.WF_with_model (m : ApuModel) (wave : Vector UInt8 16) : (Apu.with_model m wave).WF :=
-  Gsr.WF_power_on _ _
+  Gsr.WF_power_on _ _ _
 theorem Apu.WF_post_boot (cgb : Bool) : (Apu.post_boot cgb).WF := Gsr.WF_post_boot cgb
 theorem Apu.WF_boot_handover {a : Apu} (w : a.WF) : a.boot_handover.WF := by
   obtain ⟨g⟩ := a

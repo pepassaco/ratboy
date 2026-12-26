@@ -79,6 +79,35 @@ pub fn tac_bit(tac: u8) -> u16
     }
 }
 
+/// The Game Boy Advance family's extra TIMA tick on a TAC write that enables the timer, from TAC
+/// `old` to `new` with the system counter at `c`. With o and n the counter bits the old and the new
+/// select pick, the write ticks TIMA exactly once in total iff o && !n, except from select 01 to 10,
+/// where the select lines pass through 00 and it ticks iff o && !(n && bit 9), whether or not the
+/// timer was on before. A timer that was on already ticks on o && !n through the ordinary falling
+/// edge (`write_tac`), so the extra tick is: timer off before, that whole condition; on before,
+/// only 01 -> 10 with o && n && !bit 9. Pinned by gbc-hw-tests timers/tac_set_everything,
+/// tac_set_enabled and tac_set_disabled against the Game Boy Advance dump (real_gba.sav): every
+/// cell (one unit; the Game Boy Advance SP dump ticks on fewer pairs, and no Game Boy Player dump
+/// exists). The CGB has no such tick here (Pan Docs "Timer obscure behaviour": it varies between
+/// consoles). UNPINNED: in tac_set_disabled, 01 -> 10 with TIMA = $FF at counter 60, the hardware
+/// loses the ordinary bit-5 tick at counter 64, at the end of the overflow's reload M-cycle; this
+/// model counts it (TIMA reads $01, the dump $00). r717 ticks on every enabling write with o && !n
+/// (twice when the timer was on, and without an overflow).
+#[total]
+pub fn agb_tac_tick(old: u8, new: u8, c: u16) -> bool
+    ensures { result ≡ specs.timer.agb_tick old new c }
+{
+    let o = (c & tac_bit(old)) != 0;
+    let n = (c & tac_bit(new)) != 0;
+    let one_two = (old & 3) == 1 && (new & 3) == 2;
+    let c9 = (c & 0x200) != 0;
+    if (old & 4) == 0 {
+        o && (!n || (one_two && !c9))
+    } else {
+        o && one_two && n && !c9
+    }
+}
+
 /// The DIV-APU bit: "DIV bit 4 (bit 5 in double speed)" i.e. counter bit 12 / 13.
 /// https://gbdev.io/pandocs/Audio_details.html#div-apu
 #[total]
@@ -321,9 +350,10 @@ impl Timer {
     /// Only a changed value acts. With the timer enabled before: TIMA ticks now if the old selected
     /// bit is 1 and the new detector input (enable & new bit) is 0; an overflow still waiting for
     /// its reload (cycle A) requests the interrupt now and loses the reload; a pending cycle B
-    /// ends. With the timer enabled after, in Game Boy Player mode (`agb`): TIMA also ticks (no
-    /// overflow handling) if the old selected bit is 1 and the new one 0 (r717 "timer quirk").
-    /// Returns whether the timer interrupt was requested.
+    /// ends. On the Game Boy Advance family (`agb`), a write that enables the timer can tick TIMA
+    /// once more (`agb_tac_tick`), as an ordinary increment (an overflow reloads TMA and requests
+    /// the interrupt through the usual sequence). Returns whether the timer interrupt was
+    /// requested now.
     #[total]
     pub fn write_tac(&mut self, v: u8, agb: bool) -> bool
         ensures {
@@ -347,8 +377,8 @@ impl Timer {
                     irq = true;
                 }
             }
-            if (new_tac & 4) != 0 && agb && old_bit && !new_bit {
-                self.tima = self.tima.wrapping_add(1);
+            if (new_tac & 4) != 0 && agb && agb_tac_tick(self.tac, new_tac, c) {
+                self.increment();
             }
         }
         self.tac = new_tac;

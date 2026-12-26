@@ -114,6 +114,12 @@ pub fn sync(q: &mut Quick, gb: &mut Gb, out: &mut Output)
     }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
+    ensures picture {
+        specs.videoabs.video out.new.video ≡ specs.quicksync.sync_gb_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.picture out.old.want_video q.old.synced
+            (record (specs.machineabs.gb gb.old) { cart = (specs.machineabs.gb gb.new).cart }) (specs.videoabs.video out.old.video)
+    }
 {
     let now = gb.counters.ticks;
     if now == q.synced {
@@ -288,6 +294,11 @@ fn ppu_dots(q: &Quick, gb: &mut Gb, out: &mut Output, n: u64)
     ensures { out.new.want_video ≡ out.old.want_video }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
+    ensures picture {
+        specs.videoabs.video out.new.video ≡ specs.quicksync.ppu_dots_picture n specs.machineabs.port specs.machineabs.timing specs.machineabs.picture out.old.want_video n (specs.machineabs.gb gb.old) (specs.videoabs.video out.old.video)
+    }
 {
     let want = out.want_video;
     let mut left = n;
@@ -320,6 +331,11 @@ pub fn after_dot(gb: &mut Gb, out: &mut Output)
     ensures { out.new.want_video ≡ out.old.want_video }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
+    ensures picture {
+        specs.videoabs.video out.new.video ≡ specs.quicksync.after_dot_picture specs.machineabs.port specs.machineabs.picture (specs.machineabs.gb gb.old) out.old.want_video (specs.videoabs.video out.old.video)
+    }
 {
     // `blit` writes the picture only; the prover is told by putting the switch back.
     let want = out.want_video;

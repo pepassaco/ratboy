@@ -353,6 +353,7 @@ theorem sim_gsr (regs0 : List Nat) (h : regs0.length = 48) :
   rd sim_b
   rd sim_b
   rd sim_b
+  rd sim_b
   rd sim_u8
   rd sim_u16
   rd sim_b

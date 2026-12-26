@@ -100,7 +100,11 @@ jobs:
           RATBOY_RESULTS: ${{ runner.temp }}/results
         run: |
           set -o pipefail
-          python3 -B tools/test_parallel.py -p 'test_[!g]*.py' -v 2>&1 | tee "$RUNNER_TEMP/test.log"
+          rc=0
+          python3 -B tools/test_parallel.py -p 'test_[!g]*.py' -v 2>&1 | tee "$RUNNER_TEMP/test.log" || rc=1
+          # test_gbchw.py (real-hardware dumps, no boot ROM needed) is the one test_g* file that runs here.
+          python3 -B tools/test_parallel.py -p 'test_gbchw.py' -v 2>&1 | tee -a "$RUNNER_TEMP/test.log" || rc=1
+          exit $rc
       - name: Collect results and their diff against tests/expected
         if: always()
         run: |

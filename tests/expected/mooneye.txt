@@ -175,8 +175,13 @@ mooneye-test-suite/emulator-only/mbc5/rom_8Mb.gb:cgb
 mooneye-test-suite/emulator-only/mbc5/rom_8Mb.gb:dmg
 mooneye-test-suite/manual-only/sprite_priority.gb:cgb
 mooneye-test-suite/manual-only/sprite_priority.gb:dmg
+mooneye-test-suite/misc/bits/unused_hwio-C.gb:agb
 mooneye-test-suite/misc/bits/unused_hwio-C.gb:cgb
+mooneye-test-suite/misc/boot_div-A.gb:agb
 mooneye-test-suite/misc/boot_div-cgbABCDE.gb:cgb
+mooneye-test-suite/misc/boot_hwio-C.gb:agb
 mooneye-test-suite/misc/boot_hwio-C.gb:cgb
+mooneye-test-suite/misc/boot_regs-A.gb:agb
 mooneye-test-suite/misc/boot_regs-cgb.gb:cgb
+mooneye-test-suite/misc/ppu/vblank_stat_intr-C.gb:agb
 mooneye-test-suite/misc/ppu/vblank_stat_intr-C.gb:cgb

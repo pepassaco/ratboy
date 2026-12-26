@@ -15,7 +15,7 @@ hardware tests pin it; Pan Docs and gbctr explain. Timing inside an M-cycle: doc
 | $D000-$DFFF | WRAM bank SVBK (0 → 1; always 1 outside CGB mode) | same |
 | $E000-$FDFF | echo of $C000-$DDFF | same |
 | $FE00-$FE9F | PPU (OAM, blocking) | PPU |
-| $FEA0-$FEFF | $FF if OAM is blocked; DMG $00; CGB-C a RAM that ignores address bits 3-4 (24 bytes; cgb-acid-hell; r717 has 96 without the aliasing) | CGB only |
+| $FEA0-$FEFF | $FF if OAM is blocked; DMG $00; CGB-C a RAM that ignores address bits 3-4 (24 bytes; cgb-acid-hell; r717 has 96 without the aliasing); Game Boy Advance family: the high nibble of the address's low byte twice ($FEAx reads $AA), writes (and OAM DMA's writes there) ignored (Pan Docs "Memory Map"; gbc-hw-tests memory/oam_echo_ram_read*, Game Boy Advance dump) | CGB only |
 | $FF00 | P1 (`joypad.rt`) | select bits |
 | $FF01/$FF02 | SB/SC (`serial.rt`); SC bit 1 reads 1 outside CGB mode (mooneye `unused_hwio-C`) | |
 | $FF04-$FF07 | DIV/TIMA/TMA/TAC (`timer.rt`) | |
@@ -27,7 +27,7 @@ hardware tests pin it; Pan Docs and gbctr explain. Timing inside an M-cycle: doc
 | $FF4D | CGB mode: $7E \| speed<<7 \| armed; $FF otherwise (mooneye `boot_hwio-C`) | armed bit (CGB mode) |
 | $FF50 | $FF | unmap the boot ROM (r717: any value; `ff50_any_value`), latch DMG compatibility from KEY0 bit 2 |
 | $FF51-$FF55 | FF55 in CGB mode, else $FF (mooneye `unused_hwio-C`; r717 also in compatibility mode) | HDMA (`hdma.rt`), CGB mode only |
-| $FF56 | CGB mode: (RP & $C1) \| $3E, else $FF | RP (CGB mode) |
+| $FF56 | CGB mode: (RP & $C1) \| $3E, else $FF; bit 1 (read data) always reads 1, which is also the Game Boy Advance family's read (no infrared port: Pan Docs "CGB Registers"; gbc-hw-tests memory/misc_rw_registers_gbc_mode, Game Boy Advance SP dump). The CGB-D dump reads bit 1 = 0 after writes of $80-$BF; unmeasured on CGB-C | RP (CGB mode) |
 | $FF6B/$FF6C | PPU; $FF in DMG compatibility mode (mooneye `unused_hwio-C`; hidden by the console) | PPU |
 | $FF70 | CGB mode: $F8 \| SVBK as stored, else $FF | SVBK (CGB mode only) |
 | $FF72/$FF73 | CGB: as written | |
@@ -46,8 +46,24 @@ The counter, TAC bit selection, cycle A/B of an overflow, and r717's write rules
 a reload in cycle A and are ignored in cycle B; TMA writes in cycle B reach TIMA; a DIV write ticks
 TIMA if the selected bit is 1, and requests a pending overflow's interrupt at once; a TAC change
 with the timer on ticks TIMA when the old bit is 1 and the new detector input 0 (DMG and CGB alike
-in r717), cancels a pending reload, and in Game Boy Player mode r717's "timer quirk" adds a tick
-when enabling with old bit 1 and new bit 0. Overflows caused by those writes reload at once.
+in r717), and cancels a pending reload. Overflows caused by those writes reload at once. (r717's
+Game Boy Player mode adds its own "timer quirk", a bare tick when enabling with old bit 1 and new
+bit 0; ratboy's Game Boy Advance rule follows.)
+
+**Game Boy Advance family (`--model agb`).** A TAC write that enables the timer ticks TIMA exactly
+once in total when the old select's counter bit (o) is 1 and the new one's (n) is 0; from select 01
+to 10 (the select lines pass through 00) when o && !(n && counter bit 9). This holds whether or not
+the timer was on before, so over the CGB rule it adds: timer off before, that whole condition; on
+before, only 01 -> 10 with o && n && !bit 9 (`timer.rt` `agb_tac_tick`). The tick is an ordinary
+increment: an overflow reloads TMA and requests the interrupt through the usual sequence. Fitted to
+AntonioND's gbc-hw-tests (https://github.com/AntonioND/gbc-hw-tests, MIT, commit 631e600),
+`real_gba.sav`: 0 of 32,768 cells unexplained in timers/tac_set_everything, 0 of 7,168 in
+tac_set_enabled, 2 of 7,168 in tac_set_disabled; r717's Game Boy Player rule leaves 1,664, 616 and
+54. The two cells (01 -> 10 with TIMA = $FF at counter 60, at both speeds) are UNPINNED: the
+hardware loses the ordinary bit-5 tick at counter 64, at the end of the overflow's reload M-cycle,
+and ratboy counts it (`tests/test_gbchw.py` lists them). Limits: one Game Boy Advance unit; the
+Game Boy Advance SP dump ticks on fewer pairs; there is no Game Boy Player dump. Tests:
+`tests/test_gbchw.py` (the three ROMs against the dump), `tests/test_hw_agb.py` (directed).
 
 Hardware differences not modelled by default: Pan Docs says a CGB does not tick when the timer is
 disabled (r717 does). Speed switch: r717 shifts the timer phase by 4 T-cycles for TAC >= 5

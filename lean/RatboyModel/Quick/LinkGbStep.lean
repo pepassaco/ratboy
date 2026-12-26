@@ -333,7 +333,8 @@ theorem wrote_loop (q : Loop.Quick) (vbase : Nat) (e : CaseBlock.Env) (g : U) :
     all_goals first | exact w | exact a _ _ | exact ih _ (a _ _)
 
 theorem ctx_link (q : Loop.Quick) (gb : U) (mt limit room : UInt64) (pending : UInt8)
-    (single : Bool) (hly : gb.ppu.ppu.ly_time.toNat < 2 ^ 63) :
+    (single : Bool) (hly : Lib.LibPpu.render gb.ppu = false →
+      (Behind.QuickPpu.lcdc gb.ppu &&& 0x80 == 0) = false → gb.ppu.ppu.ly_time.toNat < 2 ^ 63) :
     QuickGbStep.blk_ctx (absQA q) (absGS gb) mt.toNat limit.toNat room.toNat pending.toNat single
       = LinkBlock.absX (CaseBlock.env q gb mt limit room pending single) := by
   have v : QuickGbStep.blk_vram_until (absQA q) (absGS gb) = (Loop.vram_until q gb).toNat := by
@@ -366,7 +367,8 @@ theorem st_link (q : Loop.Quick) (gb : U) :
 theorem blk_run_g_link (q : Loop.Quick) (gb : U) (mt limit room : UInt64) (pending : UInt8)
     (single : Bool) (s : LinkBlock.Small q (CaseBlock.vram_base gb))
     (hlim : limit.toNat + 5 * mt.toNat < 18446744073709551616)
-    (hly : gb.ppu.ppu.ly_time.toNat < 2 ^ 63) :
+    (hly : Lib.LibPpu.render gb.ppu = false →
+      (Behind.QuickPpu.lcdc gb.ppu &&& 0x80 == 0) = false → gb.ppu.ppu.ly_time.toNat < 2 ^ 63) :
     QuickGbStep.blk_run_g (absQA q) (absGS gb) mt.toNat limit.toNat room.toNat pending.toNat single
       = { cycles := (CaseBlock.blk q gb mt limit room pending single).1,
           gb := absGS (CaseBlock.blk q gb mt limit room pending single).2 } := by

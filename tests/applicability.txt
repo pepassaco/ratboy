@@ -1,5 +1,6 @@
-# Which test cases apply to ratboy's consoles, a DMG-B (:dmg) and a CPU CGB-C (:cgb). Judged from
-# each test's name and its suite's documentation, never from what ratboy passes.
+# Which test cases apply to ratboy's consoles, a DMG-B (:dmg), a CPU CGB-C (:cgb) and the Game Boy
+# Advance family (:agb, mooneye -A and -C only). Judged from each test's name and its suite's
+# documentation, never from what ratboy passes.
 # Lines: glob on the case id <tab> applies | n/a: reason. The last matching line wins; a case no
 # line matches applies.
 # mooneye: the name suffix (mooneye README "Test naming")
@@ -9,6 +10,7 @@ mooneye-test-suite/*-sgb.gb:*	n/a: Super Game Boy only
 mooneye-test-suite/*-sgb2.gb:*	n/a: Super Game Boy 2 only
 mooneye-test-suite/*-S.gb:*	n/a: Super Game Boy only
 mooneye-test-suite/*-A.gb:*	n/a: Game Boy Advance only
+mooneye-test-suite/*-A.gb:agb	applies
 mooneye-test-suite/*-cgb0.gb:*	n/a: CPU CGB 0 only
 # SameSuite apu/README: CPU CGB C fails most channel 1/2/4 tests (PCM12/34 read glitch), and no
 # list says which it passes; their expected values are CGB-D/E. The -cgb0BC test is for CGB-C.

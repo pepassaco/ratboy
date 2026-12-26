@@ -6,6 +6,7 @@ repository:
 | What | Pinned as |
 | --- | --- |
 | `game-boy-test-roms/`: [c-sp/game-boy-test-roms](https://github.com/c-sp/game-boy-test-roms) v7.0, prebuilt ROMs and reference screenshots of all the suites below except SM83 | release zip, SHA-256 `b9a9d7a1075aa35a3d07c07c34974048672d8520dca9e07a50178f5860c3832c` |
+| `gbc-hw-tests/`: [AntonioND/gbc-hw-tests](https://github.com/AntonioND/gbc-hw-tests) (MIT), prebuilt ROMs with cartridge RAM dumps from real DMG, Game Boy Pocket, CGB (CPU CGB D), Game Boy Advance and Game Boy Advance SP units; `tests/test_gbchw.py` runs the Game Boy Advance family cases | commit `631e60000c885154a8526df0b148847f9c34ce42` |
 | `sm83/v1/`: [SingleStepTests/sm83](https://github.com/SingleStepTests/sm83), 500 JSON files, 1000 cases each | commit `f9c30210245dd691661db39f5ace022c465ecc2f`; SHA-256 of the sorted `sha256  name` list `c887224dde706565ea03f8990993ebec81c9ad4a14d6e5f30ac07a265cade1b4` |
 
 Each suite's own `game-boy-test-roms-howto.md` inside the collection gives its exit condition and

@@ -3,6 +3,8 @@ import RatboyModel.Quick.LinkLib
 import RatboyModel.Quick.LinkMachine
 import RatboyModel.Quick.LinkStep
 import RatboyModel.Quick.LinkGbStep
+import RatboyModel.Quick.LinkStepAny
+import RatboyModel.Quick.LinkSentAny
 /-! Axioms of the quick loop's formal link (only propext and Quot.sound). -/
 
 #print axioms Ratboy.Quick.LinkLib.ble_dec
@@ -62,3 +64,7 @@ import RatboyModel.Quick.LinkGbStep
 #print axioms Ratboy.Quick.LinkGbStep.halted_cycle_g_link
 #print axioms Ratboy.Quick.LinkGbStep.halted_cycle_g_halted
 #print axioms Ratboy.Quick.LinkGbStep.blk_run_g_link
+#print axioms Ratboy.Quick.LinkStepAny.behind_cycle_link_any
+#print axioms Ratboy.Quick.LinkSentAny.behind_sent_link_any
+#print axioms Ratboy.Quick.LinkSentAny.whole_sent_link_any
+#print axioms Ratboy.Quick.LinkSentAny.cycle_video_any

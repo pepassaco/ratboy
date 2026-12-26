@@ -3,17 +3,24 @@
 **A Game Boy emulator built so that, one day, we can *prove* how fast a game can be beaten.**
 
 ratboy is a Game Boy and Game Boy Color emulator with one goal: behave exactly like the real hardware,
-including what happens when you switch the console off and on again. It emulates one console per model,
-the Game Boy Color with CPU revision C and the original Game Boy revision B, where the most hardware
-measurements exist. It is written in [Rattle](https://github.com/anthropics/rattle), a Rust-like language from
-Anthropic designed for programs that can be mathematically verified.
+including what happens when you switch the console off and on again. It emulates one console per model:
+the Game Boy Color with CPU revision C, the original Game Boy revision B, and the Game Boy Advance family
+running Game Boy Color software (GBA, GBA SP and the Game Boy Player, `--model agb`).
+On the GBA family the boot handover runs one M-cycle later, so values a game derives from timing can
+differ from a Game Boy Color. Gambatte r717's Game Boy Player reset delay is a convention of
+that emulator rather than measured hardware, and ratboy offers it as a labelled option
+([docs/semantics-power.md](docs/semantics-power.md)).
+It is written in [Rattle](https://github.com/anthropics/rattle), a Rust-like language from Anthropic
+designed for programs that can be mathematically verified.
 
 The first milestone is in: running a commercial game for 10,535 frames, including a save interrupted
 by a hard reset (cutting the power and switching back on), ratboy matched the reference emulator
 bit for bit.
 
-It is early. No proofs about ratboy's emulator exist yet, and there is no window to play in: today it
-is a command-line tool that runs a game and reports what happened.
+The emulator is formally verified: its code is proved equal to a Lean model of the whole console, and
+its fast engine is proved to behave exactly like the cycle-by-cycle reference
+([Formal verification](#formal-verification)). There is no window to play in yet: today it is a
+command-line tool that runs a game and reports what happened.
 
 <p>
   <img src="docs/media/cgb-acid2.png" width="320" alt="The cgb-acid2 picture test, a smiling face in colour, rendered by ratboy">
@@ -57,6 +64,7 @@ it is meant to become very fast at it.
 | acid2 family | 4 / 4 (100%) ✅ |
 | Other picture tests | 9 / 9 (100%) ✅ |
 | **All test ROM runs** | **6,103 / 6,103 (100%)** ✅ |
+| Documented-hardware tests ([below](#hardware-accuracy-beyond-the-test-roms)) | 59 / 59 (100%) ✅ |
 
 Some runs in these test sets are written for other hardware revisions or give no verdict, and are not
 counted. [Project status](docs/status.md) gives the full numbers, says which runs are excluded and why.
@@ -92,13 +100,13 @@ All Lean proofs use only the standard axioms `propext` and `Quot.sound`, checked
 | DMA, HDMA, HALT, STOP, speed switch | ✅ | 3,000 programs, 4.46 M cycles | ✅ | ✅ |
 | Sound unit | ✅ | 20,000 operation streams | ✅ | ✅ |
 | Console: bus, serial, joypad, boot ROM, power | ✅ | 3,000 programs (7,000 at release) | ✅ | ✅ |
-| Display unit (timing core and pixel FIFO) | ✅ | 3,000 operation streams, 15 test-ROM traces | 🔄 every module linked; the display invariant is being proved kept by each operation | ✅ |
-| Whole machine (`Machine.cycle`) | ✅ composed | ✅ test ROMs and a game movie, compared at every half frame | 🔄 linked on the model side; the run theorem with the real chips from power-on is in progress | ✅ |
-| Fast engine equals reference (`quick = cycle`) | ✅ | all 6,197 suite ROMs, bit-identical | 🔄 most of the engine linked; the theorem's run step and case analysis are proved, its last laws are in progress | ✅ |
+| Display unit (timing core and pixel FIFO) | ✅ | 3,000 operation streams, 15 test-ROM traces | ✅ | ✅ |
+| Whole machine (`Machine.cycle`) | ✅ composed | test ROMs and a 10,540-frame game movie, compared at every half frame | ✅ state, serial, sound and picture; drawing and headless | ✅ |
+| Fast engine equals reference (`quick = cycle`) | ✅ | all 6,197 suite ROMs, bit-identical | ✅ proved, and the engine's run loop is linked | ✅ |
 
-✅ done · 🔄 in progress · — not started
+✅ done
 
-**Theorems proved so far** (statements paraphrased; the Lean names are in [Lean model](docs/lean.md)):
+**Theorems proved** (statements paraphrased; the Lean names are in [Lean model](docs/lean.md)):
 
 - *Processor.* Every opcode takes exactly its tabulated number of M-cycles for every state and input;
   interrupt dispatch takes 5 M-cycles and pushes `PC` high byte first; `EI` enables interrupts after exactly
@@ -115,11 +123,22 @@ All Lean proofs use only the standard axioms `propext` and `Quot.sound`, checked
   whole machine, a save write is in battery RAM after a power cut if and only if it was made before the cut.
 - *Display unit.* With the LCD on, each dot advances the frame position by one modulo 70,224 and VBlank
   starts exactly once per frame.
+- *Whole machine.* From power-on, for every cartridge the emulator accepts and every input sequence, the
+  code's run equals the specification's run with the real processor, cartridge, display and sound unit:
+  console state, serial output, sound samples and picture. Headless runs differ from drawing runs only in
+  the picture.
+- *Fast engine.* From power-on, with the picture on or off and with or without sound, the default fast
+  engine returns exactly what the cycle-by-cycle reference returns, for runs up to 2^58 clock ticks
+  (about 2,000 years of emulated time); the same holds from any state satisfying the reachable-state
+  invariant. The code of the engine's run loop is linked to this theorem.
+- *Display invariant.* The display unit's internal invariant holds at power-on and is kept by every
+  operation: every register write including both LCD edges, both DMA starts and the speed switch.
 
-**Release criterion.** The first release is published when every row above is complete: the whole machine
-modelled as one system, every component formally linked and total, and the system-level theorems
-(determinism, hard reset, save survival across power loss, frame structure, state-key soundness and
-`quick = cycle`) proved.
+**Release criterion, met in v0.1.0.** Every row above is complete: the whole machine modelled as one
+system, every component formally linked and total, and the system-level theorems (determinism, hard reset,
+save survival across power loss, frame structure, state-key soundness and `quick = cycle`) proved.
+Loading a save state is outside the theorems in this release: a loaded state is checked for safety, but
+not yet shown to satisfy the reachable-state invariant.
 
 Why it matters: a recorded speedrun shows that a time is possible; a proof about the machine can show that
 nothing faster exists. See [Lean model](docs/lean.md) for the details and how to check the proofs yourself.
@@ -140,7 +159,8 @@ ratboy's first rule is **documented hardware behaviour**. Where hardware researc
 implements it, even when no test ROM checks it and even when Gambatte, the long-standing reference for
 accuracy, does something else. An audit of the whole console against the documentation found the cases
 below. Each one is pinned by a directed test in this repository (`tests/test_hw_core.py`,
-`tests/test_hw_apu.py`, `tests/test_apulength.py`).
+`tests/test_hw_apu.py`, `tests/test_apulength.py`, `tests/test_apu_handover.py`, `tests/test_boot_state.py`,
+and for the Game Boy Advance family `tests/test_agb.py`, `tests/test_hw_agb.py`, `tests/test_gbchw.py`).
 
 ### Display, timing and memory
 
@@ -148,20 +168,20 @@ below. Each one is pinned by a directed test in this repository (`tests/test_hw_
 | --- | --- | --- | --- |
 | An object at X=0 while SCX&7 ≠ 0 | Lengthens mode 3, measured on CPU CGB-C [AGE] | Lengthens mode 3 (Gambatte does not) | ✅ Done |
 | STOP instruction | Resets DIV, stops the system counter, wakes on a joypad edge, performs the CGB speed switch [PD-STOP] | As documented (Gambatte freezes the CPU) | ✅ Done |
-| Palette index auto-increment (BCPS/OCPS) in DMG-compatibility mode | Disabled [PD-PAL] | Incremented | 🔄 Fix landed, final checks running |
-| HDMA source $E000–$FFFF | Reads cartridge RAM $A000–$BFFF [TCAGBD] | Read echo RAM, then $FF | 🔄 Fix landed, final checks running |
-| MBC3 clock latch | Latches only on a $00 write followed by $01 [PD-MBC3] [TCAGBD] | Latched on any write | 🔄 Fix landed, final checks running |
+| Palette index auto-increment (BCPS/OCPS) in DMG-compatibility mode | Disabled [PD-PAL] | Incremented | ✅ Done |
+| HDMA source $E000–$FFFF | Reads cartridge RAM $A000–$BFFF [TCAGBD] | Read echo RAM, then $FF | ✅ Done |
+| MBC3 clock latch | Latches only on a $00 write followed by $01 [PD-MBC3] [TCAGBD] | Latched on any write | ✅ Done |
 
 ### Serial and sound
 
 | Behaviour | Documented hardware | Before | Status |
 | --- | --- | --- | --- |
-| Serial fast clock in DMG-compatibility mode | 8192 Hz only [PD-SIO] | 262 kHz | 🔄 Fix landed, final checks running |
+| Serial fast clock in DMG-compatibility mode | 8192 Hz only [PD-SIO] | 262 kHz | ✅ Done |
 | Sound registers PCM12/PCM34 ($FF76/$FF77) | Live channel outputs [PD-AR] | Live outputs (Gambatte: a constant) | ✅ Done |
-| DMG: length counters across a sound power-off (NR52) | Kept, and writable while off [PD-AR] [WIKI] | Refilled to the maximum | 🔄 Fix in progress |
-| CGB: length counters after a sound power-on (NR52) | Always zero [WIKI] | Refilled to the maximum | 🔄 Fix in progress |
-| Sound in STOP mode | DIV does not tick in STOP [PD-TIM], and DIV clocks the sound sequencer [PD-AD], so sound timing freezes | Kept running | 🔄 Fix in progress |
-| Noise register (NR43) writes | Reach only the register; the noise shift register is clocked by a free-running counter, so a write clocks it only on a rising edge of the selected bit [DMG-SIM] | Every write clocked it and restarted the period | 🔄 Fix in progress |
+| DMG: length counters across a sound power-off (NR52) | Kept, and writable while off [PD-AR] [WIKI] | Refilled to the maximum | ✅ Done |
+| CGB: length counters after a sound power-on (NR52) | Always zero [WIKI] | Refilled to the maximum | ✅ Done |
+| Sound in STOP mode | DIV does not tick in STOP [PD-TIM], and DIV clocks the sound sequencer [PD-AD], so sound timing freezes | Kept running | ✅ Done |
+| Noise register (NR43) writes | Reach only the register; the noise shift register is clocked by a free-running counter, so a write clocks it only on a rising edge of the selected bit [DMG-SIM] | Every write clocked it and restarted the period | ✅ Done |
 
 ### State at boot handover without a boot ROM
 
@@ -170,18 +190,31 @@ checked by running the real boot ROMs and comparing; the boot ROMs themselves ar
 
 | Behaviour | Documented hardware | Before | Status |
 | --- | --- | --- | --- |
-| Sound channel 1 | Silent at handover | Replayed the start-up chime | 🔄 Fix in progress |
-| DMG register F when the header checksum is $00 | $80 [PD-PWR] | $B0 | 🔄 Fix in progress |
-| CGB in DMG-compatibility mode, register B and HL | B = sum of the title bytes for licensee $01, HL = $991A when B is $43 or $58 [PD-PWR] | B = 0, HL = $007C | 🔄 Fix in progress |
-| DMG-compatibility palettes | Chosen from the title checksum [PD-PWR] | Always the first palette | 🔄 Fix in progress |
-| VRAM | The header logo unpacked into tiles, plus the tile map [PD-PWR] | Left at the power-on fill | 🔄 Fix in progress |
-| $FF46 (DMA) on CGB | $00 [PD-PWR] | $FF | 🔄 Fix in progress |
-| $FF00 (joypad) in DMG-compatibility mode | $FF [MOONEYE] | $CF | 🔄 Fix in progress |
-| $FF02 (serial control) in DMG-compatibility mode | $7E [MOONEYE] [PD-PWR] | $7F | 🔄 Fix in progress |
+| Sound channel 1 | Silent at handover | Replayed the start-up chime | ✅ Done |
+| DMG register F when the header checksum is $00 | $80 [PD-PWR] | $B0 | ✅ Done |
+| CGB in DMG-compatibility mode, register B and HL | B = sum of the title bytes for licensee $01, HL = $991A when B is $43 or $58 [PD-PWR] | B = 0, HL = $007C | ✅ Done |
+| DMG-compatibility palettes | Chosen from the title checksum [PD-PWR] | Always the first palette | ✅ Done |
+| VRAM | The header logo unpacked into tiles, plus the tile map [PD-PWR] | Left at the power-on fill | ✅ Done |
+| $FF46 (DMA) on CGB | $00 [PD-PWR] | $FF | ✅ Done |
+| $FF00 (joypad) in DMG-compatibility mode | $FF [MOONEYE] | $CF | ✅ Done |
+| $FF02 (serial control) in DMG-compatibility mode | $7E [MOONEYE] [PD-PWR] | $7F | ✅ Done |
 
 Two parts of the handover state are the boot ROM's own data and are deliberately not reproduced: the
 registered-mark tile in VRAM and the CGB boot ROM's work area in WRAM bank 2. Run with `--boot` for an
 exact handover.
+
+### Game Boy Advance family
+
+With `--model agb`, ratboy models a GBA, GBA SP or Game Boy Player running Game Boy Color software. These
+are the documented ways that hardware differs from a Game Boy Color, each pinned by tests
+(`tests/test_agb.py`, `tests/test_hw_agb.py`, `tests/test_gbchw.py`).
+
+| Behaviour | Documented hardware | Before | Status |
+| --- | --- | --- | --- |
+| Boot handover | One M-cycle later than a CGB (`inc b` in the boot ROM tail), B+1 and F from `inc b`; system counter $1EA4/$2680 at $0100 [PD-PWR] [TCAGBD] [MOONEYE boot_regs-A, boot_div-A] | Not modelled (r717 patches the boot ROM the same way in Game Boy Player mode) | ✅ Done |
+| TAC write that enables the timer | Ticks TIMA once more when the old select's counter bit is 1 and the new one's 0 (from select 01 to 10: unless the new bit and bit 9 are both 1), whether or not the timer was on; an ordinary increment (overflow reloads, requests IF). Fitted to real GBA dumps: 0 of 32,768 cells unexplained, 0 of 7,168, and 2 of 7,168 (an overflow corner, not yet pinned); r717's rule leaves 1,664 / 616 / 54. Measured on one GBA unit; a GBA SP ticks on fewer select pairs; no Game Boy Player dump exists [HWT] | Not modelled (r717: +1 on every enabling write with old bit 1 and new bit 0, +2 when the timer was on, never overflowing) | ✅ Done |
+| $FEA0–$FEFF | Reads the high nibble of the address's low byte twice; writes ignored [PD-MEM] [HWT] | Not modelled (r717 keeps RAM there) | ✅ Done |
+| Wave RAM while channel 3 plays | Reads $FF, writes ignored [PD-AR] | Not modelled (r717: the CGB behaviour) | ✅ Done (no GBA measurement available) |
 
 ### Where the documentation is contradicted by hardware tests
 
@@ -207,7 +240,9 @@ References:
 [PD-TIM] Pan Docs, Timer and Divider Registers, https://gbdev.io/pandocs/Timer_and_Divider_Registers.html ·
 [TCAGBD] The Cycle-Accurate Game Boy Docs, https://github.com/AntonioND/giibiiadvance/blob/master/docs/TCAGBD.pdf ·
 [WIKI] gbdev wiki, Gameboy sound hardware (blargg's research), https://gbdev.gg8.se/wiki/articles/Gameboy_sound_hardware ·
-[DMG-SIM] DMG-CPU B gate-level netlist, https://github.com/msinger/dmg-sim
+[DMG-SIM] DMG-CPU B gate-level netlist, https://github.com/msinger/dmg-sim ·
+[HWT] AntonioND, gbc-hw-tests (real GBA and GBA SP measurements; commit 631e600), https://github.com/AntonioND/gbc-hw-tests ·
+[PD-MEM] Pan Docs, Memory Map, https://gbdev.io/pandocs/Memory_Map.html
 
 Every known difference from Gambatte is listed, with its source, in the
 [oracle notes](docs/oracle.md#known-expected-differences).

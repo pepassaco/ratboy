@@ -1,7 +1,7 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
 import RatboyCheck.MachineDump
 import RatboyModel.Machine.Console
-/-! `ratboy-machine ROM [--boot F] [--model dmg|cgb] [--poweron F] [--movie F] [--ticks N]
+/-! `ratboy-machine ROM [--boot F] [--model dmg|cgb|agb] [--poweron F] [--movie F] [--ticks N]
 [--dump-every T] [--headless] --dump FILE`: `ratboy run --reference --dump` on the Lean model of
 the whole console (`RatboyCheck/MachineDump.lean`). -/
 

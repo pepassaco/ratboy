@@ -381,8 +381,8 @@ theorem good_boot_ppu (W : WriteLaw) (gb : Gb Unit A) (c : BootChoice) (dmg : Bo
         (pre1_palette W _ _ _ _ (pre1_write W _ _ _ h1.pre0)))).pre0).pre0
     · exact h1
   generalize (if dmg then _ else _) = p at hp
-  have hn := c.lcd_dots.toNat_lt
-  exact (good_boot_lcd W p c.lcd_dots.toNat hp.good hp.ds (by rw [hp.cc]; unfold ROOM; simp only [UInt64.toNat_zero]; omega)).1
+  have hn := (c.lcd_dots + agb_t gb.config.is_agb).toNat_lt
+  exact (good_boot_lcd W p (c.lcd_dots + agb_t gb.config.is_agb).toNat hp.good hp.ds (by rw [hp.cc]; unfold ROOM; simp only [UInt64.toNat_zero]; omega)).1
 
 set_option maxRecDepth 100000 in
 theorem good_post_boot (W : WriteLaw) (gb : Gb Unit A) (h : Pre1 gb.ppu) : Good (post_boot gb).ppu := by

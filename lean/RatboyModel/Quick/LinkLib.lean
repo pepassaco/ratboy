@@ -525,7 +525,8 @@ theorem ly_now_link [LibPpu P] (q : Loop.Quick) (gb : Gb P A) (p : PpuState.PpuC
 
 /-- The PPU's event time is far from the end of the clock. -/
 theorem vram_until_link [LibPpu P] (q : Loop.Quick) (gb : Gb P A)
-    (hb : (LibPpu.ly_time gb.ppu).toNat < 2 ^ 63) :
+    (hb : LibPpu.render gb.ppu = false → (Behind.QuickPpu.lcdc gb.ppu &&& 0x80 == 0) = false →
+      (LibPpu.ly_time gb.ppu).toNat < 2 ^ 63) :
     (Loop.vram_until q gb).toNat = QuickLib.vram_until q.lag.synced.toNat gb.tick_phase.toNat
       (LibPpu.render gb.ppu) (Behind.QuickPpu.lcdc gb.ppu).toNat (LibPpu.ly gb.ppu).toNat
       (LibPpu.ly_time gb.ppu).toNat (DmaPpu.cc gb.ppu).toNat (Behind.QuickPpu.ds gb.ppu)
@@ -564,10 +565,11 @@ theorem vram_until_link [LibPpu P] (q : Loop.Quick) (gb : Gb P A)
       = Nat.ble h.toNat (DmaPpu.cc gb.ppu).toNat := by
     rw [ble_dec]; exact decide_eq_decide.mpr UInt64.le_iff_toNat_le
   rw [hh, z, ← ly, ← le]
-  cases LibPpu.render gb.ppu
+  cases r : LibPpu.render gb.ppu
   · simp only [Bool.false_eq_true, if_false]
-    cases Nat.beq (Nat.land (Behind.QuickPpu.lcdc gb.ppu).toNat 128) 0
+    cases l : Nat.beq (Nat.land (Behind.QuickPpu.lcdc gb.ppu).toNat 128) 0
     · simp only [Bool.false_eq_true, if_false]
+      have hb := hb r (z.trans l)
       cases e : (decide ((LibPpu.ly gb.ppu).toUInt64 < Loop.VRES) ||
           decide (h ≤ DmaPpu.cc gb.ppu))
       · simp only [Bool.false_eq_true, if_false]

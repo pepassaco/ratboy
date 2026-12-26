@@ -23,6 +23,8 @@ deriving Repr, DecidableEq, Inhabited
 
 structure Gsr where
   cgb : Bool
+  /-- The CGB core of the Game Boy Advance family (`ApuModel::Agb`). -/
+  agb : Bool
   double_speed : Bool
   lu_odd : Bool
   dot_phase : Bool
@@ -37,10 +39,10 @@ structure Gsr where
   ch4 : Noise
 deriving DecidableEq
 
-def Gsr.power_on (cgb : Bool) (wave_ram : Vector UInt8 16) : Gsr :=
+def Gsr.power_on (cgb agb : Bool) (wave_ram : Vector UInt8 16) : Gsr :=
   -- 32 registers, then wave RAM.
   let regs : Vector UInt8 0x30 := Vector.replicate 32 (0 : UInt8) ++ wave_ram
-  { cgb := cgb, double_speed := false, lu_odd := true, dot_phase := false, skip := 0, cc := 4,
+  { cgb := cgb, agb := agb, double_speed := false, lu_odd := true, dot_phase := false, skip := 0, cc := 4,
     enabled := false, regs := regs, ch1 := Square.power_on, ch2 := Square.power_on,
     sweep := Sweep.power_on, ch3 := Wave.power_on, ch4 := Noise.power_on }
 
@@ -170,10 +172,11 @@ def Gsr.step_wave (g : Gsr) : Gsr :=
   { g with ch3 := if expired then w.stop else w }
 
 /-- Where an access to $FF30+`offset` lands in `regs`; `none` when the DMG's channel is on and not
-reading at that moment. -/
+reading at that moment, and on the Game Boy Advance family whenever the channel is on (Pan Docs
+"Audio Registers": reads $FF, writes ignored). -/
 def Gsr.wave_ram_index (g : Gsr) (offset : Nat) : Option Nat :=
   if !g.ch3.master then some (WAVE_RAM + (offset &&& 0x0F))
-  else if !g.cgb && !g.ch3.just_read then none
+  else if g.agb || (!g.cgb && !g.ch3.just_read) then none
   else some (WAVE_RAM + ((g.ch3.pos >>> 1) &&& (0x0F : UInt8)).toNat)
 
 /-- DMG: retriggering one step before a read overwrites the start of wave RAM. -/

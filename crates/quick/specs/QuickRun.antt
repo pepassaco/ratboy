@@ -11,11 +11,14 @@ from std.List use List, [], ◌∷◌, ◌++◌
 from Rattle.gb.specs.GbBusMachine use sent_after
 from Rattle.cpu.specs.State use PExec, PFetch, PHalted, PInterrupt, PLocked, PStopped, Phase
 from Rattle.cpu.specs.Step use is_fetch, is_halted
-from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.apu.specs.ApuState use ApuCore, ApuLevels
+from Rattle.apu.specs.ApuIface use apu_levels
 from Rattle.ppu.specs.PpuState use PpuState
 from Rattle.ppu.specs.PpuPort use ppu_hdma_enabled
-from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPort
+from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPicture, GbPpuPort
 from Rattle.gb.specs.GbCycle use body_sent, cycle_video, cycle_video_sent, rendered
+from Rattle.gb.specs.GbCycle use cycle_picture
+from Rattle.quick.specs.QuickStep use behind_cycle_picture, catch_up_picture, settle_picture
 from Rattle.quick.specs.QuickLibStep use
     cycles_to, hdma_on, m_ticks, pending, plain_but_dma, plain_pc, runnable, without_dma
 from Rattle.quick.specs.QuickMachine use QState, Step, Taken, dma_cycle, quick_cycle
@@ -340,6 +343,35 @@ slow_run port core apu up i g serial =
         (sent_after serial (cycle_video_sent port core up g i.buttons i.power i.want))
         (cycle_video port core apu up g i.buttons i.power i.want)
 
+-- ---- The levels `slow_run` captures (`Output::audio`, with `want_audio`) ----
+
+-- One entry after a powered M-cycle, the sound unit's levels then (`Gb::cycle`); none while off.
+abbrev pub sampled : Bool → GbCore PpuState ApuCore → List ApuLevels → List ApuLevels
+sampled power g audio = cond power (audio ++ (apu_levels g.apu ∷ [])) audio
+
+-- The entries `sloop` leaves, from those already there.
+abbrev pub sloop_audio : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → RunIn → ℕ → List ℕ
+    → GbCore PpuState ApuCore → List ApuLevels → List ApuLevels
+sloop_audio port core apu up i zero serial g audio = audio
+sloop_audio port core apu up i (suc fuel) serial g audio =
+    cond (should_stop core apu g (length serial) i.stop i.frame0 i.serial0)
+        audio
+        (sloop_audio port core apu up i fuel
+            (sent_after serial (cycle_video_sent port core up g i.buttons i.power i.want))
+            (cycle_video port core apu up g i.buttons i.power i.want)
+            (sampled i.power (cycle_video port core apu up g i.buttons i.power i.want) audio))
+
+-- The entries `slow_run` leaves.
+abbrev pub slow_audio : GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → RunIn → GbCore PpuState ApuCore
+    → List ℕ → List ApuLevels → List ApuLevels
+slow_audio port core apu up i g serial audio =
+    sloop_audio port core apu (λ x. x) i 18446744073709551615
+        (sent_after serial (cycle_video_sent port core up g i.buttons i.power i.want))
+        (cycle_video port core apu up g i.buttons i.power i.want)
+        (sampled i.power (cycle_video port core apu up g i.buttons i.power i.want) audio)
+
 abbrev pub run_in : ℕ → Bool → Bool → QStop → ℕ → ℕ → RunIn
 run_in buttons power want stop frame0 serial0 = record {
   buttons = buttons; power = power; want = want; stop = stop; frame0 = frame0; serial0 = serial0;
@@ -356,3 +388,101 @@ run port core apu up audio i q g serial =
             serial = (slow_run port core apu up i g serial).serial;
         })
         (quick_whole port core apu up i q g serial)
+
+-- ---- The picture after (`out.video`), following the functions above; the picture comes last. ----
+-- The fast paths draw nothing: their dots stay behind until a catch-up, `behind_cycle` or `settle`.
+
+abbrev pub whole_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → GbPpuPicture PpuState V
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → Bool → Held → ℕ → Bool → V → V
+whole_picture port core apu pic up want s buttons power v = cycle_picture port core apu pic up s.gb buttons power want v
+
+abbrev pub slow_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → GbPpuPicture PpuState V
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → Bool → QAll → GbCore PpuState ApuCore
+    → ℕ → Bool → V → V
+slow_picture port core apu pic up want q g buttons power v =
+    cond (behind_ok power g buttons)
+        (behind_cycle_picture port core apu pic want q g v)
+        (whole_picture port core apu pic up want (settle port core want q g) buttons power
+            (settle_picture port core pic want q g v))
+
+abbrev pub step_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → GbPpuPicture PpuState V
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → Bool → QAll → GbCore PpuState ApuCore
+    → ℕ → Bool → QStop → V → V
+step_picture port core apu pic up want q g buttons power stop v =
+    cond (fast port core apu q g buttons power stop).go v
+        (slow_picture port core apu pic up want (fast port core apu q g buttons power stop).q
+            (fast port core apu q g buttons power stop).gb buttons power v)
+
+abbrev pub at_event_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → GbPpuPicture PpuState V
+    → Bool → Held → V → V
+at_event_picture port core pic want h v =
+    cond (leb h.q.next_event h.gb.counters.ticks) (catch_up_picture port core pic want h.q h.gb v) v
+
+abbrev pub before_peek_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState
+    → GbPpuPicture PpuState V → Bool → QStop → Held → V → V
+before_peek_picture port core pic want stop h v =
+    cond (leb stop.opcode 255 && not (plain_pc h.gb.cpu.pc)) (catch_up_picture port core pic want h.q h.gb v) v
+
+abbrev pub headed_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → GbPpuPicture PpuState V
+    → Bool → QStop → Held → V → V
+headed_picture port core pic want stop h v =
+    before_peek_picture port core pic want stop (at_event port core want h) (at_event_picture port core pic want h v)
+
+abbrev pub stepped_ran_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → GbPpuPicture PpuState V
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → RunIn → Held → V → V
+stepped_ran_picture port core apu pic up i h v =
+    step_picture port core apu pic up i.want (headed port core i.want i.stop h).q
+        (headed port core i.want i.stop h).gb i.buttons i.power i.stop
+        (headed_picture port core pic i.want i.stop h v)
+
+abbrev pub rloop_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → GbPpuPicture PpuState V
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → RunIn → ℕ → List ℕ → Held → V → V
+rloop_picture port core apu pic up i zero serial h v = v
+rloop_picture port core apu pic up i (suc fuel) serial h v =
+    cond (should_stop core apu (headed port core i.want i.stop h).gb (length serial) i.stop i.frame0
+            i.serial0)
+        (headed_picture port core pic i.want i.stop h v)
+        (rloop_picture port core apu pic up i fuel (sent_after serial (stepped_ran port core apu up i h).sent)
+            (stepped_ran port core apu up i h).h (stepped_ran_picture port core apu pic up i h v))
+
+abbrev pub settled_ran_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState
+    → GbPpuPicture PpuState V → Bool → Ran → V → V
+settled_ran_picture port core pic want r v = settle_picture port core pic want r.h.q r.h.gb v
+
+abbrev pub quick_whole_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → GbPpuPicture PpuState V
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → RunIn → QAll → GbCore PpuState ApuCore
+    → List ℕ → V → V
+quick_whole_picture port core apu pic up i q g serial v =
+    settled_ran_picture port core pic i.want
+        (rloop port core apu (λ x. x) i 18446744073709551615
+            (sent_after serial (cycle_video_sent port core up g i.buttons i.power i.want))
+            (first port core apu up i q g))
+        (rloop_picture port core apu pic (λ x. x) i 18446744073709551615
+            (sent_after serial (cycle_video_sent port core up g i.buttons i.power i.want))
+            (first port core apu up i q g)
+            (cycle_picture port core apu pic up g i.buttons i.power i.want v))
+
+abbrev pub sloop_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → GbPpuPicture PpuState V
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → RunIn → ℕ → List ℕ → GbCore PpuState ApuCore → V → V
+sloop_picture port core apu pic up i zero serial g v = v
+sloop_picture port core apu pic up i (suc fuel) serial g v =
+    cond (should_stop core apu g (length serial) i.stop i.frame0 i.serial0) v
+        (sloop_picture port core apu pic up i fuel
+            (sent_after serial (cycle_video_sent port core up g i.buttons i.power i.want))
+            (cycle_video port core apu up g i.buttons i.power i.want)
+            (cycle_picture port core apu pic up g i.buttons i.power i.want v))
+
+abbrev pub slow_run_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → GbPpuPicture PpuState V
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → RunIn → GbCore PpuState ApuCore → List ℕ → V → V
+slow_run_picture port core apu pic up i g serial v =
+    sloop_picture port core apu pic (λ x. x) i 18446744073709551615
+        (sent_after serial (cycle_video_sent port core up g i.buttons i.power i.want))
+        (cycle_video port core apu up g i.buttons i.power i.want)
+        (cycle_picture port core apu pic up g i.buttons i.power i.want v)
+
+abbrev pub run_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore → GbPpuPicture PpuState V
+    → (GbCore PpuState ApuCore → GbCore PpuState ApuCore) → Bool → RunIn → QAll → GbCore PpuState ApuCore
+    → List ℕ → V → V
+run_picture port core apu pic up audio i q g serial v =
+    cond audio (slow_run_picture port core apu pic up i g serial v)
+        (quick_whole_picture port core apu pic up i q g serial v)

@@ -145,12 +145,12 @@ counter_if iflag t s stopped =
 
 -- ---- The address decode (bus.rt): $FF04-$FF07, $FF0F, $FFFF ----
 
-abbrev pub written_timer : TimerCore → Bool → ℕ → ℕ → TimerCore
-written_timer t double_speed addr v =
+abbrev pub written_timer : TimerCore → Bool → Bool → ℕ → ℕ → TimerCore
+written_timer t double_speed agb addr v =
     cond (eqb addr 65284) (write_div t)
     (cond (eqb addr 65285) (write_tima t v)
     (cond (eqb addr 65286) (write_tma t v)
-    (cond (eqb addr 65287) (write_tac t v false)
+    (cond (eqb addr 65287) (write_tac t v agb)
     (cond (eqb addr 65295) (write_if_timer t double_speed)
     t))))
 

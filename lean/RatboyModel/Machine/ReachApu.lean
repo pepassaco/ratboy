@@ -102,7 +102,8 @@ theorem fresh_apu {W : A → Prop} (C : ApuClosed W) (cart : Cart.Cart) (boot : 
       fun y c b => by unfold boot_ppu; dsimp only; repeat' split
                       all_goals rfl
     have f : ∀ (y : Gb P A) (b : Bool) (c : BootChoice),
-        (boot_finish y b c).apu = ApuPort.boot_handover_after y.apu c.extra_t c.chime_t :=
+        (boot_finish y b c).apu = ApuPort.boot_handover_after y.apu (c.extra_t + agb_t y.config.is_agb)
+          (c.chime_t + agb_t y.config.is_agb) :=
       fun y b c => by unfold boot_finish; dsimp only; repeat' split
                       all_goals rfl
     unfold post_boot

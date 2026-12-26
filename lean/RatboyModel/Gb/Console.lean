@@ -22,9 +22,13 @@ deriving Repr, DecidableEq, Inhabited
 structure PowerOn where
   model : Model := .Cgb
   counter : UInt16 := 8
+  /-- A Game Boy Advance-family console running Game Boy software (effective only on a CGB). -/
+  agb : Bool := false
 deriving Repr, DecidableEq, Inhabited
 
 def PowerOn.is_cgb (p : PowerOn) : Bool := p.model == .Cgb
+/-- `PowerOn::is_agb`: a Game Boy Advance-family console, `agb` on a CGB. -/
+def PowerOn.is_agb (p : PowerOn) : Bool := p.agb && p.model == .Cgb
 /-- CGB-C (3) or DMG-B (1). -/
 def PowerOn.revision (p : PowerOn) : UInt8 := match p.model with | .Cgb => 3 | .Dmg => 1
 

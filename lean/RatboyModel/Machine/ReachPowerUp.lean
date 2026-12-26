@@ -191,7 +191,7 @@ theorem young_power_up (g : Gb Ppu.Unit A) : Young (power_up g) := by
 
 theorem young_power_on (cart : Cart.Cart) (boot : ByteArray) (init : InitData) (config : PowerOn) :
     Young (Gb.power_on cart boot init config : Gb Ppu.Unit A) :=
-  young_fresh cart (prepare_boot boot) init config {}
+  young_fresh cart (prepare_boot boot config) init config {}
 
 /-- The same with another display unit that has no HBlank DMA request: a headless console. -/
 theorem young_power_on_with (cart : Cart.Cart) (boot : ByteArray) (init : InitData)
@@ -310,7 +310,7 @@ theorem ds_power_up (g : Gb Ppu.Unit A) : (power_up g).ppu.ppu.ds = false := by
 
 theorem ds_power_on (cart : Cart.Cart) (boot : ByteArray) (init : InitData) (config : PowerOn) :
     (Gb.power_on cart boot init config : Gb Ppu.Unit A).ppu.ppu.ds = false :=
-  ds_fresh cart (prepare_boot boot) init config {}
+  ds_fresh cart (prepare_boot boot config) init config {}
 
 end Ratboy.Machine.ReachRun
 

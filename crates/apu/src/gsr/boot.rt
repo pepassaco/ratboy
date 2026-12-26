@@ -11,7 +11,7 @@ impl Gsr {
     pub fn post_boot(cgb: bool) -> Gsr
         ensures { specs.abs.core result ≡ specs.io.apu_post_boot cgb }
     {
-        let mut apu = Gsr::power_on(cgb, Gsr::default_wave_ram(cgb));
+        let mut apu = Gsr::power_on(cgb, false, Gsr::default_wave_ram(cgb));
         apu.boot_handover();
         apu
     }

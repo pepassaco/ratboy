@@ -14,26 +14,27 @@ def BOOT : Nat := 300000
 variable {A : Type} [MachineApu A]
 
 set_option maxRecDepth 20000 in
-/-- The dots of every boot path. -/
-theorem lcd_dots_le (sum letter old new0 new1 : UInt8) (cgb dmg : Bool) :
-    (boot_choice sum letter old new0 new1 cgb dmg).lcd_dots.toNat ≤ 143700 := by
-  have rows : ∀ i : Fin ROW_SUM.size, ∀ c d : Bool,
-      ((if c then 65828 else 70164 : UInt32) + 70224 + (if d then 2012 else 0) + ROW_LCD[i.val]!).toNat
-        ≤ 143700 := by
+/-- The dots of every boot path (the Game Boy Advance family's four more included). -/
+theorem lcd_dots_le (sum letter old new0 new1 : UInt8) (cgb dmg a : Bool) :
+    ((boot_choice sum letter old new0 new1 cgb dmg).lcd_dots + agb_t a).toNat ≤ 143700 := by
+  have rows : ∀ i : Fin ROW_SUM.size, ∀ c d a : Bool,
+      ((if c then 65828 else 70164 : UInt32) + 70224 + (if d then 2012 else 0) + ROW_LCD[i.val]!
+        + agb_t a).toNat ≤ 143700 := by
     decide +kernel
-  have none : ∀ c d : Bool,
-      ((if c then 65828 else 70164 : UInt32) + 70224 + (if d then 2012 else 0) + 0).toNat ≤ 143700 := by
+  have none : ∀ c d a : Bool,
+      ((if c then 65828 else 70164 : UInt32) + 70224 + (if d then 2012 else 0) + 0 + agb_t a).toNat
+        ≤ 143700 := by
     decide
   unfold boot_choice
   dsimp only
   generalize hf : (dmg && (old == 1 || old == 51 && new0 == 48 && new1 == 49) &&
     decide (title_row sum letter < ROW_SUM.size)) = f
   cases f
-  · exact none cgb dmg
+  · exact none cgb dmg a
   · have r : title_row sum letter < ROW_SUM.size := by
       rw [Bool.and_eq_true] at hf
       exact of_decide_eq_true hf.2
-    exact rows ⟨_, r⟩ cgb dmg
+    exact rows ⟨_, r⟩ cgb dmg a
 
 private theorem cc_write (u : Ppu.Unit) (a : UInt16) (v : UInt8) :
     DmaPpu.cc (PpuPort.write u a v) = DmaPpu.cc u := unit_cc.write u a v
@@ -87,10 +88,11 @@ private theorem cc_boot_lcd (u : Ppu.Unit) (n : Nat) (h : n < 2 ^ 32) :
   exact Nat.le_trans (Nat.mod_le _ _) (by omega)
 
 private theorem cc_boot_ppu (g : Gb Ppu.Unit A) (c : BootChoice) (dmg : Bool) :
-    (DmaPpu.cc (boot_ppu g c dmg).ppu).toNat ≤ (DmaPpu.cc g.ppu).toNat + 2 * c.lcd_dots.toNat := by
+    (DmaPpu.cc (boot_ppu g c dmg).ppu).toNat
+      ≤ (DmaPpu.cc g.ppu).toNat + 2 * (c.lcd_dots + agb_t g.config.is_agb).toNat := by
   unfold boot_ppu
   dsimp only
-  refine Nat.le_trans (cc_boot_lcd _ _ c.lcd_dots.toNat_lt) (Nat.add_le_add_right (Nat.le_of_eq ?_) _)
+  refine Nat.le_trans (cc_boot_lcd _ _ (c.lcd_dots + agb_t g.config.is_agb).toNat_lt) (Nat.add_le_add_right (Nat.le_of_eq ?_) _)
   refine congrArg UInt64.toNat ?_
   split
   · rw [cc_write, cc_write, cc_palette, cc_palette, cc_palette, cc_write]
@@ -133,7 +135,7 @@ private theorem cc_post_boot (g : Gb Ppu.Unit A) :
     split
     · rw [cc_boot_clear, cc_boot_start]
     · rw [cc_boot_start]
-  · exact Nat.mul_le_mul_left 2 (lcd_dots_le _ _ _ _ _ _ _)
+  · exact Nat.mul_le_mul_left 2 (lcd_dots_le _ _ _ _ _ _ _ _)
 
 private theorem cc_apply_io (g : Gb Ppu.Unit A) (init : InitData) :
     DmaPpu.cc (apply_io g init).ppu = DmaPpu.cc g.ppu := by

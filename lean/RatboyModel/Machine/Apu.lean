@@ -9,16 +9,18 @@ namespace Ratboy.Machine
 
 open Ratboy.Gb
 
-/-- `power.rt` `apu_model`: CGB revision 3 is CGB-C. -/
+/-- `power.rt` `apu_model`: CGB revision 3 is CGB-C; the Game Boy Advance family's own unit. -/
 def apu_model (config : PowerOn) : Ratboy.Apu.ApuModel :=
-  match config.model with
-  | .Dmg => .Dmg
-  | .Cgb =>
-    match config.revision.toNat with
-    | 0 | 1 | 2 => .CgbB
-    | 3 => .CgbC
-    | 4 => .CgbD
-    | _ => .CgbE
+  if config.is_agb then .Agb
+  else
+    match config.model with
+    | .Dmg => .Dmg
+    | .Cgb =>
+      match config.revision.toNat with
+      | 0 | 1 | 2 => .CgbB
+      | 3 => .CgbC
+      | 4 => .CgbD
+      | _ => .CgbE
 
 /-- The power-on wave RAM: the 16 bytes `fresh` passes (the IO dump's $FF30-$FF3F). -/
 def wave_of (b : ByteArray) : Vector UInt8 16 := Vector.ofFn fun i => b.get! i.val

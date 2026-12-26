@@ -3,7 +3,7 @@
 //! which generates the input).
 //!
 //! Input, little-endian. Magic "APU0", then cases until the end, each
-//!   kind: u8 (0 `with_model`, 1 `post_boot`, 2 `power_on`), model: u8 (0 DMG, 1-4 CGB B-E),
+//!   kind: u8 (0 `with_model`, 1 `post_boot`, 2 `power_on`), model: u8 (0 DMG, 1-4 CGB B-E, 5 AGB),
 //!   wave RAM: 16 bytes, count: u16, then `count` operations { code: u8, arguments }:
 //!     0 write          lo: u8 (address $FF00 + lo), value: u8
 //!     1 tick           n: u32, `tick` n times
@@ -54,7 +54,8 @@ fn model_of(m: u8) -> ApuModel {
         1 => ApuModel::CgbB,
         2 => ApuModel::CgbC,
         3 => ApuModel::CgbD,
-        _ => ApuModel::CgbE,
+        4 => ApuModel::CgbE,
+        _ => ApuModel::Agb,
     }
 }
 

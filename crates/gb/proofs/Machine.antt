@@ -3,11 +3,13 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Machine ⦃this_target : ThisTarget⦄ where
 
+from Rattle.gb.crate.needs use clock-m_cycle_tail-returns-clause-audio-goal
+from Rattle.gb.crate.needs use clock-dot-returns-clause-picture-goal, clock-tick-returns-clause-picture-goal
 from Rattle.gb.crate.needs use clock-dot-returns-clause-machine-goal, clock-tick-returns-clause-machine-goal
 from Rattle.gb.crate.needs use clock-run_t-loop-i-preserved-goal, clock-t_cycle-loop-i-init-goal, clock-t_cycle-loop-i-preserved-goal
 from Prim.Native.Nat use suc
-from Rattle.gb.specs.GbClock use counter_t, ticks_n, run_t, t_cycle, tick
-from std.Path use ◌≡◌, subst, sym
+from Rattle.gb.specs.GbClock use counter_t, ticks_n, run_t, t_cycle, tick, ticks_n_picture, run_t_picture, t_cycle_picture, tick_picture
+from std.Path use ◌≡◌, ◌∙◌, ap, subst, sym
 from RattleGenerated.Prelude use refl, true, false
 from std.Bool use Bool, cond
 from Prim.Native.Nat use ℕ, ◌+◌
@@ -23,9 +25,10 @@ from Prim.Native.Nat use bit_and, ◌%◌
 from RattleGenerated.Prelude use inl, inr
 from Rattle.ppu.specs.PpuAbs use ppu, core, fifo
 from Rattle.ppu.specs.PpuVideoAbs use video as abs_video
-from Rattle.gb.specs.GbMachineAbs use timing, blank_video, gb, port, apu_ops
+from Rattle.gb.specs.GbMachineAbs use timing, blank_video, gb, port, apu_ops, picture
+from Rattle.ppu.specs.PpuVideo use PpuVideo
 from Rattle.gb.specs.GbClock use
-    take_ppu_irqs, frame_dot, apu_dot, blit, count_frame, ticked, dot_on_even, crystal, dot, count_vblank, frame_counted, vblank_counted, wrap64
+    take_ppu_irqs, blit_picture, frame_dot_picture, dot_picture, frame_dot, apu_dot, blit, count_frame, ticked, dot_on_even, crystal, dot, count_vblank, frame_counted, vblank_counted, wrap64
 from Rattle.gb.crate.proofs.Indep use dot_fifo_same
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
@@ -224,6 +227,100 @@ clock-tick-returns-clause-machine known = λ hw.
     ] in
   ( subst (λ x. gb known.args.gb.new ≡ crystal x) mid.0 done.0 , done.1 )
 
+-- ---- The picture: it follows the state. ----
+
+pub at_index : (o : PpuVideo) → (f : ℕ → PpuVideo) → (i j : ℕ) → i ≡ j → o ≡ f j → o ≡ f i
+at_index o f i j e h = subst (λ k. o ≡ f k) (sym e) h
+
+pub t_step : (x y : GbCore PpuState ApuCore) → (w w' : Bool) → (v v' o : PpuVideo)
+    → x ≡ y → w ≡ w' → v ≡ v'
+    → o ≡ t_cycle_picture port timing apu_ops picture x w v
+    → o ≡ t_cycle_picture port timing apu_ops picture y w' v'
+t_step x y w w' v v' o a b c d =
+  subst (λ z. o ≡ t_cycle_picture port timing apu_ops picture y w' z) c
+    (subst (λ z. o ≡ t_cycle_picture port timing apu_ops picture y z v) b
+      (subst (λ z. o ≡ t_cycle_picture port timing apu_ops picture z w v) a d))
+
+pub tick_step : (x y : GbCore PpuState ApuCore) → (w w' : Bool) → (v v' o : PpuVideo)
+    → x ≡ y → w ≡ w' → v ≡ v'
+    → o ≡ tick_picture port timing picture x w v
+    → o ≡ tick_picture port timing picture y w' v'
+tick_step x y w w' v v' o a b c d =
+  subst (λ z. o ≡ tick_picture port timing picture y w' z) c
+    (subst (λ z. o ≡ tick_picture port timing picture y z v) b
+      (subst (λ z. o ≡ tick_picture port timing picture z w v) a d))
+
+pub picture_blit : (t u : GbCore PpuState ApuCore) → (w : Bool) → (d o : PpuVideo) → t ≡ u
+    → port.vblank_started t.ppu ≡ true → o ≡ blit_picture port picture t w d
+    → o ≡ frame_dot_picture port picture u w d
+picture_blit t u w d o e on h =
+  subst (λ x. o ≡ frame_dot_picture port picture x w d) e
+    (subst (λ b. o ≡ cond b (blit_picture port picture t w d) d) (sym on) h)
+
+pub picture_no_blit : (t u : GbCore PpuState ApuCore) → (w : Bool) → (d o : PpuVideo) → t ≡ u
+    → port.vblank_started t.ppu ≡ false → o ≡ d → o ≡ frame_dot_picture port picture u w d
+picture_no_blit t u w d o e off h =
+  subst (λ x. o ≡ frame_dot_picture port picture x w d) e
+    (subst (λ b. o ≡ cond b (blit_picture port picture t w d) d) (sym off) h)
+
+pub clock-dot-returns-clause-picture {𝓁} : clock-dot-returns-clause-picture-goal {𝓁}
+clock-dot-returns-clause-picture known =
+  let g0 = gb known.args.gb.old in
+  let old = known.args.gb.old.ppu in
+  let new = known.borrow-dot-2.new in
+  let w0 = known.args.out.old.want_video in
+  let v0 = abs_video known.args.out.old.video in
+  let fifo_eq : fifo new.fifo ≡ (timing.dot (ppu old)).fifo =
+    subst (λ x. fifo new.fifo ≡ x)
+      (dot_fifo_same (core old) old.render (fifo old.fifo) v0 blank_video)
+      known.dot.ensures.unnamed-2 in
+  let stepped : ppu new ≡ timing.dot (ppu old) =
+    ppu_parts (ppu new) (timing.dot (ppu old)) known.dot.ensures.value known.dot.ensures.unnamed-4 fifo_eq in
+  let t = gb known.borrow-take_ppu_irqs.new in
+  let took : t ≡ take_ppu_irqs port (record g0 { ppu = timing.dot g0.ppu }) =
+    subst (λ p. t ≡ take_ppu_irqs port (record g0 { ppu = p })) stepped
+      known.take_ppu_irqs.ensures.machine in
+  let drawn : abs_video known.borrow-dot.new ≡ picture.dot g0.ppu v0 = known.dot.ensures.unnamed-3 in
+  elim known.if-vblank_started.branch [
+    inl way ↦
+      let on : port.vblank_started t.ppu ≡ true =
+        grind only (known.vblank_started.ensures.value, way.if-vblank_started.is) in
+      picture_blit t _ w0 _ _ took on
+        (way.blit.ensures.picture ∙ ap (λ x. blit_picture port picture t w0 x) drawn)
+  | inr way ↦
+      let off : port.vblank_started t.ppu ≡ false =
+        grind only (known.vblank_started.ensures.value, way.if-vblank_started.is) in
+      picture_no_blit t _ w0 _ _ took off (ap (λ o. abs_video o.video) way.end-out ∙ drawn)
+  ]
+
+pub clock-tick-returns-clause-picture {𝓁} : clock-tick-returns-clause-picture-goal {𝓁}
+clock-tick-returns-clause-picture known = λ hw.
+  let g0 = gb known.args.gb.old in
+  let p = known.wrapping_add-tick_phase.result in
+  let t = ticked g0 in
+  let w0 = known.args.out.old.want_video in
+  let v0 = abs_video known.args.out.old.video in
+  let before : GbCore PpuState ApuCore =
+    record g0 { tick_phase = p; counters = record g0.counters { ticks = known.wrapping_add-ticks.result } } in
+  let eq : before ≡ t =
+    ticked_eq g0 p known.wrapping_add-ticks.result
+      (grind (known.wrapping_add-tick_phase.ensures.value))
+      (grind (known.wrapping_add-ticks.ensures.value)) in
+  elim known.if-tick_phase-eq0.branch [
+    inl way ↦
+      let even : eqb (bit_and t.tick_phase 1) 0 ≡ true =
+        grind (way.if-tick_phase-eq0.is, known.wrapping_add-tick_phase.ensures.value) in
+      let d : abs_video known.args.out.new.video ≡ dot_picture port timing picture t w0 v0 =
+        way.dot.ensures.picture ∙ ap (λ x. dot_picture port timing picture x w0 v0) eq in
+      subst (λ b. abs_video known.args.out.new.video ≡ cond b (dot_picture port timing picture t w0 v0) v0)
+        (sym even) d
+  | inr way ↦
+      let odd : eqb (bit_and t.tick_phase 1) 0 ≡ false =
+        grind (way.if-tick_phase-eq0.is, known.wrapping_add-tick_phase.ensures.value) in
+      subst (λ b. abs_video known.args.out.new.video ≡ cond b (dot_picture port timing picture t w0 v0) v0)
+        (sym odd) (ap (λ o. abs_video o.video) way.end-out)
+  ]
+
 -- ---- The loops of `run_t` and `t_cycle`: one more step of the specification each time. ----
 
 pub clock-run_t-loop-i-preserved {𝓁} : clock-run_t-loop-i-preserved-goal {𝓁}
@@ -237,7 +334,19 @@ clock-run_t-loop-i-preserved known =
     , s.1 ))
   , grind only (known.t_cycle.ensures.video, known.loop-i.invariant.1)
   , grind only (known.t_cycle.ensures.powered, known.loop-i.invariant.2)
-  , grind only (known.t_cycle.ensures.sent, known.loop-i.invariant.3) )
+  , grind only (known.t_cycle.ensures.sent, known.loop-i.invariant.3)
+  , grind only (known.t_cycle.ensures.audio, known.loop-i.invariant.4)
+  , grind only (known.t_cycle.ensures.want_audio, known.loop-i.invariant.5)
+  , (λ hw.
+    let h = known.loop-i.invariant.0 hw in
+    let idx : (known.loop-i.i + 1) % 256 ≡ suc known.loop-i.i = grind (known.loop-i-test.is) in
+    let g0 = gb known.args.gb.old in
+    let w0 = known.args.out.old.want_video in
+    let v0 = abs_video known.args.out.old.video in
+    let q = t_step _ (run_t known.loop-i.i port timing apu_ops g0) _ w0
+        _ (run_t_picture known.loop-i.i port timing apu_ops picture g0 w0 v0) _
+        h.0 known.loop-i.invariant.1 (known.loop-i.invariant.6 hw) (known.t_cycle.ensures.picture h.1) in
+    at_index _ (λ k. run_t_picture k port timing apu_ops picture g0 w0 v0) _ _ idx q) )
 
 pub clock-t_cycle-loop-i-init {𝓁} : clock-t_cycle-loop-i-init-goal {𝓁}
 clock-t_cycle-loop-i-init known =
@@ -246,7 +355,10 @@ clock-t_cycle-loop-i-init known =
     ( m , subst (λ c. hardware c.mbc) (sym known.counter_t.ensures.kept) hw ))
   , known.counter_t.ensures.video
   , known.counter_t.ensures.powered
-  , known.counter_t.ensures.sent )
+  , known.counter_t.ensures.sent
+  , known.counter_t.ensures.audio
+  , known.counter_t.ensures.want_audio
+  , (λ hw. ap abs_video known.counter_t.ensures.picture) )
 
 pub clock-t_cycle-loop-i-preserved {𝓁} : clock-t_cycle-loop-i-preserved-goal {𝓁}
 clock-t_cycle-loop-i-preserved known =
@@ -260,4 +372,28 @@ clock-t_cycle-loop-i-preserved known =
     , s.1 ))
   , grind only (known.tick.ensures.video, known.loop-i.invariant.1)
   , grind only (known.tick.ensures.powered, known.loop-i.invariant.2)
-  , grind only (known.tick.ensures.sent, known.loop-i.invariant.3) )
+  , grind only (known.tick.ensures.sent, known.loop-i.invariant.3)
+  , grind only (known.tick.ensures.audio, known.loop-i.invariant.4)
+  , grind only (known.tick.ensures.want_audio, known.loop-i.invariant.5)
+  , (λ hw.
+    let h = known.loop-i.invariant.0 hw in
+    let idx : (known.loop-i.i + 1) % 256 ≡ suc known.loop-i.i = grind (known.loop-i-test.is) in
+    let g0 = counter_t (gb known.args.gb.old) in
+    let w0 = known.args.out.old.want_video in
+    let v0 = abs_video known.args.out.old.video in
+    let q = tick_step _ (ticks_n known.loop-i.i port timing apu_ops g0) _ w0
+        _ (ticks_n_picture known.loop-i.i port timing apu_ops picture g0 w0 v0) _
+        h.0 known.loop-i.invariant.1 (known.loop-i.invariant.6 hw) (known.tick.ensures.picture h.1) in
+    at_index _ (λ k. ticks_n_picture k port timing apu_ops picture g0 w0 v0) _ _ idx q) )
+
+-- ---- The levels `m_cycle_tail` appends: the pushed value is the sound unit's. ----
+
+pub clock-m_cycle_tail-returns-clause-audio {𝓁} : clock-m_cycle_tail-returns-clause-audio-goal {𝓁}
+clock-m_cycle_tail-returns-clause-audio known = λ w.
+  elim known.if-want_audio.branch [
+    inl way ↦
+      ( way.levels.result
+      , ap (λ o. o.audio) known.end-out ∙ way.out-audio-is ∙ way.push.ensures.value
+      , grind (way.levels.ensures.value, ap (λ g. g.apu) known.end-gb) )
+  | inr way ↦ grind (w, way.if-want_audio.is)
+  ]

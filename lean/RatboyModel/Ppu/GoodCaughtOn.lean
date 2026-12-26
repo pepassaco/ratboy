@@ -59,7 +59,8 @@ theorem caught_boot_lcd (u : Unit) (n : Nat) (g : Good u) (hd : u.ppu.ds = false
   exact caught_ppu (u' := PpuPort.boot_lcd u (m + 1)) e.symm k3
 
 theorem row_lcd_dots : ∀ x ∈ (0 : UInt32) :: ROW_LCD.toList, ∀ plain ∈ [(65828 : UInt32), 70164],
-    ∀ compat ∈ [(0 : UInt32), 2012], plain + 70224 + compat + x ≠ 0 := by decide
+    ∀ compat ∈ [(0 : UInt32), 2012], ∀ t ∈ [(0 : UInt32), 4], plain + 70224 + compat + x + t ≠ 0 := by
+  decide
 
 theorem row_lcd_mem (i : Nat) : ROW_LCD[i]! ∈ (0 : UInt32) :: ROW_LCD.toList := by
   rw [getElem!_def]
@@ -67,25 +68,27 @@ theorem row_lcd_mem (i : Nat) : ROW_LCD[i]! ∈ (0 : UInt32) :: ROW_LCD.toList :
   | none => exact List.mem_cons_self
   | some x => exact List.mem_cons_of_mem _ (Array.mem_toList_iff.mpr (Array.mem_of_getElem? h))
 
-theorem lcd_dots_pos (sum letter old new0 new1 : UInt8) (cgb dmg : Bool) :
-    0 < (boot_choice sum letter old new0 new1 cgb dmg).lcd_dots.toNat := by
+theorem lcd_dots_pos (sum letter old new0 new1 : UInt8) (cgb dmg : Bool) (a : Bool) :
+    0 < ((boot_choice sum letter old new0 new1 cgb dmg).lcd_dots + agb_t a).toNat := by
   refine Nat.pos_of_ne_zero (fun h => ?_)
-  have h0 : (boot_choice sum letter old new0 new1 cgb dmg).lcd_dots = 0 := UInt32.toNat_inj.mp h
+  have h0 : (boot_choice sum letter old new0 new1 cgb dmg).lcd_dots + agb_t a = 0 :=
+    UInt32.toNat_inj.mp h
   unfold boot_choice at h0
   dsimp only at h0
-  refine row_lcd_dots _ ?_ _ ?_ _ ?_ h0
+  refine row_lcd_dots _ ?_ _ ?_ _ ?_ _ ?_ h0
   · split
     · exact row_lcd_mem _
     · exact List.mem_cons_self
   · cases cgb <;> simp
   · cases dmg <;> simp
+  · cases a <;> simp [agb_t]
 
 section Gb
 variable {A : Type} [ApuPort A]
 set_option linter.unusedSectionVars false
 
 theorem caught_boot_ppu (gb : Gb Unit A) (c : BootChoice) (dmg : Bool) (h : Pre1 gb.ppu)
-    (hn : 0 < c.lcd_dots.toNat) : Caught (boot_ppu gb c dmg).ppu := by
+    (hn : 0 < (c.lcd_dots + agb_t gb.config.is_agb).toNat) : Caught (boot_ppu gb c dmg).ppu := by
   have W := write_law
   unfold boot_ppu
   dsimp only
@@ -100,7 +103,7 @@ theorem caught_boot_ppu (gb : Gb Unit A) (c : BootChoice) (dmg : Bool) (h : Pre1
         (pre1_palette W _ _ _ _ (pre1_write W _ _ _ h1.pre0)))).pre0).pre0
     · exact h1
   generalize (if dmg then _ else _) = p at hp
-  have := c.lcd_dots.toNat_lt
+  have := (c.lcd_dots + agb_t gb.config.is_agb).toNat_lt
   exact caught_boot_lcd p _ hp.good hp.ds hn (by rw [hp.cc]; unfold ROOM; simp only [UInt64.toNat_zero]; omega)
 
 set_option maxRecDepth 100000 in
@@ -125,7 +128,7 @@ theorem caught_post_boot (gb : Gb Unit A) (h : Pre1 gb.ppu) : Caught (post_boot 
   generalize (if gb.config.is_cgb then boot_clear (boot_start gb dmg c) else boot_start gb dmg c) = g2 at h2
   have h3 : Pre1 (boot_memory g2 dmg c.title_b).ppu := by
     unfold boot_memory; dsimp only; exact pre1_set_vram _ _ h2
-  have g4 := caught_boot_ppu (boot_memory g2 dmg c.title_b) c dmg h3 hn
+  have g4 := caught_boot_ppu (boot_memory g2 dmg c.title_b) c dmg h3 (hn _)
   generalize boot_ppu (boot_memory g2 dmg c.title_b) c dmg = g4' at g4
   have k : (boot_finish g4' dmg c).ppu =
       PpuPort.set_compat g4'.ppu (g4'.config.is_cgb && g4'.key0 &&& 0x04 != 0) := by

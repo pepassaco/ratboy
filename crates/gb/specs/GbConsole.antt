@@ -209,8 +209,14 @@ cgb_regs compat checksum title_b =
         (compat_regs checksum title_b)
         (record (dmg_regs checksum) { a = 17; f = 128; b = 0; c = 0; d = 255; e = 86; h = 0; l = 13 })
 
+-- The flags `inc b` leaves from a B of `b` with C clear: Z when the result is 0, H when the low
+-- nibble carries, N and C clear.
+abbrev pub inc_flags : ℕ → ℕ
+inc_flags b = bit_or (cond (eqb ((b + 1) % 256) 0) 128 0) (cond (eqb (bit_and b 15) 15) 32 0)
+
+-- The Game Boy Advance boot ROM's extra `inc b` (gb-bootroms src/cgb.asm, agb variant).
 abbrev pub agb_regs : GbRegsCore → Bool → GbRegsCore
-agb_regs r agb = cond agb (record r { b = (r.b + 1) % 256; f = 0 }) r
+agb_regs r agb = cond agb (record r { b = (r.b + 1) % 256; f = inc_flags r.b }) r
 
 -- Arguments: CGB, AGB, DMG cartridge on a CGB, header checksum, B of the compatibility path.
 abbrev pub post_boot_regs : Bool → Bool → Bool → ℕ → ℕ → GbRegsCore

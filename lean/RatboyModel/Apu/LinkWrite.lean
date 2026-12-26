@@ -724,7 +724,7 @@ theorem power_off_eq (g : Gsr) : absCore g.power_off = apu_power_off (absCore g)
   generalize g.ch3.length.remaining g.cc = d
   generalize g.ch4.length.remaining g.cc = e
   generalize g.write_zeros 0 NR52 = y at c ⊢
-  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := y
+  obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := y
   dsimp only at c
   subst c
   cases g.cgb <;> rfl
@@ -814,6 +814,7 @@ theorem write_power_eq (g : Gsr) (on : Bool) :
 theorem wave_at_eq (g : Gsr) (offset : Nat) : g.wave_ram_index offset = apu_wave_at (absCore g) offset := by
   have m : (absCore g).ch3.master = g.ch3.master := rfl
   have c : (absCore g).cgb = g.cgb := rfl
+  have ag : (absCore g).agb = g.agb := rfl
   have j : (absCore g).ch3.just_read = g.ch3.just_read := rfl
   have p : (absCore g).ch3.pos = g.ch3.pos.toNat := rfl
   have half : ((g.ch3.pos >>> (1 : UInt8)) &&& (0x0F : UInt8)).toNat = Nat.land (g.ch3.pos.toNat / 2) 15 := by
@@ -823,8 +824,8 @@ theorem wave_at_eq (g : Gsr) (offset : Nat) : g.wave_ram_index offset = apu_wave
   have off : offset &&& 0x0F = Nat.land offset 15 := rfl
   unfold Gsr.wave_ram_index apu_wave_at
   dsimp only
-  rw [m, c, j, p, half, off]
-  cases g.ch3.master <;> cases g.cgb <;> cases g.ch3.just_read <;> rfl
+  rw [m, c, ag, j, p, half, off]
+  cases g.ch3.master <;> cases g.agb <;> cases g.cgb <;> cases g.ch3.just_read <;> rfl
 
 theorem write_eq (g : Gsr) (addr : UInt16) (v : UInt8) :
     absCore (g.write addr v) = apu_write (absCore g) addr.toNat v.toNat := by
@@ -1179,8 +1180,8 @@ theorem power_regs (l : List Nat) (h : l.length = 16) :
 
 def absWaveRam (w : Vector UInt8 16) : List Nat := w.toList.map UInt8.toNat
 
-theorem power_on_eq (cgb : Bool) (w : Vector UInt8 16) :
-    absCore (Gsr.power_on cgb w) = apu_power_on cgb (absWaveRam w) := by
+theorem power_on_eq (cgb agb : Bool) (w : Vector UInt8 16) :
+    absCore (Gsr.power_on cgb agb w) = apu_power_on cgb agb (absWaveRam w) := by
   have len : (absWaveRam w).length = 16 := by simp [absWaveRam]
   have regs : (Vector.replicate 32 (0 : UInt8) ++ w).toList.map UInt8.toNat
       = apu_power_regs (absWaveRam w) := by
@@ -1300,11 +1301,11 @@ theorem apu_boot_handover_after_eq (a : Apu) (e c : UInt32) :
 theorem apu_post_boot_eq (cgb : Bool) : absApu (Apu.post_boot cgb) = apu_post_boot cgb :=
   post_boot_eq cgb
 theorem apu_power_on_eq (cgb : Bool) :
-    absApu (Apu.power_on cgb) = apu_power_on cgb (apu_wave_ram cgb) := by
-  show absCore (Gsr.power_on cgb (Gsr.default_wave_ram cgb)) = _
+    absApu (Apu.power_on cgb) = apu_power_on cgb false (apu_wave_ram cgb) := by
+  show absCore (Gsr.power_on cgb false (Gsr.default_wave_ram cgb)) = _
   rw [power_on_eq, wave_ram_eq]
 theorem apu_with_model_eq (m : ApuModel) (w : Vector UInt8 16) :
-    absApu (Apu.with_model m w) = apu_power_on m.is_cgb (absWaveRam w) :=
-  power_on_eq _ _
+    absApu (Apu.with_model m w) = apu_power_on m.is_cgb m.is_agb (absWaveRam w) :=
+  power_on_eq _ _ _
 
 end Ratboy.Apu

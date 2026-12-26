@@ -580,7 +580,8 @@ structure Fits (q : Loop.Quick) (gb : Gb P A) : Prop where
   rom_lo : q.rom_lo < 2 ^ 63
   rom_hi : q.rom_hi < 2 ^ 63
   wram_hi : q.wram_hi + 8192 < 18446744073709551616
-  ly_time : gb.ppu.ppu.ly_time.toNat < 2 ^ 63
+  ly_time : Lib.LibPpu.render gb.ppu = false →
+    (Behind.QuickPpu.lcdc gb.ppu &&& 0x80 == 0) = false → gb.ppu.ppu.ly_time.toNat < 2 ^ 63
 
 def gotOf (r : Option UInt8 × Loop.Quick × Gb P A) : QuickMachine.Got P A :=
   QuickMachine.answered (absQ r.2.1) (absG r.2.2) (r.1.map UInt8.toNat)

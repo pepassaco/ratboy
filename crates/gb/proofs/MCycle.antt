@@ -10,7 +10,17 @@ from Rattle.gb.crate.needs use
     clock-m_cycle_body-returns-then-stall-gt0-clause-machine-goal,
     clock-m_cycle_body-returns-then-serves-clause-machine-goal,
     clock-m_cycle_body-returns-clause-machine-goal,
-    clock-accessed-returns-clause-machine-goal, clock-cpu_access-returns-clause-machine-goal
+    clock-accessed-returns-clause-machine-goal, clock-cpu_access-returns-clause-machine-goal,
+    clock-m_cycle-returns-clause-picture-goal, clock-m_cycle_hdma-returns-clause-picture-goal,
+    clock-hdma_cycle-returns-clause-picture-goal
+from Rattle.ppu.specs.PpuVideo use PpuVideo
+from Rattle.ppu.specs.PpuVideoAbs use video as abs_video
+from Rattle.gb.specs.GbMachineAbs use picture
+from Rattle.gb.specs.GbClock use run_t_picture
+from Rattle.gb.specs.GbCycle use
+    body_picture, window_picture, hdma_cycle_picture, m_cycle_hdma_picture, m_cycle_run_picture,
+    resume_run_picture
+from std.Path use ap, ◌∙◌
 from Rattle.cpu.specs.State use Access, ARead, AWrite, AIdle
 from Rattle.gb.specs.GbMachineAbs use acc
 from Rattle.gb.specs.GbCycle use
@@ -402,4 +412,116 @@ clock-accessed-returns-clause-machine known =
             (sym w.in-Idle.is)
             ( subst (λ x. gb x ≡ gb known.args.gb.old) (sym w.end-gb) refl , w.opcode_byte-is )
         , subst (λ x. hardware x.cart.mbc) (sym w.end-gb) hw )
+    ]
+
+-- ---- The picture through `m_cycle` and a service. ----
+
+pub run_step : (x y : GbCore PpuState ApuCore) → (w w' : Bool) → (v v' o : PpuVideo)
+    → x ≡ y → w ≡ w' → v ≡ v'
+    → o ≡ run_t_picture 4 port timing apu_ops picture x w v
+    → o ≡ m_cycle_run_picture port timing apu_ops picture y true w' v'
+run_step x y w w' v v' o a b c d =
+  subst (λ z. o ≡ run_t_picture 4 port timing apu_ops picture y w' z) c
+    (subst (λ z. o ≡ run_t_picture 4 port timing apu_ops picture y z v) b
+      (subst (λ z. o ≡ run_t_picture 4 port timing apu_ops picture z w v) a d))
+
+pub held_step : (x y : GbCore PpuState ApuCore) → (w w' : Bool) → (v v' o : PpuVideo)
+    → x ≡ y → w ≡ w' → v ≡ v'
+    → o ≡ m_cycle_hdma_picture port timing apu_ops picture x w v
+    → o ≡ m_cycle_run_picture port timing apu_ops picture y false w' v'
+held_step x y w w' v v' o a b c d =
+  subst (λ z. o ≡ m_cycle_hdma_picture port timing apu_ops picture y w' z) c
+    (subst (λ z. o ≡ m_cycle_hdma_picture port timing apu_ops picture y z v) b
+      (subst (λ z. o ≡ m_cycle_hdma_picture port timing apu_ops picture z w v) a d))
+
+pub clock-m_cycle-returns-clause-picture {𝓁} : clock-m_cycle-returns-clause-picture-goal {𝓁}
+clock-m_cycle-returns-clause-picture known =
+  λ hw.
+    let g' = rendered port timing (gb known.args.gb.old) known.args.out.old.want_video in
+    let w0 = known.args.out.old.want_video in
+    let v0 = abs_video known.args.out.old.video in
+    let pv = body_picture port timing apu_ops picture g' v0 in
+    let b = known.m_cycle_body.ensures.machine hw in
+    let bp = known.m_cycle_body.ensures.picture hw in
+    let bw = known.m_cycle_body.ensures.video in
+    let ran : abs_video known.if-m_cycle_body.out.video
+          ≡ m_cycle_run_picture port timing apu_ops picture (body_after port timing apu_ops g')
+              (body_runs port timing g') w0 pv =
+      elim known.if-m_cycle_body.branch [
+        inl way ↦
+          let yes : body_runs port timing g' ≡ true =
+            subst (λ x. x ≡ true) b.0.1 way.if-m_cycle_body.is in
+          let k = run_step _ (body_after port timing apu_ops g') _ w0 _ pv _ b.0.0 bw bp
+              (way.run_t.ensures.picture b.1) in
+          subst (λ y. abs_video known.if-m_cycle_body.out.video
+              ≡ m_cycle_run_picture port timing apu_ops picture (body_after port timing apu_ops g') y w0 pv)
+            (sym yes) (ap (λ o. abs_video o.video) way.out-is ∙ k)
+      | inr way ↦
+          let no : body_runs port timing g' ≡ false =
+            subst (λ x. x ≡ false) b.0.1 way.if-m_cycle_body.is in
+          let k = held_step _ (body_after port timing apu_ops g') _ w0 _ pv _ b.0.0 bw bp
+              (way.m_cycle_hdma.ensures.picture b.1) in
+          subst (λ y. abs_video known.if-m_cycle_body.out.video
+              ≡ m_cycle_run_picture port timing apu_ops picture (body_after port timing apu_ops g') y w0 pv)
+            (sym no) (ap (λ o. abs_video o.video) way.out-is ∙ k)
+      ] in
+    ap abs_video known.m_cycle_tail.ensures.picture ∙ ran
+
+pub clock-m_cycle_hdma-returns-clause-picture {𝓁} : clock-m_cycle_hdma-returns-clause-picture-goal {𝓁}
+clock-m_cycle_hdma-returns-clause-picture known =
+  λ hw.
+    let g = gb known.args.gb.old in
+    let w0 = known.args.out.old.want_video in
+    let v0 = abs_video known.args.out.old.video in
+    let a = known.dma_stepped.ensures.machine hw in
+    let b = known.service_start.ensures.machine a.1 in
+    let b' : gb known.borrow-service_start.new
+        ≡ service_start port timing apu_ops (dma_stepped port timing g) =
+      subst (λ x. gb known.borrow-service_start.new ≡ service_start port timing apu_ops x) a.0 b.0 in
+    let p = known.window.ensures.picture b.1 in
+    subst (λ d. abs_video known.args.out.new.video ≡ cond d (hdma_cycle_picture port timing apu_ops picture g w0 v0)
+          (window_picture port timing apu_ops picture
+            (service_start port timing apu_ops (dma_stepped port timing g)) w0 v0))
+      (sym known.if-copying.is)
+      (subst (λ x. abs_video known.args.out.new.video ≡ window_picture port timing apu_ops picture x w0 v0) b' p)
+
+pub clock-hdma_cycle-returns-clause-picture {𝓁} : clock-hdma_cycle-returns-clause-picture-goal {𝓁}
+clock-hdma_cycle-returns-clause-picture known =
+  λ hw.
+    let g = gb known.args.gb.old in
+    let w0 = known.args.out.old.want_video in
+    let v0 = abs_video known.args.out.old.video in
+    elim known.if-resume.branch [
+      inl way ↦
+        let a = way.resume_step.ensures.machine hw in
+        let k : abs_video known.args.out.new.video
+            ≡ resume_run_picture port timing apu_ops picture (resume_step port timing g) w0 v0 =
+          subst (λ x. abs_video known.args.out.new.video ≡ resume_run_picture port timing apu_ops picture x w0 v0)
+            a.0 (way.resume_run.ensures.picture a.1) in
+        subst (λ d. abs_video known.args.out.new.video ≡ cond d
+              (resume_run_picture port timing apu_ops picture (resume_step port timing g) w0 v0)
+              (cond g.hdma.tail (run_t_picture 4 port timing apu_ops picture g w0 v0)
+                (window_picture port timing apu_ops picture g w0 v0)))
+            (sym way.if-resume.is) k
+    | inr way ↦
+        let done : abs_video known.args.out.new.video
+              ≡ cond g.hdma.tail (run_t_picture 4 port timing apu_ops picture g w0 v0)
+                  (window_picture port timing apu_ops picture g w0 v0) =
+          elim way.if-tail.branch [
+            inl w ↦
+              subst (λ d. abs_video known.args.out.new.video
+                    ≡ cond d (run_t_picture 4 port timing apu_ops picture g w0 v0)
+                        (window_picture port timing apu_ops picture g w0 v0))
+                  (sym w.if-tail.is) (w.tail_cycle.ensures.picture hw)
+          | inr w ↦
+              subst (λ d. abs_video known.args.out.new.video
+                    ≡ cond d (run_t_picture 4 port timing apu_ops picture g w0 v0)
+                        (window_picture port timing apu_ops picture g w0 v0))
+                  (sym w.if-tail.is) (w.window.ensures.picture hw)
+          ] in
+        subst (λ d. abs_video known.args.out.new.video ≡ cond d
+              (resume_run_picture port timing apu_ops picture (resume_step port timing g) w0 v0)
+              (cond g.hdma.tail (run_t_picture 4 port timing apu_ops picture g w0 v0)
+                (window_picture port timing apu_ops picture g w0 v0)))
+            (sym way.if-resume.is) done
     ]

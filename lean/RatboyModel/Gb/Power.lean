@@ -4,18 +4,38 @@
 import RatboyModel.Gb.Boot
 import RatboyModel.Gb.Bus
 /-! Power-on, the post-boot state, power-off and hard reset (`crates/gb/src/power.rt`, and
-`Gb::cycle` / `Gb::hard_reset` of `lib.rt`), one function per Rust function. The AGB boot ROM
-patch of `prepare_boot` and the `agb` branches are dead code in Rust (`false`) and left out. -/
+`Gb::cycle` / `Gb::hard_reset` of `lib.rt`), one function per Rust function, the Game Boy Advance
+family's boot hand-over (`PowerOn.is_agb`) included. -/
 
 namespace Ratboy.Gb
 
 variable {P A : Type} [PpuPort P] [ApuPort A]
 
-def prepare_boot (boot : ByteArray) : ByteArray :=
-  if boot.size == 0 then boot
-  else if boot.size == 0x800 then
-    boot.extract 0 0x100 ++ ⟨Array.replicate 0x100 0⟩ ++ boot.extract 0x100 0x800
-  else boot
+/-- `cgb_tail`: $F2-$FF are the CGB boot ROM's last instructions,
+`jr +2; nop; nop; call nn; xor a; ldh [$70],a; ld a,$11; ldh [$50],a`. -/
+def cgb_tail (b : ByteArray) : Bool :=
+  decide (0x100 ≤ b.size) && b.get! 0xF2 == 0x18 && b.get! 0xF3 == 2 && b.get! 0xF4 == 0x00 &&
+    b.get! 0xF5 == 0x00 && b.get! 0xF6 == 0xCD && b.get! 0xF9 == 0xAF && b.get! 0xFA == 0xE0 &&
+    b.get! 0xFB == 0x70 && b.get! 0xFC == 0x3E && b.get! 0xFD == 0x11 && b.get! 0xFE == 0xE0 &&
+    b.get! 0xFF == 0x50
+
+/-- The Game Boy Advance ending of a CGB boot ROM image:
+`jr +1; nop; call nn; xor a; ldh [$70],a; inc b; ld a,$11; ldh [$50],a`. -/
+def agb_ending (b : ByteArray) : ByteArray :=
+  let lo := b.get! 0xF7
+  let hi := b.get! 0xF8
+  let b := ((b.set! 0xF3 1).set! 0xF4 0x00).set! 0xF5 0xCD
+  let b := ((b.set! 0xF6 lo).set! 0xF7 hi).set! 0xF8 0xAF
+  let b := ((b.set! 0xF9 0xE0).set! 0xFA 0x70)
+  b.set! 0xFB 0x04
+
+def prepare_boot (boot : ByteArray) (config : PowerOn) : ByteArray :=
+  let b :=
+    if boot.size == 0 then boot
+    else if boot.size == 0x800 then
+      boot.extract 0 0x100 ++ ⟨Array.replicate 0x100 0⟩ ++ boot.extract 0x100 0x800
+    else boot
+  if config.is_agb && cgb_tail b then agb_ending b else b
 
 /-- `copy_into`: the first `min` bytes of `src` over `dst`. -/
 def copy_into (dst src : ByteArray) : ByteArray :=
@@ -24,18 +44,30 @@ def copy_into (dst src : ByteArray) : ByteArray :=
 
 def Cart_header_byte (c : Cart.Cart) (addr : UInt16) : UInt8 := c.rom.get! (addr.toNat % c.rom.size)
 
-def post_boot_regs (model : Model) (compat : Bool) (checksum title_b : UInt8) : Cpu.Cpu :=
+/-- The flags of `inc b` from `b` with C clear: Z when it wraps, H when the low nibble carries. -/
+def inc_f (b : UInt8) : UInt8 :=
+  (if b == 0xFF then 0x80 else 0x00) ||| (if b &&& 0x0F == 0x0F then 0x20 else 0x00)
+
+/-- The Game Boy Advance boot ROM's last `inc b`. -/
+def agb_inc (r : Cpu.Cpu) (agb : Bool) : Cpu.Cpu :=
+  if agb then { r with f := inc_f r.b, b := r.b + 1 } else r
+
+def post_boot_regs (model : Model) (agb compat : Bool) (checksum title_b : UInt8) : Cpu.Cpu :=
   let r : Cpu.Cpu :=
     { a := 0x01, f := if checksum == 0 then 0x80 else 0xB0, b := 0x00, c := 0x13, d := 0x00,
       e := 0xD8, h := 0x01, l := 0x4D, sp := 0xFFFE, pc := 0x0100, ime := false }
   match model with
   | .Dmg => r
   | .Cgb =>
-    if compat then
+    agb_inc (if compat then
       let logo : Bool := title_b == 0x43 || title_b == 0x58
       { r with a := 0x11, f := 0x80, b := title_b, c := 0, d := 0x00, e := 0x08,
                h := if logo then 0x99 else 0x00, l := if logo then 0x1A else 0x7C }
-    else { r with a := 0x11, f := 0x80, b := 0, c := 0, d := 0xFF, e := 0x56, h := 0x00, l := 0x0D }
+    else { r with a := 0x11, f := 0x80, b := 0, c := 0, d := 0xFF, e := 0x56, h := 0x00, l := 0x0D })
+      agb
+
+/-- `agb_t`: the T-cycles a Game Boy Advance-family boot ROM takes beyond the CGB's. -/
+def agb_t (agb : Bool) : UInt32 := if agb then 4 else 0
 
 /-- `Cpu::with_regs` on a record holding the registers. -/
 def cpu_with_regs (r : Cpu.Cpu) : Cpu.Cpu :=
@@ -145,7 +177,7 @@ def boot_ppu (gb : Gb P A) (choice : BootChoice) (dmg_cart : Bool) : Gb P A :=
       let p := PpuPort.write p 0xFF68 0x88
       PpuPort.write p 0xFF6A 0x90
     else p
-  { gb with ppu := PpuPort.boot_lcd p choice.lcd_dots.toNat }
+  { gb with ppu := PpuPort.boot_lcd p (choice.lcd_dots + agb_t gb.config.is_agb).toNat }
 
 def header_sum (c : Cart.Cart) : UInt8 :=
   (List.range 16).foldl (fun s i => s + Cart_header_byte c (0x0134 + i.toUInt16)) 0
@@ -157,20 +189,24 @@ def boot_start (gb : Gb P A) (dmg_cart : Bool) (choice : BootChoice) : Gb P A :=
   let gb : Gb P A := if cgb then { gb with key0 := if dmg_cart then 0x04 else flag } else gb
   let compat : Bool := cgb && gb.key0 &&& 0x04 != 0
   let checksum := Cart_header_byte gb.cart 0x014D
-  let cpu := { cpu_with_regs (post_boot_regs gb.config.model dmg_cart checksum choice.title_b) with
+  let agb := gb.config.is_agb
+  let cpu := { cpu_with_regs (post_boot_regs gb.config.model agb dmg_cart checksum choice.title_b) with
     gambatte_halt := true }
   let base : UInt16 := if cgb then 0x1EA0 else 0xABCC
   { gb with cpu := cpu, boot_mapped := false, cgb_mode := cgb && !compat
-            timer := { gb.timer with counter := base + choice.extra_t.toUInt16 } }
+            timer := { gb.timer with counter := base + choice.extra_t.toUInt16 + (agb_t agb).toUInt16 } }
 
 /-- `post_boot` after the PPU ran: the chips' and the console's latches. -/
 def boot_finish (gb : Gb P A) (dmg_cart : Bool) (choice : BootChoice) : Gb P A :=
   let cgb := gb.config.is_cgb
   let compat : Bool := cgb && gb.key0 &&& 0x04 != 0
+  let later := agb_t gb.config.is_agb
+  -- the Game Boy Advance boot ROM's last `call` is one byte earlier: $F8 left at $FFFC
+  let hram := if gb.config.is_agb then gb.hram.set! 0x7C 0xF8 else gb.hram
   let gb : Gb P A :=
     { gb with ppu := PpuPort.set_compat gb.ppu compat
-              apu := ApuPort.boot_handover_after gb.apu choice.extra_t choice.chime_t
-              iflag := 0x01 }
+              apu := ApuPort.boot_handover_after gb.apu (choice.extra_t + later) (choice.chime_t + later)
+              iflag := 0x01, hram := hram }
   -- the CGB boot ROM's last VRAM DMA
   let gb : Gb P A := if cgb then { gb with hdma := { gb.hdma with src := 0xD430, dst := 0x99D0 } } else gb
   let gb : Gb P A := if dmg_cart then { gb with joypad := { gb.joypad with select := 0x30 } } else gb
@@ -280,6 +316,6 @@ def cycle (m_cycle : Gb P A → Output → Gb P A × Output) (gb : Gb P A) (inpu
 
 /-- `Gb::power_on`. -/
 def power_on (cart : Cart.Cart) (boot : ByteArray) (init : InitData) (config : PowerOn) : Gb P A :=
-  fresh cart (prepare_boot boot) init config {}
+  fresh cart (prepare_boot boot config) init config {}
 
 end Ratboy.Gb

@@ -5,8 +5,10 @@
 ratboy is one emulator with one behaviour: the most hardware-accurate it can be. There are no
 presets and no behaviour switches. What is left open is only:
 
-1. **Which console** (`PowerOn::model`, `--model dmg|cgb`): a CGB is a CPU CGB-C, a DMG is a
-   DMG-B. These are the revisions with the most hardware measurements: Gambatte's hardware tests
+1. **Which console** (`PowerOn::model` and `PowerOn::agb`, `--model dmg|cgb|agb`): a CGB is a CPU
+   CGB-C, a DMG is a DMG-B, and `agb` is the Game Boy Advance family (GBA, GBA SP, Game Boy Player)
+   running Game Boy software: a CGB CPU with the Game Boy Advance boot hand-over
+   (docs/semantics-power.md, "Game Boy Advance family"). These are the revisions with the most hardware measurements: Gambatte's hardware tests
    (`cgb04c`, `dmg08`), mealybug-tearoom (`cgb_c`, `dmg_b`), AGE (`cgbBC`). Test ROMs written for
    other revisions do not apply. `PowerOn::revision()` returns the fixed revision.
 2. **The boot ROM file**, if one is given (the real boot ROM then runs; otherwise the machine starts

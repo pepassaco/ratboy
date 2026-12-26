@@ -5,8 +5,8 @@
 from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, not, ◌&&◌
-from Rattle.gb.specs.GbMachine use GbCore, GbPpuCore, GbPpuPort
-from Rattle.gb.specs.GbClock use take_ppu_irqs, frame_dot
+from Rattle.gb.specs.GbMachine use GbCore, GbPpuCore, GbPpuPicture, GbPpuPort
+from Rattle.gb.specs.GbClock use take_ppu_irqs, frame_dot, frame_dot_picture
 from Rattle.ppu.specs.PpuState use PpuCore, PpuState
 from Rattle.quick.specs.QuickBehind use dot_step, dots_to_event, hits, lcd_off, serial_run
 from Rattle.quick.specs.QuickTimer use run
@@ -100,3 +100,38 @@ sync_gb port core want synced g =
 -- The dots owed to the sound unit after `sync`; `stop` is STOP mode after the PPU's dots.
 abbrev pub owed : Bool → ℕ → ℕ → ℕ
 owed stop before dots = cond stop before ((before + dots) % 18446744073709551616)
+
+-- ---- The picture after (`out.video`), following the functions above; the picture comes last. ----
+
+-- `after_dot`: a frame boundary's `blit`.
+abbrev pub after_dot_picture : {A V : Type 0} → GbPpuPort PpuState → GbPpuPicture PpuState V
+    → GbCore PpuState A → Bool → V → V
+after_dot_picture port pic g want v = frame_dot_picture port pic (take_ppu_irqs port g) want v
+
+-- One step: the dot draws from the moved clock, then `after_dot`.
+abbrev pub stepped_picture : {A V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState
+    → GbPpuPicture PpuState V → ℕ → GbCore PpuState A → Bool → V → V
+stepped_picture port core pic k g want v =
+    after_dot_picture port pic
+        (record g { ppu = core.dot (record g.ppu { core = skipped g.ppu.core (k - 1) }) }) want
+        (pic.dot (record g.ppu { core = skipped g.ppu.core (k - 1) }) v)
+
+abbrev pub ppu_dots_picture : {A V : Type 0} → ℕ → GbPpuPort PpuState → GbPpuCore PpuState
+    → GbPpuPicture PpuState V → Bool → ℕ → GbCore PpuState A → V → V
+ppu_dots_picture zero port core pic want left g v = v
+ppu_dots_picture (suc fuel) port core pic want left g v =
+    cond (eqb left 0) v
+        (ppu_dots_picture fuel port core pic want (left - chunk want g left)
+            (stepped port core (chunk want g left) g)
+            (stepped_picture port core pic (chunk want g left) g want v))
+
+abbrev pub dots_done_picture : {A V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState
+    → GbPpuPicture PpuState V → Bool → ℕ → GbCore PpuState A → V → V
+dots_done_picture port core pic want synced g v =
+    ppu_dots_picture (behind_dots synced g) port core pic want (behind_dots synced g)
+        (before_dots synced g) v
+
+abbrev pub sync_gb_picture : {A V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState
+    → GbPpuPicture PpuState V → Bool → ℕ → GbCore PpuState A → V → V
+sync_gb_picture port core pic want synced g v =
+    cond (eqb g.counters.ticks synced) v (dots_done_picture port core pic want synced g v)

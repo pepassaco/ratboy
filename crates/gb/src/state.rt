@@ -507,13 +507,17 @@ pub fn get_console(r: &mut Reader, gb: &mut Gb) -> Option<()> {
 }
 
 pub const MAGIC: [u8; 4] = [b'R', b'B', b'S', b'T'];
-pub const VERSION: u8 = 1;
+/// 2: the console byte can be 2 (Game Boy Advance family) and the sound unit's section has its
+/// `agb` byte. Version 1 states are refused (`StateError::Version`).
+pub const VERSION: u8 = 2;
 
 /// Why a state was refused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StateError {
-    /// Not a ratboy state, or another version.
+    /// Not a ratboy state.
     Format,
+    /// A ratboy state of another format version (the one it has); not loadable.
+    Version(u8),
     /// Made for the other console model.
     Model,
     /// Truncated or malformed somewhere (`section`: 0 console, 1 PPU, 2 APU, 3 cartridge).
@@ -522,21 +526,26 @@ pub enum StateError {
     Trailing,
 }
 
+/// The console: 0 DMG, 1 CGB, 2 Game Boy Advance family (a CGB with `agb`). A state loads only
+/// into the console it was saved on.
 #[total]
-fn model_code(m: crate::Model) -> u8 {
-    match m {
+fn model_code(c: &crate::PowerOn) -> u8 {
+    if c.is_agb() {
+        return 2;
+    }
+    match c.model {
         crate::Model::Dmg => 0,
         crate::Model::Cgb => 1,
     }
 }
 
-/// The whole machine as flat bytes, appended to `out`: magic, version, model, power-on counter,
+/// The whole machine as flat bytes, appended to `out`: magic, version, console, power-on counter,
 /// the host counters, the console and CPU, the PPU, the APU, the cartridge. Not included: the
 /// ROM, the boot ROM image and the power-on data (shared and never written), and output.
 pub fn save(gb: &Gb, out: &mut Vec<u8>) {
     out.extend_from_slice(&MAGIC);
     out.push(VERSION);
-    out.push(model_code(gb.config.model));
+    out.push(model_code(&gb.config));
     put_u16(out, gb.config.counter);
     let c = &gb.counters;
     let counters = [c.ticks, c.cycles, c.frames, c.vblanks, c.instructions, c.resets];
@@ -555,10 +564,14 @@ pub fn load(gb: &mut Gb, bytes: &[u8]) -> Result<(), StateError> {
     let mut next = gb.clone();
     let mut r = Reader::new(bytes);
     let mut magic = [0u8; 4];
-    if r.into_slice(&mut magic).is_none() || magic != MAGIC || r.u8() != Some(VERSION) {
+    if r.into_slice(&mut magic).is_none() || magic != MAGIC {
         return Err(StateError::Format);
     }
-    if r.u8() != Some(model_code(gb.config.model)) {
+    let version = r.u8().ok_or(StateError::Format)?;
+    if version != VERSION {
+        return Err(StateError::Version(version));
+    }
+    if r.u8() != Some(model_code(&gb.config)) {
         return Err(StateError::Model);
     }
     let counter = r.u16().ok_or(StateError::Format)?;
@@ -593,7 +606,7 @@ pub fn load(gb: &mut Gb, bytes: &[u8]) -> Result<(), StateError> {
 
 /// The search key: what decides future behaviour, every time relative to the chips' clocks.
 pub fn key(gb: &Gb, out: &mut Vec<u8>) {
-    out.push(model_code(gb.config.model));
+    out.push(model_code(&gb.config));
     put_u16(out, gb.config.counter);
     put_console(out, gb, false);
     gb.ppu.key(out);

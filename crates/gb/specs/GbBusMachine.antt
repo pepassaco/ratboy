@@ -9,7 +9,7 @@ from native.List use length
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, none, some
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPort
+from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPicture, GbPpuPort
 from Rattle.gb.specs.GbClock use
     cgb_bit, latch_serial_g, take_ppu_irqs
 from Rattle.gb.specs.GbDmaMachine use
@@ -68,8 +68,15 @@ abbrev pub rom_byte : {P A : Type 0} → GbCore P A → ℕ → ℕ
 rom_byte g addr =
     cond (g.boot_mapped && boot_mapped_at g addr) (byte_at g.boot addr) (cart_byte g addr)
 
+-- The Game Boy Advance family: the high nibble of the address's low byte, twice.
+abbrev pub unusable_echo : ℕ → ℕ
+unusable_echo addr = bit_or (bit_and (addr % 256) 240) (bit_and (addr % 256) 240 / 16)
+
 abbrev pub read_unusable : {P A : Type 0} → GbCore P A → ℕ → ℕ
-read_unusable g addr = cond g.config.cgb (byte_at g.fea0 (unusable_index addr)) 0
+read_unusable g addr =
+    cond g.config.cgb
+        (cond g.config.agb (unusable_echo addr) (byte_at g.fea0 (unusable_index addr)))
+        0
 
 abbrev pub io_of : {P A : Type 0} → GbApuOps A → GbCore P A → ℕ → GbIoCore
 io_of apu g addr = record {
@@ -252,7 +259,7 @@ unusable_asked core g = record g { ppu = core.oam_write_blocked g.ppu }
 
 abbrev pub write_unusable : {P A : Type 0} → GbPpuCore P → GbCore P A → ℕ → ℕ → GbCore P A
 write_unusable core g addr v =
-    cond g.config.cgb
+    cond (g.config.cgb && not g.config.agb)
         (cond (core.oam_write_blocked_result g.ppu) (unusable_asked core g)
             (record (unusable_asked core g) { fea0 = put_at g.fea0 (unusable_index addr) v }))
         g
@@ -287,7 +294,7 @@ div_written apu g =
 abbrev pub timer_written : {P A : Type 0} → GbCore P A → ℕ → ℕ → GbCore P A
 timer_written g addr v =
     record g {
-        timer = written_timer g.timer g.double_speed addr v;
+        timer = written_timer g.timer g.double_speed g.config.agb addr v;
         iflag = written_if g.iflag g.timer addr v;
         ie = written_ie g.ie addr v;
     }
@@ -419,3 +426,18 @@ abbrev pub sent_byte : {P A : Type 0} → GbCore P A → ℕ → ℕ → Option 
 sent_byte g addr v =
     cond (eqb addr 65282 && eqb (bit_and v 129) 129 && not (dma_hides g addr || dma_clashes g addr))
         (some g.serial.sb) none
+
+-- ---- The picture after a write (`out.video`): only an IF write runs the PPU ahead. ----
+
+abbrev pub write_if_picture : {P A V : Type 0} → GbPpuPicture P V → GbCore P A → V → V
+write_if_picture pic g v =
+    pic.sync_ahead (latch_serial_g (if_timed g) (write_if_ahead g.double_speed)).ppu
+        (write_if_ahead g.double_speed) v
+
+-- The same for `write_plain`, `write_io` and `write_irq_register`: $FF0F is IF.
+abbrev pub write_picture : {P A V : Type 0} → GbPpuPicture P V → GbCore P A → ℕ → V → V
+write_picture pic g addr v = cond (eqb addr 65295) (write_if_picture pic g v) v
+
+abbrev pub cpu_write_picture : {P A V : Type 0} → GbPpuPicture P V → GbCore P A → ℕ → V → V
+cpu_write_picture pic g addr v =
+    cond (dma_hides g addr || dma_clashes g addr) v (write_picture pic g addr v)

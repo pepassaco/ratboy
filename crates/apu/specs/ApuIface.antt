@@ -72,9 +72,9 @@ apu_power_regs wave =
     apu_byte (get_elem? wave 12) ∷ apu_byte (get_elem? wave 13) ∷ apu_byte (get_elem? wave 14) ∷
     apu_byte (get_elem? wave 15) ∷ []
 
-abbrev pub apu_power_on : Bool → List ℕ → ApuCore
-apu_power_on cgb wave = record {
-  cgb = cgb; double_speed = false; lu_odd = true; dot_phase = false; skip = 0; clk = 4;
+abbrev pub apu_power_on : Bool → Bool → List ℕ → ApuCore
+apu_power_on cgb agb wave = record {
+  cgb = cgb; agb = agb; double_speed = false; lu_odd = true; dot_phase = false; skip = 0; clk = 4;
   enabled = false; regs = apu_power_regs wave; ch1 = apu_square_new; ch2 = apu_square_new;
   sweep = apu_sweep_new; ch3 = apu_wave_new; ch4 = apu_noise_new;
 }
@@ -129,4 +129,4 @@ apu_handover_after g extra chime =
     record (apu_ticks extra (apu_handover g)) { ch1 = (apu_ticks chime (apu_handover g)).ch1 }
 
 abbrev pub apu_post_boot : Bool → ApuCore
-apu_post_boot cgb = apu_handover (apu_power_on cgb (apu_wave_ram cgb))
+apu_post_boot cgb = apu_handover (apu_power_on cgb false (apu_wave_ram cgb))

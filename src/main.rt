@@ -13,21 +13,36 @@ use std::process::ExitCode;
 
 use gb::{Gb, InitData, Input, Model, Output, PowerOn};
 
-const USAGE: &str = "usage: ratboy run ROM [--boot FILE] [--model dmg|cgb] [--poweron FILE] [--sram FILE] [--rtc FILE]
+/// Gambatte-Speedrun r717's Game Boy Player reset stall, `101 * (2 << 14)` samples of 2 T-cycles:
+/// 6619136 T-cycles, 13238272 ticks. An emulator convention (a 1580 ms timer from 2017), not a
+/// measured hardware value; `--reset-stall gbp`.
+const GBP_RESET_STALL: u64 = 101 * 65536 * 2;
+
+const USAGE: &str = "usage: ratboy run ROM [--boot FILE] [--model dmg|cgb|agb] [--poweron FILE] [--sram FILE] [--rtc FILE]
                   [--movie FILE] [--cycles N | --frames N | --ticks N]
                   [--until-serial TEXT] [--until-pc HEX] [--mooneye] [--trace] [--serial-out]
                   [--png FILE] [--hash] [--state-hash] [--save-sram FILE] [--save-rtc FILE]
                   [--peek HEX]... [--regs] [--audio-silence] [--headless]
-                  [--save-state FILE] [--load-state FILE]
+                  [--save-state FILE] [--load-state FILE] [--reset-stall gbp|TICKS]
                   [--dump FILE [--dump-every TICKS] [--dump-at LIST --dump-dir DIR]]
        ratboy bench ROM [--frames N] [run options]
        ratboy selftest
 
   One emulator, one behaviour: the most hardware-accurate ratboy can be. --model picks the
-  console (cgb = a CPU CGB-C, dmg = a DMG-B; default from the cartridge header). With --boot the
-  real boot ROM runs; without it the machine starts in the state a boot ROM leaves.
+  console (cgb = a CPU CGB-C, dmg = a DMG-B, agb = a Game Boy Advance, Game Boy Advance SP or
+  Game Boy Player running Game Boy software; default: with --movie the movie header's model,
+  else from the cartridge header: cgb or dmg; a --model that differs from the movie's wins, with
+  a warning).
+  With --boot the real boot ROM runs (with agb, a CGB boot ROM image gets the Game Boy Advance
+  ending); without it the machine starts in the state a boot ROM leaves.
   --poweron FILE: power-on memory contents (genuinely random on hardware; tools/extract-poweron.py
            makes one); default: a documented pattern. docs/nondeterminism.md.
+  --reset-stall gbp|TICKS: a movie convention, not console behaviour. A hard reset in a movie (a
+           power-off and a power-on due at the same instruction boundary) holds the power off
+           for TICKS ticks from that boundary before the console starts again. `gbp` is
+           Gambatte-Speedrun r717's Game Boy Player reset stall, 101 x 65536 T-cycles =
+           13238272 ticks (a 1580 ms timer from 2017, not a hardware measurement), for movies
+           made with that emulator in its Game Boy Player mode. Default: no stall.
   --headless: no picture work (also automatic without --png, --hash and --dump); --dump then
            prints `frame -`. All machine state is identical either way.
 ";
@@ -113,8 +128,8 @@ struct Options {
     quick: bool,
     apu: String,
     cart: String,
-    agb: String,
     headless: bool,
+    reset_stall: u64,
     save_state: String,
     load_state: String,
     dump: String,
@@ -154,8 +169,8 @@ impl Options {
             quick: true,
             apu: String::new(),
             cart: String::new(),
-            agb: String::new(),
             headless: false,
+            reset_stall: 0,
             save_state: String::new(),
             load_state: String::new(),
             dump: String::new(),
@@ -211,6 +226,10 @@ fn set_path(o: &mut Options, arg: &str, value: &str) -> bool {
 
 /// A flag with a numeric value. Returns false if the flag is unknown or the value bad.
 fn set_number(o: &mut Options, arg: &str, value: &str) -> bool {
+    if arg == "--reset-stall" && value == "gbp" {
+        o.reset_stall = GBP_RESET_STALL;
+        return true;
+    }
     let radix = if arg == "--until-pc" || arg == "--peek" { 16 } else { 10 };
     let n = match number(value, radix) {
         Some(n) => n,
@@ -221,6 +240,7 @@ fn set_number(o: &mut Options, arg: &str, value: &str) -> bool {
         "--frames" => o.frames = Some(n),
         "--ticks" => o.ticks = Some(n),
         "--until-pc" => o.until_pc = Some(n as u16),
+        "--reset-stall" => o.reset_stall = n,
         "--peek" => o.peek.push(n as u16),
         "--dump-every" => {
             if n == 0 {
@@ -329,8 +349,10 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     false
 }
 
-fn config_for(_o: &Options, model: Model, _has_boot: bool) -> Option<PowerOn> {
-    Some(PowerOn::new(model))
+fn config_for(name: &str, model: Model, _has_boot: bool) -> Option<PowerOn> {
+    let mut config = PowerOn::new(model);
+    config.agb = name == "agb";
+    Some(config)
 }
 
 /// Seconds since the UNIX epoch (0 if the clock is unreadable).
@@ -341,12 +363,26 @@ fn host_seconds() -> u64 {
     }
 }
 
-fn pick_model(o: &Options, cgb_flag: u8) -> Option<Model> {
-    if o.model == "dmg" {
+/// The console asked for: `--model`, else the movie header's model, else empty (the cartridge
+/// header decides). A `--model` that differs from the movie's wins, with a warning.
+fn model_name(o: &Options, movie_model: &str) -> String {
+    if o.model.is_empty() {
+        return movie_model.to_string();
+    }
+    let valid = o.model == "dmg" || o.model == "cgb" || o.model == "agb";
+    if valid && !movie_model.is_empty() && o.model.as_str() != movie_model {
+        say(&format!("ratboy: warning: --model {} differs from the movie's model {}; running as {}\n",
+            o.model, movie_model, o.model));
+    }
+    o.model.clone()
+}
+
+fn pick_model(name: &str, cgb_flag: u8) -> Option<Model> {
+    if name == "dmg" {
         Some(Model::Dmg)
-    } else if o.model == "cgb" {
+    } else if name == "cgb" || name == "agb" {
         Some(Model::Cgb)
-    } else if o.model.is_empty() {
+    } else if name.is_empty() {
         if cgb_flag & 0x80 != 0 { Some(Model::Cgb) } else { Some(Model::Dmg) }
     } else {
         None
@@ -374,13 +410,14 @@ fn optional_file(path: &str) -> Option<Vec<u8>> {
     read_file(path)
 }
 
-fn build(o: &Options) -> Option<Gb> {
+fn build(o: &Options, movie_model: &str) -> Option<Gb> {
     let rom = read_file(&o.rom)?;
     let cgb_flag = if rom.len() > 0x143 { rom[0x143] } else { 0 };
-    let model = match pick_model(o, cgb_flag) {
+    let name = model_name(o, movie_model);
+    let model = match pick_model(&name, cgb_flag) {
         Some(m) => m,
         None => {
-            say("ratboy: --model must be dmg or cgb\n");
+            say("ratboy: --model must be dmg, cgb or agb\n");
             return None;
         }
     };
@@ -404,7 +441,7 @@ fn build(o: &Options) -> Option<Gb> {
     }
     let boot = optional_file(&o.boot)?;
     let init = load_init(o, model)?;
-    let config = match config_for(o, model, boot.len() > 0) {
+    let config = match config_for(&name, model, boot.len() > 0) {
         Some(c) => c,
         None => {
             say("ratboy: bad options\n");
@@ -415,6 +452,11 @@ fn build(o: &Options) -> Option<Gb> {
     if !o.load_state.is_empty() {
         let bytes = read_file(&o.load_state)?;
         if let Err(e) = gb.load_state(&bytes) {
+            if let gb::state::StateError::Version(v) = e {
+                say(&format!("ratboy: cannot load state {}: saved by another ratboy (state version {}, this one reads {}); not loadable\n",
+                    o.load_state, v, gb::state::VERSION));
+                return None;
+            }
             say(&format!("ratboy: cannot load state {}: {:?}\n", o.load_state, e));
             return None;
         }
@@ -422,13 +464,14 @@ fn build(o: &Options) -> Option<Gb> {
     Some(gb)
 }
 
-fn load_movie(path: &str) -> Option<(Vec<movie::Event>, Option<u64>)> {
+/// The movie's events, and from its header the length and the model (empty without a movie).
+fn load_movie(path: &str) -> Option<(Vec<movie::Event>, Option<u64>, &'static str)> {
     if path.is_empty() {
-        return Some((Vec::new(), None));
+        return Some((Vec::new(), None, ""));
     }
     let bytes = read_file(path)?;
     match movie::rbm::parse(&bytes) {
-        Ok(m) => Some((m.events, Some(m.header.length))),
+        Ok(m) => Some((m.events, Some(m.header.length), m.header.model.as_str())),
         Err(e) => {
             say(&format!("ratboy: bad movie: {}\n", e.describe()));
             None
@@ -478,6 +521,8 @@ struct Limits {
 struct Run {
     input: Input,
     next_event: usize,
+    /// With `--reset-stall`: the tick at which a movie's hard reset powers the console on again.
+    power_on_at: Option<u64>,
     serial_len: usize,
     trace: String,
     clock: FrameClock,
@@ -568,7 +613,14 @@ fn should_stop(o: &Options, gb: &Gb, out: &Output, st: &mut Run, limits: &Limits
 /// Applies the movie's events that are due. A power-off followed by a power-on that is also due
 /// (an instant hard reset, as r717's) resets the machine at once. Returns nothing; the run loop
 /// calls this only at instruction boundaries or while the power is off, as the oracle does.
-fn apply_events(events: &[movie::Event], gb: &mut Gb, st: &mut Run) {
+fn apply_events(events: &[movie::Event], gb: &mut Gb, st: &mut Run, reset_stall: u64) {
+    if let Some(t) = st.power_on_at {
+        if gb.counters.ticks < t {
+            return;
+        }
+        st.power_on_at = None;
+        st.input.power = true;
+    }
     while st.next_event < events.len() && events[st.next_event].tick <= gb.counters.ticks {
         match events[st.next_event].kind {
             movie::EventKind::Buttons(b) => st.input.buttons = b,
@@ -578,7 +630,13 @@ fn apply_events(events: &[movie::Event], gb: &mut Gb, st: &mut Run) {
                     let instant = n < events.len()
                         && events[n].tick <= gb.counters.ticks
                         && events[n].kind == movie::EventKind::Power(true);
-                    if instant {
+                    if instant && reset_stall > 0 {
+                        // The movie convention: off from this boundary for `reset_stall` ticks.
+                        st.next_event = n + 1;
+                        st.input.power = false;
+                        st.power_on_at = Some(gb.counters.ticks.saturating_add(reset_stall));
+                        return;
+                    } else if instant {
                         gb.hard_reset();
                         st.next_event = n;
                         st.input.power = true;
@@ -594,13 +652,31 @@ fn apply_events(events: &[movie::Event], gb: &mut Gb, st: &mut Run) {
     }
 }
 
+/// A loaded state already holds the movie up to its tick (docs/interfaces.md, "Save states and
+/// movies"): those events are not applied again, only the input they leave the runner holding.
+fn skip_history(events: &[movie::Event], ticks: u64, st: &mut Run) {
+    while st.next_event < events.len() && events[st.next_event].tick <= ticks {
+        match events[st.next_event].kind {
+            movie::EventKind::Buttons(b) => st.input.buttons = b,
+            movie::EventKind::Power(p) => st.input.power = p,
+        }
+        st.next_event += 1;
+    }
+}
+
+/// Whether the movie has something due that the console does not have yet: a state saved now would
+/// lose it, because loading skips everything up to the state's tick.
+fn events_pending(events: &[movie::Event], gb: &Gb, st: &Run) -> bool {
+    st.power_on_at.is_some() || (st.next_event < events.len() && events[st.next_event].tick <= gb.counters.ticks)
+}
+
 fn run(o: &Options) -> ExitCode {
-    let mut gb = match build(o) {
-        Some(g) => g,
+    let (events, movie_length, movie_model) = match load_movie(&o.movie) {
+        Some(e) => e,
         None => return ExitCode::from(2),
     };
-    let (events, movie_length) = match load_movie(&o.movie) {
-        Some(e) => e,
+    let mut gb = match build(o, movie_model) {
+        Some(g) => g,
         None => return ExitCode::from(2),
     };
     let mut dumper = if o.dump.is_empty() {
@@ -634,11 +710,16 @@ fn run(o: &Options) -> ExitCode {
     let mut st = Run {
         input: Input { buttons: 0, power: true },
         next_event: 0,
+        power_on_at: None,
         serial_len: 0,
         trace: String::new(),
         clock: FrameClock::new(&gb),
     };
-    let mut end = End::Limit;
+    if !o.load_state.is_empty() {
+        skip_history(&events, gb.counters.ticks, &mut st);
+    }
+    // Why the run ends, once it has to.
+    let mut end: Option<End> = None;
     let mut last_frame: Vec<u16> = Vec::new();
     last_frame.resize(160 * 144, 0);
     let mut ok = true;
@@ -652,21 +733,41 @@ fn run(o: &Options) -> ExitCode {
                 ok = d.sample(&gb, &last_frame) && ok;
             }
         }
+        let resets = gb.counters.resets;
         if at_boundary || !gb.powered {
-            apply_events(&events, &mut gb, &mut st);
+            apply_events(&events, &mut gb, &mut st, o.reset_stall);
         }
-        if let Some(e) = should_stop(o, &gb, &out, &mut st, &limits, at_boundary) {
-            end = e;
+        // A power cycle forgets the picture: until the first frame after it completes, the last
+        // completed frame is all 0, as before the first frame (docs/interfaces.md, `frame`), and
+        // no pixel from before the cut is published again: the frame buffer holds the blank
+        // (LCD-off) colour, white on a CGB and shade 0 on a DMG, as the oracle's does after a reset.
+        // Done here, where both engines pass in the same way: while the power is off, and at once
+        // after an instant hard reset.
+        if gb.counters.resets != resets || !gb.powered {
+            forget_picture(&gb, &mut last_frame, &mut out);
+        }
+        if end.is_none() {
+            end = should_stop(o, &gb, &out, &mut st, &limits, at_boundary);
+        }
+        if end.is_none() {
+            advance(o, &mut gb, &mut out, &events, &st, &limits, &dumper);
+        } else if !o.save_state.is_empty() && events_pending(&events, &gb, &st) {
+            // Run on, an M-cycle at a time, until the state to be saved has the event.
+            gb.cycle(st.input, &mut out);
+        } else {
             break;
         }
-        advance(o, &mut gb, &mut out, &events, &st, &limits, &dumper);
-        if st.clock.ended(&gb) && !headless {
+        if st.clock.ended(&gb) && !headless && gb.powered {
             last_frame.copy_from_slice(&out.video.frame);
         }
         if o.audio_silence {
             track_audio(&mut audio, &mut out, st.clock.frames(&gb));
         }
     }
+    let end = match end {
+        Some(e) => e,
+        None => End::Limit,
+    };
     say(&st.trace);
     if let Some(d) = dumper.as_mut() {
         d.end(&gb, &last_frame);
@@ -681,6 +782,17 @@ fn run(o: &Options) -> ExitCode {
     // r717's frame buffer do); other runs show the picture as drawn so far.
     let picture: &[u16] = if o.ticks.is_some() { &last_frame } else { &out.video.frame };
     report(o, &gb, st.clock.frames(&gb), picture, &out, &audio, end)
+}
+
+/// After a power cycle: no completed frame yet, and the frame buffer blank.
+fn forget_picture(gb: &Gb, last_frame: &mut Vec<u16>, out: &mut Output) {
+    for i in 0..last_frame.len() {
+        last_frame[i] = 0;
+    }
+    let blank: u16 = if gb.config.is_cgb() { 0x7FFF } else { 0 };
+    for i in 0..out.video.frame.len() {
+        out.video.frame[i] = blank;
+    }
 }
 
 fn track_audio(audio: &mut Audio, out: &mut Output, frames: u64) {
@@ -777,7 +889,7 @@ fn bench(o: &Options) -> ExitCode {
         Some(n) => n,
         None => 600,
     };
-    let (mut slow, mut fast) = match (build(o), build(o)) {
+    let (mut slow, mut fast) = match (build(o, ""), build(o, "")) {
         (Some(a), Some(b)) => (a, b),
         _ => return ExitCode::from(2),
     };
@@ -878,6 +990,11 @@ fn advance(o: &Options, gb: &mut Gb, out: &mut Output, events: &[movie::Event], 
     stop.cycles = st.clock.deadline();
     if st.next_event < events.len() {
         stop.ticks = events[st.next_event].tick;
+    }
+    if let Some(t) = st.power_on_at {
+        if t < stop.ticks {
+            stop.ticks = t;
+        }
     }
     if let Some(d) = dumper.as_ref() {
         if d.next_sample < stop.ticks {

@@ -83,8 +83,11 @@ impl Gsr {
         }
     }
 
-    /// Where an access to $FF30+`offset` lands in `regs`; `None` when the
-    /// DMG's channel is on and not reading at that moment.
+    /// Where an access to $FF30+`offset` lands in `regs`; `None` (reads $FF, writes ignored)
+    /// when the DMG's channel is on and not reading at that moment, and on the Game Boy Advance
+    /// family whenever the channel is on. Pan Docs "Audio Registers", wave RAM: "On AGB, reads
+    /// return $FF, and writes are ignored" (from SameSuite apu/channel_3/
+    /// channel_3_wave_ram_locked_write.asm). Not in r717. UNPINNED: no AGB measurement on disk.
     pub fn wave_ram_index(&self, offset: usize) -> Option<usize>
         ensures in_regs { specs.wave_at_fits result }
         ensures value { result ≡ specs.gsr.apu_wave_at (specs.abs.core self.now) offset }
@@ -92,7 +95,7 @@ impl Gsr {
         if !self.ch3.master {
             return Some(WAVE_RAM + (offset & 0x0F));
         }
-        if !self.cgb && !self.ch3.just_read {
+        if self.agb || (!self.cgb && !self.ch3.just_read) {
             return None;
         }
         Some(WAVE_RAM + (((self.ch3.pos >> 1) & 0x0F) as usize))

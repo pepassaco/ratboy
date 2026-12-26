@@ -66,7 +66,7 @@ apu_put_noise out n =
 abbrev pub apu_put_head : List ℕ → ApuCore → List ℕ
 apu_put_head out g =
     apu_putb (apu_put16 (apu_put8
-        (apu_putb (apu_putb (apu_putb (apu_putb out g.cgb) g.double_speed) g.lu_odd) g.dot_phase)
+        (apu_putb (apu_putb (apu_putb (apu_putb (apu_putb out g.cgb) g.agb) g.double_speed) g.lu_odd) g.dot_phase)
         g.skip) g.clk) g.enabled
 
 abbrev pub apu_put_core : List ℕ → ApuCore → List ℕ
@@ -203,7 +203,8 @@ apu_get_regs (suc k) i b at regs =
 abbrev pub apu_get_core : List ℕ → List ℕ → ℕ → Option (ApuRd ApuCore)
 apu_get_core regs0 b at =
     apu_then (apu_rdb b at) λ cgb.
-    apu_then (apu_rdb b cgb.at) λ double_speed.
+    apu_then (apu_rdb b cgb.at) λ agb.
+    apu_then (apu_rdb b agb.at) λ double_speed.
     apu_then (apu_rdb b double_speed.at) λ lu_odd.
     apu_then (apu_rdb b lu_odd.at) λ dot_phase.
     apu_then (apu_rd8 b dot_phase.at) λ skip.
@@ -216,7 +217,7 @@ apu_get_core regs0 b at =
     apu_then (apu_get_wave b sweep.at) λ ch3.
     apu_then (apu_get_noise b ch3.at) λ ch4.
     apu_done (record {
-        cgb = cgb.val; double_speed = double_speed.val; lu_odd = lu_odd.val; dot_phase = dot_phase.val;
+        cgb = cgb.val; agb = agb.val; double_speed = double_speed.val; lu_odd = lu_odd.val; dot_phase = dot_phase.val;
         skip = skip.val; clk = clk.val; enabled = enabled.val; regs = regs.val; ch1 = ch1.val; ch2 = ch2.val;
         sweep = sweep.val; ch3 = ch3.val; ch4 = ch4.val })
       ch4.at

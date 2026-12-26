@@ -22,7 +22,12 @@ import RatboyModel.Machine.ReachLeave
 import RatboyModel.Machine.ReachReady
 import RatboyModel.Machine.ReachLink
 import RatboyModel.Machine.RenderFreeLink
+import RatboyModel.Machine.RenderIrr
+import RatboyModel.Machine.RenderKeep
+import RatboyModel.Machine.LinkPpuAny
+import RatboyModel.Machine.HeadlessSpec
 import RatboyModel.Machine.ReachKeep
+import RatboyModel.Machine.RunVideo
 /-! Axiom audit of the whole-machine theorems (`RatboyModel/Machine*.lean`), printed by
 `lake build`. Only `propext` and `Quot.sound` may appear. -/
 
@@ -160,3 +165,22 @@ import RatboyModel.Machine.ReachKeep
 -- render-agnostic cycle invariant (`ReachKeep`)
 #print axioms Ratboy.Machine.ReachRun.cycle_keeps
 #print axioms Ratboy.Machine.ReachRun.m_cycle_keeps
+-- either render setting (`RenderIrr`, `RenderKeep`, `LinkPpuAny`, `HeadlessSpec`)
+#print axioms Ratboy.Machine.Link.RNat.m_cycle_irr
+#print axioms Ratboy.Machine.Link.RNat.cycle_irr
+#print axioms Ratboy.Machine.Link.RNat.cycle_sent_irr
+#print axioms Ratboy.Machine.Reach.machine_cycle_render
+#print axioms Ratboy.Machine.Link.Any.cycle_link_any
+#print axioms Ratboy.Machine.HeadlessSpec.cycle_video_same
+#print axioms Ratboy.Machine.HeadlessSpec.cycle_video_sent_same
+#print axioms Ratboy.Machine.HeadlessSpec.run_link_video
+#print axioms Ratboy.Machine.HeadlessSpec.videoRun_sent
+-- the picture through the machine link (`VideoNat`, `VideoPair`, `LinkVideo`, `RunVideo`)
+#print axioms Ratboy.Machine.Link.Video.pair_cycle_video
+#print axioms Ratboy.Machine.Link.Video.cycle_link_video
+#print axioms Ratboy.Machine.Link.Video.run_step_video
+#print axioms Ratboy.Machine.Link.Video.run_video
+#print axioms Ratboy.Machine.Link.Video.run_video_from_power_on
+#print axioms Ratboy.Machine.Link.Video.body_picture_eq
+#print axioms Ratboy.Machine.Link.Video.m_cycle_picture_eq
+#print axioms Ratboy.Machine.Link.Video.m_cycle_hdma_picture_eq

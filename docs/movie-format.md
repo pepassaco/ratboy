@@ -24,7 +24,8 @@ Header lines, each exactly once and all before the first event:
 
 ```
 rbm 1
-model dmg|cgb                  Game Boy or Game Boy Color
+model dmg|cgb|agb              Game Boy, Game Boy Color, or Game Boy Advance family (GBA, GBA SP,
+                               Game Boy Player) running Game Boy software
 boot_rom yes|no                whether the recording used the boot ROM (the file is not stored)
 rom_sha256 <64 hex digits>     SHA-256 of the cartridge file (lowercase on write, either case read)
 start power-on                 the only start state in version 1
@@ -60,6 +61,9 @@ p 280896 0
 p 281896 1
 i 421344 00
 ```
+
+The player (`ratboy run --movie`) uses the header's `model` unless `--model` is given; a
+`--model` that differs wins and prints a warning naming both.
 
 ## Semantics
 
@@ -99,7 +103,11 @@ Gambatte core, and the cartridge file (for the SHA-256). Its assumptions about p
    reset interval, the value is UNPINNED. Holding Power across several rows is one reset.
 5. **`#Reset` (soft reset) is refused** if any row presses it; it cannot be encoded in version 1.
 6. **Savestate starts are refused**, and a `SHA1` in the bk2 header must match the ROM given.
-7. **Platform** `GB` gives `dmg`, `GBC` gives `cgb`; `--model` overrides. Other values need `--model`.
+7. **Platform** `GB` gives `dmg`, `GBC` gives `cgb`; `--model` overrides (`--model agb` for a
+   recording made in Game Boy Advance mode). Other values need `--model`.
+   The converter does not detect a Game Boy Advance or Game Boy Player mode: it goes by the Platform line only. A movie
+   recorded in Gambatte-Speedrun r717's Game Boy Player mode (or any
+   other Advance mode) needs `--model agb`, at conversion (so the header says it) or at playback.
 8. **`length`** is `frames * 140448`, extended to one past the last event if a power-on event
    falls after the last frame.
 

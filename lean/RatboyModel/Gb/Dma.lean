@@ -116,11 +116,12 @@ def «begin» (gb : Gb P A) : Gb P A :=
   let gb := { gb with dma := { gb.dma with halted_before := h } }
   if !gb.dma.running || skip then gb else step gb
 
-/-- The write of `step_during_hdma`: OAM[source & $FF], or the CGB-C RAM past it. -/
+/-- The write of `step_during_hdma`: OAM[source & $FF], or the CGB-C RAM past it (none on the
+Game Boy Advance family). -/
 def hdma_oam_write (gb : Gb P A) (src : UInt16) (v : UInt8) : Gb P A :=
   let i := (src &&& 0xFF).toNat
   if i < 160 then { gb with ppu := PpuPort.set_oam gb.ppu ((PpuPort.oam gb.ppu).set! i v) }
-  else { gb with fea0 := gb.fea0.set! (i - 160) v }
+  else { gb with fea0 := if gb.config.is_agb then gb.fea0 else gb.fea0.set! (i - 160) v }
 
 /-- `step_during_hdma`: the byte on the bus is the HDMA's. -/
 def step_during_hdma (gb : Gb P A) (src : UInt16) (v : UInt8) : Gb P A :=

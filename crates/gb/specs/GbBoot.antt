@@ -299,6 +299,16 @@ header_choice g =
     boot_choice (title_sum g.cart 16) (header_byte g.cart 311) (header_byte g.cart 331)
         (header_byte g.cart 324) (header_byte g.cart 325) g.config.cgb (dmg_cartridge g)
 
+-- The T-cycles a Game Boy Advance-family console's boot ROM takes beyond the CGB's: its extra
+-- `inc b` (gb-bootroms src/cgb.asm; TCAGBD 5.1: system counter $1EA4/$2680 against $1EA0/$267C).
+abbrev pub agb_t : Bool → ℕ
+agb_t agb = cond agb 4 0
+
+-- HRAM $FFFC, the low byte of the return address the boot ROM's last `call` leaves on its stack:
+-- the Game Boy Advance boot ROM's `call` is one byte earlier, so $F8 instead of the CGB's $F9.
+abbrev pub agb_hram : Bool → List ℕ → List ℕ
+agb_hram agb hram = cond agb (set hram 124 248) hram
+
 -- `boot_start`: the mode byte, the CPU and the system counter.
 abbrev pub started : {P A : Type 0} → GbCore P A → Bool → GbBootChoice → GbCore P A
 started g dmg_cart choice =
@@ -306,11 +316,13 @@ started g dmg_cart choice =
         key0 = mode_byte g dmg_cart;
         cpu =
             boot_cpu
-                (post_boot_regs g.config.cgb false dmg_cart (header_byte g.cart 333) choice.title_b);
+                (post_boot_regs g.config.cgb g.config.agb dmg_cart (header_byte g.cart 333) choice.title_b);
         boot_mapped = false;
         cgb_mode = g.config.cgb && not (compat_mode g.config.cgb (mode_byte g dmg_cart));
         timer = record g.timer {
-            counter = (cond g.config.cgb 7840 43980 + choice.extra_t % 65536) % 65536;
+            counter =
+                ((cond g.config.cgb 7840 43980 + choice.extra_t % 65536) % 65536 + agb_t g.config.agb)
+                    % 65536;
         };
     }
 
@@ -338,6 +350,7 @@ finished g dmg_cart ppu apu =
         joypad = cond dmg_cart (record g.joypad { select = 48 }) g.joypad;
         speed_armed = false;
         svbk = cond g.config.cgb 0 g.svbk;
+        hram = agb_hram g.config.agb g.hram;
     }
 
 abbrev pub post_boot : {P A : Type 0} → GbCore P A → P → A → GbCore P A

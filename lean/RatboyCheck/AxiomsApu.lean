@@ -458,3 +458,6 @@ import RatboyModel.Apu.Invariant
 #print axioms Ratboy.Apu.Apu.WF_div_reset
 #print axioms Ratboy.Apu.Apu.WF_set_double_speed
 #print axioms Ratboy.Apu.Apu.WF_write
+#print axioms Ratboy.Apu.Gsr.agb_wave_index
+#print axioms Ratboy.Apu.Gsr.agb_wave_read
+#print axioms Ratboy.Apu.Gsr.agb_wave_write

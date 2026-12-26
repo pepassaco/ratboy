@@ -19,13 +19,13 @@ ROMS = {
     "cgb": ("game-boy-test-roms", "blargg", "cgb_sound", "rom_singles", "01-registers.gb"),
 }
 # Bytes of `Apu::save_state`: tag, the unit's fields, 48 registers, the four channels.
-HEAD = 1 + 4 + 1 + 2 + 1                  # bytes before the registers
+HEAD = 1 + 5 + 1 + 2 + 1                  # bytes before the registers
 SIZE = HEAD + 48 + 2 * 24 + 8 + 18 + 24
 
 
 def clock(state):
     """`cc` of the sound section at the start of `state`."""
-    return state[6] | state[7] << 8
+    return state[7] | state[8] << 8
 
 
 class Handover(unittest.TestCase):

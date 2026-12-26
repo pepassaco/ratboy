@@ -251,6 +251,7 @@ fn put_gsr(out: &mut Vec<u8>, g: &Gsr)
     ensures { out.new ≡ specs.flat.apu_put_core out.old (specs.abs.core g.now) }
 {
     b_(out, g.cgb);
+    b_(out, g.agb);
     b_(out, g.double_speed);
     b_(out, g.lu_odd);
     b_(out, g.dot_phase);
@@ -270,6 +271,7 @@ fn get_gsr(r: &mut R, g: &mut Gsr) -> Option<()>
     ensures bytes { r.new.b ≡ r.old.b }
 {
     g.cgb = r.b()?;
+    g.agb = r.b()?;
     g.double_speed = r.b()?;
     g.lu_odd = r.b()?;
     g.dot_phase = r.b()?;

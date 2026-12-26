@@ -15,11 +15,12 @@ from Rattle.cpu.specs.State use ARead, AIdle, AWrite, Access
 from Rattle.gb.specs.GbClock use held_g, m_cycle_tail
 from Rattle.gb.specs.GbConsole use wram_index
 from Rattle.gb.specs.GbCycle use body_after, body_runs, m_cycle_hdma, rendered
-from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPort
+from Rattle.gb.specs.GbCycle use body_picture, m_cycle_hdma_picture
+from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPicture, GbPpuPort
 from Rattle.ppu.specs.PpuState use PpuState
 from Rattle.quick.specs.QuickBehind use cart_periods, cart_ticks, next_event_for
 from Rattle.quick.specs.QuickLibStep use m_ticks, touches_apu, wrap64
-from Rattle.quick.specs.QuickSync use behind_dots, dots_done, owed, sync_gb
+from Rattle.quick.specs.QuickSync use behind_dots, dots_done, owed, sync_gb, sync_gb_picture
 from native.List use length
 
 -- All of lib.rt `Quick` but the statistics.
@@ -232,3 +233,55 @@ abbrev pub settle : GbPpuPort PpuState → GbPpuCore PpuState → Bool → QAll
     → GbCore PpuState ApuCore → Held
 settle port core want q g =
     told_held port (flushed (cart_synced (synced_all port core want (both q g))))
+
+-- ---- The picture after (`out.video`), following the functions above; the picture comes last. ----
+-- Only the PPU's dots draw: `sync`'s, the M-cycle body's (crates/gb `m_cycle_body`) and an HDMA
+-- service's (`m_cycle_hdma`). The quick M-cycles leave the dots behind and draw nothing.
+
+-- behind.rt `sync`.
+abbrev pub synced_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState
+    → GbPpuPicture PpuState V → Bool → Held → V → V
+synced_picture port core pic want h v = sync_gb_picture port core pic want h.q.synced (cart_of h.q h.gb) v
+
+abbrev pub caught_up_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState
+    → GbPpuPicture PpuState V → Bool → Bool → Held → V → V
+caught_up_picture port core pic want was h v =
+    cond (same_held (held_g h.gb) was) v (synced_picture port core pic want h v)
+
+abbrev pub served_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → GbPpuPicture PpuState V → Bool → Held → V → V
+served_picture port core apu pic want h v = m_cycle_hdma_picture port core apu pic (flushed h).gb want v
+
+abbrev pub after_body_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState
+    → GbApuOps ApuCore → GbPpuPicture PpuState V → Bool → Bool → Bool → Held → V → V
+after_body_picture port core apu pic want was ran h v =
+    cond ran (caught_up_picture port core pic want was (both h.q (ticked_m h.gb)) v)
+        (served_picture port core apu pic want h v)
+
+abbrev pub bodied_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState → GbApuOps ApuCore
+    → GbPpuPicture PpuState V → Bool → Held → V → V
+bodied_picture port core apu pic want h v =
+    after_body_picture port core apu pic want (held_g h.gb)
+        (body_runs port core (rendered port core (told_held port h).gb want))
+        (both h.q (body_after port core apu (rendered port core (told_held port h).gb want)))
+        (body_picture port core apu pic (rendered port core (told_held port h).gb want) v)
+
+abbrev pub caught_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState
+    → GbPpuPicture PpuState V → Bool → QAll → GbCore PpuState ApuCore → V → V
+caught_picture port core pic want q g v = synced_picture port core pic want (both (unvalid q) g) v
+
+abbrev pub behind_cycle_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState
+    → GbApuOps ApuCore → GbPpuPicture PpuState V → Bool → QAll → GbCore PpuState ApuCore → V → V
+behind_cycle_picture port core apu pic want q g v =
+    bodied_picture port core apu pic want
+        (flushed_if (touches (caught port core want q g).gb) (caught port core want q g))
+        (caught_picture port core pic want q g v)
+
+-- lib.rt `catch_up` and `settle`.
+abbrev pub catch_up_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState
+    → GbPpuPicture PpuState V → Bool → QAll → GbCore PpuState ApuCore → V → V
+catch_up_picture port core pic want q g v = synced_picture port core pic want (both (unvalid q) g) v
+
+abbrev pub settle_picture : {V : Type 0} → GbPpuPort PpuState → GbPpuCore PpuState
+    → GbPpuPicture PpuState V → Bool → QAll → GbCore PpuState ApuCore → V → V
+settle_picture port core pic want q g v = synced_picture port core pic want (both q g) v

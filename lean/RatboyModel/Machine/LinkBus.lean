@@ -246,6 +246,15 @@ theorem read_high_link (g : Gb P A) (a : UInt16) (lo : 65280 ≤ a.toNat) :
     rw [s]
     exact byte_get _ _
 
+theorem unusable_echo_eq (a : UInt16) :
+    (unusable_echo a).toNat = GbBusMachine.unusable_echo a.toNat := by
+  unfold unusable_echo GbBusMachine.unusable_echo
+  dsimp only
+  have f : (4 : UInt8).toNat % 8 = 4 := rfl
+  rw [UInt8.toNat_or, UInt8.toNat_shiftRight, UInt8.toNat_and, UInt16.toNat_toUInt8, f,
+    Nat.shiftRight_eq_div_pow]
+  rfl
+
 theorem read_other_link (g : Gb P A) (a : UInt16) :
     GbBusMachine.read_other (apuOf A) (absG g) a.toNat = (read_other g a).toNat := by
   have e : GbBusMachine.read_other (apuOf A) (absG g) a.toNat =
@@ -285,6 +294,7 @@ theorem read_other_link (g : Gb P A) (a : UInt16) :
     dsimp only
     have rv : ¬ (g.config.revision ≥ 5) := by
       unfold PowerOn.revision; split <;> decide
+    have ag : (absG g).config.agb = g.config.is_agb := rfl
     cases m : g.config.model
     · have : (absG g).config.cgb = false := by
         show (g.config.model == Model.Cgb) = false
@@ -293,12 +303,15 @@ theorem read_other_link (g : Gb P A) (a : UInt16) :
     · have : (absG g).config.cgb = true := by
         show (g.config.model == Model.Cgb) = true
         rw [m]; rfl
-      rw [this]
+      rw [this, ag]
       dsimp only
-      rw [if_neg rv]
-      have ui := unusable_link a
-      rw [ui]
-      exact byte_get _ _
+      cases g.config.is_agb
+      · rw [if_neg Bool.false_ne_true, if_neg rv]
+        have ui := unusable_link a
+        rw [ui]
+        exact byte_get _ _
+      · rw [if_pos rfl]
+        exact (unusable_echo_eq a).symm
   · rw [decide_eq_false c4, if_neg c4]; dsimp only
     refine read_high_link g a ?_
     rw [UInt16.lt_iff_toNat_lt] at c4
@@ -824,7 +837,8 @@ theorem div_written_link (g : Gb P A) (v : UInt8) (out : Output) :
         serial := g.serial.div_reset } := rfl
   have i : GbIrq.written_if g.iflag.toNat (Timer.absTimer g.timer) (0xFF04 : UInt16).toNat v.toNat =
       GbIrq.written_if g.iflag.toNat (Timer.absTimer g.timer) 65284 0 := rfl
-  have t : GbIrq.written_timer (Timer.absTimer g.timer) g.double_speed (0xFF04 : UInt16).toNat v.toNat
+  have t : GbIrq.written_timer (Timer.absTimer g.timer) g.double_speed g.config.is_agb
+      (0xFF04 : UInt16).toNat v.toNat
       = GbTimer.write_div (Timer.absTimer g.timer) := rfl
   rw [t, i] at k
   generalize (write_div g).timer = tm at k shape
@@ -862,7 +876,7 @@ theorem timer_written_link (g : Gb P A) (v : UInt8) (out : Output) (a : UInt16)
   rw [shape, m, k.1, k.2.2.1]
   unfold GbBusMachine.timer_written
   show _ = { absG g with
-      timer := GbIrq.written_timer (Timer.absTimer g.timer) g.double_speed a.toNat v.toNat
+      timer := GbIrq.written_timer (Timer.absTimer g.timer) g.double_speed g.config.is_agb a.toNat v.toNat
       iflag := GbIrq.written_if g.iflag.toNat (Timer.absTimer g.timer) a.toNat v.toNat
       ie := GbIrq.written_ie g.ie.toNat a.toNat v.toNat }
   rw [ie]
@@ -880,7 +894,7 @@ theorem write_unusable_link (g : Gb P A) (a : UInt16) (v : UInt8) :
   have rv : g.config.revision < 5 := by
     unfold PowerOn.revision; split <;> decide
   have e : GbBusMachine.write_unusable (coreOf P) (absG g) a.toNat v.toNat =
-      (match (g.config.model == Model.Cgb) with
+      (match (g.config.model == Model.Cgb && !g.config.is_agb) with
         | true => match (PpuPort.oam_write_blocked g.ppu).2 with
           | true => GbBusMachine.unusable_asked (coreOf P) (absG g)
           | false => { GbBusMachine.unusable_asked (coreOf P) (absG g) with
@@ -891,7 +905,7 @@ theorem write_unusable_link (g : Gb P A) (a : UInt16) (v : UInt8) :
     rw [Cart.bytes_set, ui]; rfl
   rw [e, ← put]
   unfold write_unusable
-  cases h : (g.config.model == Model.Cgb)
+  cases h : (g.config.model == Model.Cgb && !g.config.is_agb)
   · simp only [Bool.false_and, Bool.false_eq_true, if_false]
   · simp only [Bool.true_and, rv, decide_true, if_true]
     cases (PpuPort.oam_write_blocked g.ppu).2 <;> rfl

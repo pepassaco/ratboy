@@ -34,6 +34,10 @@ pub enum ApuModel {
     CgbD,
     /// CGB revision E.
     CgbE,
+    /// The CGB core of a Game Boy Advance, Game Boy Advance SP or Game Boy Player running GB/GBC
+    /// software. It differs from the CGB in wave RAM access while channel 3 plays
+    /// (`Gsr::wave_ram_index`).
+    Agb,
 }
 
 impl ApuModel {
@@ -54,6 +58,17 @@ impl ApuModel {
             ApuModel::CgbC => true,
             ApuModel::CgbD => false,
             ApuModel::CgbE => false,
+            ApuModel::Agb => false,
+        }
+    }
+
+    /// The CGB core of the Game Boy Advance family.
+    pub fn is_agb(self) -> bool
+        ensures { result ≡ specs.abs.is_agb self }
+    {
+        match self {
+            ApuModel::Agb => true,
+            _ => false,
         }
     }
 
@@ -120,16 +135,16 @@ pub enum Apu {
 impl Apu {
     /// The default core before anything ran. `cgb` picks CGB revision E.
     pub fn power_on(cgb: bool) -> Apu
-        ensures { specs.abs.apu result ≡ specs.io.apu_power_on cgb (specs.io.apu_wave_ram cgb) }
+        ensures { specs.abs.apu result ≡ specs.io.apu_power_on cgb false (specs.io.apu_wave_ram cgb) }
     {
-        Apu::Gambatte(gsr::Gsr::power_on(cgb, gsr::Gsr::default_wave_ram(cgb)))
+        Apu::Gambatte(gsr::Gsr::power_on(cgb, false, gsr::Gsr::default_wave_ram(cgb)))
     }
 
     /// The default core with the given wave RAM (a property of the unit).
     pub fn with_model(model: ApuModel, wave_ram: [u8; 16]) -> Apu
-        ensures { specs.abs.apu result ≡ specs.io.apu_power_on (specs.abs.is_cgb model) wave_ram }
+        ensures { specs.abs.apu result ≡ specs.io.apu_power_on (specs.abs.is_cgb model) (specs.abs.is_agb model) wave_ram }
     {
-        Apu::Gambatte(gsr::Gsr::power_on(model.is_cgb(), wave_ram))
+        Apu::Gambatte(gsr::Gsr::power_on(model.is_cgb(), model.is_agb(), wave_ram))
     }
 
     /// Takes a unit fresh from power-on to the state the boot ROM hands over

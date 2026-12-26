@@ -20,7 +20,7 @@ open Ratboy.Gb RatboyModel.Spec
 variable {P A : Type}
 
 def absConfig (c : PowerOn) : GbMachine.GbConfig :=
-  { cgb := c.model == .Cgb, counter := c.counter.toNat }
+  { cgb := c.model == .Cgb, counter := c.counter.toNat, agb := c.is_agb }
 
 def absInit (d : InitData) : GbMachine.GbInit :=
   { wram := Cart.bytes d.wram, vram := Cart.bytes d.vram, fe00 := Cart.bytes d.fe00,

@@ -3,8 +3,10 @@
 -- Not exported to Lean: it names the compiler's types and only renames fields.
 
 from std.List use List, [], ◌∷◌
+from std.Bool use Bool, ◌&&◌
+from native.List use length, replicate
 from Rattle.gb.types use Gb, PowerOn, Counters, init-InitData as InitData
-from Rattle.gb.specs.GbMachine use GbApuOps, GbConfig, GbCore, GbCounters, GbInit, GbPpuCore, GbPpuPort
+from Rattle.gb.specs.GbMachine use GbApuOps, GbConfig, GbCore, GbCounters, GbInit, GbPpuCore, GbPpuPicture, GbPpuPort
 from Rattle.gb.specs.GbAbs use timer
 from Rattle.gb.specs.GbDmaAbs use cgb, dma
 from Rattle.gb.specs.GbHdmaAbs use hdma
@@ -14,17 +16,22 @@ from Rattle.cart.specs.CartAbs use cart
 from Rattle.ppu.specs.PpuAbs use ppu
 from Rattle.ppu.specs.PpuState use PpuState
 from Rattle.ppu.specs.PpuVideo use PpuVideo
-from Rattle.ppu.specs.PpuPortLcd use dot_core
+from Rattle.ppu.specs.PpuPortLcd use dot_core, synced
 from Rattle.ppu.specs.PpuPort use
     ppu_lcd_on, ppu_hdma_enabled, ppu_irq_lines, ppu_take_hdma, ppu_set_halted,
     ppu_dma_write, disable_hdma, set_compat, load_extra_oam, load_palettes
 from Rattle.apu.specs.ApuAbs use apu
-from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.apu.specs.ApuState use ApuCore, ApuLevels
+from Rattle.apu.specs.ApuIface use apu_levels
 from Rattle.apu.specs.ApuGsr use
     apu_tick, apu_read, apu_write, apu_div_reset, apu_set_double_speed, apu_pcm12, apu_pcm34
 
+-- `PowerOn::is_agb`: a Game Boy Advance-family console, `agb` on a CGB.
+abbrev pub is_agb : PowerOn → Bool
+is_agb c = c.agb && cgb c.model
+
 abbrev pub config : PowerOn → GbConfig
-config c = record { cgb = cgb c.model; counter = c.counter }
+config c = record { cgb = cgb c.model; counter = c.counter; agb = is_agb c }
 
 abbrev pub init : InitData → GbInit
 init d = record {
@@ -86,6 +93,14 @@ port = record {
 abbrev pub blank_video : PpuVideo
 blank_video = record { frame = []; pixels = 0 }
 
+-- What the PPU's contracts (crates/ppu/src/lib.rt `dot`, `sync_ahead`) state of the picture.
+abbrev pub picture : GbPpuPicture PpuState PpuVideo
+picture = record {
+  dot = λ p v. Rattle.ppu.specs.PpuPortLcd.dot_picture p.core p.render p.fifo v;
+  sync_ahead = λ p n v. Rattle.ppu.specs.PpuPort.flush_result (synced p.core n) v;
+  fill = λ v c. record v { frame = replicate (length v.frame) c };
+}
+
 -- The PPU's timing core as its contracts (crates/ppu/src/lib.rt) state it.
 abbrev pub timing : GbPpuCore PpuState
 timing = record {
@@ -129,6 +144,10 @@ apu_ops = record {
   tick = apu_tick; read = apu_read; write = apu_write; div_reset = apu_div_reset;
   set_double_speed = apu_set_double_speed; pcm12 = apu_pcm12; pcm34 = apu_pcm34;
 }
+
+-- The sound unit's levels, as the host captures them.
+abbrev pub levels_of : ApuCore → ApuLevels
+levels_of a = apu_levels a
 
 abbrev pub acc : Rattle.cpu.types.Access → Rattle.cpu.specs.State.Access
 acc a = access a

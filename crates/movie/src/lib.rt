@@ -18,11 +18,13 @@ pub const BTN_LEFT: u8 = 0x20;
 pub const BTN_UP: u8 = 0x40;
 pub const BTN_DOWN: u8 = 0x80;
 
-/// The console a movie was recorded on. `Dmg` is the original Game Boy, `Cgb` the Game Boy Color.
+/// The console a movie was recorded on. `Dmg` is the original Game Boy, `Cgb` the Game Boy Color,
+/// `Agb` a Game Boy Advance, Game Boy Advance SP or Game Boy Player running Game Boy software.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Model {
     Dmg,
     Cgb,
+    Agb,
 }
 
 impl Model {
@@ -31,6 +33,7 @@ impl Model {
         match self {
             Model::Dmg => "dmg",
             Model::Cgb => "cgb",
+            Model::Agb => "agb",
         }
     }
 }

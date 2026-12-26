@@ -60,13 +60,19 @@ def compat_hidden (gb : Gb P A) (addr : UInt16) : Bool :=
 `bus.rt` saturates. -/
 def unusable_index (addr : UInt16) : Nat := (addr &&& 0xFFE7).toNat - 0xFEA0
 
+/-- $FEA0-$FEFF on CGB revision E and the Game Boy Advance family: the high nibble of the address's
+low byte, twice. -/
+def unusable_echo (addr : UInt16) : UInt8 :=
+  let n := addr.toUInt8 &&& 0xF0
+  n ||| (n >>> 4)
+
+/-- `bus.rt` `read_unusable` (its `revision() >= 5 || is_agb()` as two tests). -/
 def read_unusable (gb : Gb P A) (addr : UInt16) : UInt8 :=
   match gb.config.model with
   | .Dmg => 0x00
   | .Cgb =>
-    if gb.config.revision ≥ 5 then
-      let n := addr.toUInt8 &&& 0xF0
-      n ||| (n >>> 4)
+    if gb.config.is_agb then unusable_echo addr
+    else if gb.config.revision ≥ 5 then unusable_echo addr
     else gb.fea0.get! (unusable_index addr)
 
 /-- `speed::read_key1`. -/
@@ -77,7 +83,7 @@ def read_key1 (gb : Gb P A) : UInt8 :=
 variable [PpuPort P] [ApuPort A]
 
 def write_unusable (gb : Gb P A) (addr : UInt16) (v : UInt8) : Gb P A :=
-  if gb.config.model == .Cgb && gb.config.revision < 5 then
+  if gb.config.model == .Cgb && !gb.config.is_agb && gb.config.revision < 5 then
     let r := PpuPort.oam_write_blocked gb.ppu
     let gb := { gb with ppu := r.1 }
     if r.2 then gb else { gb with fea0 := gb.fea0.set! (unusable_index addr) v }
@@ -202,7 +208,7 @@ def write_io_low (h : BusHooks P A) (gb : Gb P A) (addr : UInt16) (v : UInt8) (o
   | 0x05 => ({ gb with timer := gb.timer.write_tima v }, out)
   | 0x06 => ({ gb with timer := gb.timer.write_tma v }, out)
   | 0x07 =>
-    let (t, irq) := gb.timer.write_tac v false
+    let (t, irq) := gb.timer.write_tac v gb.config.is_agb
     ({ gb with timer := t, iflag := if irq then gb.iflag ||| 0x04 else gb.iflag }, out)
   | _ => (write_if h gb v, out)
 

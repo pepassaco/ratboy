@@ -42,6 +42,8 @@ GBTR_URL=https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-
 GBTR_SHA=b9a9d7a1075aa35a3d07c07c34974048672d8520dca9e07a50178f5860c3832c
 SM83_URL=https://github.com/SingleStepTests/sm83
 SM83_COMMIT=f9c30210245dd691661db39f5ace022c465ecc2f
+GBCHW_URL=https://github.com/AntonioND/gbc-hw-tests
+GBCHW_COMMIT=631e60000c885154a8526df0b148847f9c34ce42
 # sha256 of the "sha256  name" list of v1/*.json, names sorted bytewise.
 SM83_SHA=c887224dde706565ea03f8990993ebec81c9ad4a14d6e5f30ac07a265cade1b4
 
@@ -108,6 +110,30 @@ fetch_sm83() {
     echo "sm83: verified $SM83_COMMIT"
 }
 
+fetch_gbchw() { # AntonioND/gbc-hw-tests (MIT): ROMs and real-hardware cartridge RAM dumps
+    local dir=$dest/gbc-hw-tests
+    if [[ -d $dir/.git ]]; then
+        if [[ $(git -C "$dir" rev-parse HEAD 2>/dev/null) == "$GBCHW_COMMIT" ]]; then
+            echo "gbc-hw-tests: verified $GBCHW_COMMIT"
+            return
+        fi
+    elif [[ -f $dir/SOURCE.txt ]] && grep -q "$GBCHW_COMMIT" "$dir/SOURCE.txt"; then
+        echo "gbc-hw-tests: present ($GBCHW_COMMIT, from SOURCE.txt)"
+        return
+    elif [[ ! -e $dir ]]; then
+        git init -q "$dir"
+        git -C "$dir" config core.autocrlf false
+        git -C "$dir" remote add origin "$GBCHW_URL"
+        git -C "$dir" fetch -q --depth 1 origin "$GBCHW_COMMIT"
+        git -C "$dir" -c advice.detachedHead=false checkout -q FETCH_HEAD
+        echo "gbc-hw-tests: fetched $GBCHW_COMMIT"
+        return
+    fi
+    echo "gbc-hw-tests: $dir is not commit $GBCHW_COMMIT; move it away and run again" >&2
+    exit 1
+}
+
 fetch_zip game-boy-test-roms "$GBTR_URL" "$GBTR_SHA"
 fetch_sm83
+fetch_gbchw
 echo "done: $dest"

@@ -164,7 +164,7 @@ def choose_model(fields, override):
         return override
     platform = fields.get("Platform", "")
     if platform not in PLATFORM_MODELS:
-        raise ConvertError("unknown Platform '" + platform + "'; pass --model dmg|cgb")
+        raise ConvertError("unknown Platform '" + platform + "'; pass --model dmg|cgb|agb")
     return PLATFORM_MODELS[platform]
 
 
@@ -265,8 +265,8 @@ def parse_args(argv):
                         help="whether the recording used the boot ROM")
     parser.add_argument("--power-off-ticks", type=int, default=None,
                         help="ticks the power line stays low per '#Power' press (UNPINNED)")
-    parser.add_argument("--model", choices=["dmg", "cgb"], default=None,
-                        help="override the bk2 Platform")
+    parser.add_argument("--model", choices=["dmg", "cgb", "agb"], default=None,
+                        help="override the bk2 Platform (agb: a Game Boy Advance-family console)")
     parser.add_argument("-o", "--output", required=True)
     return parser.parse_args(argv)
 

@@ -272,6 +272,8 @@ theorem cgb_abs (g : Gb P A) : (absG g).config.cgb = g.config.is_cgb := by
   unfold PowerOn.is_cgb
   rfl
 
+theorem agb_abs (g : Gb P A) : (absG g).config.agb = g.config.is_agb := rfl
+
 theorem hb (g : Gb P A) (n : Nat) (a : UInt16) (h : a.toNat = n) :
     CartBoard.header_byte (absG g).cart n = (cartByte g a).toNat := by
   subst h; exact header_byte_link _ _
@@ -334,11 +336,11 @@ theorem boot_start_link (g : Gb P A) (d : Bool) (c : BootChoice) :
       rw [show Nat.land x.toNat 4 = (x &&& 0x04).toNat from by rw [UInt8.toNat_and]; rfl]
       exact beqb _ 0
     rw [e]; rfl
-  have regs : GbBoot.boot_cpu (GbConsole.post_boot_regs g.config.is_cgb false d
+  have regs : GbBoot.boot_cpu (GbConsole.post_boot_regs g.config.is_cgb g.config.is_agb d
         (cartByte g 0x014D).toNat c.title_b.toNat)
-      = Cpu.abs { cpu_with_regs (post_boot_regs g.config.model d (cartByte g 0x014D) c.title_b) with
-          gambatte_halt := true } := by
-    have r := post_boot_regs_eq g.config.model d (cartByte g 0x014D) c.title_b
+      = Cpu.abs { cpu_with_regs (post_boot_regs g.config.model g.config.is_agb d (cartByte g 0x014D)
+          c.title_b) with gambatte_halt := true } := by
+    have r := post_boot_regs_eq g.config.model g.config.is_agb d (cartByte g 0x014D) c.title_b
     have i : g.config.is_cgb = (g.config.model == .Cgb) := by unfold PowerOn.is_cgb; rfl
     rw [i, ← r]
     unfold GbBoot.boot_cpu
@@ -347,15 +349,17 @@ theorem boot_start_link (g : Gb P A) (d : Bool) (c : BootChoice) :
     rfl
   unfold GbBoot.started
   dsimp only
-  rw [cgb_abs, hb g 333 0x014D rfl, m, compat]
+  rw [cgb_abs, agb_abs, hb g 333 0x014D rfl, m, compat]
   show _ = absG (boot_start g d c)
   have t : (absChoice c).title_b = c.title_b.toNat := rfl
   have x : (absChoice c).extra_t = c.extra_t.toNat := rfl
   rw [t, x, regs]
-  have counter : ∀ base : UInt16, (base.toNat + c.extra_t.toNat % 65536) % 65536
-      = (base + c.extra_t.toUInt16).toNat := by
-    intro base
-    rw [UInt16.toNat_add, UInt32.toNat_toUInt16]
+  have counter : ∀ (base : UInt16) (a : Bool),
+      ((base.toNat + c.extra_t.toNat % 65536) % 65536 + GbBoot.agb_t a) % 65536
+        = (base + c.extra_t.toUInt16 + (agb_t a).toUInt16).toNat := by
+    intro base a
+    rw [UInt16.toNat_add, UInt16.toNat_add, UInt32.toNat_toUInt16]
+    cases a <;> rfl
   unfold boot_start cartByte
   cases g.config.is_cgb
   · dsimp only
@@ -482,11 +486,13 @@ theorem post_boot_link (g : Gb P A) :
   have f : ∀ (x : Gb P A), GbBoot.finished (absG x) d (absG (boot_finish x d c)).ppu
       (absG (boot_finish x d c)).apu = absG (boot_finish x d c) := by
     intro x
-    unfold GbBoot.finished
+    unfold GbBoot.finished GbBoot.agb_hram
     dsimp only
-    rw [cgb_abs]
+    rw [cgb_abs, agb_abs]
     unfold boot_finish
-    cases x.config.is_cgb <;> cases d <;> rfl
+    cases x.config.is_cgb <;> cases d <;> cases x.config.is_agb <;>
+      simp only [Bool.false_eq_true, if_false, if_true] <;> unfold absG <;>
+      (try rw [Cart.bytes_set]) <;> rfl
   have cc : ∀ (x : Gb P A) (p q : P) (a : A),
       GbBoot.finished { (absG x) with ppu := p } d q a = GbBoot.finished (absG x) d q a :=
     fun _ _ _ _ => rfl

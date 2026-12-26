@@ -42,6 +42,8 @@ import RatboyModel.Machine.LinkBoot
 #print axioms Ratboy.Gb.compat_hidden_eq
 #print axioms Ratboy.Gb.write_ff50_eq
 #print axioms Ratboy.Gb.post_boot_regs_eq
+#print axioms Ratboy.Gb.inc_flags_all
+#print axioms Ratboy.Gb.agb_inc_link
 #print axioms Ratboy.Gb.m_cycle_ticks
 #print axioms Ratboy.Gb.read_io_eq
 #print axioms Ratboy.Gb.write_latch_eq

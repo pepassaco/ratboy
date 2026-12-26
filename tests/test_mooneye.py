@@ -11,13 +11,18 @@ FRAMES = 1200
 
 
 def models(rel):
-    """By the name suffix (mooneye README "Test naming"). Which of these apply to a DMG-B and a
-    CGB-C is tests/applicability.txt's business."""
+    """By the name suffix (mooneye README "Test naming": A = AGB and AGS, C = CGB, AGB and AGS).
+    Which of these apply to a DMG-B, a CGB-C and the Game Boy Advance family is
+    tests/applicability.txt's business."""
     stem = os.path.basename(rel).rsplit(".", 1)[0]
     suffix = stem.rsplit("-", 1)[1] if "-" in stem else ""
     if suffix in ("dmg0", "dmgABC", "dmgABCmgb", "mgb", "sgb", "sgb2", "S", "GS", "G"):
         return ("dmg",)
-    if suffix in ("C", "A", "cgb", "cgb0", "cgbABCDE"):
+    if suffix == "A":
+        return ("agb",)
+    if suffix == "C":
+        return ("cgb", "agb")
+    if suffix in ("cgb", "cgb0", "cgbABCDE"):
         return ("cgb",)
     return ("dmg", "cgb")
 

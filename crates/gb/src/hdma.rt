@@ -484,8 +484,11 @@ fn copy_byte(gb: &mut Gb, out: &mut Output, oam_step: bool)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture { specs.videoabs.video out.new.video ≡ specs.videoabs.video out.old.video }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     // The counters first: nothing below reads them, and the write to VRAM has no contract.
     let src = gb.hdma.take_source();
@@ -506,8 +509,11 @@ fn copy_if_left(gb: &mut Gb, out: &mut Output, oam_step: bool)
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture { specs.videoabs.video out.new.video ≡ specs.videoabs.video out.old.video }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     if gb.hdma.bytes_left > 0 {
         copy_byte(gb, out, oam_step);
@@ -528,8 +534,14 @@ pub fn copy_cycle(gb: &mut Gb, out: &mut Output) -> bool
     }
     ensures hw { specs.cartabs.hardware gb.old.cart.mbc → specs.cartabs.hardware gb.new.cart.mbc }
     ensures video { out.new.want_video ≡ out.old.want_video }
+    ensures picture {
+        specs.cartabs.hardware gb.old.cart.mbc →
+            specs.videoabs.video out.new.video ≡ specs.mcycle.window_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (specs.machineabs.gb gb.old) out.old.want_video (specs.videoabs.video out.old.video)
+    }
     ensures powered { gb.new.powered ≡ gb.old.powered }
     ensures sent { out.new.serial ≡ out.old.serial }
+    ensures audio { out.new.audio ≡ out.old.audio }
+    ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
 {
     let pending = crate::clock::M_T;
     if gb.double_speed {

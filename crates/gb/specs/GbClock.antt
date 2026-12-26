@@ -5,7 +5,7 @@
 from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPort
+from Rattle.gb.specs.GbMachine use GbApuOps, GbCore, GbPpuCore, GbPpuPicture, GbPpuPort
 from Rattle.cpu.specs.Step use clock, is_fetch, is_halted, is_stopped
 from Rattle.cart.specs.CartBoard use cart_tick
 from Rattle.gb.specs.GbDma use ticks_per_t
@@ -204,3 +204,48 @@ dmg_early_wake port g =
 abbrev pub shorten_pause_g : {P A : Type 0} → GbCore P A → GbCore P A
 shorten_pause_g g =
     cond (is_stopped g.cpu.phase && ltb 17 g.switch_pause) (record g { switch_pause = g.switch_pause - 17 }) g
+
+-- ---- The picture after (`out.video`), state by state as above; the picture comes last. ----
+
+-- `blit`: the frame is filled when the picture is wanted and the PPU drew nothing.
+abbrev pub blit_picture : {P A V : Type 0} → GbPpuPort P → GbPpuPicture P V → GbCore P A → Bool → V → V
+blit_picture port pic g want_video v =
+    cond (want_video && (port.lcd_on g.ppu || g.blank_lcd) && (blit_held g || g.blank_lcd))
+        (pic.fill v (blank_colour g)) v
+
+abbrev pub frame_dot_picture : {P A V : Type 0} → GbPpuPort P → GbPpuPicture P V → GbCore P A → Bool → V → V
+frame_dot_picture port pic g want_video v =
+    cond (port.vblank_started g.ppu) (blit_picture port pic g want_video v) v
+
+-- `dot`: the PPU draws; at a frame boundary `blit` follows, on the state after the requests.
+abbrev pub dot_picture : {P A V : Type 0} → GbPpuPort P → GbPpuCore P → GbPpuPicture P V → GbCore P A → Bool → V → V
+dot_picture port core pic g want_video v =
+    frame_dot_picture port pic (take_ppu_irqs port (record g { ppu = core.dot g.ppu })) want_video
+        (pic.dot g.ppu v)
+
+abbrev pub dot_on_even_picture : {P A V : Type 0} → GbPpuPort P → GbPpuCore P → GbPpuPicture P V → GbCore P A → Bool → V → V
+dot_on_even_picture port core pic g want_video v =
+    cond (eqb (bit_and g.tick_phase 1) 0) (dot_picture port core pic g want_video v) v
+
+abbrev pub tick_picture : {P A V : Type 0} → GbPpuPort P → GbPpuCore P → GbPpuPicture P V → GbCore P A → Bool → V → V
+tick_picture port core pic g want_video v = dot_on_even_picture port core pic (ticked g) want_video v
+
+abbrev pub ticks_n_picture : {P A V : Type 0} → ℕ → GbPpuPort P → GbPpuCore P → GbApuOps A → GbPpuPicture P V → GbCore P A → Bool → V → V
+ticks_n_picture zero port core apu pic g want_video v = v
+ticks_n_picture (suc n) port core apu pic g want_video v =
+    tick_picture port core pic (ticks_n n port core apu g) want_video
+        (ticks_n_picture n port core apu pic g want_video v)
+
+abbrev pub t_cycle_picture : {P A V : Type 0} → GbPpuPort P → GbPpuCore P → GbApuOps A → GbPpuPicture P V → GbCore P A → Bool → V → V
+t_cycle_picture port core apu pic g want_video v =
+    ticks_n_picture (ticks_per_t (counter_t g).double_speed) port core apu pic (counter_t g) want_video v
+
+abbrev pub run_t_picture : {P A V : Type 0} → ℕ → GbPpuPort P → GbPpuCore P → GbApuOps A → GbPpuPicture P V → GbCore P A → Bool → V → V
+run_t_picture zero port core apu pic g want_video v = v
+run_t_picture (suc n) port core apu pic g want_video v =
+    t_cycle_picture port core apu pic (run_t n port core apu g) want_video
+        (run_t_picture n port core apu pic g want_video v)
+
+-- `ack_irq`: the PPU's run ahead draws.
+abbrev pub ack_irq_picture : {P A V : Type 0} → GbPpuPicture P V → GbCore P A → V → V
+ack_irq_picture pic g v = pic.sync_ahead (ack_latched g).ppu 2 v

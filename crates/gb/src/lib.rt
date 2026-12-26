@@ -54,12 +54,16 @@ pub struct PowerOn {
     /// the divider at power-on, which real consoles leave to chance. Default 8 (the value
     /// Gambatte-Speedrun r717 uses; hardware value unmeasured).
     pub counter: u16,
+    /// A Game Boy Advance-family console (Game Boy Advance, Game Boy Advance SP, Game Boy Player)
+    /// running Game Boy software: a CGB CPU with the GBA boot handover. Takes effect only with
+    /// `model` Cgb (`is_agb`). docs/semantics-power.md "Game Boy Advance family".
+    pub agb: bool,
 }
 
 impl PowerOn {
     #[total]
     pub fn new(model: Model) -> PowerOn {
-        PowerOn { model, counter: 8 }
+        PowerOn { model, counter: 8, agb: false }
     }
 
     /// A CGB.
@@ -83,6 +87,14 @@ impl PowerOn {
             Model::Cgb => true,
             Model::Dmg => false,
         }
+    }
+
+    /// A Game Boy Advance-family console: `agb` on a CGB.
+    #[total]
+    pub fn is_agb(&self) -> bool
+        ensures { result ≡ specs.machineabs.is_agb self.now }
+    {
+        self.agb && self.is_cgb()
     }
 
     /// The silicon revision: CGB-C (3 on the scale 0..=5 for CGB-0, A, B, C, D, E) or DMG-B.
@@ -271,12 +283,42 @@ impl Gb {
                 (specs.machineabs.gb self.new ≡ specs.mcycle.cycle_video specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (λ g. g) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video) × (specs.cartabs.hardware self.new.cart.mbc)
         }
         ensures video { out.new.want_video ≡ out.old.want_video }
+        // The frame the host is handed (crates/gb/specs/GbCycle.antt `cycle_picture`).
+        ensures picture {
+            specs.cartabs.hardware self.old.cart.mbc → self.old.powered ≡ true →
+                specs.videoabs.video out.new.video ≡ specs.mcycle.cycle_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (λ g. g) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video (specs.videoabs.video out.old.video)
+        }
+        // `rise` and the picture, with the same chips.
+        ensures rise_picture {
+            specs.cartabs.hardware self.old.cart.mbc → self.old.powered ≡ false → input.power ≡ true →
+                (p : specs.ppustate.PpuState) × (a : specs.apustate.ApuCore) ×
+                (specs.machineabs.gb self.new ≡ specs.mcycle.cycle_video specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (λ g. specs.power.power_up g p a) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video) × (specs.cartabs.hardware self.new.cart.mbc) ×
+                (specs.videoabs.video out.new.video ≡ specs.mcycle.cycle_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (λ g. specs.power.power_up g p a) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video (specs.videoabs.video out.old.video))
+        }
+        // `rise_picture` and the serial bytes, with the same chips.
+        ensures rise_all {
+            specs.cartabs.hardware self.old.cart.mbc → self.old.powered ≡ false → input.power ≡ true →
+                (p : specs.ppustate.PpuState) × (a : specs.apustate.ApuCore) ×
+                (specs.machineabs.gb self.new ≡ specs.mcycle.cycle_video specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops (λ g. specs.power.power_up g p a) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video) × (specs.cartabs.hardware self.new.cart.mbc) ×
+                (specs.videoabs.video out.new.video ≡ specs.mcycle.cycle_picture specs.machineabs.port specs.machineabs.timing specs.machineabs.apu_ops specs.machineabs.picture (λ g. specs.power.power_up g p a) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video (specs.videoabs.video out.old.video)) ×
+                (out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.mcycle.cycle_video_sent specs.machineabs.port specs.machineabs.timing (λ g. specs.power.power_up g p a) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video))
+        }
+        ensures picture_off { input.power ≡ false → out.new.video ≡ out.old.video }
         // The serial bytes the host captures: those the specification says the M-cycle starts to send.
         ensures sent {
             specs.cartabs.hardware self.old.cart.mbc → self.old.powered ≡ true →
                 out.new.serial ≡ specs.busmachine.sent_after out.old.serial (specs.mcycle.cycle_video_sent specs.machineabs.port specs.machineabs.timing (λ g. g) (specs.machineabs.gb self.old) input.buttons input.power out.old.want_video)
         }
         ensures sent_dark { self.old.powered ≡ false → input.power ≡ false → out.new.serial ≡ out.old.serial }
+        // The levels the host captures: the sound unit's after a powered M-cycle, if asked for.
+        ensures audio {
+            input.power ≡ true → out.old.want_audio ≡ true →
+                (l : _) × (out.new.audio ≡ out.old.audio ++ [ l ])
+                    × (specs.apuabs.levels l ≡ specs.machineabs.levels_of (specs.apuabs.apu self.new.apu))
+        }
+        ensures audio_quiet { out.old.want_audio ≡ false → out.new.audio ≡ out.old.audio }
+        ensures audio_off { input.power ≡ false → out.new.audio ≡ out.old.audio }
+        ensures want_audio { out.new.want_audio ≡ out.old.want_audio }
         ensures line { self.new.powered ≡ input.power }
     {
         self.joypad.buttons = input.buttons;

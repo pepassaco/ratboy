@@ -251,7 +251,7 @@ def Gsr.boot_handover_after (g : Gsr) (extra chime : UInt32) : Gsr :=
   { Gsr.ticks extra.toNat g with ch1 := early.ch1 }
 
 def Gsr.post_boot (cgb : Bool) : Gsr :=
-  (Gsr.power_on cgb (Gsr.default_wave_ram cgb)).boot_handover
+  (Gsr.power_on cgb false (Gsr.default_wave_ram cgb)).boot_handover
 
 /-! ## `lib.rt` -/
 
@@ -261,11 +261,17 @@ inductive ApuModel where
   | CgbC
   | CgbD
   | CgbE
+  /-- The CGB core of the Game Boy Advance family. -/
+  | Agb
 deriving Repr, DecidableEq, Inhabited
 
 def ApuModel.is_cgb : ApuModel → Bool
   | .Dmg => false
   | _ => true
+
+def ApuModel.is_agb : ApuModel → Bool
+  | .Agb => true
+  | _ => false
 
 /-- The mix of one output as r717 sums it. -/
 def Levels.mix (l : Levels) (left : Bool) : Int := Id.run do
@@ -282,9 +288,9 @@ inductive Apu where
   | Gambatte (g : Gsr)
 deriving DecidableEq
 
-def Apu.power_on (cgb : Bool) : Apu := .Gambatte (Gsr.power_on cgb (Gsr.default_wave_ram cgb))
+def Apu.power_on (cgb : Bool) : Apu := .Gambatte (Gsr.power_on cgb false (Gsr.default_wave_ram cgb))
 def Apu.with_model (model : ApuModel) (wave_ram : Vector UInt8 16) : Apu :=
-  .Gambatte (Gsr.power_on model.is_cgb wave_ram)
+  .Gambatte (Gsr.power_on model.is_cgb model.is_agb wave_ram)
 def Apu.post_boot (cgb : Bool) : Apu := .Gambatte (Gsr.post_boot cgb)
 def Apu.boot_handover : Apu → Apu
   | .Gambatte a => .Gambatte a.boot_handover

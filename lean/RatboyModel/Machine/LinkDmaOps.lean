@@ -502,7 +502,9 @@ theorem step_during_hdma_link (g : Gb P A) (src : UInt16) (v : UInt8) :
     have p : GbDmaMachine.oam_put (portOf P) (absG a) (src &&& 0xFF).toNat v.toNat
         = (match Nat.blt (src &&& 0xFF).toNat 160 with
           | true => { absG a with ppu := (portOf P).set_oam a.ppu (GbConsole.put_at (Cart.bytes (PpuPort.oam a.ppu)) (src &&& 0xFF).toNat v.toNat) }
-          | false => { absG a with fea0 := GbConsole.put_at (Cart.bytes a.fea0) ((src &&& 0xFF).toNat - 160) v.toNat }) := rfl
+          | false => (match a.config.is_agb with
+            | true => absG a
+            | false => { absG a with fea0 := GbConsole.put_at (Cart.bytes a.fea0) ((src &&& 0xFF).toNat - 160) v.toNat })) := rfl
     rw [p]
     have q : Nat.blt (src &&& 0xFF).toNat 160 = decide ((src &&& 0xFF).toNat < 160) := by
       rw [Bool.eq_iff_iff, decide_eq_true_eq, Nat.blt_eq]
@@ -530,8 +532,10 @@ theorem step_during_hdma_link (g : Gb P A) (src : UInt16) (v : UInt8) :
       have s : GbConsole.put_at (Cart.bytes a.fea0) ((src &&& 0xFF).toNat - 160) v.toNat
           = Cart.bytes (a.fea0.set! ((src &&& 0xFF).toNat - 160) v) :=
         (Cart.bytes_set _ _ _).symm
-      rw [s]
-      rfl
+      cases a.config.is_agb
+      · rw [s]
+        rfl
+      · rfl
   · rw [if_neg h, decide_eq_false h]
     exact dma_end_link a
 

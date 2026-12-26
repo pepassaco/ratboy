@@ -35,6 +35,9 @@ import RatboyModel.Quick.AssembleRun
 import RatboyModel.Quick.QuickPre
 import RatboyModel.Quick.QuickStart
 import RatboyModel.Quick.QuickUnit
+import RatboyModel.Quick.LinkRunUnit
+import RatboyModel.Quick.LinkRunRaw
+import RatboyModel.Quick.LinkRunUnitPicture
 /-! Axiom audit of the quick = cycle theorems (lean-qproof). No `sorryAx` may appear. -/
 
 #print axioms Ratboy.Quick.Sim.reaches_unique
@@ -240,3 +243,61 @@ import RatboyModel.Quick.QuickUnit
 #print axioms Ratboy.Quick.QuickUnit.apu_bulk
 #print axioms Ratboy.Quick.QuickUnit.body_laws
 #print axioms Ratboy.Quick.QuickUnit.ly_start
+
+-- crates/quick top link (qloop-lean): lib.rt quick_run/step/run/slow_run specs = the loop model
+#print axioms Ratboy.Quick.LinkQCycle.quick_cycle_gs
+#print axioms Ratboy.Quick.LinkQCycle.dma_cycle_gs
+#print axioms Ratboy.Quick.LinkStop.at_stop_pc_gs
+#print axioms Ratboy.Quick.LinkStop.should_stop_gs
+#print axioms Ratboy.Quick.LinkStop.should_stop_gs_good
+#print axioms Ratboy.Quick.LinkSent.behind_sent_link
+#print axioms Ratboy.Quick.LinkSent.whole_sent_link
+#print axioms Ratboy.Quick.LinkSent.cycle_video_real
+#print axioms Ratboy.Quick.LinkFrame.qc_frame
+#print axioms Ratboy.Quick.LinkFrame.blk_frame
+#print axioms Ratboy.Quick.LinkFrame2.step_k
+#print axioms Ratboy.Quick.LinkFrame2.pre_real
+#print axioms Ratboy.Quick.LinkRun.qloop_link
+#print axioms Ratboy.Quick.LinkRun.quick_run_link
+#print axioms Ratboy.Quick.LinkRun.fast_link
+#print axioms Ratboy.Quick.LinkRun.slow_link
+#print axioms Ratboy.Quick.LinkRun.step_link
+#print axioms Ratboy.Quick.LinkRun.rloop_link
+#print axioms Ratboy.Quick.LinkRun.quick_whole_link
+#print axioms Ratboy.Quick.LinkRun.sloop_link
+#print axioms Ratboy.Quick.LinkRun.slow_run_link
+#print axioms Ratboy.Quick.LinkRunUnit.pass_links
+#print axioms Ratboy.Quick.LinkRunUnit.turn_links
+#print axioms Ratboy.Quick.LinkRunUnit.ref_links
+#print axioms Ratboy.Quick.LinkRunUnit.slow_run_power_on
+#print axioms Ratboy.Quick.LinkRunUnit.quick_whole_power_on
+#print axioms Ratboy.Quick.LinkRunUnit.run_eq_slow_run
+#print axioms Ratboy.Quick.LinkRunUnit.run_power_on
+#print axioms Ratboy.Cart.new_rom_bounds
+#print axioms Ratboy.Quick.LinkRun.sloop_audio_link
+#print axioms Ratboy.Quick.LinkRun.slow_audio_link
+#print axioms Ratboy.Quick.LinkRunUnit.run_power_on_new
+#print axioms Ratboy.Quick.LinkRunUnit.run_power_on_raw
+#print axioms Ratboy.Quick.LinkRunUnit.slow_audio_power_on
+#print axioms Ratboy.Quick.LinkRunRaw.run_want_off
+#print axioms Ratboy.Quick.LinkRunRaw.start_true
+#print axioms Ratboy.Quick.LinkRunRaw.run_power_on_off
+#print axioms Ratboy.Quick.LinkRunRaw.run_power_on_any
+#print axioms Ratboy.Quick.Behind.after_dot_pic
+#print axioms Ratboy.Quick.Behind.ppu_dots_pic
+#print axioms Ratboy.Quick.Behind.sync_pic_of
+#print axioms Ratboy.Quick.LinkPicture2.catch_up_pic
+#print axioms Ratboy.Quick.LinkPicture2.settle_pic
+#print axioms Ratboy.Quick.LinkPicture2.behind_cycle_pic
+#print axioms Ratboy.Quick.LinkPicture2.fast_vid
+#print axioms Ratboy.Quick.LinkPicture2.whole_pic
+#print axioms Ratboy.Quick.LinkPicture2.step_pic
+#print axioms Ratboy.Quick.LinkRun.sloop_picture_link
+#print axioms Ratboy.Quick.LinkRun.slow_run_picture_link
+#print axioms Ratboy.Quick.LinkRun.rloop_picture_link
+#print axioms Ratboy.Quick.LinkRun.quick_whole_picture_link
+#print axioms Ratboy.Quick.LinkRunUnit.headed_pic
+#print axioms Ratboy.Quick.LinkRunUnit.turn_pic
+#print axioms Ratboy.Quick.LinkRunUnit.ref_pic
+#print axioms Ratboy.Quick.LinkRunUnit.run_picture_power_on
+#print axioms Ratboy.Quick.LinkRunUnit.run_picture_power_on_new

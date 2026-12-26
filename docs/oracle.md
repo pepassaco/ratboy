@@ -15,6 +15,34 @@ The output format both sides write is specified in docs/interfaces.md, "Oracle d
 
 To compare, run ratboy normally and the oracle in its plain CGB mode (`--gbc`). There are no presets.
 
+> **Always pass `--gbc` for a CGB comparison.** Without it the oracle's `cgb` model is r717's Game Boy
+> Player platform (CGB mode plus r717's GBA flag), a different console from ratboy's CPU CGB-C. A run
+> compared without `--gbc` diverges at the boot ROM handover, and every timing-derived value after it
+> (DIV reads, anything seeded from them) can differ. That is the console, not a ratboy bug.
+>
+> What the GBA flag changes in r717 (libgambatte `memory.h` and `tima.cpp`):
+> - **Boot handover.** Boot ROM bytes $F3-$FF are replaced by the GBA-family tail: the final
+>   `call $05D0` sits one byte earlier and an `inc b` follows the `$FF70` write. The game therefore
+>   starts one M-cycle later relative to DIV and the PPU, with B = $01 instead of $00 (Pan Docs, "Power
+>   Up Sequence", CPU registers: B bit 0 is set on a GBA). The call's return address left in HRAM
+>   ($FFFC) differs by one as well, which is usually the first differing byte in a dump.
+> - **Timer quirk.** On a TAC write that enables the timer, r717 increments TIMA when the old
+>   frequency's DIV bit is 1 and the new one's is 0, even if the timer was off before.
+>
+> These are the Game Boy Advance family's console, ratboy's `--model agb` (docs/semantics-power.md).
+
+To compare with r717's Game Boy Player platform, run the oracle without `--gbc` and ratboy with
+`--model agb` (same boot ROM and power-on data); add `--reset-stall gbp` to ratboy when the movie
+has a hard reset (docs/semantics-power.md, "How long the power is off"):
+
+```sh
+$O run "$ROM" --bios $BIOS --movie run.rbm --out $W/oracle.txt
+ratboy run "$ROM" --boot $BIOS --model agb --reset-stall gbp --movie run.rbm --dump $W/ratboy.txt
+```
+
+The expected differences are those of the CGB comparison plus the Game Boy Advance family list under
+"Known expected differences". The boot hand-over itself is the same instruction edit on both sides.
+
 In WSL (from Git Bash set `MSYS_NO_PATHCONV=1` and use `wsl -e bash -c '...'`):
 
 ```sh
@@ -47,6 +75,19 @@ For a DMG cartridge, use `--model dmg` in ratboy and `--model dmg --bios $DMG` i
 
 These differ by design. A mismatch in one of them is not a ratboy bug.
 
+- **Game Boy Advance family (`--model agb`) against r717's Game Boy Player mode** (the oracle
+  without `--gbc`):
+  - *TAC writes.* r717 adds a bare `tima_++` on every write that enables the timer when the old
+    frequency's bit is 1 and the new one's 0, also when the timer was on already (then TIMA moves
+    twice), and never overflows through it (no TMA reload, no interrupt). ratboy follows the Game Boy
+    Advance dump of gbc-hw-tests (docs/semantics-gb.md, Timer): one tick in total, an ordinary
+    increment, and from select 01 to 10 also when both bits are 1 and counter bit 9 is 0.
+  - *$FEA0-$FEFF.* ratboy reads the high nibble twice and ignores writes (Pan Docs; gbc-hw-tests
+    Game Boy Advance dumps); r717 keeps its RAM there.
+  - *Wave RAM while channel 3 plays.* ratboy reads $FF and ignores writes (Pan Docs); r717 uses
+    the CGB behaviour.
+  - RP ($FF56) reads bit 1 as 1 on both, as on the hardware (no infrared port).
+
 - **An object at X=0 with SCX&7 ≠ 0** lengthens mode 3 (pinned on CPU CGB C by AGE `stat-mode-sprites-*`);
   r717 does not model this. On a commercial MBC5 game this moves one STAT interrupt by one M-cycle around
   frame 976, after which the stack contents briefly differ. Expected; not a bug.
@@ -74,8 +115,18 @@ These differ by design. A mismatch in one of them is not a ratboy bug.
 - **Power cut.** r717 cuts at an instruction boundary; ratboy cuts at the next M-cycle
   (docs/semantics-power.md).
 - **Hard reset.** r717 holds the CPU for a 6 619 136 T stall after reset; ratboy has no stall. Compare
-  state before a reset, or allow for the stall when comparing after one. A reset is not comparable
-  sample for sample. Ctrl+R's fade is the oracle's frontend; ratboy has no equivalent.
+  state before a reset, or allow for the stall when comparing after one (below). Ctrl+R's fade is
+  the oracle's frontend; ratboy has no equivalent.
+  To compare after a reset, power ratboy on at r717's reset instruction boundary (the first at or after
+  the reset tick) plus 13 238 272 ticks (the stall). Every state field then matches sample for sample,
+  apart from the picture just after power-on: r717 may emit its first LCD-off picture earlier after a
+  reset than after a fresh power-on (once measured: within 244 720 ticks of resuming instead of
+  280 896). With the LCD off nothing is displayed, so this is a picture-emission convention, not
+  console behaviour. Compare `frame` hashes from the first LCD-on frame after a reset.
+  The interrupt flag register can also differ for one sample right after the reset: r717 keeps
+  taking the movie's button presses during its stall and latches the joypad interrupt (IF bit 4),
+  while ratboy is powered off then. This is a consequence of the stall convention, not console
+  behaviour; the flag is equal again at the next sample.
 - **FF50.** r717 unmaps the boot ROM on a write of any value; ratboy requires bit 0.
 - **STOP.** r717 freezes the CPU; ratboy follows the hardware (DIV reset, system counter stops,
   joypad wake, KEY1 speed switch).

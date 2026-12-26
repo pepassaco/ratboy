@@ -2,6 +2,10 @@
 -- Not exported to Lean: it names the compiler's types and only renames fields.
 
 from Rattle.quick.types use Quick, Stop
+from std.List use List, [], ◌∷◌
+from Rattle.apu.types use Levels
+from Rattle.apu.specs.ApuAbs use levels
+from Rattle.apu.specs.ApuState use ApuLevels
 from Rattle.quick.specs.QuickMachine use QState
 from Rattle.quick.specs.QuickStep use QAll, QStop
 
@@ -23,3 +27,8 @@ qstop s = record {
   ticks = s.ticks; cycles = s.cycles; on_frame = s.on_frame; on_serial = s.on_serial; pc = s.pc;
   opcode = s.opcode;
 }
+
+-- `Output::audio` as the specification's levels.
+abbrev pub heard : List Levels → List ApuLevels
+heard [] = []
+heard (l ∷ ls) = levels l ∷ heard ls

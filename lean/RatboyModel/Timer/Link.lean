@@ -349,6 +349,24 @@ theorem read_tac_abs (t : Timer) : t.read_tac.toNat = GbTimer.read_tac (absTimer
   show (0xF8 ||| t.tac).toNat = Nat.lor 248 t.tac.toNat
   rw [UInt8.toNat_or]; rfl
 
+/-- `agb_tac_tick` is the specification's `agb_tick`. -/
+theorem agb_tick_abs (old new : UInt8) (c : UInt16) :
+    agb_tac_tick old new c = GbTimer.agb_tick old.toNat new.toNat c.toNat := by
+  have f : ∀ x y : UInt16, (x &&& y != 0) = !Nat.beq (Nat.land x.toNat y.toNat) 0 := by
+    intro x y; rw [bne16, and16]; rfl
+  have o : (c &&& tac_bit old != 0) = GbTimer.counter_bit c.toNat (GbTimer.tac_bit old.toNat) := by
+    rw [f, tac_bit_abs]; rfl
+  have n : (c &&& tac_bit new != 0) = GbTimer.counter_bit c.toNat (GbTimer.tac_bit new.toNat) := by
+    rw [f, tac_bit_abs]; rfl
+  have c9 : (c &&& 0x200 != 0) = GbTimer.counter_bit c.toNat 512 := by rw [f]; rfl
+  have ot : ((old &&& 3 == 1) && (new &&& 3 == 2)) = GbTimer.tac_one_two old.toNat new.toNat := by
+    rw [beq8, beq8, and8, and8]; rfl
+  have z : (old &&& 4 == 0) = Nat.beq (Nat.land old.toNat 4) 0 := by rw [beq8, and8]; rfl
+  unfold agb_tac_tick GbTimer.agb_tick
+  dsimp only
+  rw [o, n, c9, ot, z]
+  cases Nat.beq (Nat.land old.toNat 4) 0 <;> rfl
+
 /-- A write to TAC: state and whether it requests the interrupt. -/
 theorem write_tac_abs (t : Timer) (v : UInt8) (agb : Bool) :
     absTimer (t.write_tac v agb).1 = GbTimer.write_tac (absTimer t) v.toNat agb ∧
@@ -368,9 +386,8 @@ theorem write_tac_abs (t : Timer) (v : UInt8) (agb : Bool) :
         !(((v &&& 7) &&& 4 != 0) && (t.counter &&& tac_bit (v &&& 7) != 0))) := by
     rw [so, n4, sn]; rfl
   have quirk : GbTimer.tac_quirk (absTimer t) (Nat.land v.toNat 7) agb =
-      (((v &&& 7) &&& 4 != 0) && agb && (t.counter &&& tac_bit t.tac != 0) &&
-        !(t.counter &&& tac_bit (v &&& 7) != 0)) := by
-    rw [so, n4, sn]; rfl
+      (((v &&& 7) &&& 4 != 0) && agb && agb_tac_tick t.tac (v &&& 7) t.counter) := by
+    rw [n4, agb_tick_abs, n7]; rfl
   -- the old setting's part: cancel a reload, and tick if the input falls
   let off : Timer := { t with reload := .Idle }
   have offabs : absTimer off = GbTimer.cancel (absTimer t) := rfl
@@ -392,7 +409,7 @@ theorem write_tac_abs (t : Timer) (v : UInt8) (agb : Bool) :
   have shape : t.write_tac v agb =
       if (v &&& 7 != t.tac) = true then
         ({ (if GbTimer.tac_quirk (absTimer t) (Nat.land v.toNat 7) agb = true
-              then { mid with tima := mid.tima + 1 } else mid) with tac := v &&& 7 },
+              then mid.increment else mid) with tac := v &&& 7 },
           (t.tac &&& 4 != 0) && ((t.reload == .Overflowed && !t.irq_sent) ||
             (GbTimer.tac_falls (absTimer t) (Nat.land v.toNat 7) && off.glitch_increment.2)))
       else ({ t with tac := v &&& 7 }, false) := by
@@ -409,11 +426,9 @@ theorem write_tac_abs (t : Timer) (v : UInt8) (agb : Bool) :
     intro x
     show _ = { absTimer x with tac := Nat.land v.toNat 7 }
     rw [← n7]; rfl
-  have inc : absTimer { mid with tima := mid.tima + 1, tac := v &&& 7 } =
-      { absTimer mid with tima := ((absTimer mid).tima + 1) % 256, tac := Nat.land v.toNat 7 } := by
-    have s : (mid.tima + 1).toNat = (mid.tima.toNat + 1) % 256 := by simp [UInt8.toNat_add]
-    show _ = { absTimer mid with tima := (mid.tima.toNat + 1) % 256, tac := Nat.land v.toNat 7 }
-    rw [← s, ← n7]; rfl
+  have inc : absTimer { mid.increment with tac := v &&& 7 } =
+      { GbTimer.increment (absTimer mid) with tac := Nat.land v.toNat 7 } := by
+    rw [st, increment_abs]
   refine ⟨?_, ?_⟩
   · rw [shape]
     unfold GbTimer.write_tac GbTimer.tac_changed
@@ -421,8 +436,7 @@ theorem write_tac_abs (t : Timer) (v : UInt8) (agb : Bool) :
     show _ = (match Nat.beq (Nat.land v.toNat 7) t.tac.toNat with
       | true => { absTimer t with tac := Nat.land v.toNat 7 }
       | false => match GbTimer.tac_quirk (absTimer t) (Nat.land v.toNat 7) agb with
-        | true => { GbTimer.tac_disabled_old (absTimer t) (Nat.land v.toNat 7) with
-            tima := ((GbTimer.tac_disabled_old (absTimer t) (Nat.land v.toNat 7)).tima + 1) % 256,
+        | true => { GbTimer.increment (GbTimer.tac_disabled_old (absTimer t) (Nat.land v.toNat 7)) with
             tac := Nat.land v.toNat 7 }
         | false => { GbTimer.tac_disabled_old (absTimer t) (Nat.land v.toNat 7) with
             tac := Nat.land v.toNat 7 })
@@ -431,7 +445,7 @@ theorem write_tac_abs (t : Timer) (v : UInt8) (agb : Bool) :
     | true => exact st t
     | false =>
       show absTimer { (if GbTimer.tac_quirk (absTimer t) (Nat.land v.toNat 7) agb = true
-          then { mid with tima := mid.tima + 1 } else mid) with tac := v &&& 7 } = _
+          then mid.increment else mid) with tac := v &&& 7 } = _
       cases GbTimer.tac_quirk (absTimer t) (Nat.land v.toNat 7) agb with
       | true => exact inc
       | false => exact st mid

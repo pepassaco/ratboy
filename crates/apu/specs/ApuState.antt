@@ -59,6 +59,7 @@ pub record ApuSweep : Type 0 where
 -- The whole unit (`Gsr`); `regs` is $FF10-$FF3F.
 pub record ApuCore : Type 0 where
   pub cgb : Bool
+  pub agb : Bool
   pub double_speed : Bool
   pub lu_odd : Bool
   pub dot_phase : Bool

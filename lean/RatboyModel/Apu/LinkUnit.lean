@@ -19,7 +19,7 @@ def absSweep (s : Sweep) : ApuSweep :=
   { cd := s.cd.toInt, shadow := s.shadow.toNat, nr0 := s.nr0.toNat, neg := s.neg }
 
 def absCore (g : Gsr) : ApuCore :=
-  { cgb := g.cgb, double_speed := g.double_speed, lu_odd := g.lu_odd, dot_phase := g.dot_phase,
+  { cgb := g.cgb, agb := g.agb, double_speed := g.double_speed, lu_odd := g.lu_odd, dot_phase := g.dot_phase,
     skip := g.skip.toNat, clk := g.cc.toNat, enabled := g.enabled,
     regs := g.regs.toList.map UInt8.toNat, ch1 := absSquare g.ch1, ch2 := absSquare g.ch2,
     sweep := absSweep g.sweep, ch3 := absWave g.ch3, ch4 := absNoise g.ch4 }

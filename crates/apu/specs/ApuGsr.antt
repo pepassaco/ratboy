@@ -583,7 +583,7 @@ apu_read_mask =
 abbrev pub apu_wave_at : ApuCore → ℕ → Option ℕ
 apu_wave_at g offset =
     cond (not g.ch3.master) (some (32 + bit_and offset 15))
-        (cond (not g.cgb && not g.ch3.just_read) none (some (32 + bit_and (g.ch3.pos / 2) 15)))
+        (cond (g.agb || (not g.cgb && not g.ch3.just_read)) none (some (32 + bit_and (g.ch3.pos / 2) 15)))
 
 abbrev pub apu_read_wave : ApuCore → Option ℕ → ℕ
 apu_read_wave g none = 255

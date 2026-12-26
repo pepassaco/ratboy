@@ -539,7 +539,7 @@ fn frame_case(buf: &[u8], out: &mut String) {
             return;
         }
     };
-    let config = PowerOn { model, counter: 0 };
+    let config = PowerOn { model, counter: 0, agb: false };
     let mut gb = Gb::power_on(cart, Vec::new(), InitData::builtin(model), config);
     let mut o = Output::new();
     let frames = gb.counters.frames;

@@ -99,7 +99,7 @@ abbrev pub oam_put : {P A : Type 0} → GbPpuPort P → GbCore P A → ℕ → �
 oam_put port g i v =
     cond (ltb i 160)
         (record g { ppu = port.set_oam g.ppu (put_at (port.oam g.ppu) i v) })
-        (record g { fea0 = put_at g.fea0 (i - 160) v })
+        (cond g.config.agb g (record g { fea0 = put_at g.fea0 (i - 160) v }))
 
 abbrev pub hdma_stored : {P A : Type 0} → GbPpuPort P → GbPpuCore P → GbCore P A → ℕ → ℕ → GbCore P A
 hdma_stored port core a src v =

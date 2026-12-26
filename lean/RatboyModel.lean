@@ -235,7 +235,16 @@ import RatboyModel.Machine.ReachCycle
 import RatboyModel.Machine.ReachLink
 import RatboyModel.Machine.RenderFree
 import RatboyModel.Machine.RenderFreeLink
+import RatboyModel.Machine.RenderNat
+import RatboyModel.Machine.RenderIrr
+import RatboyModel.Machine.RenderKeep
+import RatboyModel.Machine.LinkPpuAny
+import RatboyModel.Machine.HeadlessSpec
 import RatboyModel.Machine.ReachKeep
+import RatboyModel.Machine.VideoNat
+import RatboyModel.Machine.VideoPair
+import RatboyModel.Machine.LinkVideo
+import RatboyModel.Machine.RunVideo
 import RatboyModel.Quick.BehindCase
 import RatboyModel.Quick.Assemble
 import RatboyModel.Quick.AssembleStall
@@ -246,7 +255,24 @@ import RatboyModel.Quick.QuickPre
 import RatboyModel.Quick.QuickStart
 import RatboyModel.Quick.QuickThm
 import RatboyModel.Quick.QuickUnit
+import RatboyModel.Quick.LinkQCycle
+import RatboyModel.Quick.LinkStop
+import RatboyModel.Quick.LinkSent
+import RatboyModel.Quick.LinkStepAny
+import RatboyModel.Quick.LinkSentAny
+import RatboyModel.Quick.LinkFrame
+import RatboyModel.Quick.LinkFrame2
+import RatboyModel.Quick.LinkRun
+import RatboyModel.Quick.LinkRunUnit
+import RatboyModel.Quick.LinkRunRaw
+import RatboyModel.Quick.LinkPicture
+import RatboyModel.Quick.LinkPicture2
+import RatboyModel.Quick.LinkRunPicture
+import RatboyModel.Quick.LinkRunUnitPicture
+import RatboyModel.Cart.NewBounds
 import RatboyModel.Ppu.VramLcd
 import RatboyModel.Ppu.VblankPut
 import RatboyModel.Quick.BodyWalk
 import RatboyModel.Quick.BodyLaws
+
+

@@ -113,7 +113,7 @@ def operation(rng):
 def apu_stream(rng, cases):
     out = bytearray(b"APU0")
     for _ in range(cases):
-        out += bytes((rng.choice((0, 0, 0, 1, 2)), rng.randrange(5)))
+        out += bytes((rng.choice((0, 0, 0, 1, 2)), rng.randrange(6)))
         out += bytes(rng.randrange(256) for _ in range(16))
         ops = [write(NR52, 0x80)] if rng.random() < 0.85 else []
         for _ in range(rng.randrange(15, 80)):

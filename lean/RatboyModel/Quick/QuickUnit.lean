@@ -385,7 +385,7 @@ theorem run_start (cart : Cart.Cart) (boot : ByteArray) (init : InitData) (confi
 theorem start_start (cart : Cart.Cart) (boot : ByteArray) (init : InitData) (config : PowerOn) (r : Bool) :
     Reach.Start (start cart boot init config r) := by
   have s : Reach.Start (Ratboy.Gb.power_on cart boot init config : Gb Ppu.Unit A) :=
-    Reach.fresh_start cart (prepare_boot boot) init config {}
+    Reach.fresh_start cart (prepare_boot boot config) init config {}
   obtain ⟨_, _, _, d⟩ := set_render_keeps (Ratboy.Gb.power_on cart boot init config : Gb Ppu.Unit A).ppu.ppu r
   rcases s with s | ⟨a, b, c, e, f⟩
   · exact .inl s
@@ -427,7 +427,7 @@ theorem fresh_counters (cart : Cart.Cart) (boot : ByteArray) (init : InitData) (
 
 theorem start_ticks (cart : Cart.Cart) (boot : ByteArray) (init : InitData) (config : PowerOn) (r : Bool) :
     (start cart boot init config r).counters.ticks = 0 := by
-  show (fresh cart (prepare_boot boot) init config {} : Gb Ppu.Unit A).counters.ticks = 0
+  show (fresh cart (prepare_boot boot config) init config {} : Gb Ppu.Unit A).counters.ticks = 0
   rw [fresh_counters]
 
 /-- Single speed at the start, so the LY grade holds. -/

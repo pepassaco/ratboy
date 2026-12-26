@@ -12,6 +12,9 @@ Left out, on purpose:
   of the last OAM change, the length of the last LCD-off period);
 - host state (the run's counters, the crystal's phase, whether pixels are drawn).
 
+The Game Boy Advance family (`--model agb`) is compared with a run of the CGB boot ROM with the
+Game Boy Advance ending (crates/gb/src/power.rt `prepare_boot`).
+
 Needs the boot ROMs (RATBOY_GAMES, default /games) and a test ROM with a logo from RATBOY_ROMS;
 with r717's power-on data there (poweron-r717-*.bin) the comparison is made on that too.
 """
@@ -98,8 +101,9 @@ def decode(b):
     ppu_end = r.at
     # The pixel pipeline feeds nothing back; find the APU by its tag, model and length:
     env, length = "cd:4 nr2:1 volume:1", "cd:4 count:2"
-    r.at = apu_start(b, ppu_end, r.out["head.model"])
-    r.get("apu.", "tag:1 cgb:1 double_speed:1 lu_odd:1 dot_phase:1 skip:1 cc:2 enabled:1 regs:x48")
+    # The sound unit's own model byte: CGB for the Game Boy Advance family (console code 2) too.
+    r.at = apu_start(b, ppu_end, min(r.out["head.model"], 1))
+    r.get("apu.", "tag:1 cgb:1 agb:1 double_speed:1 lu_odd:1 dot_phase:1 skip:1 cc:2 enabled:1 regs:x48")
 
     def sub(p, spec):
         r.get("apu." + p, spec)
@@ -119,11 +123,11 @@ def decode(b):
 
 
 def apu_start(b, at, model):
-    # tag 1, cgb = model, four bools
+    # tag 1, cgb = model, agb and three more bools, skip, cc, enabled
     fifo = None
     for i in range(at, len(b) - 100):
-        if b[i] == 1 and b[i + 1] == model and b[i + 2] < 2 and b[i + 3] < 2 and b[i + 4] < 2 and b[i + 5] < 4 \
-                and b[i + 7] < 0x80 and b[i + 8] == 1:
+        if b[i] == 1 and b[i + 1] == model and b[i + 2] < 2 and b[i + 3] < 2 and b[i + 4] < 2 \
+                and b[i + 5] < 2 and b[i + 6] < 4 and b[i + 8] < 0x80 and b[i + 9] == 1:
             if fifo is not None:
                 pass
             fifo = i
@@ -201,8 +205,10 @@ class BootState(unittest.TestCase):
         return bytes(image)
 
     def one(self, model, image, poweron):
-        boot = os.path.join(GAMES, model + "_boot.bin")
-        data = os.path.join(GAMES, "poweron-r717-%s.bin" % model)
+        # The Game Boy Advance family runs the CGB boot ROM image (and the CGB's power-on data).
+        files = "cgb" if model == "agb" else model
+        boot = os.path.join(GAMES, files + "_boot.bin")
+        data = os.path.join(GAMES, "poweron-r717-%s.bin" % files)
         args = ["--poweron", data] if poweron else []
         with tempfile.TemporaryDirectory(prefix="ratboy_") as tmp:
             path = os.path.join(tmp, "t.gb")
@@ -221,12 +227,13 @@ class BootState(unittest.TestCase):
 
     def check(self, model, cases):
         """`cases`: name -> header arguments."""
-        if not os.path.exists(os.path.join(GAMES, model + "_boot.bin")):
-            missing(self, "no %s_boot.bin in %s" % (model, GAMES))
+        files = "cgb" if model == "agb" else model
+        if not os.path.exists(os.path.join(GAMES, files + "_boot.bin")):
+            missing(self, "no %s_boot.bin in %s" % (files, GAMES))
         logo = self.logo()
         images = {name: self.image(logo, **kw) for name, kw in cases.items()}
         jobs = [(name, False) for name in images]
-        if os.path.exists(os.path.join(GAMES, "poweron-r717-%s.bin" % model)):
+        if os.path.exists(os.path.join(GAMES, "poweron-r717-%s.bin" % files)):
             jobs += [(name, True) for name in list(images)[:12]]
         with ThreadPoolExecutor(JOBS) as pool:
             found = pool.map(lambda job: (job, self.one(model, images[job[0]], job[1])), jobs)
@@ -254,6 +261,18 @@ class BootState(unittest.TestCase):
 
     def test_every_title_sum(self):
         self.check("cgb", {"sum %02x" % s: dict(old=1, name=title(s)) for s in range(256)})
+
+    def test_agb_cgb_cartridges(self):
+        cases = {"%02x %s" % (flag, name): dict(kw, cgb=flag)
+                 for flag in (0x80, 0xC0) for name, kw in self.PATHS.items() if "map" not in name}
+        self.check("agb", cases)
+
+    def test_agb_dmg_cartridges(self):
+        self.check("agb", self.PATHS)
+
+    def test_agb_every_title_sum(self):
+        # Every B the `inc b` can start from, so every Z and H result of it.
+        self.check("agb", {"sum %02x" % s: dict(old=1, name=title(s)) for s in range(256)})
 
     def test_every_fourth_letter_row(self):
         cases = {"sum %02x letter %02x" % r: dict(old=1, name=title(*r)) for r in LETTERS}

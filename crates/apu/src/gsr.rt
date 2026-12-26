@@ -35,6 +35,8 @@ pub const WAVE_RAM: usize = 0x20;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Gsr {
     pub cgb: bool,
+    /// The CGB core of the Game Boy Advance family (`ApuModel::Agb`).
+    pub agb: bool,
     pub double_speed: bool,
     /// r717 `lastUpdate_ & 1`: the parity, in CPU cycles, of the cycle its
     /// last step ended on. It shifts trigger and DIV-reset rounding in double
@@ -60,8 +62,8 @@ pub struct Gsr {
 impl Gsr {
     /// r717 `setInitState` with a boot ROM: APU off, registers clear, `cc` = 4
     /// when the CPU's counter reads 8 (initstate.cpp:1175, 1302).
-    pub fn power_on(cgb: bool, wave_ram: [u8; 16]) -> Gsr
-        ensures { specs.abs.core result ≡ specs.io.apu_power_on cgb wave_ram }
+    pub fn power_on(cgb: bool, agb: bool, wave_ram: [u8; 16]) -> Gsr
+        ensures { specs.abs.core result ≡ specs.io.apu_power_on cgb agb wave_ram }
     {
         // 32 registers, then wave RAM (written out for the proofs).
         let w = wave_ram;
@@ -72,6 +74,7 @@ impl Gsr {
         ];
         Gsr {
             cgb,
+            agb,
             double_speed: false,
             lu_odd: true,
             dot_phase: false,

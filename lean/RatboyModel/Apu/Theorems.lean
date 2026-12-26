@@ -81,7 +81,7 @@ theorem Gsr.read_write_only (g : Gsr) (i : Fin 32) (h : READ_MASK[i.val]! = 0xFF
 /-! ### What one write of 0 does -/
 
 theorem Gsr.write_on_zero_cc (g : Gsr) (r : Nat) (hr : r < 22) : (g.write_on r 0).cc = g.cc := by
-  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
+  obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
   match r, hr with
   | 0, _ => obtain ⟨scd, shadow, nr0, neg⟩ := sw; cases neg <;> rfl
   | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ | 8, _ | 9, _ => rfl
@@ -91,7 +91,7 @@ theorem Gsr.write_on_zero_cc (g : Gsr) (r : Nat) (hr : r < 22) : (g.write_on r 0
 
 theorem Gsr.write_on_zero_regs (g : Gsr) (r : Nat) (hr : r < 22) :
     (g.write_on r 0).regs = g.regs.set! r 0 := by
-  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
+  obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
   match r, hr with
   | 0, _ => obtain ⟨scd, shadow, nr0, neg⟩ := sw; cases neg <;> rfl
   | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ | 8, _ | 9, _ => rfl
@@ -126,7 +126,7 @@ def zero4 (g : Gsr) (r : Nat) : Noise :=
 theorem Gsr.write_on_zero_channels (g : Gsr) (r : Nat) (hr : r < 22) :
     (g.write_on r 0).ch1 = zero1 g r ∧ (g.write_on r 0).ch2 = zero2 g r
       ∧ (g.write_on r 0).ch3 = zero3 g r ∧ (g.write_on r 0).ch4 = zero4 g r := by
-  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
+  obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
   match r, hr with
   | 0, _ =>
     refine ⟨rfl, ?_, ?_, ?_⟩ <;>
@@ -499,7 +499,7 @@ theorem Gsr.write_zeros_spec (g : Gsr) :
     rw [if_neg e, if_neg c]
 
 theorem Gsr.write_on_zero_cgb (g : Gsr) (r : Nat) (hr : r < 22) : (g.write_on r 0).cgb = g.cgb := by
-  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
+  obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
   match r, hr with
   | 0, _ => obtain ⟨scd, shadow, nr0, neg⟩ := sw; cases neg <;> rfl
   | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ | 8, _ | 9, _ => rfl
@@ -540,7 +540,7 @@ theorem Gsr.power_off_spec (g : Gsr) :
   generalize g.ch3.length.remaining g.cc = l3
   generalize g.ch4.length.remaining g.cc = l4
   generalize g.write_zeros 0 NR52 = z at s c ⊢
-  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ⟨cd1, p1, po1, du1, hi1, e1, ⟨lc1, ln1⟩, n41, m1, r1⟩,
+  obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ⟨cd1, p1, po1, du1, hi1, e1, ⟨lc1, ln1⟩, n41, m1, r1⟩,
     ⟨cd2, p2, po2, du2, hi2, e2, ⟨lc2, ln2⟩, n42, m2, r2⟩, sw,
     ⟨d3, n33, n43, ⟨lc3, ln3⟩, cd3, j3, po3, sh3, b3, m3⟩,
     ⟨e4, ⟨lc4, ln4⟩, n34, rg4, cd4, lv4, n44, m4⟩⟩ := z
@@ -590,7 +590,7 @@ theorem Gsr.power_off_reg (g : Gsr) (v : UInt8) (hv : v &&& 0x80 = 0) (on : g.en
   have e : g' = { g.power_off with enabled := false } := w
   dsimp only at s
   generalize g.power_off = z at e s
-  obtain ⟨cgb, ds, lu, dp, sk, cc, en', regs, ch1, ch2, sw, ch3, ch4⟩ := z
+  obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en', regs, ch1, ch2, sw, ch3, ch4⟩ := z
   have q : ∀ h : Gsr, h.enabled = false → h.read 0xFF26 = 0x70 := by
     intro h he
     have a : (0xFF26 : UInt16) = 0xFF10 + UInt16.ofNat (⟨22, by decide⟩ : Fin 48).val := by decide
@@ -728,7 +728,7 @@ theorem Gsr.step_square1_others (g : Gsr) :
   have s : ∀ h : Gsr, h.step_sweep.ch2 = h.ch2 ∧ h.step_sweep.ch3 = h.ch3
       ∧ h.step_sweep.ch4 = h.ch4 ∧ h.step_sweep.regs = h.regs ∧ h.step_sweep.cc = h.cc := by
     intro h
-    obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := h
+    obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := h
     unfold Gsr.step_sweep
     dsimp only
     split
@@ -919,13 +919,13 @@ theorem Gsr.ticks_two (g : Gsr) (hs : g.skip = 0) :
     rw [t, u, Gsr.step_dots]
     have k := (Gsr.step_keeps_dots g).2
     generalize g.step = x at k ⊢
-    obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := x
+    obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := x
     dsimp only at k ⊢
     rw [k]
   · rw [Gsr.tick_tick g hp hs]
     have k := (Gsr.step_keeps_dots g).1
     generalize g.step = x at k ⊢
-    obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := x
+    obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := x
     dsimp only at k ⊢
     rw [k, hp]
 
@@ -953,7 +953,7 @@ theorem Gsr.ticks_steps (n : Nat) (g : Gsr) (hs : g.skip = 0) :
           rw [r]
           have k := (Gsr.step_keeps_dots x).2
           generalize x.step = y at k ⊢
-          obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := y
+          obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := y
           dsimp only at k ⊢
           rw [k]
         show ({ x with dot_phase := p } : Gsr).step.steps m = { x.step.steps m with dot_phase := p }
@@ -1000,7 +1000,7 @@ theorem Gsr.WF_set_double_speed {g : Gsr} (w : g.WF) (ds : Bool) : (g.set_double
 theorem Gsr.WF_reset {g : Gsr} (w : g.WF) : g.reset.WF := w
 
 theorem Gsr.WF_trigger_sweep {g : Gsr} (w : g.WF) : g.trigger_sweep.WF := by
-  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
+  obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
   unfold Gsr.trigger_sweep
   dsimp only
   split
@@ -1084,7 +1084,7 @@ theorem Gsr.same_write_wave (g : Gsr) (reg : Nat) (v : UInt8) : g.SamePeriods (g
   · exact ⟨rfl, rfl⟩
 
 theorem Gsr.same_write_noise (g : Gsr) (reg : Nat) (v : UInt8) : g.SamePeriods (g.write_noise reg v) := by
-  obtain ⟨cgb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
+  obtain ⟨cgb, agb, ds, lu, dp, sk, cc, en, regs, ch1, ch2, sw, ch3, ch4⟩ := g
   unfold Gsr.write_noise
   split
   · exact ⟨rfl, rfl⟩
@@ -1164,7 +1164,7 @@ theorem Gsr.WF_write {g : Gsr} (w : g.WF) (addr : UInt16) (v : UInt8) : (g.write
   · exact Gsr.WF_write_on w _ _
   · exact Gsr.WF_write_off w _ _
 
-theorem Gsr.WF_power_on (cgb : Bool) (wave : Vector UInt8 16) : (Gsr.power_on cgb wave).WF := by
+theorem Gsr.WF_power_on (cgb agb : Bool) (wave : Vector UInt8 16) : (Gsr.power_on cgb agb wave).WF := by
   have a : 0 < Square.power_on.period.toNat := by decide
   exact ⟨a, a⟩
 
@@ -1181,7 +1181,7 @@ theorem Gsr.WF_boot_handover {g : Gsr} (w : g.WF) : g.boot_handover.WF := by
   · exact ⟨a.1, a.2⟩
 
 theorem Gsr.WF_post_boot (cgb : Bool) : (Gsr.post_boot cgb).WF :=
-  Gsr.WF_boot_handover (Gsr.WF_power_on _ _)
+  Gsr.WF_boot_handover (Gsr.WF_power_on _ _ _)
 
 /-- **Channel 1 is silent at the boot ROM's hand-over**: still on, with volume 0. -/
 theorem Gsr.handover_silent (g : Gsr) :
@@ -1221,9 +1221,56 @@ theorem Gsr.WF_applies (ops : List Op) : ∀ {g : Gsr}, g.WF → (ops.foldl Gsr.
   | cons op ops ih => intro g w; exact ih (Gsr.WF_apply w op)
 
 /-- **`Apu.run n` is `n` ticks**, after any history from power-on. -/
-theorem Gsr.run_eq_ticks_reachable (cgb : Bool) (wave : Vector UInt8 16) (ops : List Op) (n : Nat) :
-    let g := ops.foldl Gsr.apply (Gsr.power_on cgb wave)
+theorem Gsr.run_eq_ticks_reachable (cgb agb : Bool) (wave : Vector UInt8 16) (ops : List Op) (n : Nat) :
+    let g := ops.foldl Gsr.apply (Gsr.power_on cgb agb wave)
     g.run n = g.ticks n :=
-  Gsr.run_eq_ticks n _ (Gsr.WF_applies ops (Gsr.WF_power_on cgb wave))
+  Gsr.run_eq_ticks n _ (Gsr.WF_applies ops (Gsr.WF_power_on cgb agb wave))
+
+/-! ## The Game Boy Advance family: wave RAM while channel 3 plays -/
+
+/-- On the Game Boy Advance family, every wave RAM access while channel 3 plays misses wave RAM
+(Pan Docs "Audio Registers": "On AGB, reads return $FF, and writes are ignored"). -/
+theorem Gsr.agb_wave_index (g : Gsr) (offset : Nat) (a : g.agb = true) (m : g.ch3.master = true) :
+    g.wave_ram_index offset = none := by
+  unfold Gsr.wave_ram_index
+  rw [a, m]
+  rfl
+
+theorem Gsr.wave_reg (addr : UInt16) (h1 : 0xFF30 ≤ addr) (h2 : addr ≤ 0xFF3F) :
+    (addr < 0xFF10 || addr > 0xFF3F) = false ∧ (addr - 0xFF10).toNat ≥ WAVE_RAM := by
+  rw [UInt16.le_iff_toNat_le] at h1 h2
+  have a : (0xFF30 : UInt16).toNat = 65328 := rfl
+  have b : (0xFF3F : UInt16).toNat = 65343 := rfl
+  have c : (0xFF10 : UInt16).toNat = 65296 := rfl
+  have w : WAVE_RAM = 32 := rfl
+  refine ⟨?_, ?_⟩
+  · have x : (addr < 0xFF10) = False :=
+      eq_false (fun y => by rw [UInt16.lt_iff_toNat_lt] at y; omega)
+    have y : (addr > 0xFF3F) = False :=
+      eq_false (fun y => by
+        have y' : (0xFF3F : UInt16) < addr := y
+        rw [UInt16.lt_iff_toNat_lt] at y'; omega)
+    simp only [x, y, decide_false, Bool.or_false]
+  · have le : (0xFF10 : UInt16) ≤ addr := by rw [UInt16.le_iff_toNat_le]; omega
+    rw [UInt16.toNat_sub_of_le _ _ le, w]
+    omega
+
+/-- **AGB wave RAM lockout, reads**: $FF30-$FF3F read $FF while channel 3 plays. -/
+theorem Gsr.agb_wave_read (g : Gsr) (addr : UInt16) (h1 : 0xFF30 ≤ addr) (h2 : addr ≤ 0xFF3F)
+    (a : g.agb = true) (m : g.ch3.master = true) : g.read addr = 0xFF := by
+  have r := Gsr.wave_reg addr h1 h2
+  unfold Gsr.read
+  rw [r.1, if_neg (by decide)]
+  dsimp only
+  rw [if_pos r.2, Gsr.agb_wave_index g _ a m]
+
+/-- **AGB wave RAM lockout, writes**: writes to $FF30-$FF3F change nothing while channel 3 plays. -/
+theorem Gsr.agb_wave_write (g : Gsr) (addr : UInt16) (v : UInt8) (h1 : 0xFF30 ≤ addr)
+    (h2 : addr ≤ 0xFF3F) (a : g.agb = true) (m : g.ch3.master = true) : g.write addr v = g := by
+  have r := Gsr.wave_reg addr h1 h2
+  unfold Gsr.write
+  rw [r.1, if_neg (by decide)]
+  dsimp only
+  rw [if_pos r.2, Gsr.agb_wave_index g _ a m]
 
 end Ratboy.Apu

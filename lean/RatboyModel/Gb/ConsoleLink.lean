@@ -539,10 +539,26 @@ def absRegs (c : Cpu.Cpu) : GbConsole.GbRegsCore :=
     e := c.e.toNat, h := c.h.toNat, l := c.l.toNat, sp := c.sp.toNat, pc := c.pc.toNat,
     ime := c.ime }
 
-/-- The model has no AGB (`post_boot` passes `false`). -/
-theorem post_boot_regs_eq (model : Model) (compat : Bool) (checksum title_b : UInt8) :
-    absRegs (post_boot_regs model compat checksum title_b) =
-      GbConsole.post_boot_regs (model == .Cgb) false compat checksum.toNat title_b.toNat := by
+/-- `inc_f` is the specification's `inc_flags`, and `+ 1` on a byte is `% 256`, for every byte. -/
+theorem inc_flags_all : ∀ n, n < 256 →
+    GbConsole.inc_flags n = (inc_f (UInt8.ofNat n)).toNat ∧ (n + 1) % 256 = (UInt8.ofNat n + 1).toNat := by
+  decide +kernel
+
+/-- The Game Boy Advance boot ROM's `inc b`. -/
+theorem agb_inc_link (r : Cpu.Cpu) (agb : Bool) :
+    absRegs (agb_inc r agb) = GbConsole.agb_regs (absRegs r) agb := by
+  cases agb
+  · rfl
+  · have h := inc_flags_all r.b.toNat r.b.toNat_lt
+    rw [UInt8.ofNat_toNat] at h
+    show absRegs { r with f := inc_f r.b, b := r.b + 1 } = GbConsole.agb_regs (absRegs r) true
+    unfold GbConsole.agb_regs absRegs
+    dsimp only
+    rw [h.1, h.2]
+
+theorem post_boot_regs_eq (model : Model) (agb compat : Bool) (checksum title_b : UInt8) :
+    absRegs (post_boot_regs model agb compat checksum title_b) =
+      GbConsole.post_boot_regs (model == .Cgb) agb compat checksum.toNat title_b.toNat := by
   have z : Nat.beq checksum.toNat 0 = (checksum == 0) := (beq8 checksum 0).symm
   have t67 : Nat.beq title_b.toNat 67 = (title_b == 0x43) := (beq8 title_b 0x43).symm
   have t88 : Nat.beq title_b.toNat 88 = (title_b == 0x58) := (beq8 title_b 0x58).symm
@@ -551,11 +567,14 @@ theorem post_boot_regs_eq (model : Model) (compat : Bool) (checksum title_b : UI
     dsimp only [show (Model.Dmg == Model.Cgb) = false from rfl]
     rw [z]
     cases checksum == 0 <;> rfl
-  · cases compat
+  · unfold post_boot_regs GbConsole.post_boot_regs
+    dsimp only [show (Model.Cgb == Model.Cgb) = true from rfl]
+    rw [agb_inc_link]
+    congr 1
+    cases compat
     · rfl
-    · unfold post_boot_regs GbConsole.post_boot_regs GbConsole.cgb_regs GbConsole.compat_regs
-        GbConsole.logo_title
-      dsimp only [show (Model.Cgb == Model.Cgb) = true from rfl, GbConsole.agb_regs]
+    · unfold GbConsole.cgb_regs GbConsole.compat_regs GbConsole.logo_title
+      dsimp only
       rw [t67, t88]
       cases title_b == 0x43 <;> cases title_b == 0x58 <;> rfl
 

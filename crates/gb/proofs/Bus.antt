@@ -1,4 +1,9 @@
 -- Proofs of bus.rt's contracts that the default tactic leaves. SPDX-License-Identifier: GPL-2.0-only.
+from Rattle.ppu.specs.PpuVideo use PpuVideo
+from Rattle.ppu.specs.PpuVideoAbs use video as abs_video
+from Rattle.gb.specs.GbMachineAbs use picture
+from Rattle.gb.specs.GbClock use run_t_picture
+from Rattle.gb.specs.GbCycle use window_picture, window_single_picture
 from RattleGenerated.Prelude use ThisTarget
 mod Bus ⦃this_target : ThisTarget⦄ where
 
@@ -41,7 +46,8 @@ from Rattle.apu.specs.ApuAbs use apu
 from Rattle.gb.crate.needs use
     bus-byte-returns-goal, bus-set_byte-returns-goal, bus-write_plain-returns-clause-machine-goal, bus-write_plain-returns-clause-hw-goal,
     bus-cpu_write-returns-then-addr-lt65280-clause-machine-goal, bus-cpu_write-returns-clause-machine-goal,
-    hdma-copy_byte-returns-clause-machine-goal, hdma-copy_byte-returns-clause-sent-goal, hdma-speed_switch-returns-clause-machine-goal,
+    hdma-copy_byte-returns-clause-machine-goal, hdma-copy_byte-returns-clause-sent-goal,
+    hdma-copy_byte-returns-clause-picture-goal, hdma-copy_cycle-returns-clause-picture-goal, hdma-speed_switch-returns-clause-machine-goal,
     hdma-copy_if_left-returns-clause-machine-goal, hdma-copy_cycle-returns-clause-machine-goal,
     hdma-copy_cycle-returns-clause-answer-goal
 
@@ -644,6 +650,16 @@ hdma-copy_if_left-returns-clause-machine known = λ hw.
       ap gb way.end-gb ∙ sym (ap (λ b. cond b (copy_byte port timing bus g known.args.oam_step) g) c)
   ]
 
+pub two_step : (x y : GbCore PpuState ApuCore) → (w w' : Bool) → (v v' o : PpuVideo) → (n : ℕ)
+    → n ≡ 2 → x ≡ y → w ≡ w' → v ≡ v'
+    → o ≡ run_t_picture n port timing apu_ops picture x w v
+    → o ≡ run_t_picture 2 port timing apu_ops picture y w' v'
+two_step x y w w' v v' o n e a b c d =
+  subst (λ z. o ≡ run_t_picture 2 port timing apu_ops picture y w' z) c
+    (subst (λ z. o ≡ run_t_picture 2 port timing apu_ops picture y z v) b
+      (subst (λ z. o ≡ run_t_picture 2 port timing apu_ops picture z w v) a
+        (subst (λ k. o ≡ run_t_picture k port timing apu_ops picture x w v) e d)))
+
 -- ---- copy_cycle: the T-cycles of a held M-cycle and the bytes moved among them.
 
 pub hdma-copy_cycle-returns-clause-machine {𝓁} : hdma-copy_cycle-returns-clause-machine-goal {𝓁}
@@ -728,3 +744,54 @@ hdma-copy_byte-returns-clause-sent known =
   let range = bus-dest_vram g.hdma in
   let hi : known.take_dest-dst.result < 40960 = subst (λ d. d < 40960) (sym dst) range.1 in
   grind (known.write_plain.ensures.sent, hi)
+
+-- ---- The picture: a byte to VRAM draws nothing; a window's T-cycles draw. ----
+
+pub hdma-copy_byte-returns-clause-picture {𝓁} : hdma-copy_byte-returns-clause-picture-goal {𝓁}
+hdma-copy_byte-returns-clause-picture known =
+  let g = gb known.args.gb.old in
+  let dst : known.take_dest-dst.result ≡ dest_address g.hdma =
+    known.take_dest-dst.ensures.value.0
+      ∙ ap dest_address known.take_source-src.ensures.value.1 in
+  let range = bus-dest_vram g.hdma in
+  let hi : known.take_dest-dst.result < 40960 = subst (λ d. d < 40960) (sym dst) range.1 in
+  grind (known.write_plain.ensures.picture, hi)
+
+pub hdma-copy_cycle-returns-clause-picture {𝓁} : hdma-copy_cycle-returns-clause-picture-goal {𝓁}
+hdma-copy_cycle-returns-clause-picture known = λ hw.
+  let g = gb known.args.gb.old in
+  let bus = reads timing apu_ops in
+  let w0 = known.args.out.old.want_video in
+  let v0 = abs_video known.args.out.old.video in
+  let main : abs_video known.args.out.new.video
+        ≡ window_picture port timing apu_ops picture g w0 v0 =
+    elim known.if-double_speed.branch [
+      inl way ↦
+        let d : g.double_speed ≡ true = way.if-double_speed.is in
+        let p = way.run_t.ensures.picture hw in
+        way.copy_if_left.ensures.picture ∙ p
+          ∙ sym (ap (λ b. cond b (run_t_picture 4 port timing apu_ops picture g w0 v0)
+                (window_single_picture port timing apu_ops picture g w0 v0)) d)
+    | inr way ↦
+        let d : g.double_speed ≡ false = way.if-double_speed.is in
+        let two : way.half.result ≡ 2 = way.half.is in
+        let rest : 4 - way.half.result ≡ 2 = ap (λ h. 4 - h) two in
+        let r1 = way.run_t-else-double_speed.ensures.machine hw in
+        let c1 = way.copy_if_left-else-double_speed.ensures.machine r1.1 in
+        let h1 = way.copy_if_left-else-double_speed.ensures.hw r1.1 in
+        let first : gb way.borrow-copy_if_left-else-double_speed-2.new
+            ≡ copy_if port timing bus (run_t 2 port timing apu_ops g) false =
+          c1 ∙ ap (λ x. copy_if port timing bus x false)
+              (r1.0 ∙ ap (λ n. run_t n port timing apu_ops g) two) in
+        let p1 = way.run_t-else-double_speed.ensures.picture hw
+          ∙ ap (λ n. run_t_picture n port timing apu_ops picture g w0 v0) two in
+        let k1 = way.copy_if_left-else-double_speed.ensures.picture ∙ p1 in
+        let w1 = way.copy_if_left-else-double_speed.ensures.video ∙ way.run_t-else-double_speed.ensures.video in
+        let p2 = way.run_t-else-double_speed-2.ensures.picture h1 in
+        let q = two_step _ (copy_if port timing bus (run_t 2 port timing apu_ops g) false) _ w0
+            _ (run_t_picture 2 port timing apu_ops picture g w0 v0) _ _ rest first w1 k1 p2 in
+        way.copy_if_left-else-double_speed-2.ensures.picture ∙ q
+          ∙ sym (ap (λ b. cond b (run_t_picture 4 port timing apu_ops picture g w0 v0)
+                (window_single_picture port timing apu_ops picture g w0 v0)) d)
+    ] in
+  main

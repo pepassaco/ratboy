@@ -223,18 +223,22 @@ bytes; the full-dump file `DIR/f<k>.<name>.bin` holds exactly the same bytes.
 | `io`   | 129 bytes: $FF00-$FF7F as a CPU read would return each at that moment (no side effects; blocking applies, so e.g. $FF69 may read $FF), then IE ($FFFF). Exception: $FF00 is the stored P1 value (do not re-poll the buttons) |
 | `sram` | all cartridge RAM (the target game: 0x8000), whatever the MBC enable/bank. Empty if the cartridge has none |
 | `pal`  | CGB: 64 bytes BG palette RAM then 64 bytes OBJ palette RAM, raw. DMG: empty |
-| `frame`| 160*144 u16 little-endian, row-major, of the **last completed frame** (the copy of `Video::frame` taken at VBlank start, not the buffer being drawn): CGB BGR555 (15 bits), DMG shade 0..3. Before the first frame: all 0 |
+| `frame`| 160*144 u16 little-endian, row-major, of the **last completed frame** (the copy of `Video::frame` taken at VBlank start, not the buffer being drawn): CGB BGR555 (15 bits), DMG shade 0..3. Before the first frame, and after a power cycle until the first frame after it: all 0 |
 
 The hash of an empty region is the offset basis, `cbf29ce484222325`.
 
 ## `ratboy` command line (for tests/infra)
 
 ```
-ratboy run ROM [--boot FILE] [--model dmg|cgb] [--sram FILE] [--rtc FILE] [--movie FILE]
+ratboy run ROM [--boot FILE] [--model dmg|cgb|agb] [--sram FILE] [--rtc FILE] [--movie FILE]
                [--cycles N | --frames N | --ticks N] [--until-serial TEXT] [--until-pc ADDR]
                [--trace] [--serial-out] [--png FILE] [--hash] [--save-sram FILE] [--peek ADDR]...
                [--regs] [--state-hash]
 ```
+- `--model dmg|cgb|agb`: the console. Default: with `--movie`, the movie header's `model`; else from
+  the cartridge header (CGB flag: cgb, otherwise dmg). A `--model` that differs from the movie's wins,
+  and stderr gets `ratboy: warning: --model X differs from the movie's model Y; running as X`.
+  `bench` takes no movie.
 - `--cycles N`: N M-cycles; `--frames N`: N calls of `run_frame`; `--ticks N`: until counters.ticks >= N.
   Default: `--frames 600`.
 - A frame ends as `run_frame` does: at the frame boundary, or after 2^24 M-cycles without one (software
@@ -255,6 +259,23 @@ ratboy run ROM [--boot FILE] [--model dmg|cgb] [--sram FILE] [--rtc FILE] [--mov
   DMG shades 0..3 to $FF,$AA,$55,$00).
 - `--trace` prints one line per instruction on stderr: `PC=xxxx op=xx A=.. F=.. B=.. C=.. D=.. E=.. H=.. L=.. SP=xxxx LY=.. ticks=n`.
 - Exit status 0 on success, 2 on a bad argument or unreadable file, 3 when `--mooneye` saw fail.
+
+**Save states and movies.** A movie is a timeline from power-on, and a save state is a point on it at
+tick `T` = the state's `counters.ticks`. With `--load-state` and `--movie`, events with tick `<= T`
+are history: they are not applied again (no second power cycle), and the run starts holding the
+buttons and power line that the last of them set. Events with tick `> T` apply as in a run from
+power-on. So that no event is lost, a run with `--movie` and `--save-state` whose end comes while a
+due event is not yet applied (events wait for an instruction boundary) or during `--reset-stall`'s off
+interval runs on until it is applied and the console is powered again, then saves; the reported
+`ticks:` and `cycles:` are those of the saved state. `--cycles`, `--frames` and `--ticks` keep counting
+from power-on, not from the state.
+
+**Save state format** (`crates/gb/src/state.rt`): the magic `RBST`, the format version (2), the
+console (0 DMG, 1 CGB, 2 Game Boy Advance family), the power-on counter, the host counters, then the
+console, PPU, APU and cartridge sections. Version 2 added the console code 2 and the sound unit's
+`agb` byte after its `cgb` byte. A state loads only into the console it was saved on
+(`StateError::Model`); a state of another version, such as version 1, is refused
+(`StateError::Version`), never read with the wrong layout.
 
 ## Requests
 

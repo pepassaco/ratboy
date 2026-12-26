@@ -18,10 +18,12 @@ from Rattle.gb.specs.GbDma use GbDmaCore
 from Rattle.gb.specs.GbHdma use GbHdmaCore
 from Rattle.gb.specs.GbConsole use GbJoypadCore, GbSerialCore
 
--- lib.rt `PowerOn`: the model (true for CGB) and the system counter at power-on.
+-- lib.rt `PowerOn`: the model (true for CGB), the system counter at power-on, and whether the
+-- console is of the Game Boy Advance family (`PowerOn::is_agb`: only ever true with `cgb`).
 pub record GbConfig : Type 0 where
   pub cgb : Bool
   pub counter : ℕ
+  pub agb : Bool
 
 -- init.rt `InitData`: the power-on memory contents.
 pub record GbInit : Type 0 where
@@ -91,6 +93,13 @@ pub record GbPpuCore (P : Type 0) : Type 0 where
   pub oam_read_blocked_result : P → Bool
   pub oam_write_blocked : P → P
   pub oam_write_blocked_result : P → Bool
+
+-- The PPU operations that change the picture `V`, the host's `Video`: a function of the PPU state
+-- before the operation and the picture before it. `fill` is `blit`'s fill of the whole frame.
+pub record GbPpuPicture (P V : Type 0) : Type 0 where
+  pub dot : P → V → V
+  pub sync_ahead : P → ℕ → V → V
+  pub fill : V → ℕ → V
 
 -- The APU operations the console uses (crates/apu lib.rt, ApuGsr.antt).
 pub record GbApuOps (A : Type 0) : Type 0 where

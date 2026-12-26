@@ -3,7 +3,7 @@
 //! Strict, line-oriented ASCII (bytes are never decoded as UTF-8):
 //! - Line 1 is `rbm 1`.
 //! - Header lines, each exactly once, all before any event:
-//!   `model dmg|cgb`, `boot_rom yes|no`, `rom_sha256 <64 hex>`, `start power-on`, `length <ticks>`.
+//!   `model dmg|cgb|agb`, `boot_rom yes|no`, `rom_sha256 <64 hex>`, `start power-on`, `length <ticks>`.
 //! - Event lines, in non-decreasing tick order, each below `length`:
 //!   `i <tick> <2 hex>` sets the button byte; `p <tick> 0|1` sets the power line.
 #![dialect(Rust)]
@@ -161,8 +161,10 @@ fn set_model(fields: &Vec<&[u8]>, line_no: usize, header: &mut Header, seen: &mu
         header.model = Model::Dmg;
     } else if bytes_eq(fields[1], b"cgb") {
         header.model = Model::Cgb;
+    } else if bytes_eq(fields[1], b"agb") {
+        header.model = Model::Agb;
     } else {
-        return Err(MovieError::at(line_no, "model must be 'dmg' or 'cgb'"));
+        return Err(MovieError::at(line_no, "model must be 'dmg', 'cgb' or 'agb'"));
     }
     seen.model = true;
     Ok(())

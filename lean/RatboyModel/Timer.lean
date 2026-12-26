@@ -122,6 +122,15 @@ def Timer.speed_switch_reset (t : Timer) (apu_mask serial_mask : UInt16) : Timer
 def Timer.reset_counter (t : Timer) (apu_mask serial_mask : UInt16) : Timer × Edges :=
   t.write_div apu_mask serial_mask
 
+/-- `timer.rt` `agb_tac_tick`: the Game Boy Advance family's extra tick on a TAC write that
+enables the timer. -/
+def agb_tac_tick (old new : UInt8) (c : UInt16) : Bool :=
+  let o : Bool := c &&& tac_bit old != 0
+  let n : Bool := c &&& tac_bit new != 0
+  let one_two : Bool := (old &&& 3 == 1) && (new &&& 3 == 2)
+  let c9 : Bool := c &&& 0x200 != 0
+  if old &&& 4 == 0 then o && (!n || (one_two && !c9)) else o && one_two && n && !c9
+
 /-- TAC ($FF07); returns whether the timer interrupt was requested. -/
 def Timer.write_tac (t : Timer) (v : UInt8) (agb : Bool) : Timer × Bool :=
   let new_tac := v &&& 7
@@ -140,7 +149,7 @@ def Timer.write_tac (t : Timer) (v : UInt8) (agb : Bool) : Timer × Bool :=
         else (t0, irq0)
       else (t, false)
     let t2 :=
-      if (new_tac &&& 4 != 0) && agb && old_bit && !new_bit then { t1 with tima := t1.tima + 1 }
+      if (new_tac &&& 4 != 0) && agb && agb_tac_tick t.tac new_tac c then t1.increment
       else t1
     ({ t2 with tac := new_tac }, irq)
   else ({ t with tac := new_tac }, false)

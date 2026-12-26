@@ -1,0 +1,1771 @@
+-- crates/quick: `slow_run` and `run`. SPDX-License-Identifier: GPL-2.0-only.
+from RattleGenerated.Prelude use ThisTarget
+mod Run ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from RattleGenerated.Prelude use inl, inr
+from native.List use length, get_elem?-eq-none, set_of_length-le
+from std.Path use subst
+from Prim.Native.Nat use ◌≤◌
+from Rattle.quick.crate.needs use block-byte-returns-goal, block-put-returns-goal
+from Rattle.quick.crate.needs use block-word-returns-goal
+from std.Bool use Bool, true, false, not
+from std.Path use ◌≡◌, ap, sym, subst
+from Rattle.quick.crate.needs use block-run-returns-then-not-at_fetch-clause-cycles-goal, block-run-returns-then-not-at_fetch-clause-cpu-goal, block-run-returns-then-not-at_fetch-clause-wram-goal, block-run-returns-then-not-at_fetch-clause-hram-goal, block-run-returns-then-not-at_fetch-clause-vram-goal, block-run-returns-then-not-at_fetch-clause-counters-goal
+from Rattle.quick.crate.needs use block-run-returns-clause-cycles-goal, block-run-returns-clause-cpu-goal, block-run-returns-clause-wram-goal, block-run-returns-clause-hram-goal, block-run-returns-clause-vram-goal, block-run-returns-clause-counters-goal
+from Rattle.quick.crate.needs use block-run-returns-then-not-at_fetch-clause-machine-goal, block-run-returns-clause-machine-goal
+from Rattle.quick.specs.QuickGbStep use blk_done, blk_left, blk_ctx as blk_ctx_g, blk_st as blk_st_g
+from Rattle.gb.specs.GbMachineAbs use counters as mcounters
+from Rattle.cpu.specs.Abs use phase
+from Rattle.cpu.specs.Step use is_fetch
+from Rattle.cpu.types use Exec, Fetch, Halted, Interrupt, Locked, Phase, Stopped
+from Rattle.quick.specs.QuickBlockAbs use fetching
+from std.Bool use ◌&&◌
+from std.Path use ◌∙◌
+from Rattle.quick.crate.needs use block-run-invariant_of-gb-goal
+from Rattle.quick.specs.QuickBlockAbs use enters, run_ctx, run_st, state
+from Prim.Native.Nat use ℕ
+from RattleGenerated.Prelude use List
+from Rattle.gb.types use Gb, Counters
+from Rattle.cpu.specs.Abs use core
+from Rattle.cpu.specs.State use Core
+from Rattle.quick.specs.QuickBlockRun use entered, left_of, pick, added_to, run_loop, RunCtx, RunSt
+from Rattle.quick.crate.needs use behind-ppu_dots-loop-left-preserved-goal
+from Rattle.quick.crate.needs use behind-ppu_dots-returns-goal
+from Rattle.quick.crate.needs use behind-sync-returns-clause-machine-goal, behind-sync-returns-clause-quick-goal
+from Rattle.quick.types use Quick
+from Rattle.gb.specs.GbAbs use timer
+from Rattle.gb.types use Gb
+from Rattle.gb.specs.GbTimer use TimerCore
+from Rattle.gb.specs.GbConsole use GbSerialCore
+from Rattle.quick.specs.QuickTimer use run
+from Rattle.quick.specs.QuickBehind use serial_run
+from Rattle.quick.specs.QuickSync use timer_sync, serial_sync, counters_sync, sync_gb, phased, behind_len, dots_done, behind_dots, before_dots, owed
+from Prim.Native.Nat use bit_or, bit_and, ◌/◌, ◌%◌, ◌+◌, ◌^◌
+from Rattle.gb.specs.GbMachineAbs use gb as mgb, port, timing, blank_video
+from Rattle.gb.specs.GbMachine use GbCore
+from Rattle.ppu.specs.PpuState use PpuState
+from Rattle.apu.specs.ApuState use ApuCore
+from Rattle.quick.specs.QuickSync use ppu_dots, chunk, stepped, skipped, after_dot
+from Rattle.quick.specs.QuickSync use ppu_dots_picture, stepped_picture, after_dot_picture
+from Rattle.gb.specs.GbMachineAbs use picture as mpic
+from Rattle.quick.crate.needs use behind-ppu_dots-returns-clause-picture-goal
+from Rattle.quick.crate.needs use slow_run-returns-clause-rise_picture-goal, run-returns-then-not-supported-clause-rise_picture-goal, run-returns-clause-rise_picture-goal
+from Rattle.quick.crate.needs use step-returns-then-skip_stall-clause-rise_picture-goal, step-returns-then-skip_halt-clause-rise_picture-goal, step-returns-then-halted_cycle-clause-rise_picture-goal, step-returns-then-n-gt0-clause-rise_picture-goal, step-returns-then-not-hdma_on-clause-rise_picture-goal, step-returns-clause-rise_picture-goal
+from Rattle.quick.crate.needs use run-returns-clause-picture-goal, run-returns-then-not-supported-clause-picture-goal
+from Rattle.quick.specs.QuickRun use rloop_picture, headed_picture, at_event_picture, before_peek_picture, run_picture, quick_whole_picture, slow_run_picture
+from Rattle.quick.specs.QuickStep use catch_up_picture
+from Rattle.quick.crate.needs use slow_run-returns-clause-picture-goal
+from Rattle.quick.specs.QuickRun use sloop_picture
+from Rattle.ppu.types use Video
+from Rattle.quick.crate.needs use step-returns-then-skip_stall-clause-picture-goal, step-returns-then-skip_halt-clause-picture-goal, step-returns-then-halted_cycle-clause-picture-goal, step-returns-then-n-gt0-clause-picture-goal, step-returns-then-not-hdma_on-clause-picture-goal, step-returns-clause-picture-goal
+from Rattle.quick.specs.QuickRun use step_picture, slow_picture, whole_picture
+from Rattle.quick.specs.QuickStep use behind_cycle_picture, settle_picture
+from Rattle.gb.specs.GbCycle use cycle_picture
+from Rattle.quick.crate.needs use behind_serve-returns-clause-picture-goal, behind_cycle-returns-clause-picture-goal
+from Rattle.quick.specs.QuickStep use served_picture, bodied_picture, after_body_picture, caught_picture
+from Rattle.gb.specs.GbCycle use m_cycle_hdma_picture, body_picture
+from Rattle.ppu.specs.PpuAbs use ppu
+from Rattle.ppu.specs.PpuVideoAbs use video as abs_video
+from Rattle.ppu.specs.PpuVideo use PpuVideo
+from Rattle.ppu.specs.PpuPortLcd use dot_core, dot_fifo
+from std.Path use sym
+from Rattle.quick.crate.proofs.Indep use dot_fifo_same
+from Prim.Native.Nat use ℕ, suc, zero, ◌-◌
+from native.Bool use eqb
+from std.Bool use cond
+from Rattle.cart.specs.CartAbs use hardware
+from Rattle.ppu.specs.PpuPort use ppu_set_halted
+from Rattle.quick.specs.QuickAbs use qall, qstop
+from Rattle.quick.specs.QuickStep use both, resynced_q, served, bodied, after_body, finished, caught_up, ticked_m, wrote_bank
+from Rattle.gb.specs.GbCycle use m_cycle_hdma, rendered, body_after, body_runs
+from Rattle.gb.specs.GbClock use m_cycle_tail, held_g
+from Rattle.gb.specs.GbMachineAbs use apu_ops
+from Rattle.quick.crate.needs use behind_serve-returns-clause-machine-goal, behind_serve-returns-clause-hw-goal
+from Rattle.quick.crate.needs use behind_cycle-returns-then-m_cycle_body-clause-machine-goal, behind_cycle-returns-clause-machine-goal, behind_cycle-returns-clause-hw-goal
+from Rattle.quick.specs.QuickRun use Fast, Stepped, fast, fast_from, fast_of, no_fast, plain_path, halted_path, quick_path, ran_quick, left_halt, runnable_g, plain_g, plain_but_dma_g, hdma_on_g, dma_first, dma_tried, behind_ok, behind_sent, whole, slow, step as spec_step, quick_run as spec_quick_run
+from Rattle.quick.specs.QuickMachine use dma_cycle as spec_dma_cycle, Taken
+from Rattle.quick.specs.QuickGbStep use skip_stall_g, skip_halt_g, halted_cycle_g, leave_halt_g
+from Rattle.quick.specs.QuickAbs use qstop
+from Rattle.quick.specs.QuickStep use QAll, QStop, Held, settle as spec_settle, behind_cycle as spec_behind_cycle
+from Rattle.gb.specs.GbCycle use cycle_video, cycle_video_sent
+from Rattle.gb.specs.GbBusMachine use sent_after
+from Rattle.cpu.specs.Step use is_halted
+from std.Option use Option, none
+from native.Bool use ltb
+from Rattle.quick.crate.needs use step-returns-then-dma_cycle-clause-machine-goal, step-returns-then-skip_stall-clause-machine-goal, step-returns-then-skip_stall-clause-rise-goal, step-returns-then-skip_halt-clause-machine-goal, step-returns-then-skip_halt-clause-rise-goal, step-returns-then-halted_cycle-clause-machine-goal, step-returns-then-halted_cycle-clause-rise-goal, step-returns-then-n-gt0-clause-machine-goal, step-returns-then-n-gt0-clause-rise-goal, step-returns-then-not-hdma_on-clause-machine-goal, step-returns-then-not-hdma_on-clause-rise-goal, step-returns-clause-machine-goal, step-returns-clause-rise-goal
+from Rattle.gb.specs.GbPower use power_up
+from RattleGenerated.Prelude use ◌⊎◌
+from Rattle.gb.types use Output
+from Rattle.quick.crate.needs use quick_run-returns-then-not-plain_pc-clause-machine-goal, quick_run-returns-then-at_stop_pc-clause-machine-goal
+from Rattle.quick.crate.needs use quick_run-loop-passes-preserved-goal, quick_run-loop-passes-preserved-2-goal
+from Rattle.quick.crate.needs use quick_run-returns-then-not-quick_cycle-clause-machine-goal, quick_run-returns-then-not-quick_cycle-clause-hw-goal
+from Rattle.quick.crate.needs use quick_run-returns-then-not-matches-clause-machine-goal, quick_run-returns-then-not-matches-clause-hw-goal
+from Rattle.quick.crate.needs use quick_run-returns-clause-machine-goal, quick_run-returns-then-not-quick_cycle-clause-powered-goal, quick_run-returns-then-not-matches-clause-powered-goal
+from Rattle.quick.specs.QuickRun use RunCx, qloop, run_cx, quick_run as qrun_spec, qstate_of, merged, keeps_running, watched_stop, after_cycle, cycled, blocked as qblocked, wsub64
+from Rattle.quick.specs.QuickAbs use qstop
+from Rattle.quick.specs.QuickStep use QAll, Held, at_stop_pc as sat_stop, at_boundary
+from Rattle.quick.specs.QuickMachine use quick_cycle as scycle, Step as QStep
+from Rattle.quick.specs.QuickLibStep use plain_pc as splain_pc
+from Rattle.quick.specs.QuickBlock use BPlan, BRes, res, took, fail, with_rd, imm, imm2, on_ok, add_write, writable, plan0, past, mrd
+from Rattle.quick.specs.QuickBlockRun use Turn, turn, turn_op, decided, committed, stopped, tried, near_ok, near_cpu, far_cpu, restore, last_at, blocked as blk_blocked
+from Rattle.quick.specs.QuickBlockExec use exec, dispatch, sized, fetched, enabled
+from Rattle.quick.specs.QuickBlockLow use low, row0, store_sp, jr, indirect, indirect_load, indirect_store, indirect_addr, inc_dec_op, inc_dec_reg, inc_dec_mem, load_rr_imm, inc_rr, imm_store, load_imm
+from Rattle.quick.specs.QuickBlockLoad use load, load_from, load_to, alu_r
+from Rattle.quick.specs.QuickBlockHigh use high, high0, high1, high2, high3, push_at, push2, pop2, pop_ok, pop_cpu, call, call_taken, call_cc, ldh, ldh_at, absolute, jump, jumped, ret_to, row5, alu_imm, rst
+from Rattle.quick.specs.QuickBlockCb use cb_second, cb_reg, cb_mem, cb_done, prefixed
+from Rattle.quick.specs.QuickGbStep use blk_run_g, BlkRun
+from Rattle.cpu.specs.Regs use inc16, dec16, hi8, lo8, set_r, set_rr, condition
+from Rattle.cpu.specs.Alu use pair, signed
+from Rattle.cpu.specs.Step use arith
+from Rattle.quick.specs.QuickBlockHigh use add_sp, hl_sp, returned, popped, push_value
+from Rattle.quick.specs.QuickBlockLow use reg_of
+from Rattle.cpu.specs.Regs use get_r
+from Rattle.cpu.specs.Step use step_res
+from Rattle.quick.specs.QuickBlockCb use apply_res
+from Prim.Native.Nat use ◌*◌, ◌<◌
+from RattleGenerated.Prelude use ◌⊎◌
+from native.Bool use leb, ltb
+from std.Bool use ◌||◌
+from std.Option use Option, none, some
+from Rattle.gb.specs.GbMachine use GbPpuPort, GbPpuCore, GbApuOps
+from Rattle.gb.specs.GbBusMachine use sent_after
+from Rattle.gb.specs.GbCycle use cycle_video, cycle_video_sent
+from Rattle.gb.specs.GbPower use power_up
+from Rattle.quick.specs.QuickStep use should_stop
+from Rattle.quick.specs.QuickRun use RunIn, Slow, sloop, sloop_audio, slow_audio, sampled
+from Rattle.quick.specs.QuickAbs use heard
+from Rattle.apu.types use Levels
+from Rattle.apu.specs.ApuAbs use levels
+from Rattle.apu.specs.ApuState use ApuLevels
+from Rattle.gb.specs.GbMachineAbs use levels_of
+from std.List use ◌∷◌, ◌++◌, []
+from Rattle.quick.crate.needs use slow_run-loop-guard-init-goal, slow_run-loop-guard-preserved-goal
+from Rattle.quick.crate.needs use slow_run-returns-clause-machine-goal, slow_run-returns-clause-rise-goal
+from Rattle.gb.types use Output
+from Rattle.apu.specs.ApuAbs use apu
+from Rattle.cart.specs.CartAbs use cart
+from native.Bool use leb
+from Prim.Native.Nat use ◌<◌
+from Rattle.quick.specs.QuickStep use QAll, QStop, Held, flushed, flushed_apu, cart_synced, catch_up, settle
+from Rattle.quick.specs.QuickBehind use cart_ticks, cart_periods
+from Rattle.quick.specs.QuickLibStep use plain_pc
+from Rattle.quick.specs.QuickRun use rloop, at_event, before_peek, headed, quick_whole, settled_ran, Ran, Stepped
+from Rattle.quick.specs.QuickRun use step as sstep, first as sfirst, run as srun, slow_run as sslow
+from Rattle.quick.crate.needs use slow_run-returns-clause-audio-goal, slow_run-returns-clause-rise_audio-goal, slow_run-returns-clause-audio_quiet-goal, run-returns-clause-audio-goal, run-returns-clause-rise_audio-goal, run-returns-clause-audio_quiet-goal, run-returns-clause-want_audio-goal, run-returns-then-not-supported-clause-audio-goal, run-returns-then-not-supported-clause-rise_audio-goal
+from Rattle.quick.crate.needs use run-loop-guard-init-goal, run-loop-guard-preserved-goal
+from Rattle.quick.crate.needs use run-returns-clause-machine-goal, run-returns-clause-rise-goal, run-returns-clause-video-goal
+from Rattle.quick.crate.needs use run-returns-then-not-supported-clause-machine-goal, run-returns-then-not-supported-clause-rise-goal
+
+-- ---- `slow_run` and `run`: one `Gb::cycle`, and one turn of the loop. ----
+
+pub by_bool : {C : Type 0} → (b : Bool) → (b ≡ true → C) → (b ≡ false → C) → C
+by_bool true t f = t (λ i. true)
+by_bool false t f = f (λ i. false)
+
+-- `Gb::cycle`'s clauses together: the console, its hardware and the serial bytes, powered or dark.
+pub whole_cycle : {H : Type 0} → (g g2 : GbCore PpuState ApuCore) → (s s2 : List ℕ) → (b : ℕ)
+    → (p w old : Bool) → (old ≡ false → p ≡ false)
+    → (old ≡ true → (g2 ≡ cycle_video port timing apu_ops (λ x. x) g b p w) × H)
+    → (old ≡ false → p ≡ false → (g2 ≡ cycle_video port timing apu_ops (λ x. x) g b p w) × H)
+    → (old ≡ true → s2 ≡ sent_after s (cycle_video_sent port timing (λ x. x) g b p w))
+    → (old ≡ false → p ≡ false → s2 ≡ s)
+    → (g2 ≡ cycle_video port timing apu_ops (λ x. x) g b p w) × (H
+        × (s2 ≡ sent_after s (cycle_video_sent port timing (λ x. x) g b p w)))
+whole_cycle g g2 s s2 b p w old off machine dark sent sent_dark =
+  by_bool old
+    (λ on. let (e, h) = machine on in (e, (h, sent on)))
+    (λ no.
+      let pf = off no in
+      let (e, h) = dark no pf in
+      (e, (h, sent_dark no pf ∙ sym (ap (λ q. sent_after s (cycle_video_sent port timing (λ x. x) g b q w)) pf))))
+
+pub sloop_zero : (f : ℕ) → (i : RunIn) → (s : List ℕ) → (g : GbCore PpuState ApuCore) → f ≡ zero
+    → sloop port timing apu_ops (λ x. x) i f s g ≡ record { gb = g; serial = s; }
+sloop_zero f i s g p =
+  subst (λ n. sloop port timing apu_ops (λ x. x) i n s g ≡ record { gb = g; serial = s; }) (sym p)
+    (λ j. record { gb = g; serial = s; })
+
+pub sloop_stop : (f : ℕ) → (i : RunIn) → (s : List ℕ) → (g : GbCore PpuState ApuCore)
+    → should_stop timing apu_ops g (length s) i.stop i.frame0 i.serial0 ≡ true
+    → sloop port timing apu_ops (λ x. x) i f s g ≡ record { gb = g; serial = s; }
+sloop_stop zero i s g p = λ j. record { gb = g; serial = s; }
+sloop_stop (suc f) i s g p =
+  subst (λ b. cond b (record { gb = g; serial = s; })
+        (sloop port timing apu_ops (λ x. x) i f
+          (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want))
+          (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want))
+      ≡ record { gb = g; serial = s; })
+    (sym p) (λ j. record { gb = g; serial = s; })
+
+pub sloop_step : (f k : ℕ) → (i : RunIn) → (s : List ℕ) → (g : GbCore PpuState ApuCore) → f ≡ suc k
+    → should_stop timing apu_ops g (length s) i.stop i.frame0 i.serial0 ≡ false
+    → sloop port timing apu_ops (λ x. x) i f s g
+        ≡ sloop port timing apu_ops (λ x. x) i k
+            (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want))
+            (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want)
+sloop_step f k i s g n p =
+  subst (λ m. sloop port timing apu_ops (λ x. x) i m s g
+        ≡ sloop port timing apu_ops (λ x. x) i k
+            (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want))
+            (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want))
+    (sym n)
+    (subst (λ b. cond b (record { gb = g; serial = s; })
+          (sloop port timing apu_ops (λ x. x) i k
+            (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want))
+            (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want))
+        ≡ sloop port timing apu_ops (λ x. x) i k
+            (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want))
+            (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want))
+      (sym p)
+      (λ j. sloop port timing apu_ops (λ x. x) i k
+            (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want))
+            (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want)))
+
+-- The loop at equal states.
+pub sloop_at_n : (f : ℕ) → (i : RunIn) → (s2 s : List ℕ) → (g2 g : GbCore PpuState ApuCore)
+    → s2 ≡ s → g2 ≡ g
+    → sloop port timing apu_ops (λ x. x) i f s g ≡ sloop port timing apu_ops (λ x. x) i f s2 g2
+sloop_at_n f i s2 s g2 g h k = λ j. sloop port timing apu_ops (λ x. x) i f (sym h j) (sym k j)
+
+pub sloop_at : (i : RunIn) → (s2 s : List ℕ) → (g2 g : GbCore PpuState ApuCore)
+    → s2 ≡ s → g2 ≡ g
+    → sloop port timing apu_ops (λ x. x) i 18446744073709551615 s g
+        ≡ sloop port timing apu_ops (λ x. x) i 18446744073709551615 s2 g2
+sloop_at i s2 s g2 g h k = sloop_at_n 18446744073709551615 i s2 s g2 g h k
+
+-- ---- The levels `slow_run` captures. ----
+
+pub heard_snoc : (a : List Levels) → (l : Levels) → heard (a ++ (l ∷ [])) ≡ heard a ++ (levels l ∷ [])
+heard_snoc [] l = λ j. levels l ∷ []
+heard_snoc (x ∷ xs) l = ap (λ (t : List ApuLevels). levels x ∷ t) (heard_snoc xs l)
+
+-- One `Gb::cycle`: its `audio` and `audio_off` clauses are `sampled`.
+pub cycle_audio : (power : Bool) → (g g2 : GbCore PpuState ApuCore) → (a a2 : List Levels)
+    → (power ≡ true → (l : Levels) × (a2 ≡ a ++ (l ∷ [])) × (levels l ≡ levels_of g2.apu))
+    → (power ≡ false → a2 ≡ a)
+    → g2 ≡ g
+    → heard a2 ≡ sampled power g (heard a)
+cycle_audio power g g2 a a2 on off eg =
+  by_bool power
+    (λ yes.
+      let (l, e, lv) = on yes in
+      let one : heard a2 ≡ heard a ++ (levels_of g.apu ∷ []) =
+        ap (λ (t : List Levels). heard t) e ∙ heard_snoc a l
+          ∙ ap (λ (x : ApuLevels). heard a ++ (x ∷ [])) (lv ∙ ap (λ (x : GbCore PpuState ApuCore). levels_of x.apu) eg) in
+      one ∙ sym (ap (λ (p : Bool). sampled p g (heard a)) yes))
+    (λ no. ap (λ (t : List Levels). heard t) (off no) ∙ sym (ap (λ (p : Bool). sampled p g (heard a)) no))
+
+abbrev pub sa : RunIn → ℕ → List ℕ → GbCore PpuState ApuCore → List ApuLevels → List ApuLevels
+sa i f s g l = sloop_audio port timing apu_ops (λ x. x) i f s g l
+
+pub sa_zero : (f : ℕ) → (i : RunIn) → (s : List ℕ) → (g : GbCore PpuState ApuCore) → (l : List ApuLevels)
+    → f ≡ zero → sa i f s g l ≡ l
+sa_zero f i s g l p = subst (λ n. sa i n s g l ≡ l) (sym p) (λ j. l)
+
+pub sa_stop : (f : ℕ) → (i : RunIn) → (s : List ℕ) → (g : GbCore PpuState ApuCore) → (l : List ApuLevels)
+    → should_stop timing apu_ops g (length s) i.stop i.frame0 i.serial0 ≡ true → sa i f s g l ≡ l
+sa_stop zero i s g l p = λ j. l
+sa_stop (suc f) i s g l p =
+  subst (λ b. cond b l
+        (sa i f (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want))
+          (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want)
+          (sampled i.power (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want) l))
+      ≡ l)
+    (sym p) (λ j. l)
+
+pub sa_step : (f k : ℕ) → (i : RunIn) → (s : List ℕ) → (g : GbCore PpuState ApuCore) → (l : List ApuLevels)
+    → f ≡ suc k → should_stop timing apu_ops g (length s) i.stop i.frame0 i.serial0 ≡ false
+    → sa i f s g l
+        ≡ sa i k (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want))
+            (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want)
+            (sampled i.power (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want) l)
+sa_step f k i s g l n p =
+  subst (λ m. sa i m s g l
+        ≡ sa i k (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want))
+            (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want)
+            (sampled i.power (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want) l))
+    (sym n)
+    (subst (λ b. cond b l
+          (sa i k (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want))
+            (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want)
+            (sampled i.power (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want) l))
+        ≡ sa i k (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want))
+            (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want)
+            (sampled i.power (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want) l))
+      (sym p) (λ j. sa i k (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want))
+        (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want)
+        (sampled i.power (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want) l)))
+
+pub sa_at : (f : ℕ) → (i : RunIn) → (s2 s : List ℕ) → (g2 g : GbCore PpuState ApuCore)
+    → (l2 l : List ApuLevels) → s2 ≡ s → g2 ≡ g → l2 ≡ l → sa i f s g l ≡ sa i f s2 g2 l2
+sa_at f i s2 s g2 g l2 l h k m = λ j. sa i f (sym h j) (sym k j) (sym m j)
+
+
+-- ---- `slow_run`: the picture ----
+
+-- One `Gb::cycle`: its `picture` and `picture_off` clauses are `cycle_picture`.
+pub cycle_pic : (g : GbCore PpuState ApuCore) → (B : ℕ) → (P w pw : Bool) → (v v2 : Video)
+    → (pw ≡ false → P ≡ false)
+    → (pw ≡ true → abs_video v2 ≡ cycle_picture port timing apu_ops mpic (λ x. x) g B P w (abs_video v))
+    → (P ≡ false → v2 ≡ v)
+    → abs_video v2 ≡ cycle_picture port timing apu_ops mpic (λ x. x) g B P w (abs_video v)
+cycle_pic g B P w pw v v2 off on dark =
+  by_bool pw (λ yes. on yes)
+    (λ no.
+      let pf = off no in
+      subst (λ (p : Bool). abs_video v2 ≡ cycle_picture port timing apu_ops mpic (λ x. x) g B p w (abs_video v))
+        (sym pf) (ap abs_video (dark pf)))
+
+abbrev pub sp : RunIn → ℕ → List ℕ → GbCore PpuState ApuCore → PpuVideo → PpuVideo
+sp i f s g l = sloop_picture port timing apu_ops mpic (λ x. x) i f s g l
+
+pub sp_zero : (f : ℕ) → (i : RunIn) → (s : List ℕ) → (g : GbCore PpuState ApuCore) → (l : PpuVideo)
+    → f ≡ zero → sp i f s g l ≡ l
+sp_zero f i s g l p = subst (λ n. sp i n s g l ≡ l) (sym p) (λ j. l)
+
+pub sp_stop : (f : ℕ) → (i : RunIn) → (s : List ℕ) → (g : GbCore PpuState ApuCore) → (l : PpuVideo)
+    → should_stop timing apu_ops g (length s) i.stop i.frame0 i.serial0 ≡ true → sp i f s g l ≡ l
+sp_stop zero i s g l p = λ j. l
+sp_stop (suc f) i s g l p =
+  subst (λ b. cond b l (sp i f (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want)) (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want) (cycle_picture port timing apu_ops mpic (λ x. x) g i.buttons i.power i.want l)) ≡ l) (sym p) (λ j. l)
+
+pub sp_step : (f k : ℕ) → (i : RunIn) → (s : List ℕ) → (g : GbCore PpuState ApuCore) → (l : PpuVideo)
+    → f ≡ suc k → should_stop timing apu_ops g (length s) i.stop i.frame0 i.serial0 ≡ false
+    → sp i f s g l ≡ sp i k (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want)) (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want) (cycle_picture port timing apu_ops mpic (λ x. x) g i.buttons i.power i.want l)
+sp_step f k i s g l n p =
+  subst (λ m. sp i m s g l ≡ sp i k (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want)) (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want) (cycle_picture port timing apu_ops mpic (λ x. x) g i.buttons i.power i.want l)) (sym n)
+    (subst (λ b. cond b l (sp i k (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want)) (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want) (cycle_picture port timing apu_ops mpic (λ x. x) g i.buttons i.power i.want l)) ≡ sp i k (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want)) (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want) (cycle_picture port timing apu_ops mpic (λ x. x) g i.buttons i.power i.want l))
+      (sym p) (λ j. sp i k (sent_after s (cycle_video_sent port timing (λ x. x) g i.buttons i.power i.want)) (cycle_video port timing apu_ops (λ x. x) g i.buttons i.power i.want) (cycle_picture port timing apu_ops mpic (λ x. x) g i.buttons i.power i.want l)))
+
+pub sp_at : (f : ℕ) → (i : RunIn) → (s2 s : List ℕ) → (g2 g : GbCore PpuState ApuCore)
+    → (l2 l : PpuVideo) → s2 ≡ s → g2 ≡ g → l2 ≡ l → sp i f s g l ≡ sp i f s2 g2 l2
+sp_at f i s2 s g2 g l2 l h k m = λ j. sp i f (sym h j) (sym k j) (sym m j)
+
+pub slow_run-loop-guard-init {𝓁} : slow_run-loop-guard-init-goal {𝓁}
+slow_run-loop-guard-init known =
+  let e = known.cycle.ensures in
+  let hw1 = λ (hw : hardware known.args.gb.old.cart.mbc).
+    by_bool known.args.gb.old.powered
+      (λ on. let (a, h) = e.machine hw on in h)
+      (λ no. by_bool known.args.input.power
+        (λ pt. let (p, a, q, h) = e.rise hw no pt in h)
+        (λ pf. let (a, h) = e.dark hw no pf in h)) in
+  let I : RunIn = record { buttons = known.args.input.buttons; power = known.args.input.power;
+    want = known.args.out.old.want_video; stop = qstop known.args.stop;
+    frame0 = known.args.gb.old.counters.frames; serial0 = length known.args.out.old.serial; } in
+  (grind only, λ j. known.args.gb.old.counters.frames, known.len-serial0.ensures.value,
+    e.video, e.line, e.want_audio, e.audio_quiet,
+    λ hw loud. sa_at 18446744073709551615 I known.borrow-cycle.new.serial known.borrow-cycle.new.serial
+      (mgb known.borrow-cycle-2.new) (mgb known.borrow-cycle-2.new)
+      (heard known.borrow-cycle.new.audio) (heard known.borrow-cycle.new.audio)
+      (λ j. known.borrow-cycle.new.serial) (λ j. mgb known.borrow-cycle-2.new)
+      (λ j. heard known.borrow-cycle.new.audio),
+    λ hw. sp_at 18446744073709551615 I known.borrow-cycle.new.serial known.borrow-cycle.new.serial
+      (mgb known.borrow-cycle-2.new) (mgb known.borrow-cycle-2.new)
+      (abs_video known.borrow-cycle.new.video) (abs_video known.borrow-cycle.new.video)
+      (λ j. known.borrow-cycle.new.serial) (λ j. mgb known.borrow-cycle-2.new)
+      (λ j. abs_video known.borrow-cycle.new.video),
+    λ hw. (hw1 hw, sloop_at I known.borrow-cycle.new.serial known.borrow-cycle.new.serial
+      (mgb known.borrow-cycle-2.new) (mgb known.borrow-cycle-2.new)
+      (λ j. known.borrow-cycle.new.serial) (λ j. mgb known.borrow-cycle-2.new)))
+
+pub slow_run-loop-guard-preserved {𝓁} : slow_run-loop-guard-preserved-goal {𝓁}
+slow_run-loop-guard-preserved known =
+  let a = known.args in
+  let cur = known.loop-guard.gb in
+  let out = known.loop-guard.out in
+  let guard = known.loop-guard.guard in
+  let next = known.wrapping_add-guard.result in
+  let e = known.cycle-then-not-should_stop.ensures in
+  let (le, f0, s0, wv, pw, wa, aq, au, pv, inv) = known.loop-guard.invariant in
+    let nx : next ≡ guard + 1 = known.wrapping_add-guard.ensures.exact (grind (known.wrapping_add-guard.ensures.value, known.wrapping_add-guard.ensures.low_bits, known.wide_words.address_space, known.if-guard-lt18446744073709551615.is)) in
+  let le2 : next ≤ 18446744073709551615 = grind only (nx, known.if-guard-lt18446744073709551615.is) in
+  let fuel : 18446744073709551615 - guard ≡ suc (18446744073709551615 - next) = grind (nx, known.if-guard-lt18446744073709551615.is) in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  let quiet = λ (q : a.out.old.want_audio ≡ false).
+    e.audio_quiet (wa ∙ q) ∙ aq q in
+  let heard_on = λ (hw : hardware a.gb.old.cart.mbc) (loud : a.out.old.want_audio ≡ true).
+    let (hwc, eq) = inv hw in
+    let (eg, (hwn, es)) = whole_cycle (mgb cur) (mgb known.borrow-cycle-then-not-should_stop-2.new)
+        out.serial known.borrow-cycle-then-not-should_stop.new.serial a.input.buttons a.input.power
+        out.want_video cur.powered
+        (λ no. sym pw ∙ no) (e.machine hwc) (e.dark hwc) (e.sent hwc) e.sent_dark in
+    let egw = subst (λ w. mgb known.borrow-cycle-then-not-should_stop-2.new
+        ≡ cycle_video port timing apu_ops (λ x. x) (mgb cur) a.input.buttons a.input.power w) wv eg in
+    let esw = subst (λ w. known.borrow-cycle-then-not-should_stop.new.serial
+        ≡ sent_after out.serial (cycle_video_sent port timing (λ x. x) (mgb cur) a.input.buttons a.input.power w)) wv es in
+    let go : should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+        a.gb.old.counters.frames (length a.out.old.serial) ≡ false =
+      subst (λ n. should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+          a.gb.old.counters.frames n ≡ false) (known.len-serial0.ensures.value)
+        (sym (known.should_stop.ensures.machine hwc) ∙ known.if-not-should_stop.is) in
+    let one = cycle_audio a.input.power
+        (cycle_video port timing apu_ops (λ x. x) (mgb cur) a.input.buttons a.input.power a.out.old.want_video)
+        (mgb known.borrow-cycle-then-not-should_stop-2.new)
+        out.audio known.borrow-cycle-then-not-should_stop.new.audio
+        (λ pt. e.audio pt (wa ∙ loud)) e.audio_off egw in
+    let turn = sa_step (18446744073709551615 - guard) (18446744073709551615 - next) I
+        out.serial (mgb cur) (heard out.audio) fuel go in
+    let moved = sa_at (18446744073709551615 - next) I _ _ _ _ _ _ esw egw one in
+    sym moved ∙ sym turn ∙ au hw loud in
+  let pic_on = λ (hw : hardware a.gb.old.cart.mbc).
+    let (hwc, eq) = inv hw in
+    let gn = known.borrow-cycle-then-not-should_stop-2.new in
+    let on = known.borrow-cycle-then-not-should_stop.new in
+    let (eg, (hwn, es)) = whole_cycle (mgb cur) (mgb gn)
+        out.serial on.serial a.input.buttons a.input.power
+        out.want_video cur.powered
+        (λ no. sym pw ∙ no) (e.machine hwc) (e.dark hwc) (e.sent hwc) e.sent_dark in
+    let egw = subst (λ w. mgb gn
+        ≡ cycle_video port timing apu_ops (λ x. x) (mgb cur) a.input.buttons a.input.power w) wv eg in
+    let esw = subst (λ w. on.serial
+        ≡ sent_after out.serial (cycle_video_sent port timing (λ x. x) (mgb cur) a.input.buttons a.input.power w)) wv es in
+    let go : should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+        a.gb.old.counters.frames (length a.out.old.serial) ≡ false =
+      subst (λ n. should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+          a.gb.old.counters.frames n ≡ false) (known.len-serial0.ensures.value)
+        (sym (known.should_stop.ensures.machine hwc) ∙ known.if-not-should_stop.is) in
+    let one0 = cycle_pic (mgb cur) a.input.buttons a.input.power out.want_video cur.powered out.video on.video
+        (λ no. sym pw ∙ no) (e.picture hwc) e.picture_off in
+    let one = subst (λ w. abs_video on.video
+        ≡ cycle_picture port timing apu_ops mpic (λ x. x) (mgb cur) a.input.buttons a.input.power w (abs_video out.video)) wv one0 in
+    let turn = sp_step (18446744073709551615 - guard) (18446744073709551615 - next) I
+        out.serial (mgb cur) (abs_video out.video) fuel go in
+    let moved = sp_at (18446744073709551615 - next) I _ _ _ _ _ _ esw egw one in
+    sym moved ∙ sym turn ∙ pv hw in
+  (le2, f0, s0, e.video ∙ wv, e.line, e.want_audio ∙ wa, quiet, heard_on, pic_on, λ hw.
+    let (hwc, eq) = inv hw in
+    let (eg, (hwn, es)) = whole_cycle (mgb cur) (mgb known.borrow-cycle-then-not-should_stop-2.new)
+        out.serial known.borrow-cycle-then-not-should_stop.new.serial a.input.buttons a.input.power
+        out.want_video cur.powered
+        (λ no. sym pw ∙ no) (e.machine hwc) (e.dark hwc) (e.sent hwc) e.sent_dark in
+    let egw = subst (λ w. mgb known.borrow-cycle-then-not-should_stop-2.new
+        ≡ cycle_video port timing apu_ops (λ x. x) (mgb cur) a.input.buttons a.input.power w) wv eg in
+    let esw = subst (λ w. known.borrow-cycle-then-not-should_stop.new.serial
+        ≡ sent_after out.serial (cycle_video_sent port timing (λ x. x) (mgb cur) a.input.buttons a.input.power w)) wv es in
+    let go : should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+        a.gb.old.counters.frames (length a.out.old.serial) ≡ false =
+      subst (λ n. should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+          a.gb.old.counters.frames n ≡ false) (known.len-serial0.ensures.value)
+        (sym (known.should_stop.ensures.machine hwc) ∙ known.if-not-should_stop.is) in
+    let turn = sloop_step (18446744073709551615 - guard) (18446744073709551615 - next) I
+        out.serial (mgb cur) fuel go in
+    let moved = sloop_at_n (18446744073709551615 - next) I _ _ _ _ esw egw in
+    (hwn, sym moved ∙ sym turn ∙ eq))
+
+pub slow_run-returns-clause-machine {𝓁} : slow_run-returns-clause-machine-goal {𝓁}
+slow_run-returns-clause-machine known = λ hw hoff.
+  let a = known.args in
+  let cur = known.loop-guard.gb in
+  let out = known.loop-guard.out in
+  let guard = known.loop-guard.guard in
+  let e = known.cycle.ensures in
+  let (le, f0, s0, wv, pw, wa, aq, au, pv, inv) = known.loop-guard.invariant in
+  let (hwc, eq) = inv hw in
+  let (eg, (hwn, es)) = whole_cycle (mgb a.gb.old) (mgb known.borrow-cycle-2.new)
+      a.out.old.serial known.borrow-cycle.new.serial a.input.buttons a.input.power
+      a.out.old.want_video a.gb.old.powered
+      hoff (e.machine hw) (e.dark hw) (e.sent hw) e.sent_dark in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  let done : sloop port timing apu_ops (λ x. x) I (18446744073709551615 - guard) out.serial (mgb cur)
+      ≡ record { gb = mgb cur; serial = out.serial; } =
+    elim known.not-then-guard-lt18446744073709551615.branch [
+      inl way ↦ sloop_zero (18446744073709551615 - guard) I out.serial (mgb cur)
+        (grind (way.if-guard-lt18446744073709551615.is, le))
+    | inr way ↦ sloop_stop (18446744073709551615 - guard) I out.serial (mgb cur)
+        (subst (λ n. should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames n ≡ true) (known.len-serial0.ensures.value)
+          (sym (way.should_stop.ensures.machine hwc) ∙ way.if-not-should_stop.is))
+    ] in
+  let start = sloop_at I known.borrow-cycle.new.serial _ (mgb known.borrow-cycle-2.new) _ es eg in
+  let end : record { gb = mgb cur; serial = out.serial; }
+      ≡ record { gb = mgb a.gb.new; serial = a.out.new.serial; } =
+    λ j. record { gb = mgb (sym known.end-gb j); serial = (sym known.end-out j).serial; } in
+  (start ∙ sym eq ∙ done ∙ end,
+    subst (λ (g : Gb). hardware g.cart.mbc) (sym known.end-gb) hwc)
+
+pub slow_run-returns-clause-rise {𝓁} : slow_run-returns-clause-rise-goal {𝓁}
+slow_run-returns-clause-rise known = λ hw no on.
+  let a = known.args in
+  let cur = known.loop-guard.gb in
+  let out = known.loop-guard.out in
+  let guard = known.loop-guard.guard in
+  let e = known.cycle.ensures in
+  let (le, f0, s0, wv, pw, wa, aq, au, pv, inv) = known.loop-guard.invariant in
+  let (hwc, eq) = inv hw in
+  let (p, ac, eg, hwn, es) = e.rise_sent hw no on in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  let done : sloop port timing apu_ops (λ x. x) I (18446744073709551615 - guard) out.serial (mgb cur)
+      ≡ record { gb = mgb cur; serial = out.serial; } =
+    elim known.not-then-guard-lt18446744073709551615.branch [
+      inl way ↦ sloop_zero (18446744073709551615 - guard) I out.serial (mgb cur)
+        (grind (way.if-guard-lt18446744073709551615.is, le))
+    | inr way ↦ sloop_stop (18446744073709551615 - guard) I out.serial (mgb cur)
+        (subst (λ n. should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames n ≡ true) (known.len-serial0.ensures.value)
+          (sym (way.should_stop.ensures.machine hwc) ∙ way.if-not-should_stop.is))
+    ] in
+  let start = sloop_at I known.borrow-cycle.new.serial _ (mgb known.borrow-cycle-2.new) _ es eg in
+  let end : record { gb = mgb cur; serial = out.serial; }
+      ≡ record { gb = mgb a.gb.new; serial = a.out.new.serial; } =
+    λ j. record { gb = mgb (sym known.end-gb j); serial = (sym known.end-out j).serial; } in
+  (p, ac, start ∙ sym eq ∙ done ∙ end,
+    subst (λ (g : Gb). hardware g.cart.mbc) (sym known.end-gb) hwc)
+
+pub slow_run-returns-clause-audio {𝓁} : slow_run-returns-clause-audio-goal {𝓁}
+slow_run-returns-clause-audio known = λ hw hoff loud.
+  let a = known.args in
+  let cur = known.loop-guard.gb in
+  let out = known.loop-guard.out in
+  let guard = known.loop-guard.guard in
+  let e = known.cycle.ensures in
+  let (le, f0, s0, wv, pw, wa, aq, au, pv, inv) = known.loop-guard.invariant in
+  let (hwc, eq) = inv hw in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  let done : sa I (18446744073709551615 - guard) out.serial (mgb cur) (heard out.audio) ≡ heard out.audio =
+    elim known.not-then-guard-lt18446744073709551615.branch [
+      inl way ↦ sa_zero (18446744073709551615 - guard) I out.serial (mgb cur) (heard out.audio)
+        (grind (way.if-guard-lt18446744073709551615.is, le))
+    | inr way ↦ sa_stop (18446744073709551615 - guard) I out.serial (mgb cur) (heard out.audio)
+        (subst (λ n. should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames n ≡ true) (known.len-serial0.ensures.value)
+          (sym (way.should_stop.ensures.machine hwc) ∙ way.if-not-should_stop.is))
+    ] in
+  let end : heard out.audio ≡ heard a.out.new.audio =
+    λ j. heard (sym known.end-out j).audio in
+  let (eg, (hwn, es)) = whole_cycle (mgb a.gb.old) (mgb known.borrow-cycle-2.new)
+      a.out.old.serial known.borrow-cycle.new.serial a.input.buttons a.input.power
+      a.out.old.want_video a.gb.old.powered
+      hoff (e.machine hw) (e.dark hw) (e.sent hw) e.sent_dark in
+  let one = cycle_audio a.input.power
+      (cycle_video port timing apu_ops (λ x. x) (mgb a.gb.old) a.input.buttons a.input.power a.out.old.want_video)
+      (mgb known.borrow-cycle-2.new) a.out.old.audio known.borrow-cycle.new.audio
+      (λ pt. e.audio pt loud) e.audio_off eg in
+  let start = sa_at 18446744073709551615 I known.borrow-cycle.new.serial _ (mgb known.borrow-cycle-2.new) _
+      (heard known.borrow-cycle.new.audio) _ es eg one in
+  sym (start ∙ sym (au hw loud) ∙ done ∙ end)
+
+pub slow_run-returns-clause-rise_audio {𝓁} : slow_run-returns-clause-rise_audio-goal {𝓁}
+slow_run-returns-clause-rise_audio known = λ hw no on loud.
+  let a = known.args in
+  let cur = known.loop-guard.gb in
+  let out = known.loop-guard.out in
+  let guard = known.loop-guard.guard in
+  let e = known.cycle.ensures in
+  let (le, f0, s0, wv, pw, wa, aq, au, pv, inv) = known.loop-guard.invariant in
+  let (hwc, eq) = inv hw in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  let done : sa I (18446744073709551615 - guard) out.serial (mgb cur) (heard out.audio) ≡ heard out.audio =
+    elim known.not-then-guard-lt18446744073709551615.branch [
+      inl way ↦ sa_zero (18446744073709551615 - guard) I out.serial (mgb cur) (heard out.audio)
+        (grind (way.if-guard-lt18446744073709551615.is, le))
+    | inr way ↦ sa_stop (18446744073709551615 - guard) I out.serial (mgb cur) (heard out.audio)
+        (subst (λ n. should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames n ≡ true) (known.len-serial0.ensures.value)
+          (sym (way.should_stop.ensures.machine hwc) ∙ way.if-not-should_stop.is))
+    ] in
+  let end : heard out.audio ≡ heard a.out.new.audio =
+    λ j. heard (sym known.end-out j).audio in
+  let (p, ac, eg, hwn, es) = e.rise_sent hw no on in
+  let one = cycle_audio a.input.power
+      (cycle_video port timing apu_ops (λ g. power_up g p ac) (mgb a.gb.old) a.input.buttons a.input.power a.out.old.want_video)
+      (mgb known.borrow-cycle-2.new) a.out.old.audio known.borrow-cycle.new.audio
+      (λ pt. e.audio pt loud) e.audio_off eg in
+  let start = sa_at 18446744073709551615 I known.borrow-cycle.new.serial _ (mgb known.borrow-cycle-2.new) _
+      (heard known.borrow-cycle.new.audio) _ es eg one in
+  let dn : sloop port timing apu_ops (λ x. x) I (18446744073709551615 - guard) out.serial (mgb cur)
+      ≡ record { gb = mgb cur; serial = out.serial; } =
+    elim known.not-then-guard-lt18446744073709551615.branch [
+      inl way ↦ sloop_zero (18446744073709551615 - guard) I out.serial (mgb cur)
+        (grind (way.if-guard-lt18446744073709551615.is, le))
+    | inr way ↦ sloop_stop (18446744073709551615 - guard) I out.serial (mgb cur)
+        (subst (λ n. should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames n ≡ true) (known.len-serial0.ensures.value)
+          (sym (way.should_stop.ensures.machine hwc) ∙ way.if-not-should_stop.is))
+    ] in
+  let st = sloop_at I known.borrow-cycle.new.serial _ (mgb known.borrow-cycle-2.new) _ es eg in
+  let fin : record { gb = mgb cur; serial = out.serial; }
+      ≡ record { gb = mgb a.gb.new; serial = a.out.new.serial; } =
+    λ j. record { gb = mgb (sym known.end-gb j); serial = (sym known.end-out j).serial; } in
+  (p, ac, sym (start ∙ sym (au hw loud) ∙ done ∙ end), st ∙ sym eq ∙ dn ∙ fin)
+
+pub slow_run-returns-clause-picture {𝓁} : slow_run-returns-clause-picture-goal {𝓁}
+slow_run-returns-clause-picture known = λ hw hoff.
+  let a = known.args in
+  let cur = known.loop-guard.gb in
+  let out = known.loop-guard.out in
+  let guard = known.loop-guard.guard in
+  let e = known.cycle.ensures in
+  let (le, f0, s0, wv, pw, wa, aq, au, pv, inv) = known.loop-guard.invariant in
+  let (hwc, eq) = inv hw in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  let done : sp I (18446744073709551615 - guard) out.serial (mgb cur) (abs_video out.video) ≡ abs_video out.video =
+    elim known.not-then-guard-lt18446744073709551615.branch [
+      inl way ↦ sp_zero (18446744073709551615 - guard) I out.serial (mgb cur) (abs_video out.video)
+        (grind (way.if-guard-lt18446744073709551615.is, le))
+    | inr way ↦ sp_stop (18446744073709551615 - guard) I out.serial (mgb cur) (abs_video out.video)
+        (subst (λ n. should_stop timing apu_ops (mgb cur) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames n ≡ true) (known.len-serial0.ensures.value)
+          (sym (way.should_stop.ensures.machine hwc) ∙ way.if-not-should_stop.is))
+    ] in
+  let end : abs_video out.video ≡ abs_video a.out.new.video =
+    λ j. abs_video (sym known.end-out j).video in
+  let (eg, (hwn, es)) = whole_cycle (mgb a.gb.old) (mgb known.borrow-cycle-2.new)
+      a.out.old.serial known.borrow-cycle.new.serial a.input.buttons a.input.power
+      a.out.old.want_video a.gb.old.powered
+      hoff (e.machine hw) (e.dark hw) (e.sent hw) e.sent_dark in
+  let one = cycle_pic (mgb a.gb.old) a.input.buttons a.input.power a.out.old.want_video a.gb.old.powered
+      a.out.old.video known.borrow-cycle.new.video hoff (e.picture hw) e.picture_off in
+  let start = sp_at 18446744073709551615 I known.borrow-cycle.new.serial _ (mgb known.borrow-cycle-2.new) _
+      (abs_video known.borrow-cycle.new.video) _ es eg one in
+  sym (start ∙ sym (pv hw) ∙ done ∙ end)
+
+pub slow_run-returns-clause-audio_quiet {𝓁} : slow_run-returns-clause-audio_quiet-goal {𝓁}
+slow_run-returns-clause-audio_quiet known = λ q.
+  let (le, f0, s0, wv, pw, wa, aq, au, pv, inv) = known.loop-guard.invariant in
+  (λ j. (known.end-out j).audio) ∙ aq q
+
+-- ---- `run`: the loop head, the turn and the proofs. ----
+pub and_not : (a b : Bool) → b ≡ true → (a && not b) ≡ false
+and_not true b p = ap not p
+and_not false b p = λ i. false
+
+pub leb_of : (a b : ℕ) → a ≤ b → leb a b ≡ true
+leb_of a b h = grind only (h)
+
+pub leb_not : (a b : ℕ) → b < a → leb a b ≡ false
+leb_not a b h = grind only (h)
+
+-- `behind::cart_sync` then `behind::apu_flush` are `flushed (cart_synced ..)`.
+pub peek_flush : (q1 q2 q3 : Quick) → (g1 g2 g3 : Gb) → hardware g1.cart.mbc
+    → q2 ≡ record q1 { cart_at = g1.counters.ticks } → g2 ≡ record g1 { cart = g2.cart }
+    → (hardware g1.cart.mbc → (cart g2.cart ≡ cart_ticks
+          (cart_periods g1.tick_phase q1.synced q1.cart_at g1.counters.ticks) (cart g1.cart))
+        × hardware g2.cart.mbc)
+    → q3 ≡ record q2 { apu_owed = 0 } → g3 ≡ record g2 { apu = g3.apu }
+    → apu g3.apu ≡ flushed_apu (qall q2) (mgb g2)
+    → (flushed (cart_synced (both (qall q1) (mgb g1))) ≡ both (qall q3) (mgb g3))
+        × hardware g3.cart.mbc
+peek_flush q1 q2 q3 g1 g2 g3 hw c1 c2 c3 f1 f2 f3 =
+  let (ce, hw2) = c3 hw in
+  let qq : qall q3 ≡ qall (record q1 { cart_at = g1.counters.ticks; apu_owed = 0 }) =
+    ap (λ (q : Quick). qall q) (f1 ∙ ap (λ (q : Quick). record q { apu_owed = 0 }) c1) in
+  let fa : apu g3.apu ≡ flushed_apu (qall q1) (mgb g1) =
+    f3 ∙ ap (λ (q : Quick). flushed_apu (qall q) (mgb g2)) c1
+      ∙ ap (λ (g : Gb). flushed_apu (qall q1) (mgb g)) c2 in
+  let gg : mgb g3 ≡ record (mgb g1) { cart = cart g2.cart; apu = apu g3.apu; } =
+    ap (λ (g : Gb). mgb g) (f2 ∙ ap (λ (g : Gb). record g { apu = g3.apu }) c2) in
+  let fields : record (mgb g1) { cart = cart g2.cart; apu = apu g3.apu; }
+      ≡ record (mgb g1) {
+          cart = cart_ticks (cart_periods g1.tick_phase q1.synced q1.cart_at g1.counters.ticks)
+            (cart g1.cart);
+          apu = flushed_apu (qall q1) (mgb g1);
+        } =
+    λ i. record (mgb g1) { cart = ce i; apu = fa i; } in
+  let whole = gg ∙ fields in
+  ((λ i. both (sym qq i) (sym whole i)), subst (λ (g : Gb). hardware g.cart.mbc) (sym f2) hw2)
+
+-- A stage of the loop head, from the specification state to the code's.
+abbrev pub Moved : (Held → Held) → Held → Gb → Gb → Quick → Output → Output → Bool → Type 0
+Moved f h g0 g2 q2 o o2 w =
+  (f h ≡ both (qall q2) (mgb g2)) × (hardware g2.cart.mbc)
+    × (o2.serial ≡ o.serial) × (g2.powered ≡ g0.powered) × (o2.want_video ≡ w)
+
+pub ev_yes : (q qn qt : Quick) → (g gn gt : Gb) → (o on ot : Output) → (w : Bool)
+    → o.want_video ≡ w → hardware g.cart.mbc → q.next_event ≤ g.counters.ticks
+    → (hardware g.cart.mbc → catch_up port timing o.want_video (qall q) (mgb g)
+        ≡ both (qall qn) (mgb gn))
+    → (hardware g.cart.mbc → hardware gn.cart.mbc) → on.want_video ≡ o.want_video
+    → on.serial ≡ o.serial → gn.powered ≡ g.powered → qt ≡ qn → gt ≡ gn → ot ≡ on
+    → Moved (at_event port timing w) (both (qall q) (mgb g)) g gt qt o ot w
+ev_yes q qn qt g gn gt o on ot w ow hw le machine hwc video sent powered qis gis ois =
+  let c : leb q.next_event g.counters.ticks ≡ true = grind (le) in
+  let e : catch_up port timing w (qall q) (mgb g) ≡ both (qall qn) (mgb gn) =
+    subst (λ x. catch_up port timing x (qall q) (mgb g) ≡ both (qall qn) (mgb gn)) ow (machine hw) in
+  let moved : at_event port timing w (both (qall q) (mgb g)) ≡ both (qall qn) (mgb gn) =
+    ap (λ b. cond b (catch_up port timing w (qall q) (mgb g)) (both (qall q) (mgb g))) c ∙ e in
+  (moved ∙ (λ i. both (qall (sym qis i)) (mgb (sym gis i))),
+    subst (λ (x : Gb). hardware x.cart.mbc) (sym gis) (hwc hw),
+    ap (λ (x : Output). x.serial) ois ∙ sent,
+    ap (λ (x : Gb). x.powered) gis ∙ powered,
+    ap (λ (x : Output). x.want_video) ois ∙ video ∙ ow)
+
+pub ev_no : (q qt : Quick) → (g gt : Gb) → (o ot : Output) → (w : Bool)
+    → o.want_video ≡ w → hardware g.cart.mbc → g.counters.ticks < q.next_event
+    → qt ≡ q → gt ≡ g → ot ≡ o
+    → Moved (at_event port timing w) (both (qall q) (mgb g)) g gt qt o ot w
+ev_no q qt g gt o ot w ow hw lt qis gis ois =
+  let c : leb q.next_event g.counters.ticks ≡ false = grind (lt) in
+  let same : at_event port timing w (both (qall q) (mgb g)) ≡ both (qall q) (mgb g) =
+    ap (λ b. cond b (catch_up port timing w (qall q) (mgb g)) (both (qall q) (mgb g))) c in
+  (same ∙ (λ i. both (qall (sym qis i)) (mgb (sym gis i))),
+    subst (λ (x : Gb). hardware x.cart.mbc) (sym gis) hw,
+    ap (λ (x : Output). x.serial) ois,
+    ap (λ (x : Gb). x.powered) gis,
+    ap (λ (x : Output). x.want_video) ois ∙ ow)
+
+pub pk_no : (q qp : Quick) → (g gp : Gb) → (o op : Output) → (w : Bool) → (st : QStop)
+    → o.want_video ≡ w → hardware g.cart.mbc
+    → (leb st.opcode 255 && not (plain_pc g.cpu.pc)) ≡ false
+    → qp ≡ q → gp ≡ g → op ≡ o
+    → Moved (before_peek port timing w st) (both (qall q) (mgb g)) g gp qp o op w
+pk_no q qp g gp o op w st ow hw c qis gis ois =
+  let same : before_peek port timing w st (both (qall q) (mgb g)) ≡ both (qall q) (mgb g) =
+    ap (λ b. cond b (flushed (cart_synced (catch_up port timing w (qall q) (mgb g))))
+        (both (qall q) (mgb g))) c in
+  (same ∙ (λ i. both (qall (sym qis i)) (mgb (sym gis i))),
+    subst (λ (x : Gb). hardware x.cart.mbc) (sym gis) hw,
+    ap (λ (x : Output). x.serial) ois,
+    ap (λ (x : Gb). x.powered) gis,
+    ap (λ (x : Output). x.want_video) ois ∙ ow)
+
+pub pk_yes : (q qc q2 q3 qp : Quick) → (g gc g2 g3 gp : Gb) → (o oc op : Output) → (w : Bool)
+    → (st : QStop) → o.want_video ≡ w → hardware g.cart.mbc
+    → (leb st.opcode 255 && not (plain_pc g.cpu.pc)) ≡ true
+    → (hardware g.cart.mbc → catch_up port timing o.want_video (qall q) (mgb g)
+        ≡ both (qall qc) (mgb gc))
+    → (hardware g.cart.mbc → hardware gc.cart.mbc) → oc.want_video ≡ o.want_video
+    → oc.serial ≡ o.serial → gc.powered ≡ g.powered
+    → q2 ≡ record qc { cart_at = gc.counters.ticks } → g2 ≡ record gc { cart = g2.cart }
+    → (hardware gc.cart.mbc → (cart g2.cart ≡ cart_ticks
+          (cart_periods gc.tick_phase qc.synced qc.cart_at gc.counters.ticks) (cart gc.cart))
+        × hardware g2.cart.mbc)
+    → g2.powered ≡ gc.powered
+    → q3 ≡ record q2 { apu_owed = 0 } → g3 ≡ record g2 { apu = g3.apu }
+    → apu g3.apu ≡ flushed_apu (qall q2) (mgb g2) → g3.powered ≡ g2.powered
+    → qp ≡ q3 → gp ≡ g3 → op ≡ oc
+    → Moved (before_peek port timing w st) (both (qall q) (mgb g)) g gp qp o op w
+pk_yes q qc q2 q3 qp g gc g2 g3 gp o oc op w st ow hw c machine hwc video sent powered c1 c2 c3 cp
+    f1 f2 f3 fp qis gis ois =
+  let e : catch_up port timing w (qall q) (mgb g) ≡ both (qall qc) (mgb gc) =
+    subst (λ x. catch_up port timing x (qall q) (mgb g) ≡ both (qall qc) (mgb gc)) ow (machine hw) in
+  let (fl, hw3) = peek_flush qc q2 q3 gc g2 g3 (hwc hw) c1 c2 c3 f1 f2 f3 in
+  let moved : before_peek port timing w st (both (qall q) (mgb g)) ≡ both (qall q3) (mgb g3) =
+    ap (λ b. cond b (flushed (cart_synced (catch_up port timing w (qall q) (mgb g))))
+        (both (qall q) (mgb g))) c
+      ∙ ap (λ (h : Held). flushed (cart_synced h)) e ∙ fl in
+  (moved ∙ (λ i. both (qall (sym qis i)) (mgb (sym gis i))),
+    subst (λ (x : Gb). hardware x.cart.mbc) (sym gis) hw3,
+    ap (λ (x : Output). x.serial) ois ∙ sent,
+    ap (λ (x : Gb). x.powered) gis ∙ fp ∙ cp ∙ powered,
+    ap (λ (x : Output). x.want_video) ois ∙ video ∙ ow)
+
+-- ---- One turn of `run`'s specification. ----
+
+abbrev pub rl : RunIn → ℕ → List ℕ → Held → Ran
+rl i f s h = rloop port timing apu_ops (λ x. x) i f s h
+
+abbrev pub stp : RunIn → Held → Stepped
+stp i h = sstep port timing apu_ops (λ x. x) i.want h.q h.gb i.buttons i.power i.stop
+
+abbrev pub turned : RunIn → ℕ → List ℕ → Held → Ran
+turned i k s x =
+  cond (should_stop timing apu_ops x.gb (length s) i.stop i.frame0 i.serial0)
+    (record { h = x; serial = s; })
+    (rl i k (sent_after s (stp i x).sent) (stp i x).h)
+
+pub rl_zero : (f : ℕ) → (i : RunIn) → (s : List ℕ) → (h : Held) → f ≡ zero
+    → rl i f s h ≡ record { h = h; serial = s; }
+rl_zero f i s h p =
+  subst (λ n. rl i n s h ≡ record { h = h; serial = s; }) (sym p) (λ j. record { h = h; serial = s; })
+
+pub rl_turn : (i : RunIn) → (k : ℕ) → (s : List ℕ) → (h hp : Held)
+    → headed port timing i.want i.stop h ≡ hp → rl i (suc k) s h ≡ turned i k s hp
+rl_turn i k s h hp e = ap (λ (x : Held). turned i k s x) e
+
+pub rl_stop : (f k : ℕ) → (i : RunIn) → (s : List ℕ) → (h hp : Held) → f ≡ suc k
+    → headed port timing i.want i.stop h ≡ hp
+    → should_stop timing apu_ops hp.gb (length s) i.stop i.frame0 i.serial0 ≡ true
+    → rl i f s h ≡ record { h = hp; serial = s; }
+rl_stop f k i s h hp n e c =
+  ap (λ (m : ℕ). rl i m s h) n ∙ rl_turn i k s h hp e
+    ∙ ap (λ b. cond b (record { h = hp; serial = s; })
+        (rl i k (sent_after s (stp i hp).sent) (stp i hp).h)) c
+
+pub rl_go : (f k : ℕ) → (i : RunIn) → (s : List ℕ) → (h hp : Held) → f ≡ suc k
+    → headed port timing i.want i.stop h ≡ hp
+    → should_stop timing apu_ops hp.gb (length s) i.stop i.frame0 i.serial0 ≡ false
+    → rl i f s h ≡ rl i k (sent_after s (stp i hp).sent) (stp i hp).h
+rl_go f k i s h hp n e c =
+  ap (λ (m : ℕ). rl i m s h) n ∙ rl_turn i k s h hp e
+    ∙ ap (λ b. cond b (record { h = hp; serial = s; })
+        (rl i k (sent_after s (stp i hp).sent) (stp i hp).h)) c
+
+pub first_state : (i : RunIn) → (up : GbCore PpuState ApuCore → GbCore PpuState ApuCore) → (q qr : QAll)
+    → (g g2 : GbCore PpuState ApuCore)
+    → g2 ≡ cycle_video port timing apu_ops up g i.buttons i.power i.want → resynced_q q g2 ≡ qr
+    → sfirst port timing apu_ops up i q g ≡ both qr g2
+first_state i up q qr g g2 eg rs =
+  ap (λ (c : GbCore PpuState ApuCore). both (resynced_q q c) c) (sym eg)
+    ∙ ap (λ (r : QAll). both r g2) rs
+
+-- `run` without sound wanted, from the state after the first M-cycle to the end of the loop.
+pub run_quiet : (i : RunIn) → (up : GbCore PpuState ApuCore → GbCore PpuState ApuCore) → (audio : Bool)
+    → (q : QAll) → (g : GbCore PpuState ApuCore) → (s s1 : List ℕ) → (h1 ha hn : Held) → (sa : List ℕ)
+    → audio ≡ false
+    → s1 ≡ sent_after s (cycle_video_sent port timing up g i.buttons i.power i.want)
+    → sfirst port timing apu_ops up i q g ≡ h1
+    → rl i 18446744073709551615 s1 h1 ≡ record { h = ha; serial = sa; }
+    → settle port timing i.want ha.q ha.gb ≡ hn
+    → srun port timing apu_ops up audio i q g s ≡ record { h = hn; serial = sa; }
+run_quiet i up audio q g s s1 h1 ha hn sa quiet es ef el et =
+  let whole : srun port timing apu_ops up audio i q g s
+      ≡ quick_whole port timing apu_ops up i q g s =
+    ap (λ b. cond b
+        (record {
+          h = both q (sslow port timing apu_ops up i g s).gb;
+          serial = (sslow port timing apu_ops up i g s).serial;
+        })
+        (quick_whole port timing apu_ops up i q g s)) quiet in
+  let start : quick_whole port timing apu_ops up i q g s
+      ≡ settled_ran port timing i.want (rl i 18446744073709551615 s1 h1) =
+    λ j. settled_ran port timing i.want (rl i 18446744073709551615 (sym es j) (ef j)) in
+  whole ∙ start ∙ ap (λ (r : Ran). settled_ran port timing i.want r) el
+    ∙ ap (λ (x : Held). record { h = x; serial = sa; }) et
+
+pub run_audio : (i : RunIn) → (up : GbCore PpuState ApuCore → GbCore PpuState ApuCore) → (audio : Bool)
+    → (q qn : QAll) → (g gn : GbCore PpuState ApuCore) → (s sn : List ℕ)
+    → audio ≡ true → qn ≡ q
+    → sslow port timing apu_ops up i g s ≡ record { gb = gn; serial = sn; }
+    → srun port timing apu_ops up audio i q g s ≡ record { h = both qn gn; serial = sn; }
+run_audio i up audio q qn g gn s sn loud same slow =
+  let pick : srun port timing apu_ops up audio i q g s
+      ≡ record {
+          h = both q (sslow port timing apu_ops up i g s).gb;
+          serial = (sslow port timing apu_ops up i g s).serial;
+        } =
+    ap (λ b. cond b
+        (record {
+          h = both q (sslow port timing apu_ops up i g s).gb;
+          serial = (sslow port timing apu_ops up i g s).serial;
+        })
+        (quick_whole port timing apu_ops up i q g s)) loud in
+  pick ∙ ap (λ (r : Slow). record { h = both q r.gb; serial = r.serial; }) slow
+    ∙ (λ j. record { h = both (sym same j) gn; serial = sn; })
+
+pub run-returns-then-not-supported-clause-machine {𝓁} : run-returns-then-not-supported-clause-machine-goal {𝓁}
+run-returns-then-not-supported-clause-machine known = λ hw hoff.
+  let a = known.args in
+  let (yy, nn) = known.supported.ensures.value in
+  let loud : a.out.old.want_audio ≡ true =
+    by_bool a.out.old.want_audio (λ y. y)
+      (λ n. absurd (grind only (nn n, known.if-not-supported.is))) in
+  let (slow, hwn) = known.slow_run.ensures.machine hw hoff in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  (run_audio I (λ x. x) a.out.old.want_audio (qall a.q.old) (qall a.q.new) (mgb a.gb.old)
+      (mgb a.gb.new) a.out.old.serial a.out.new.serial loud
+      (ap (λ (q : Quick). qall q) known.end-q) slow,
+    hwn)
+
+pub run-returns-then-not-supported-clause-rise {𝓁} : run-returns-then-not-supported-clause-rise-goal {𝓁}
+run-returns-then-not-supported-clause-rise known = λ hw off on.
+  let a = known.args in
+  let (yy, nn) = known.supported.ensures.value in
+  let loud : a.out.old.want_audio ≡ true =
+    by_bool a.out.old.want_audio (λ y. y)
+      (λ n. absurd (grind only (nn n, known.if-not-supported.is))) in
+  let (p, ac, slow, hwn) = known.slow_run.ensures.rise hw off on in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  (p, ac, run_audio I (λ g. power_up g p ac) a.out.old.want_audio (qall a.q.old) (qall a.q.new)
+      (mgb a.gb.old) (mgb a.gb.new) a.out.old.serial a.out.new.serial loud
+      (ap (λ (q : Quick). qall q) known.end-q) slow,
+    hwn)
+
+
+-- ---- `run`: the picture ----
+
+abbrev pub rp : RunIn → ℕ → List ℕ → Held → PpuVideo → PpuVideo
+rp i f s h v = rloop_picture port timing apu_ops mpic (λ x. x) i f s h v
+
+abbrev pub stpp : RunIn → Held → PpuVideo → PpuVideo
+stpp i h v = step_picture port timing apu_ops mpic (λ x. x) i.want h.q h.gb i.buttons i.power i.stop v
+
+abbrev pub turned_p : RunIn → ℕ → List ℕ → Held → PpuVideo → PpuVideo
+turned_p i k s x w =
+  cond (should_stop timing apu_ops x.gb (length s) i.stop i.frame0 i.serial0) w
+    (rp i k (sent_after s (stp i x).sent) (stp i x).h (stpp i x w))
+
+pub rp_zero : (f : ℕ) → (i : RunIn) → (s : List ℕ) → (h : Held) → (v : PpuVideo) → f ≡ zero
+    → rp i f s h v ≡ v
+rp_zero f i s h v p = subst (λ n. rp i n s h v ≡ v) (sym p) (λ j. v)
+
+pub rp_turn : (i : RunIn) → (k : ℕ) → (s : List ℕ) → (h hp : Held) → (v vp : PpuVideo)
+    → headed port timing i.want i.stop h ≡ hp
+    → headed_picture port timing mpic i.want i.stop h v ≡ vp
+    → rp i (suc k) s h v ≡ turned_p i k s hp vp
+rp_turn i k s h hp v vp e ep = λ j. turned_p i k s (e j) (ep j)
+
+pub rp_stop : (f k : ℕ) → (i : RunIn) → (s : List ℕ) → (h hp : Held) → (v vp : PpuVideo) → f ≡ suc k
+    → headed port timing i.want i.stop h ≡ hp
+    → headed_picture port timing mpic i.want i.stop h v ≡ vp
+    → should_stop timing apu_ops hp.gb (length s) i.stop i.frame0 i.serial0 ≡ true
+    → rp i f s h v ≡ vp
+rp_stop f k i s h hp v vp n e ep c =
+  ap (λ (m : ℕ). rp i m s h v) n ∙ rp_turn i k s h hp v vp e ep
+    ∙ ap (λ b. cond b vp (rp i k (sent_after s (stp i hp).sent) (stp i hp).h (stpp i hp vp))) c
+
+pub rp_go : (f k : ℕ) → (i : RunIn) → (s : List ℕ) → (h hp : Held) → (v vp : PpuVideo) → f ≡ suc k
+    → headed port timing i.want i.stop h ≡ hp
+    → headed_picture port timing mpic i.want i.stop h v ≡ vp
+    → should_stop timing apu_ops hp.gb (length s) i.stop i.frame0 i.serial0 ≡ false
+    → rp i f s h v ≡ rp i k (sent_after s (stp i hp).sent) (stp i hp).h (stpp i hp vp)
+rp_go f k i s h hp v vp n e ep c =
+  ap (λ (m : ℕ). rp i m s h v) n ∙ rp_turn i k s h hp v vp e ep
+    ∙ ap (λ b. cond b vp (rp i k (sent_after s (stp i hp).sent) (stp i hp).h (stpp i hp vp))) c
+
+pub evp_yes : (q : Quick) → (g : Gb) → (o ot : Output) → (w : Bool) → (vn : Video)
+    → o.want_video ≡ w → hardware g.cart.mbc → q.next_event ≤ g.counters.ticks
+    → (hardware g.cart.mbc → abs_video vn
+        ≡ catch_up_picture port timing mpic o.want_video (qall q) (mgb g) (abs_video o.video))
+    → ot.video ≡ vn
+    → at_event_picture port timing mpic w (both (qall q) (mgb g)) (abs_video o.video) ≡ abs_video ot.video
+evp_yes q g o ot w vn ow hw le pic ov =
+  let c : leb q.next_event g.counters.ticks ≡ true = grind (le) in
+  let e : abs_video vn ≡ catch_up_picture port timing mpic w (qall q) (mgb g) (abs_video o.video) =
+    subst (λ x. abs_video vn ≡ catch_up_picture port timing mpic x (qall q) (mgb g) (abs_video o.video)) ow (pic hw) in
+  ap (λ b. cond b (catch_up_picture port timing mpic w (qall q) (mgb g) (abs_video o.video)) (abs_video o.video)) c
+    ∙ sym e ∙ sym (ap abs_video ov)
+
+pub evp_no : (q : Quick) → (g : Gb) → (o ot : Output) → (w : Bool)
+    → g.counters.ticks < q.next_event → ot ≡ o
+    → at_event_picture port timing mpic w (both (qall q) (mgb g)) (abs_video o.video) ≡ abs_video ot.video
+evp_no q g o ot w lt ois =
+  let c : leb q.next_event g.counters.ticks ≡ false = grind (lt) in
+  ap (λ b. cond b (catch_up_picture port timing mpic w (qall q) (mgb g) (abs_video o.video)) (abs_video o.video)) c
+    ∙ ap (λ (x : Output). abs_video x.video) (sym ois)
+
+pub pkp_yes : (q : Quick) → (g : Gb) → (o oc op : Output) → (w : Bool) → (st : QStop)
+    → o.want_video ≡ w → hardware g.cart.mbc
+    → (leb st.opcode 255 && not (plain_pc g.cpu.pc)) ≡ true
+    → (hardware g.cart.mbc → abs_video oc.video
+        ≡ catch_up_picture port timing mpic o.want_video (qall q) (mgb g) (abs_video o.video))
+    → op ≡ oc
+    → before_peek_picture port timing mpic w st (both (qall q) (mgb g)) (abs_video o.video) ≡ abs_video op.video
+pkp_yes q g o oc op w st ow hw c pic ois =
+  let e : abs_video oc.video ≡ catch_up_picture port timing mpic w (qall q) (mgb g) (abs_video o.video) =
+    subst (λ x. abs_video oc.video ≡ catch_up_picture port timing mpic x (qall q) (mgb g) (abs_video o.video)) ow (pic hw) in
+  ap (λ b. cond b (catch_up_picture port timing mpic w (qall q) (mgb g) (abs_video o.video)) (abs_video o.video)) c
+    ∙ sym e ∙ ap (λ (x : Output). abs_video x.video) (sym ois)
+
+pub pkp_no : (q : Quick) → (g : Gb) → (o op : Output) → (w : Bool) → (st : QStop)
+    → (leb st.opcode 255 && not (plain_pc g.cpu.pc)) ≡ false → op ≡ o
+    → before_peek_picture port timing mpic w st (both (qall q) (mgb g)) (abs_video o.video) ≡ abs_video op.video
+pkp_no q g o op w st c ois =
+  ap (λ b. cond b (catch_up_picture port timing mpic w (qall q) (mgb g) (abs_video o.video)) (abs_video o.video)) c
+    ∙ ap (λ (x : Output). abs_video x.video) (sym ois)
+
+pub run-loop-guard-init {𝓁} : run-loop-guard-init-goal {𝓁}
+run-loop-guard-init known =
+  let e = known.cycle.ensures in
+  let hw1 = λ (hw : hardware known.args.gb.old.cart.mbc).
+    by_bool known.args.gb.old.powered
+      (λ on. let (a, h) = e.machine hw on in h)
+      (λ no. by_bool known.args.input.power
+        (λ pt. let (p, a, q, h) = e.rise hw no pt in h)
+        (λ pf. let (a, h) = e.dark hw no pf in h)) in
+  let I : RunIn = record { buttons = known.args.input.buttons; power = known.args.input.power;
+    want = known.args.out.old.want_video; stop = qstop known.args.stop;
+    frame0 = known.args.gb.old.counters.frames; serial0 = length known.args.out.old.serial; } in
+  let same : rl I 18446744073709551615 known.borrow-cycle.new.serial
+        (both (qall known.borrow-resynced.new) (mgb known.borrow-cycle-2.new))
+      ≡ rl I 18446744073709551615 known.borrow-cycle.new.serial
+        (both (qall known.borrow-resynced.new) (mgb known.borrow-cycle-2.new)) =
+    λ j. rl I 18446744073709551615 known.borrow-cycle.new.serial
+      (both (qall known.borrow-resynced.new) (mgb known.borrow-cycle-2.new)) in
+  let (yy, nn) = known.supported.ensures.value in
+  let quiet : known.args.out.old.want_audio ≡ false =
+    by_bool known.args.out.old.want_audio
+      (λ y. absurd (grind only (yy y, known.if-not-supported.is))) (λ n. n) in
+  (grind only, λ j. known.args.gb.old.counters.frames, known.len-serial0.ensures.value,
+    e.video, e.line, quiet, e.want_audio ∙ quiet, e.audio_quiet quiet,
+    λ hw. (λ j. rp I 18446744073709551615 known.borrow-cycle.new.serial
+      (both (qall known.borrow-resynced.new) (mgb known.borrow-cycle-2.new))
+      (abs_video known.borrow-cycle.new.video)),
+    λ hw. (hw1 hw, same))
+
+-- ---- `run`: the turn and the returns. ----
+
+pub run-loop-guard-preserved {𝓁} : run-loop-guard-preserved-goal {𝓁}
+run-loop-guard-preserved known =
+  let a = known.args in
+  let cq = known.loop-guard.q in
+  let cur = known.loop-guard.gb in
+  let out = known.loop-guard.out in
+  let guard = known.loop-guard.guard in
+  let (le, f0, s0, wv, pw, qa, ww, au, pv, inv) = known.loop-guard.invariant in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  let next = known.wrapping_add-guard.result in
+  let nx : next ≡ guard + 1 = known.wrapping_add-guard.ensures.exact
+    (grind (known.wrapping_add-guard.ensures.value, known.wrapping_add-guard.ensures.low_bits,
+      known.wide_words.address_space, known.loop-guard-test.is)) in
+  let le2 : next ≤ 18446744073709551615 = grind only (nx, known.loop-guard-test.is) in
+  let fuel : 18446744073709551615 - guard ≡ suc (18446744073709551615 - next) =
+    grind (nx, known.loop-guard-test.is) in
+  let q2 = known.borrow-step.new in
+  let g2 = known.borrow-step-2.new in
+  let o2 = known.borrow-step-3.new in
+  let pic_on = λ (hw : hardware a.gb.old.cart.mbc).
+    let (hwc, eq) = inv hw in
+    let qt = known.if-ticks-next_event.q in
+    let gt = known.if-ticks-next_event.gb in
+    let ot = known.if-ticks-next_event.out in
+    let qp = known.after-if-opcode-le255.q in
+    let gp = known.after-if-opcode-le255.gb in
+    let op = known.after-if-opcode-le255.out in
+    let ev : Moved (at_event port timing a.out.old.want_video) (both (qall cq) (mgb cur)) cur gt qt
+        out ot a.out.old.want_video =
+      elim known.if-ticks-next_event.branch [
+        inl w ↦ ev_yes cq w.borrow-catch_up-then-ticks-next_event.new qt cur
+          w.borrow-catch_up-then-ticks-next_event-2.new gt out w.borrow-catch_up.new ot
+          a.out.old.want_video wv hwc w.if-ticks-next_event.is w.catch_up.ensures.machine
+          w.catch_up.ensures.hw w.catch_up.ensures.video w.catch_up.ensures.sent
+          w.catch_up.ensures.powered w.q-is w.gb-is w.out-is
+      | inr w ↦ ev_no cq qt cur gt out ot a.out.old.want_video wv hwc w.if-ticks-next_event.is
+          w.q-is w.gb-is w.out-is
+      ] in
+    let (ev1, hwt, st, pt, wt) = ev in
+    let pk : Moved (before_peek port timing a.out.old.want_video (qstop a.stop))
+        (both (qall qt) (mgb gt)) gt gp qp ot op a.out.old.want_video =
+      elim known.after-if-opcode-le255.branch [
+        inl w ↦
+          let lop : leb a.stop.opcode 255 ≡ true = leb_of a.stop.opcode 255 w.if-opcode-le255.is in
+          let np : plain_pc gt.cpu.pc ≡ false =
+            sym w.plain_pc.ensures.value ∙ w.if-not-plain_pc.is in
+          pk_yes qt w.borrow-catch_up-then-not-plain_pc-2.new w.borrow-cart_sync-then-not-plain_pc.new
+            w.borrow-apu_flush-then-not-plain_pc.new qp gt w.borrow-catch_up-then-not-plain_pc-3.new
+            w.borrow-cart_sync.new w.borrow-apu_flush.new gp ot w.borrow-catch_up-then-not-plain_pc.new
+            op a.out.old.want_video (qstop a.stop) wt hwt (λ j. lop j && not (np j))
+            w.catch_up-then-not-plain_pc.ensures.machine w.catch_up-then-not-plain_pc.ensures.hw
+            w.catch_up-then-not-plain_pc.ensures.video w.catch_up-then-not-plain_pc.ensures.sent
+            w.catch_up-then-not-plain_pc.ensures.powered w.cart_sync.ensures.value.0
+            w.cart_sync.ensures.value.1 w.cart_sync.ensures.value.2 w.cart_sync.ensures.powered
+            w.apu_flush.ensures.value.0 w.apu_flush.ensures.value.1 w.apu_flush.ensures.value.2
+            w.apu_flush.ensures.powered w.q-is w.gb-is w.out-is
+      | inr w ↦
+          let off : (leb a.stop.opcode 255 && not (plain_pc gt.cpu.pc)) ≡ false =
+            elim w.not-then-opcode-le255.branch [
+              inl v ↦
+                let big : leb a.stop.opcode 255 ≡ false = leb_not a.stop.opcode 255 v.if-opcode-le255.is in
+                ap (λ b. b && not (plain_pc gt.cpu.pc)) big
+            | inr v ↦ and_not (leb a.stop.opcode 255) (plain_pc gt.cpu.pc)
+                (sym v.plain_pc.ensures.value ∙ v.if-not-plain_pc.is)
+            ] in
+          pk_no qt qp gt gp ot op a.out.old.want_video (qstop a.stop) wt hwt off w.q-is w.gb-is
+            w.out-is
+      ] in
+    let (pk1, hwp, sp0, pp0, wp) = pk in
+    let sp : op.serial ≡ out.serial = sp0 ∙ st in
+    let h0 : Held = both (qall cq) (mgb cur) in
+    let hp : Held = both (qall qp) (mgb gp) in
+    let eh : headed port timing I.want I.stop h0 ≡ hp =
+      ap (λ (x : Held). before_peek port timing a.out.old.want_video (qstop a.stop) x) ev1 ∙ pk1 in
+    let ss : known.should_stop.result
+        ≡ should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames (length a.out.old.serial) =
+      subst (λ n. known.should_stop.result
+          ≡ should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+              a.gb.old.counters.frames n) (known.len-serial0.ensures.value)
+        (known.should_stop.ensures.machine hwp
+          ∙ ap (λ (l : List ℕ). should_stop timing apu_ops (mgb gp) (length l) (qstop a.stop)
+              a.gb.old.counters.frames known.len-serial0.result) sp) in
+
+    let go : should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+        a.gb.old.counters.frames (length a.out.old.serial) ≡ false =
+      sym ss ∙ known.if-should_stop.is in
+    let v0p = abs_video out.video in
+    let evp : at_event_picture port timing mpic a.out.old.want_video (both (qall cq) (mgb cur)) v0p ≡ abs_video ot.video =
+      elim known.if-ticks-next_event.branch [
+        inl w ↦ evp_yes cq cur out ot a.out.old.want_video w.borrow-catch_up.new.video wv hwc
+          w.if-ticks-next_event.is w.catch_up.ensures.picture (ap (λ (x : Output). x.video) w.out-is)
+      | inr w ↦ evp_no cq cur out ot a.out.old.want_video w.if-ticks-next_event.is w.out-is
+      ] in
+    let pkp : before_peek_picture port timing mpic a.out.old.want_video (qstop a.stop) (both (qall qt) (mgb gt))
+        (abs_video ot.video) ≡ abs_video op.video =
+      elim known.after-if-opcode-le255.branch [
+        inl w ↦
+          let lop : leb a.stop.opcode 255 ≡ true = leb_of a.stop.opcode 255 w.if-opcode-le255.is in
+          let np : plain_pc gt.cpu.pc ≡ false =
+            sym w.plain_pc.ensures.value ∙ w.if-not-plain_pc.is in
+          pkp_yes qt gt ot w.borrow-catch_up-then-not-plain_pc.new op a.out.old.want_video (qstop a.stop) wt hwt
+            (λ j. lop j && not (np j)) w.catch_up-then-not-plain_pc.ensures.picture w.out-is
+      | inr w ↦
+          let off : (leb a.stop.opcode 255 && not (plain_pc gt.cpu.pc)) ≡ false =
+            elim w.not-then-opcode-le255.branch [
+              inl v ↦
+                let big : leb a.stop.opcode 255 ≡ false = leb_not a.stop.opcode 255 v.if-opcode-le255.is in
+                ap (λ b. b && not (plain_pc gt.cpu.pc)) big
+            | inr v ↦ and_not (leb a.stop.opcode 255) (plain_pc gt.cpu.pc)
+                (sym v.plain_pc.ensures.value ∙ v.if-not-plain_pc.is)
+            ] in
+          pkp_no qt gt ot op a.out.old.want_video (qstop a.stop) off w.out-is
+      ] in
+    let ep : headed_picture port timing mpic I.want I.stop h0 v0p ≡ abs_video op.video =
+      (λ j. before_peek_picture port timing mpic a.out.old.want_video (qstop a.stop) (ev1 j) (evp j)) ∙ pkp in
+    let turn = rl_go (18446744073709551615 - guard) (18446744073709551615 - next) I out.serial
+        h0 hp fuel eh go in
+    let off : gp.powered ≡ false → a.input.power ≡ false =
+      λ no. sym (pp0 ∙ pt ∙ pw) ∙ no in
+    let (eh2, es2, hwn) = known.step.ensures.machine hwp off in
+    let eh3 : (stp I hp).h ≡ both (qall q2) (mgb g2) =
+      subst (λ x. (sstep port timing apu_ops (λ x. x) x (qall qp) (mgb gp) a.input.buttons
+          a.input.power (qstop a.stop)).h ≡ both (qall q2) (mgb g2)) wp eh2 in
+    let es3 : o2.serial ≡ sent_after op.serial (stp I hp).sent =
+      subst (λ x. o2.serial ≡ sent_after op.serial (sstep port timing apu_ops (λ x. x) x (qall qp)
+          (mgb gp) a.input.buttons a.input.power (qstop a.stop)).sent) wp es2 in
+    let es4 : o2.serial ≡ sent_after out.serial (stp I hp).sent =
+      es3 ∙ ap (λ (l : List ℕ). sent_after l (stp I hp).sent) sp in
+    let turnp = rp_go (18446744073709551615 - guard) (18446744073709551615 - next) I out.serial h0 hp v0p (abs_video op.video) fuel eh ep go in
+    let ps0 = known.step.ensures.picture hwp off in
+    let ps1 : abs_video o2.video ≡ stpp I hp (abs_video op.video) =
+      subst (λ x. abs_video o2.video ≡ step_picture port timing apu_ops mpic (λ x. x) x (qall qp) (mgb gp)
+          a.input.buttons a.input.power (qstop a.stop) (abs_video op.video)) wp ps0 in
+    let movedp : rp I (18446744073709551615 - next) o2.serial (both (qall q2) (mgb g2)) (abs_video o2.video)
+        ≡ rp I (18446744073709551615 - next) (sent_after out.serial (stp I hp).sent) (stp I hp).h (stpp I hp (abs_video op.video)) =
+      λ j. rp I (18446744073709551615 - next) (es4 j) (sym eh3 j) (ps1 j) in
+    movedp ∙ sym turnp ∙ pv hw in
+  (le2, f0, s0, known.step.ensures.video ∙ (
+      let wt0 : known.if-ticks-next_event.out.want_video ≡ out.want_video =
+        elim known.if-ticks-next_event.branch [
+          inl w ↦ ap (λ (x : Output). x.want_video) w.out-is ∙ w.catch_up.ensures.video
+        | inr w ↦ ap (λ (x : Output). x.want_video) w.out-is
+        ] in
+      let wp0 : known.after-if-opcode-le255.out.want_video ≡ out.want_video =
+        elim known.after-if-opcode-le255.branch [
+          inl w ↦ ap (λ (x : Output). x.want_video) w.out-is
+            ∙ w.catch_up-then-not-plain_pc.ensures.video ∙ wt0
+        | inr w ↦ ap (λ (x : Output). x.want_video) w.out-is ∙ wt0
+        ] in
+    wp0 ∙ wv), known.step.ensures.line, qa,
+    (let w0 : known.if-ticks-next_event.out.want_audio ≡ false =
+        elim known.if-ticks-next_event.branch [
+          inl w ↦ ap (λ (x : Output). x.want_audio) w.out-is ∙ w.catch_up.ensures.want_audio ∙ ww
+        | inr w ↦ ap (λ (x : Output). x.want_audio) w.out-is ∙ ww
+        ] in
+      let w1 : known.after-if-opcode-le255.out.want_audio ≡ false =
+        elim known.after-if-opcode-le255.branch [
+          inl w ↦ ap (λ (x : Output). x.want_audio) w.out-is
+            ∙ w.catch_up-then-not-plain_pc.ensures.want_audio ∙ w0
+        | inr w ↦ ap (λ (x : Output). x.want_audio) w.out-is ∙ w0
+        ] in
+      known.step.ensures.want_audio ∙ w1),
+    (let w0 : known.if-ticks-next_event.out.want_audio ≡ false =
+        elim known.if-ticks-next_event.branch [
+          inl w ↦ ap (λ (x : Output). x.want_audio) w.out-is ∙ w.catch_up.ensures.want_audio ∙ ww
+        | inr w ↦ ap (λ (x : Output). x.want_audio) w.out-is ∙ ww
+        ] in
+      let w1 : known.after-if-opcode-le255.out.want_audio ≡ false =
+        elim known.after-if-opcode-le255.branch [
+          inl w ↦ ap (λ (x : Output). x.want_audio) w.out-is
+            ∙ w.catch_up-then-not-plain_pc.ensures.want_audio ∙ w0
+        | inr w ↦ ap (λ (x : Output). x.want_audio) w.out-is ∙ w0
+        ] in
+      let a0 : known.if-ticks-next_event.out.audio ≡ out.audio =
+        elim known.if-ticks-next_event.branch [
+          inl w ↦ ap (λ (x : Output). x.audio) w.out-is ∙ w.catch_up.ensures.audio
+        | inr w ↦ ap (λ (x : Output). x.audio) w.out-is
+        ] in
+      let a1 : known.after-if-opcode-le255.out.audio ≡ out.audio =
+        elim known.after-if-opcode-le255.branch [
+          inl w ↦ ap (λ (x : Output). x.audio) w.out-is
+            ∙ w.catch_up-then-not-plain_pc.ensures.audio ∙ a0
+        | inr w ↦ ap (λ (x : Output). x.audio) w.out-is ∙ a0
+        ] in
+      known.step.ensures.audio_quiet w1 ∙ a1 ∙ au),
+    pic_on,
+    λ hw.
+    let (hwc, eq) = inv hw in
+    let qt = known.if-ticks-next_event.q in
+    let gt = known.if-ticks-next_event.gb in
+    let ot = known.if-ticks-next_event.out in
+    let qp = known.after-if-opcode-le255.q in
+    let gp = known.after-if-opcode-le255.gb in
+    let op = known.after-if-opcode-le255.out in
+    let ev : Moved (at_event port timing a.out.old.want_video) (both (qall cq) (mgb cur)) cur gt qt
+        out ot a.out.old.want_video =
+      elim known.if-ticks-next_event.branch [
+        inl w ↦ ev_yes cq w.borrow-catch_up-then-ticks-next_event.new qt cur
+          w.borrow-catch_up-then-ticks-next_event-2.new gt out w.borrow-catch_up.new ot
+          a.out.old.want_video wv hwc w.if-ticks-next_event.is w.catch_up.ensures.machine
+          w.catch_up.ensures.hw w.catch_up.ensures.video w.catch_up.ensures.sent
+          w.catch_up.ensures.powered w.q-is w.gb-is w.out-is
+      | inr w ↦ ev_no cq qt cur gt out ot a.out.old.want_video wv hwc w.if-ticks-next_event.is
+          w.q-is w.gb-is w.out-is
+      ] in
+    let (ev1, hwt, st, pt, wt) = ev in
+    let pk : Moved (before_peek port timing a.out.old.want_video (qstop a.stop))
+        (both (qall qt) (mgb gt)) gt gp qp ot op a.out.old.want_video =
+      elim known.after-if-opcode-le255.branch [
+        inl w ↦
+          let lop : leb a.stop.opcode 255 ≡ true = leb_of a.stop.opcode 255 w.if-opcode-le255.is in
+          let np : plain_pc gt.cpu.pc ≡ false =
+            sym w.plain_pc.ensures.value ∙ w.if-not-plain_pc.is in
+          pk_yes qt w.borrow-catch_up-then-not-plain_pc-2.new w.borrow-cart_sync-then-not-plain_pc.new
+            w.borrow-apu_flush-then-not-plain_pc.new qp gt w.borrow-catch_up-then-not-plain_pc-3.new
+            w.borrow-cart_sync.new w.borrow-apu_flush.new gp ot w.borrow-catch_up-then-not-plain_pc.new
+            op a.out.old.want_video (qstop a.stop) wt hwt (λ j. lop j && not (np j))
+            w.catch_up-then-not-plain_pc.ensures.machine w.catch_up-then-not-plain_pc.ensures.hw
+            w.catch_up-then-not-plain_pc.ensures.video w.catch_up-then-not-plain_pc.ensures.sent
+            w.catch_up-then-not-plain_pc.ensures.powered w.cart_sync.ensures.value.0
+            w.cart_sync.ensures.value.1 w.cart_sync.ensures.value.2 w.cart_sync.ensures.powered
+            w.apu_flush.ensures.value.0 w.apu_flush.ensures.value.1 w.apu_flush.ensures.value.2
+            w.apu_flush.ensures.powered w.q-is w.gb-is w.out-is
+      | inr w ↦
+          let off : (leb a.stop.opcode 255 && not (plain_pc gt.cpu.pc)) ≡ false =
+            elim w.not-then-opcode-le255.branch [
+              inl v ↦
+                let big : leb a.stop.opcode 255 ≡ false = leb_not a.stop.opcode 255 v.if-opcode-le255.is in
+                ap (λ b. b && not (plain_pc gt.cpu.pc)) big
+            | inr v ↦ and_not (leb a.stop.opcode 255) (plain_pc gt.cpu.pc)
+                (sym v.plain_pc.ensures.value ∙ v.if-not-plain_pc.is)
+            ] in
+          pk_no qt qp gt gp ot op a.out.old.want_video (qstop a.stop) wt hwt off w.q-is w.gb-is
+            w.out-is
+      ] in
+    let (pk1, hwp, sp0, pp0, wp) = pk in
+    let sp : op.serial ≡ out.serial = sp0 ∙ st in
+    let h0 : Held = both (qall cq) (mgb cur) in
+    let hp : Held = both (qall qp) (mgb gp) in
+    let eh : headed port timing I.want I.stop h0 ≡ hp =
+      ap (λ (x : Held). before_peek port timing a.out.old.want_video (qstop a.stop) x) ev1 ∙ pk1 in
+    let ss : known.should_stop.result
+        ≡ should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames (length a.out.old.serial) =
+      subst (λ n. known.should_stop.result
+          ≡ should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+              a.gb.old.counters.frames n) (known.len-serial0.ensures.value)
+        (known.should_stop.ensures.machine hwp
+          ∙ ap (λ (l : List ℕ). should_stop timing apu_ops (mgb gp) (length l) (qstop a.stop)
+              a.gb.old.counters.frames known.len-serial0.result) sp) in
+
+    let go : should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+        a.gb.old.counters.frames (length a.out.old.serial) ≡ false =
+      sym ss ∙ known.if-should_stop.is in
+    let turn = rl_go (18446744073709551615 - guard) (18446744073709551615 - next) I out.serial
+        h0 hp fuel eh go in
+    let off : gp.powered ≡ false → a.input.power ≡ false =
+      λ no. sym (pp0 ∙ pt ∙ pw) ∙ no in
+    let (eh2, es2, hwn) = known.step.ensures.machine hwp off in
+    let eh3 : (stp I hp).h ≡ both (qall q2) (mgb g2) =
+      subst (λ x. (sstep port timing apu_ops (λ x. x) x (qall qp) (mgb gp) a.input.buttons
+          a.input.power (qstop a.stop)).h ≡ both (qall q2) (mgb g2)) wp eh2 in
+    let es3 : o2.serial ≡ sent_after op.serial (stp I hp).sent =
+      subst (λ x. o2.serial ≡ sent_after op.serial (sstep port timing apu_ops (λ x. x) x (qall qp)
+          (mgb gp) a.input.buttons a.input.power (qstop a.stop)).sent) wp es2 in
+    let es4 : o2.serial ≡ sent_after out.serial (stp I hp).sent =
+      es3 ∙ ap (λ (l : List ℕ). sent_after l (stp I hp).sent) sp in
+    let moved : rl I (18446744073709551615 - next) o2.serial (both (qall q2) (mgb g2))
+        ≡ rl I (18446744073709551615 - next) (sent_after out.serial (stp I hp).sent) (stp I hp).h =
+      λ j. rl I (18446744073709551615 - next) (es4 j) (sym eh3 j) in
+    (hwn, moved ∙ sym turn ∙ eq))
+
+pub run-returns-clause-machine {𝓁} : run-returns-clause-machine-goal {𝓁}
+run-returns-clause-machine known = λ hw hoff.
+  let a = known.args in
+  let cq = known.loop-guard.q in
+  let cur = known.loop-guard.gb in
+  let out = known.loop-guard.out in
+  let guard = known.loop-guard.guard in
+  let (le, f0, s0, wv, pw, qa, ww, au, pv, inv) = known.loop-guard.invariant in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  let (hwc, eq) = inv hw in
+  let aq = known.after-loop-guard.q in
+  let ag = known.after-loop-guard.gb in
+  let ao = known.after-loop-guard.out in
+  let done : (rl I (18446744073709551615 - guard) out.serial (both (qall cq) (mgb cur))
+        ≡ record { h = both (qall aq) (mgb ag); serial = ao.serial; })
+      × (hardware ag.cart.mbc) × (ao.want_video ≡ a.out.old.want_video) =
+    elim known.after-loop-guard.branch [
+      inl way ↦
+        let next = way.wrapping_add-guard.result in
+        let fuel : 18446744073709551615 - guard ≡ suc (18446744073709551615 - next) =
+          let nx : next ≡ guard + 1 = way.wrapping_add-guard.ensures.exact
+            (grind (way.wrapping_add-guard.ensures.value, way.wrapping_add-guard.ensures.low_bits,
+              known.wide_words.address_space, way.loop-guard-test.is)) in
+          grind (nx, way.loop-guard-test.is) in
+        let qt = way.if-ticks-next_event.q in
+        let gt = way.if-ticks-next_event.gb in
+        let ot = way.if-ticks-next_event.out in
+        let qp = way.after-if-opcode-le255.q in
+        let gp = way.after-if-opcode-le255.gb in
+        let op = way.after-if-opcode-le255.out in
+        let ev : Moved (at_event port timing a.out.old.want_video) (both (qall cq) (mgb cur)) cur gt qt
+            out ot a.out.old.want_video =
+          elim way.if-ticks-next_event.branch [
+            inl w ↦ ev_yes cq w.borrow-catch_up-then-ticks-next_event.new qt cur
+              w.borrow-catch_up-then-ticks-next_event-2.new gt out w.borrow-catch_up.new ot
+              a.out.old.want_video wv hwc w.if-ticks-next_event.is w.catch_up.ensures.machine
+              w.catch_up.ensures.hw w.catch_up.ensures.video w.catch_up.ensures.sent
+              w.catch_up.ensures.powered w.q-is w.gb-is w.out-is
+          | inr w ↦ ev_no cq qt cur gt out ot a.out.old.want_video wv hwc w.if-ticks-next_event.is
+              w.q-is w.gb-is w.out-is
+          ] in
+        let (ev1, hwt, st, pt, wt) = ev in
+        let pk : Moved (before_peek port timing a.out.old.want_video (qstop a.stop))
+            (both (qall qt) (mgb gt)) gt gp qp ot op a.out.old.want_video =
+          elim way.after-if-opcode-le255.branch [
+            inl w ↦
+              let lop : leb a.stop.opcode 255 ≡ true = leb_of a.stop.opcode 255 w.if-opcode-le255.is in
+              let np : plain_pc gt.cpu.pc ≡ false =
+                sym w.plain_pc.ensures.value ∙ w.if-not-plain_pc.is in
+              pk_yes qt w.borrow-catch_up-then-not-plain_pc-2.new w.borrow-cart_sync-then-not-plain_pc.new
+                w.borrow-apu_flush-then-not-plain_pc.new qp gt w.borrow-catch_up-then-not-plain_pc-3.new
+                w.borrow-cart_sync.new w.borrow-apu_flush.new gp ot w.borrow-catch_up-then-not-plain_pc.new
+                op a.out.old.want_video (qstop a.stop) wt hwt (λ j. lop j && not (np j))
+                w.catch_up-then-not-plain_pc.ensures.machine w.catch_up-then-not-plain_pc.ensures.hw
+                w.catch_up-then-not-plain_pc.ensures.video w.catch_up-then-not-plain_pc.ensures.sent
+                w.catch_up-then-not-plain_pc.ensures.powered w.cart_sync.ensures.value.0
+                w.cart_sync.ensures.value.1 w.cart_sync.ensures.value.2 w.cart_sync.ensures.powered
+                w.apu_flush.ensures.value.0 w.apu_flush.ensures.value.1 w.apu_flush.ensures.value.2
+                w.apu_flush.ensures.powered w.q-is w.gb-is w.out-is
+          | inr w ↦
+              let off : (leb a.stop.opcode 255 && not (plain_pc gt.cpu.pc)) ≡ false =
+                elim w.not-then-opcode-le255.branch [
+                  inl v ↦
+                    let big : leb a.stop.opcode 255 ≡ false = leb_not a.stop.opcode 255 v.if-opcode-le255.is in
+                    ap (λ b. b && not (plain_pc gt.cpu.pc)) big
+                | inr v ↦ and_not (leb a.stop.opcode 255) (plain_pc gt.cpu.pc)
+                    (sym v.plain_pc.ensures.value ∙ v.if-not-plain_pc.is)
+                ] in
+              pk_no qt qp gt gp ot op a.out.old.want_video (qstop a.stop) wt hwt off w.q-is w.gb-is
+                w.out-is
+          ] in
+        let (pk1, hwp, sp0, pp0, wp) = pk in
+        let sp : op.serial ≡ out.serial = sp0 ∙ st in
+        let h0 : Held = both (qall cq) (mgb cur) in
+        let hp : Held = both (qall qp) (mgb gp) in
+        let eh : headed port timing I.want I.stop h0 ≡ hp =
+          ap (λ (x : Held). before_peek port timing a.out.old.want_video (qstop a.stop) x) ev1 ∙ pk1 in
+        let ss : way.should_stop.result
+            ≡ should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+                a.gb.old.counters.frames (length a.out.old.serial) =
+          subst (λ n. way.should_stop.result
+              ≡ should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+                  a.gb.old.counters.frames n) (known.len-serial0.ensures.value)
+            (way.should_stop.ensures.machine hwp
+              ∙ ap (λ (l : List ℕ). should_stop timing apu_ops (mgb gp) (length l) (qstop a.stop)
+                  a.gb.old.counters.frames known.len-serial0.result) sp) in
+
+        let go : should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames (length a.out.old.serial) ≡ true =
+          sym ss ∙ way.if-should_stop.is in
+        let stop = rl_stop (18446744073709551615 - guard) (18446744073709551615 - next) I
+            out.serial h0 hp fuel eh go in
+        let ser : ao.serial ≡ out.serial = ap (λ (x : Output). x.serial) way.out-is ∙ sp in
+        (stop ∙ (λ j. record {
+            h = both (qall (sym way.q-is j)) (mgb (sym way.gb-is j));
+            serial = sym ser j;
+          }),
+          subst (λ (x : Gb). hardware x.cart.mbc) (sym way.gb-is) hwp,
+          ap (λ (x : Output). x.want_video) way.out-is ∙ wp)
+    | inr way ↦
+        let zz : 18446744073709551615 - guard ≡ zero = grind (way.loop-guard-test.is, le) in
+        (rl_zero (18446744073709551615 - guard) I out.serial (both (qall cq) (mgb cur)) zz
+          ∙ (λ j. record {
+              h = both (qall (sym way.q-is j)) (mgb (sym way.gb-is j));
+              serial = (sym way.out-is j).serial;
+            }),
+          subst (λ (x : Gb). hardware x.cart.mbc) (sym way.gb-is) hwc,
+          ap (λ (x : Output). x.want_video) way.out-is ∙ wv)
+    ] in
+  let (dn, hwa, wa) = done in
+  let et : settle port timing a.out.old.want_video (qall aq) (mgb ag)
+      ≡ both (qall a.q.new) (mgb a.gb.new) =
+    subst (λ x. settle port timing x (qall aq) (mgb ag) ≡ both (qall a.q.new) (mgb a.gb.new)) wa
+      (known.settle.ensures.machine hwa) in
+  let (yy, nn) = known.supported.ensures.value in
+  let quiet : a.out.old.want_audio ≡ false =
+    by_bool a.out.old.want_audio
+      (λ y. absurd (grind only (yy y, known.if-not-supported.is))) (λ n. n) in
+  let e = known.cycle.ensures in
+  let (eg, (hw1, es)) = whole_cycle (mgb a.gb.old) (mgb known.borrow-cycle-2.new)
+      a.out.old.serial known.borrow-cycle.new.serial a.input.buttons a.input.power
+      a.out.old.want_video a.gb.old.powered
+      hoff (e.machine hw) (e.dark hw) (e.sent hw) e.sent_dark in
+  let qr = known.borrow-resynced.new in
+  let c2 = known.borrow-cycle-2.new in
+  let o1 = known.borrow-cycle.new in
+  let rs = known.resynced.ensures.spec hw1 in
+  let fs = first_state I (λ x. x) (qall a.q.old) (qall qr) (mgb a.gb.old) (mgb c2) eg rs in
+  let quietrun = run_quiet I (λ x. x) a.out.old.want_audio (qall a.q.old) (mgb a.gb.old)
+      a.out.old.serial o1.serial (both (qall qr) (mgb c2)) (both (qall aq) (mgb ag))
+      (both (qall a.q.new) (mgb a.gb.new)) ao.serial quiet es fs (sym eq ∙ dn) et in
+  let all = quietrun ∙ (λ j. record {
+      h = both (qall a.q.new) (mgb a.gb.new); serial = sym known.settle.ensures.sent j;
+    }) in
+  (all, known.settle.ensures.hw hwa)
+
+pub run-returns-clause-picture {𝓁} : run-returns-clause-picture-goal {𝓁}
+run-returns-clause-picture known = λ hw hoff.
+  let a = known.args in
+  let cq = known.loop-guard.q in
+  let cur = known.loop-guard.gb in
+  let out = known.loop-guard.out in
+  let guard = known.loop-guard.guard in
+  let (le, f0, s0, wv, pw, qa, ww, au, pv, inv) = known.loop-guard.invariant in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  let (hwc, eq) = inv hw in
+  let aq = known.after-loop-guard.q in
+  let ag = known.after-loop-guard.gb in
+  let ao = known.after-loop-guard.out in
+  let done : (rl I (18446744073709551615 - guard) out.serial (both (qall cq) (mgb cur))
+        ≡ record { h = both (qall aq) (mgb ag); serial = ao.serial; })
+      × (hardware ag.cart.mbc) × (ao.want_video ≡ a.out.old.want_video)
+      × (rp I (18446744073709551615 - guard) out.serial (both (qall cq) (mgb cur)) (abs_video out.video) ≡ abs_video ao.video) =
+    elim known.after-loop-guard.branch [
+      inl way ↦
+        let next = way.wrapping_add-guard.result in
+        let fuel : 18446744073709551615 - guard ≡ suc (18446744073709551615 - next) =
+          let nx : next ≡ guard + 1 = way.wrapping_add-guard.ensures.exact
+            (grind (way.wrapping_add-guard.ensures.value, way.wrapping_add-guard.ensures.low_bits,
+              known.wide_words.address_space, way.loop-guard-test.is)) in
+          grind (nx, way.loop-guard-test.is) in
+        let qt = way.if-ticks-next_event.q in
+        let gt = way.if-ticks-next_event.gb in
+        let ot = way.if-ticks-next_event.out in
+        let qp = way.after-if-opcode-le255.q in
+        let gp = way.after-if-opcode-le255.gb in
+        let op = way.after-if-opcode-le255.out in
+        let ev : Moved (at_event port timing a.out.old.want_video) (both (qall cq) (mgb cur)) cur gt qt
+            out ot a.out.old.want_video =
+          elim way.if-ticks-next_event.branch [
+            inl w ↦ ev_yes cq w.borrow-catch_up-then-ticks-next_event.new qt cur
+              w.borrow-catch_up-then-ticks-next_event-2.new gt out w.borrow-catch_up.new ot
+              a.out.old.want_video wv hwc w.if-ticks-next_event.is w.catch_up.ensures.machine
+              w.catch_up.ensures.hw w.catch_up.ensures.video w.catch_up.ensures.sent
+              w.catch_up.ensures.powered w.q-is w.gb-is w.out-is
+          | inr w ↦ ev_no cq qt cur gt out ot a.out.old.want_video wv hwc w.if-ticks-next_event.is
+              w.q-is w.gb-is w.out-is
+          ] in
+        let (ev1, hwt, st, pt, wt) = ev in
+        let pk : Moved (before_peek port timing a.out.old.want_video (qstop a.stop))
+            (both (qall qt) (mgb gt)) gt gp qp ot op a.out.old.want_video =
+          elim way.after-if-opcode-le255.branch [
+            inl w ↦
+              let lop : leb a.stop.opcode 255 ≡ true = leb_of a.stop.opcode 255 w.if-opcode-le255.is in
+              let np : plain_pc gt.cpu.pc ≡ false =
+                sym w.plain_pc.ensures.value ∙ w.if-not-plain_pc.is in
+              pk_yes qt w.borrow-catch_up-then-not-plain_pc-2.new w.borrow-cart_sync-then-not-plain_pc.new
+                w.borrow-apu_flush-then-not-plain_pc.new qp gt w.borrow-catch_up-then-not-plain_pc-3.new
+                w.borrow-cart_sync.new w.borrow-apu_flush.new gp ot w.borrow-catch_up-then-not-plain_pc.new
+                op a.out.old.want_video (qstop a.stop) wt hwt (λ j. lop j && not (np j))
+                w.catch_up-then-not-plain_pc.ensures.machine w.catch_up-then-not-plain_pc.ensures.hw
+                w.catch_up-then-not-plain_pc.ensures.video w.catch_up-then-not-plain_pc.ensures.sent
+                w.catch_up-then-not-plain_pc.ensures.powered w.cart_sync.ensures.value.0
+                w.cart_sync.ensures.value.1 w.cart_sync.ensures.value.2 w.cart_sync.ensures.powered
+                w.apu_flush.ensures.value.0 w.apu_flush.ensures.value.1 w.apu_flush.ensures.value.2
+                w.apu_flush.ensures.powered w.q-is w.gb-is w.out-is
+          | inr w ↦
+              let off : (leb a.stop.opcode 255 && not (plain_pc gt.cpu.pc)) ≡ false =
+                elim w.not-then-opcode-le255.branch [
+                  inl v ↦
+                    let big : leb a.stop.opcode 255 ≡ false = leb_not a.stop.opcode 255 v.if-opcode-le255.is in
+                    ap (λ b. b && not (plain_pc gt.cpu.pc)) big
+                | inr v ↦ and_not (leb a.stop.opcode 255) (plain_pc gt.cpu.pc)
+                    (sym v.plain_pc.ensures.value ∙ v.if-not-plain_pc.is)
+                ] in
+              pk_no qt qp gt gp ot op a.out.old.want_video (qstop a.stop) wt hwt off w.q-is w.gb-is
+                w.out-is
+          ] in
+        let (pk1, hwp, sp0, pp0, wp) = pk in
+        let sp : op.serial ≡ out.serial = sp0 ∙ st in
+        let h0 : Held = both (qall cq) (mgb cur) in
+        let hp : Held = both (qall qp) (mgb gp) in
+        let eh : headed port timing I.want I.stop h0 ≡ hp =
+          ap (λ (x : Held). before_peek port timing a.out.old.want_video (qstop a.stop) x) ev1 ∙ pk1 in
+        let ss : way.should_stop.result
+            ≡ should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+                a.gb.old.counters.frames (length a.out.old.serial) =
+          subst (λ n. way.should_stop.result
+              ≡ should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+                  a.gb.old.counters.frames n) (known.len-serial0.ensures.value)
+            (way.should_stop.ensures.machine hwp
+              ∙ ap (λ (l : List ℕ). should_stop timing apu_ops (mgb gp) (length l) (qstop a.stop)
+                  a.gb.old.counters.frames known.len-serial0.result) sp) in
+
+        let go : should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames (length a.out.old.serial) ≡ true =
+          sym ss ∙ way.if-should_stop.is in
+        let v0p = abs_video out.video in
+        let evp : at_event_picture port timing mpic a.out.old.want_video (both (qall cq) (mgb cur)) v0p ≡ abs_video ot.video =
+          elim way.if-ticks-next_event.branch [
+            inl w ↦ evp_yes cq cur out ot a.out.old.want_video w.borrow-catch_up.new.video wv hwc
+              w.if-ticks-next_event.is w.catch_up.ensures.picture (ap (λ (x : Output). x.video) w.out-is)
+          | inr w ↦ evp_no cq cur out ot a.out.old.want_video w.if-ticks-next_event.is w.out-is
+          ] in
+        let pkp : before_peek_picture port timing mpic a.out.old.want_video (qstop a.stop) (both (qall qt) (mgb gt))
+            (abs_video ot.video) ≡ abs_video op.video =
+          elim way.after-if-opcode-le255.branch [
+            inl w ↦
+              let lop : leb a.stop.opcode 255 ≡ true = leb_of a.stop.opcode 255 w.if-opcode-le255.is in
+              let np : plain_pc gt.cpu.pc ≡ false =
+                sym w.plain_pc.ensures.value ∙ w.if-not-plain_pc.is in
+              pkp_yes qt gt ot w.borrow-catch_up-then-not-plain_pc.new op a.out.old.want_video (qstop a.stop) wt hwt
+                (λ j. lop j && not (np j)) w.catch_up-then-not-plain_pc.ensures.picture w.out-is
+          | inr w ↦
+              let off : (leb a.stop.opcode 255 && not (plain_pc gt.cpu.pc)) ≡ false =
+                elim w.not-then-opcode-le255.branch [
+                  inl v ↦
+                    let big : leb a.stop.opcode 255 ≡ false = leb_not a.stop.opcode 255 v.if-opcode-le255.is in
+                    ap (λ b. b && not (plain_pc gt.cpu.pc)) big
+                | inr v ↦ and_not (leb a.stop.opcode 255) (plain_pc gt.cpu.pc)
+                    (sym v.plain_pc.ensures.value ∙ v.if-not-plain_pc.is)
+                ] in
+              pkp_no qt gt ot op a.out.old.want_video (qstop a.stop) off w.out-is
+          ] in
+        let ep : headed_picture port timing mpic I.want I.stop h0 v0p ≡ abs_video op.video =
+          (λ j. before_peek_picture port timing mpic a.out.old.want_video (qstop a.stop) (ev1 j) (evp j)) ∙ pkp in
+        let stop = rl_stop (18446744073709551615 - guard) (18446744073709551615 - next) I
+            out.serial h0 hp fuel eh go in
+        let ser : ao.serial ≡ out.serial = ap (λ (x : Output). x.serial) way.out-is ∙ sp in
+        (stop ∙ (λ j. record {
+            h = both (qall (sym way.q-is j)) (mgb (sym way.gb-is j));
+            serial = sym ser j;
+          }),
+          subst (λ (x : Gb). hardware x.cart.mbc) (sym way.gb-is) hwp,
+          ap (λ (x : Output). x.want_video) way.out-is ∙ wp,
+          rp_stop (18446744073709551615 - guard) (18446744073709551615 - next) I out.serial h0 hp v0p (abs_video op.video) fuel eh ep go
+            ∙ ap (λ (x : Output). abs_video x.video) (sym way.out-is))
+    | inr way ↦
+        let zz : 18446744073709551615 - guard ≡ zero = grind (way.loop-guard-test.is, le) in
+        (rl_zero (18446744073709551615 - guard) I out.serial (both (qall cq) (mgb cur)) zz
+          ∙ (λ j. record {
+              h = both (qall (sym way.q-is j)) (mgb (sym way.gb-is j));
+              serial = (sym way.out-is j).serial;
+            }),
+          subst (λ (x : Gb). hardware x.cart.mbc) (sym way.gb-is) hwc,
+          ap (λ (x : Output). x.want_video) way.out-is ∙ wv,
+          rp_zero (18446744073709551615 - guard) I out.serial (both (qall cq) (mgb cur)) (abs_video out.video) zz
+            ∙ ap (λ (x : Output). abs_video x.video) (sym way.out-is))
+    ] in
+  let (dn, hwa, wa, dnp) = done in
+  let (yy, nn) = known.supported.ensures.value in
+  let quiet : a.out.old.want_audio ≡ false =
+    by_bool a.out.old.want_audio
+      (λ y. absurd (grind only (yy y, known.if-not-supported.is))) (λ n. n) in
+  let e = known.cycle.ensures in
+  let (eg, (hw1, es)) = whole_cycle (mgb a.gb.old) (mgb known.borrow-cycle-2.new)
+      a.out.old.serial known.borrow-cycle.new.serial a.input.buttons a.input.power
+      a.out.old.want_video a.gb.old.powered
+      hoff (e.machine hw) (e.dark hw) (e.sent hw) e.sent_dark in
+  let qr = known.borrow-resynced.new in
+  let c2 = known.borrow-cycle-2.new in
+  let o1 = known.borrow-cycle.new in
+  let rs = known.resynced.ensures.spec hw1 in
+  let fs = first_state I (λ x. x) (qall a.q.old) (qall qr) (mgb a.gb.old) (mgb c2) eg rs in
+  let one = cycle_pic (mgb a.gb.old) a.input.buttons a.input.power a.out.old.want_video a.gb.old.powered
+      a.out.old.video o1.video hoff (e.picture hw) e.picture_off in
+  let s1 = sent_after a.out.old.serial (cycle_video_sent port timing (λ x. x) (mgb a.gb.old) a.input.buttons a.input.power a.out.old.want_video) in
+  let f1 = sfirst port timing apu_ops (λ x. x) I (qall a.q.old) (mgb a.gb.old) in
+  let v1 = cycle_picture port timing apu_ops mpic (λ x. x) (mgb a.gb.old) a.input.buttons a.input.power a.out.old.want_video (abs_video a.out.old.video) in
+  let rlq : rl I 18446744073709551615 s1 f1 ≡ record { h = both (qall aq) (mgb ag); serial = ao.serial; } =
+    (λ j. rl I 18446744073709551615 (sym es j) (fs j)) ∙ sym eq ∙ dn in
+  let rpq : rp I 18446744073709551615 s1 f1 v1 ≡ abs_video ao.video =
+    (λ j. rp I 18446744073709551615 (sym es j) (fs j) (sym one j)) ∙ sym (pv hw) ∙ dnp in
+  let pset : abs_video a.out.new.video ≡ settle_picture port timing mpic a.out.old.want_video (qall aq) (mgb ag) (abs_video ao.video) =
+    subst (λ x. abs_video a.out.new.video ≡ settle_picture port timing mpic x (qall aq) (mgb ag) (abs_video ao.video)) wa
+      (known.settle.ensures.picture hwa) in
+  let whole : run_picture port timing apu_ops mpic (λ x. x) a.out.old.want_audio I (qall a.q.old) (mgb a.gb.old)
+      a.out.old.serial (abs_video a.out.old.video)
+      ≡ quick_whole_picture port timing apu_ops mpic (λ x. x) I (qall a.q.old) (mgb a.gb.old) a.out.old.serial (abs_video a.out.old.video) =
+    ap (λ b. cond b (slow_run_picture port timing apu_ops mpic (λ x. x) I (mgb a.gb.old) a.out.old.serial (abs_video a.out.old.video))
+        (quick_whole_picture port timing apu_ops mpic (λ x. x) I (qall a.q.old) (mgb a.gb.old) a.out.old.serial (abs_video a.out.old.video))) quiet in
+  let fin : quick_whole_picture port timing apu_ops mpic (λ x. x) I (qall a.q.old) (mgb a.gb.old) a.out.old.serial (abs_video a.out.old.video)
+      ≡ abs_video a.out.new.video =
+    (λ j. settle_picture port timing mpic a.out.old.want_video (rlq j).h.q (rlq j).h.gb (rpq j)) ∙ sym pset in
+  sym (whole ∙ fin)
+
+pub run-returns-then-not-supported-clause-picture {𝓁} : run-returns-then-not-supported-clause-picture-goal {𝓁}
+run-returns-then-not-supported-clause-picture known = λ hw hoff.
+  let a = known.args in
+  let (yy, nn) = known.supported.ensures.value in
+  let loud : a.out.old.want_audio ≡ true =
+    by_bool a.out.old.want_audio (λ y. y)
+      (λ n. absurd (grind only (nn n, known.if-not-supported.is))) in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  known.slow_run.ensures.picture hw hoff
+    ∙ sym (ap (λ (b : Bool). run_picture port timing apu_ops mpic (λ x. x) b I (qall a.q.old) (mgb a.gb.old)
+        a.out.old.serial (abs_video a.out.old.video)) loud)
+
+pub run-returns-clause-rise {𝓁} : run-returns-clause-rise-goal {𝓁}
+run-returns-clause-rise known = λ hw no on.
+  let a = known.args in
+  let cq = known.loop-guard.q in
+  let cur = known.loop-guard.gb in
+  let out = known.loop-guard.out in
+  let guard = known.loop-guard.guard in
+  let (le, f0, s0, wv, pw, qa, ww, au, pv, inv) = known.loop-guard.invariant in
+  let I : RunIn = record { buttons = a.input.buttons; power = a.input.power;
+    want = a.out.old.want_video; stop = qstop a.stop;
+    frame0 = a.gb.old.counters.frames; serial0 = length a.out.old.serial; } in
+  let (hwc, eq) = inv hw in
+  let aq = known.after-loop-guard.q in
+  let ag = known.after-loop-guard.gb in
+  let ao = known.after-loop-guard.out in
+  let done : (rl I (18446744073709551615 - guard) out.serial (both (qall cq) (mgb cur))
+        ≡ record { h = both (qall aq) (mgb ag); serial = ao.serial; })
+      × (hardware ag.cart.mbc) × (ao.want_video ≡ a.out.old.want_video) =
+    elim known.after-loop-guard.branch [
+      inl way ↦
+        let next = way.wrapping_add-guard.result in
+        let fuel : 18446744073709551615 - guard ≡ suc (18446744073709551615 - next) =
+          let nx : next ≡ guard + 1 = way.wrapping_add-guard.ensures.exact
+            (grind (way.wrapping_add-guard.ensures.value, way.wrapping_add-guard.ensures.low_bits,
+              known.wide_words.address_space, way.loop-guard-test.is)) in
+          grind (nx, way.loop-guard-test.is) in
+        let qt = way.if-ticks-next_event.q in
+        let gt = way.if-ticks-next_event.gb in
+        let ot = way.if-ticks-next_event.out in
+        let qp = way.after-if-opcode-le255.q in
+        let gp = way.after-if-opcode-le255.gb in
+        let op = way.after-if-opcode-le255.out in
+        let ev : Moved (at_event port timing a.out.old.want_video) (both (qall cq) (mgb cur)) cur gt qt
+            out ot a.out.old.want_video =
+          elim way.if-ticks-next_event.branch [
+            inl w ↦ ev_yes cq w.borrow-catch_up-then-ticks-next_event.new qt cur
+              w.borrow-catch_up-then-ticks-next_event-2.new gt out w.borrow-catch_up.new ot
+              a.out.old.want_video wv hwc w.if-ticks-next_event.is w.catch_up.ensures.machine
+              w.catch_up.ensures.hw w.catch_up.ensures.video w.catch_up.ensures.sent
+              w.catch_up.ensures.powered w.q-is w.gb-is w.out-is
+          | inr w ↦ ev_no cq qt cur gt out ot a.out.old.want_video wv hwc w.if-ticks-next_event.is
+              w.q-is w.gb-is w.out-is
+          ] in
+        let (ev1, hwt, st, pt, wt) = ev in
+        let pk : Moved (before_peek port timing a.out.old.want_video (qstop a.stop))
+            (both (qall qt) (mgb gt)) gt gp qp ot op a.out.old.want_video =
+          elim way.after-if-opcode-le255.branch [
+            inl w ↦
+              let lop : leb a.stop.opcode 255 ≡ true = leb_of a.stop.opcode 255 w.if-opcode-le255.is in
+              let np : plain_pc gt.cpu.pc ≡ false =
+                sym w.plain_pc.ensures.value ∙ w.if-not-plain_pc.is in
+              pk_yes qt w.borrow-catch_up-then-not-plain_pc-2.new w.borrow-cart_sync-then-not-plain_pc.new
+                w.borrow-apu_flush-then-not-plain_pc.new qp gt w.borrow-catch_up-then-not-plain_pc-3.new
+                w.borrow-cart_sync.new w.borrow-apu_flush.new gp ot w.borrow-catch_up-then-not-plain_pc.new
+                op a.out.old.want_video (qstop a.stop) wt hwt (λ j. lop j && not (np j))
+                w.catch_up-then-not-plain_pc.ensures.machine w.catch_up-then-not-plain_pc.ensures.hw
+                w.catch_up-then-not-plain_pc.ensures.video w.catch_up-then-not-plain_pc.ensures.sent
+                w.catch_up-then-not-plain_pc.ensures.powered w.cart_sync.ensures.value.0
+                w.cart_sync.ensures.value.1 w.cart_sync.ensures.value.2 w.cart_sync.ensures.powered
+                w.apu_flush.ensures.value.0 w.apu_flush.ensures.value.1 w.apu_flush.ensures.value.2
+                w.apu_flush.ensures.powered w.q-is w.gb-is w.out-is
+          | inr w ↦
+              let off : (leb a.stop.opcode 255 && not (plain_pc gt.cpu.pc)) ≡ false =
+                elim w.not-then-opcode-le255.branch [
+                  inl v ↦
+                    let big : leb a.stop.opcode 255 ≡ false = leb_not a.stop.opcode 255 v.if-opcode-le255.is in
+                    ap (λ b. b && not (plain_pc gt.cpu.pc)) big
+                | inr v ↦ and_not (leb a.stop.opcode 255) (plain_pc gt.cpu.pc)
+                    (sym v.plain_pc.ensures.value ∙ v.if-not-plain_pc.is)
+                ] in
+              pk_no qt qp gt gp ot op a.out.old.want_video (qstop a.stop) wt hwt off w.q-is w.gb-is
+                w.out-is
+          ] in
+        let (pk1, hwp, sp0, pp0, wp) = pk in
+        let sp : op.serial ≡ out.serial = sp0 ∙ st in
+        let h0 : Held = both (qall cq) (mgb cur) in
+        let hp : Held = both (qall qp) (mgb gp) in
+        let eh : headed port timing I.want I.stop h0 ≡ hp =
+          ap (λ (x : Held). before_peek port timing a.out.old.want_video (qstop a.stop) x) ev1 ∙ pk1 in
+        let ss : way.should_stop.result
+            ≡ should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+                a.gb.old.counters.frames (length a.out.old.serial) =
+          subst (λ n. way.should_stop.result
+              ≡ should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+                  a.gb.old.counters.frames n) (known.len-serial0.ensures.value)
+            (way.should_stop.ensures.machine hwp
+              ∙ ap (λ (l : List ℕ). should_stop timing apu_ops (mgb gp) (length l) (qstop a.stop)
+                  a.gb.old.counters.frames known.len-serial0.result) sp) in
+
+        let go : should_stop timing apu_ops (mgb gp) (length out.serial) (qstop a.stop)
+            a.gb.old.counters.frames (length a.out.old.serial) ≡ true =
+          sym ss ∙ way.if-should_stop.is in
+        let stop = rl_stop (18446744073709551615 - guard) (18446744073709551615 - next) I
+            out.serial h0 hp fuel eh go in
+        let ser : ao.serial ≡ out.serial = ap (λ (x : Output). x.serial) way.out-is ∙ sp in
+        (stop ∙ (λ j. record {
+            h = both (qall (sym way.q-is j)) (mgb (sym way.gb-is j));
+            serial = sym ser j;
+          }),
+          subst (λ (x : Gb). hardware x.cart.mbc) (sym way.gb-is) hwp,
+          ap (λ (x : Output). x.want_video) way.out-is ∙ wp)
+    | inr way ↦
+        let zz : 18446744073709551615 - guard ≡ zero = grind (way.loop-guard-test.is, le) in
+        (rl_zero (18446744073709551615 - guard) I out.serial (both (qall cq) (mgb cur)) zz
+          ∙ (λ j. record {
+              h = both (qall (sym way.q-is j)) (mgb (sym way.gb-is j));
+              serial = (sym way.out-is j).serial;
+            }),
+          subst (λ (x : Gb). hardware x.cart.mbc) (sym way.gb-is) hwc,
+          ap (λ (x : Output). x.want_video) way.out-is ∙ wv)
+    ] in
+  let (dn, hwa, wa) = done in
+  let et : settle port timing a.out.old.want_video (qall aq) (mgb ag)
+      ≡ both (qall a.q.new) (mgb a.gb.new) =
+    subst (λ x. settle port timing x (qall aq) (mgb ag) ≡ both (qall a.q.new) (mgb a.gb.new)) wa
+      (known.settle.ensures.machine hwa) in
+  let (yy, nn) = known.supported.ensures.value in
+  let quiet : a.out.old.want_audio ≡ false =
+    by_bool a.out.old.want_audio
+      (λ y. absurd (grind only (yy y, known.if-not-supported.is))) (λ n. n) in
+  let (p, ac, eg, hw1, es) = known.cycle.ensures.rise_sent hw no on in
+  let qr = known.borrow-resynced.new in
+  let c2 = known.borrow-cycle-2.new in
+  let o1 = known.borrow-cycle.new in
+  let rs = known.resynced.ensures.spec hw1 in
+  let fs = first_state I (λ g. power_up g p ac) (qall a.q.old) (qall qr) (mgb a.gb.old) (mgb c2) eg rs in
+  let quietrun = run_quiet I (λ g. power_up g p ac) a.out.old.want_audio (qall a.q.old) (mgb a.gb.old)
+      a.out.old.serial o1.serial (both (qall qr) (mgb c2)) (both (qall aq) (mgb ag))
+      (both (qall a.q.new) (mgb a.gb.new)) ao.serial quiet es fs (sym eq ∙ dn) et in
+  let all = quietrun ∙ (λ j. record {
+      h = both (qall a.q.new) (mgb a.gb.new); serial = sym known.settle.ensures.sent j;
+    }) in
+  (p, ac, all, known.settle.ensures.hw hwa)
+
+pub run-returns-clause-video {𝓁} : run-returns-clause-video-goal {𝓁}
+run-returns-clause-video known =
+  let a = known.args in
+  let out = known.loop-guard.out in
+  let (le, f0, s0, wv, pw, qa, ww, au, pv, inv) = known.loop-guard.invariant in
+  let wa : known.after-loop-guard.out.want_video ≡ a.out.old.want_video =
+    elim known.after-loop-guard.branch [
+      inl way ↦
+        let wt0 : way.if-ticks-next_event.out.want_video ≡ out.want_video =
+          elim way.if-ticks-next_event.branch [
+            inl w ↦ ap (λ (x : Output). x.want_video) w.out-is ∙ w.catch_up.ensures.video
+          | inr w ↦ ap (λ (x : Output). x.want_video) w.out-is
+          ] in
+        let wp0 : way.after-if-opcode-le255.out.want_video ≡ out.want_video =
+          elim way.after-if-opcode-le255.branch [
+            inl w ↦ ap (λ (x : Output). x.want_video) w.out-is
+              ∙ w.catch_up-then-not-plain_pc.ensures.video ∙ wt0
+          | inr w ↦ ap (λ (x : Output). x.want_video) w.out-is ∙ wt0
+          ] in
+        ap (λ (x : Output). x.want_video) way.out-is ∙ wp0 ∙ wv
+    | inr way ↦ ap (λ (x : Output). x.want_video) way.out-is ∙ wv
+    ] in
+  known.settle.ensures.video ∙ wa

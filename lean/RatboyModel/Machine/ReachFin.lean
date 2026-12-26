@@ -444,7 +444,7 @@ theorem fin_cycle (g : Gb Ppu.Unit A) (i : Input) (h : FinOk i g) : FinOk i (Mac
 /-- **After the first cycle from power-on** (`fin_first`). -/
 theorem fin_first (cart : Cart.Cart) (boot : ByteArray) (init : InitData) (config : PowerOn)
     (i : Input) : FinOk i (Machine.cycle (Machine.power_on cart boot init config : Gb Ppu.Unit A) i).1 :=
-  fun hi => fin_cycle_start _ i (fun _ => fresh_start cart (prepare_boot boot) init config {}) hi
+  fun hi => fin_cycle_start _ i (fun _ => fresh_start cart (prepare_boot boot config) init config {}) hi
 
 /-- The same from power-on with another display unit that still has no HBlank DMA request: a
 headless console (`set_render false`). -/
@@ -455,7 +455,7 @@ theorem fin_first_with (cart : Cart.Cart) (boot : ByteArray) (init : InitData) (
     FinOk i (Machine.cycle { (Machine.power_on cart boot init config : Gb Ppu.Unit A) with ppu := p } i).1 := by
   refine fun hi => fin_cycle_start _ i (fun _ => ?_) hi
   have s : Start (Machine.power_on cart boot init config : Gb Ppu.Unit A) :=
-    fresh_start cart (prepare_boot boot) init config {}
+    fresh_start cart (prepare_boot boot config) init config {}
   rcases s with s | ⟨a, b, c, d, e⟩
   · exact .inl s
   · exact .inr ⟨a, b, c, d, hp.trans e⟩

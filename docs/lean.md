@@ -5,6 +5,28 @@ speedrun routes. It mirrors ratnes (`docs/lean.md` there) in shape: a Lake proje
 `leanprover/lean4:v4.24.0`, Lean core only (no Mathlib, no packages), an executable differential
 checker, and an axiom audit printed by `lake build`.
 
+## What v0.1.0 proves
+
+Axioms: `propext` and `Quot.sound` only; no `sorry`. A run below is a list of inputs (buttons and the power
+line), starting at `Gb::power_on`; the bounds are on the clock (about 2^56 M-cycles).
+
+- **The fast engine is the reference.** `quick::run` returns what `slow_run` (`Gb::cycle` repeated) returns,
+  from power-on, with rendering on or off, for every cartridge, boot ROM, input and stop condition with
+  `stop.ticks ≤ 2^58` (`QuickUnit.quick_eq_cycle`).
+- **The whole machine: code = specification = model.** The Rattle contracts of `crates/gb` and the chip
+  crates prove `Gb::cycle` equal to the exported specification; Lean proves the model `Machine.run` equal to
+  the same specification over whole runs, for a drawing console (`run_link_from_power_on`) and a headless
+  one (`run_link_headless`, `HeadlessSpec.run_link_video`).
+- **The `crates/quick` code that runs** is linked to its model (`LinkRunUnit.run_power_on`): console and
+  serial output; the picture, when wanted (`run_picture_power_on`); the audio samples, one per powered
+  M-cycle of the reference run (`slow_audio_power_on`).
+- **The picture** of a drawing console is carried through the machine-level theorem
+  (`Video.run_video_from_power_on`). A headless run claims no picture.
+- **Totality.** Every crate under `crates/` is `#![total]`: no panic, overflow abort or endless loop.
+
+Not claimed: the front-end program (`src/`: files, movies, dumps, PNG), loading a save state, and that the
+model is the hardware (that rests on the test ROM suites and differential tests).
+
 ## Status
 
 | Part | State |
@@ -17,7 +39,7 @@ checker, and an axiom audit printed by `lake build`.
 | OAM DMA, HDMA/GDMA, HALT, STOP and speed switch, the M-cycle order (`Gb/{Dma,Hdma,Speed,Clock}*.lean`) | written; agrees with `crates/gb` after every M-cycle on 3,000 programs (4.46 M M-cycles); theorems below ("DMA and the CPU pauses") |
 | Display unit, timing core and pixel FIFO (`RatboyModel/Ppu/`) | written; agrees with `crates/ppu` on 3,000 random operation streams and 15 test-ROM traces (about 280,000 trace lines, the whole saved state and the picture compared on each); theorems in "Display unit"; formal link in progress ("PPU link conventions") |
 | The whole machine (`Machine*.lean`): one `cycle` composed of all the parts | written; determinism, hard reset, save survival, key soundness, frame structure ("The whole machine"); whole-machine differential test: the whole 10,540-frame game movie and 21 test ROMs × 60 frames agree with `ratboy run --reference --dump` on every dump field ("The whole machine") |
-| Tie to the Rattle code | Two-sided (the Rattle contracts and the model both against one exported specification): **CPU, cartridge, timer and sound unit** ("The formal link", "Sound unit"); interrupt flags and the leaves of `crates/gb`; parts of the PPU (`Ppu/Link*.lean`: LY counter, interrupt events, palettes, LCD, sprites, OAM bug, pixel pipeline, renderer, state bytes, port methods) and of `crates/quick` (`Quick/`: timer, block, `behind`, `lib.rt` helpers). Model side only: **the whole machine**, `Machine.run` = the specification's cycle, power-up included (`Machine.Link.run_link`, "The formal link for `crates/gb`"); the Rattle M-cycle (`clock.rt`) and `Gb::cycle` carry `ensures machine` against the same specification (hand proofs in `crates/gb/proofs/{Machine,MCycle,Top}.antt`), the M-cycle where power comes back included. The PPU and APU enter the specification as operation dictionaries; the real PPU and APU are plugged in on the Lean side, for a whole drawing run from power-on with no open hypothesis but the clock's range (`Machine.Link.Real.run_link_from_power_on`). The rest of `crates/` is related by testing |
+| Tie to the Rattle code | Two-sided (the Rattle contracts and the model both against one exported specification): **CPU, cartridge, timer and sound unit** ("The formal link", "Sound unit"); interrupt flags and the leaves of `crates/gb`; parts of the PPU (`Ppu/Link*.lean`: LY counter, interrupt events, palettes, LCD, sprites, OAM bug, pixel pipeline, renderer, state bytes, port methods) and of `crates/quick` (`Quick/`: timer, block, `behind`, `lib.rt` helpers). Model side only: **the whole machine**, `Machine.run` = the specification's cycle, power-up included (`Machine.Link.run_link`, "The formal link for `crates/gb`"); the Rattle M-cycle (`clock.rt`) and `Gb::cycle` carry `ensures machine` against the same specification (hand proofs in `crates/gb/proofs/{Machine,MCycle,Top}.antt`), the M-cycle where power comes back included. The PPU and APU enter the specification as operation dictionaries; the real PPU and APU are plugged in on the Lean side, for a whole drawing run from power-on with no open hypothesis but the clock's range (`Machine.Link.Real.run_link_from_power_on`). The rest of `crates/` is related by testing. The picture is carried through the machine-level theorem too, for a console that asks for it (`Machine.Link.Video.run_video_from_power_on`), and through `crates/quick` (`LinkRunUnit.run_picture_power_on`) |
 
 A theorem proved here is a theorem about the Lean definitions. For the CPU it is also a theorem about
 the emulator's code ("The formal link"); for the other components it is not, yet.
@@ -87,7 +109,7 @@ The power theorems above are about the cartridge; the console's are in "Console"
 | `Gb/Console.lean` | `gb/lib.rt` (`Gb`, `PowerOn`, `Input`), the data of `dma.rt`, `hdma.rt`, `serial.rt`, `joypad.rt`, `init.rt` | the PPU and APU: type parameters with the operations the glue calls (`PpuPort`, `ApuPort`) |
 | `Gb/Bus.lean` | `gb/bus.rt`: decode, WRAM banks (SVBK), HRAM, compatibility-mode gating, the CGB-C $FEA0 RAM, FF50 | the DMA conflict paths and the HDMA/DMA register writes are `BusHooks` |
 | `Gb/Serial.lean`, `Gb/Joypad.lean` | `gb/serial.rt`, `gb/joypad.rt` | |
-| `Gb/Power.lean` | `gb/power.rt`, `Gb::cycle`, `hard_reset`, `power_on` | the dead AGB branches; `cycle` takes the powered M-cycle as a parameter |
+| `Gb/Power.lean` | `gb/power.rt` (the Game Boy Advance family's boot hand-over included: `prepare_boot`'s boot ROM edit, `post_boot_regs`' `inc b`, `agb_t`, the stack byte), `Gb::cycle`, `hard_reset`, `power_on` | `cycle` takes the powered M-cycle as a parameter |
 
 Theorems (axioms `propext`, `Quot.sound`; audit `RatboyCheck/AxiomsConsole.lean`):
 
@@ -312,6 +334,7 @@ Theorems (axioms `propext`, `Quot.sound`; audit `RatboyCheck/AxiomsApu.lean`):
 | `Length.until_toInt`, `Gsr.length_ch2`/`3`/`4` | a counter expires at its `count`-th multiple of $2000; with no write the channel is on after `n` steps iff it was and `n` is less than that distance |
 | `Gsr.sequencer_period` | `cc` is back after $10000 dots and not before |
 | `Apu.load_save`, `key_inj` | `load_state` of `save_state` gives the unit and offset back; equal keys, equal units |
+| `Gsr.agb_wave_read`, `agb_wave_write` (with `agb_wave_index`) | on the Game Boy Advance family (`agb`), while channel 3 plays, $FF30-$FF3F read $FF and writes change nothing |
 
 ### Formal link
 
@@ -458,6 +481,12 @@ function of `gb/timer.rt` has the matching `ensures` (audit: `RatboyCheck/Axioms
 
 One proof is computed: `not16` (`~~~x` on `UInt16`) checks all 65,536 values in the kernel, because
 core's lemmas about complement use `Classical.choice`. It adds some 25 seconds to the build.
+
+The Game Boy Advance family's TAC write (`agb_tac_tick`, docs/semantics-gb.md) is part of the same
+chain: `write_tac_abs` holds for both values of `agb`, and `agb_tick_abs` links the tick condition.
+The console passes `PowerOn::is_agb` (`GbIrq.written_timer`'s `agb`, `GbBusMachine.timer_written`),
+so every console theorem covers both consoles. Likewise `$FEA0-$FEFF` (`GbBusMachine.read_unusable`,
+`write_unusable`, `GbDmaMachine.oam_put`; `LinkBus.unusable_echo_eq`) and the sound unit's `agb`.
 
 ### The chain for IE and IF
 
@@ -771,15 +800,18 @@ For every PPU and APU (the chips are type parameters), unless an assumption is s
 `ratboy-machine` (`RatboyMachineMain.lean`, `RatboyCheck/MachineDump.lean`) is `ratboy run
 --reference --dump` on `Console`: same options (`--boot`, `--model`, `--poweron`, `--movie`,
 `--ticks/--frames/--cycles`, `--dump-every`, `--headless`), same sampling rule and the same dump
-lines. `tests/test_lean_machine.py` runs both on a sample of test ROMs (blargg, mooneye, Gambatte;
-`RATBOY_LEAN_MACHINE_ALL=1` for more) and on a prefix of the game movie, and requires the two dumps
-equal byte for byte. Results against the current code: the whole game movie (10,540 frames, boot
-ROM, r717 power-on data, a power cycle; 35 minutes of compiled Lean): all 10,541 lines identical,
-frame hashes included. 21 test ROMs × 60 frames, with and without the picture: every line
-identical (the last difference, $FF77 PCM34 on blargg `06-ld r,r`, went with the sound model's
-catch-up to a `crates/apu` change). Earlier differences found
+lines. The runner follows `src/main.rt` on a power cycle too: the last completed frame goes to all
+0 and the carried frame buffer to the blank colour. `tests/test_lean_machine.py` runs both on a
+sample of test ROMs (blargg, mooneye, Gambatte; `RATBOY_LEAN_MACHINE_ALL=1` for more), on a
+synthetic movie with power cycles (with pictures) and on a prefix of the game movie (headless), and
+requires the two dumps equal byte for byte. Results against the current code: the whole game movie
+(10,540 frames, boot ROM, r717 power-on data, a power cycle), with pictures, as `--model cgb` and
+as `--model agb`: all 10,541 lines identical, frame hashes included. 21 test ROMs × 60 frames, with
+and without the picture: every line identical (the last difference, $FF77 PCM34 on blargg
+`06-ld r,r`, went with the sound model's catch-up to a `crates/apu` change). Earlier differences found
 by this test and fixed: blit's painting of LCD-off and held frames (`DmaPpu.paint`), the picture
-surviving a power cycle (`PpuPort.carry_output`):
+surviving a power cycle (`PpuPort.carry_output`), and the runner keeping the old picture after
+a power cycle:
 
 ```sh
 RATBOY_OUT=<name> bash tools/build.sh dev
@@ -851,6 +883,48 @@ on everything but the display unit's render switch and pixel pipeline (`coreView
 are those of the drawing console; the hypothesis is the same `room`. No state outside the picture
 depends on `render`. In the model a power cycle turns rendering on again; the emulator applies the
 host's `want_video` at the start of every powered M-cycle (`clock.rt` `render_switch`). 
+**The picture** (`Machine/VideoNat.lean`, `VideoPair.lean`, `LinkVideo.lean`, `RunVideo.lean`, namespace
+`Ratboy.Machine.Link.Video`). `crates/gb`'s specification gives the picture an M-cycle leaves in `Output::video`
+(`GbCycle.cycle_picture` and one `_picture` function per console function, with the picture operations
+`GbMachineAbs.picture`; Lean twin `picS`). In Lean the display state is paired with its picture: `pairPort port pic w`
+and `pairCore core pic` run the console's own functions on `P × V`, the dot and the catch-up drawing and `paint`
+filling when `w` (`want_video`) asks. `VideoPair.lean` proves, for every function that draws, that the run on the paired
+states is the run on the states with `X_picture` beside it (`pair_cycle_video`); the functions that do not draw commute
+with the pairing by `VideoNat.lean` (generated by a variant of `tools/lean/chipnat.py`: naturality with display
+operations agreeing on everything but `paint`, `dot` and `sync_ahead`). `LinkVideo.lean` walks `LinkPpuReal.lean`'s
+simulation again on the paired states (`toPpuV u = (toPpu u, absVideo u.video)`): `cycle_link_video`. Then:
+
+```lean
+theorem run_video_from_power_on (cart boot init config) (inputs : List Input)
+    (room : Reach.BOOT + 16 * inputs.length + 40 < ROOM) :
+    absVideo (Machine.run (Gb.power_on cart boot init config) inputs).ppu.video =
+      (inputs.foldl (fun m i => ((Machine.cycle m.1 i).1,
+          GbCycle.cycle portS coreS apuRustOps (upS (pressed m.1 i)) m.2.1 i.buttons.toNat i.power,
+          GbCycle.cycle_picture portS coreS apuRustOps picS (upS (pressed m.1 i)) m.2.1
+            i.buttons.toNat i.power true m.2.2))
+        (power_on, absGS power_on, absVideo power_on.ppu.video)).2.2
+```
+
+The model is the console that asks for the picture (`want_video = true`: the model has no switch, and its `blit`
+always paints). Per step: `run_step_video`; parts of an M-cycle (for the quick engine): `body_picture_eq`,
+`m_cycle_picture_eq`, `m_cycle_hdma_picture_eq`. Headless (`want_video = false`): the model's picture is not
+claimed; `RenderFree.run_link_headless` and `HeadlessSpec` cover everything else, and what `crates/gb` leaves in
+`Output::video` then is `cycle_picture … false` (the Rattle clause of `Gb::cycle`: no fill at frame boundaries).
+
+**Headless links** (`Output.want_video = false`; axioms `propext`, `Quot.sound`). `Real.Inv`'s
+`render = true` is needed only for `PortAgrees.render` (the model's dictionary `portOf` reads the
+switch as on, `portS` reads `p.render`); every PPU link holds at either setting, and no console
+specification reads `GbPpuPort.render` except `GbCycle.rendered`, `switched` and `cycle_video`.
+
+| File | Contents |
+|---|---|
+| `Machine/RenderNat.lean` | generated by `tools/lean/rendernat.py` (run after `chipnat.py`): the naturality of `ChipNat.lean` without `PortAgrees.render` |
+| `Machine/RenderIrr.lean` | reading the switch any other way gives the same result (`m_cycle_irr`, `cycle_irr`, `cycle_sent_irr`) |
+| `Machine/LinkPpuAny.lean` | `LinkPpuReal` with an invariant without `render`; `Any.cycle_link_any` is `cycle_link_real`'s statement at either setting (to be merged with `LinkPpuReal` in a cleanup) |
+| `Machine/RenderKeep.lean` | `Reach.machine_cycle_render`: a cycle in which the power does not come back keeps the switch |
+| `Machine/HeadlessSpec.lean` | `cycle_video_same`, `cycle_video_sent_same`: the spec's `cycle_video` with any `want` agrees with `cycle` on `RenderFree.coreView`, serial byte included; `run_link_video`: the spec's run with `cycle_video .. want` is the model's run from `RenderFree.headless r`, on `coreView`, power cycles included; `absGS_set_render`, `first_cycle_video` |
+| `Quick/LinkStepAny.lean`, `Quick/LinkSentAny.lean` | `behind_cycle_link_any`, `behind_sent_link_any`, `whole_sent_link_any`, `cycle_video_any` |
+
 `run_link_real` is the same from any state satisfying `Run`
 (`Reach.Inv`, `SerialBound`, `ReachRun.RunInv`, `Real.Inv`); `run_step` shows one cycle keeps it.
 `RunInv` (`ReachRun.lean`, kept by `ReachCycle.lean`) is the machine invariant behind `Ready`, what
@@ -982,6 +1056,27 @@ render switch set to `r`, the run agrees with the specification's on everything 
 and the pixel pipeline, and its outputs equal the drawing console's), for every input sequence the
 display clock has room for (`Reach.BOOT + 16 · inputs.length + 40 < ROOM`). `QuickUnit.start` is
 `headless r`, so `quick::run` = `slow_run` covers both settings too.
+
+**The code that runs.** `Quick/LinkRun.lean` proves the specifications of `lib.rt`'s `quick_run`,
+`step`, `run` and `slow_run` (`crates/quick/specs/QuickRun.antt`, which the Rattle contracts prove
+equal to the code) equal to the loop model; `LinkRunUnit.run_power_on` composes it with
+`QuickUnit.quick_eq_cycle`: from power-on, `run` (quick or with sound) returns exactly the reference
+run's console and serial output, at either picture setting (`start chunk ..`); a cartridge the
+loader accepts, `stop.ticks ≤ 2^58`.
+
+**The picture.** `crates/quick`'s contracts state `Output::video` too (`ensures picture` on `behind.rt`'s
+`after_dot`, `ppu_dots`, `sync` and `lib.rt`'s `catch_up`, `settle`, `behind_cycle` and its parts, `step`, `run`,
+`slow_run`; `rise_picture` for a power-up inside a run, with the same chips as the state), against `*_picture`
+functions in `specs/QuickSync.antt`, `QuickStep.antt`, `QuickRun.antt` built on `crates/gb`'s. The engine's lazy
+drawing (`ppu_dots` moves the clock and draws at the next dot) is stated as it runs, skip then one dot
+(`QuickSync.stepped_picture`); that this equals the dots one at a time is `Ppu/FifoSplit.catch_up_pipe_lazy`
+(through `Ppu/QuickBulk`, `GoodBulk`), so `QuickUnit.quick_eq_cycle` already equates the display unit's picture.
+Lean: `Quick/LinkPicture.lean`, `LinkPicture2.lean`, `LinkRunPicture.lean`, `LinkRunUnitPicture.lean`:
+`run_picture_power_on` (and `_new` for every image `Cart::new` accepts): from `Gb::power_on` with the picture
+wanted, with or without sound, the specification of `run`'s picture is the display unit's picture at the end of
+the reference run (`Final.slow_run_model`), whose picture `Machine.Link.Video.run_video_from_power_on` states as
+`GbCycle.cycle_picture`. Same hypotheses (`stop.ticks ≤ 2^58`, the ROM size `Cart::new` gives); axioms `propext`,
+`Quot.sound` (`RatboyCheck/AxiomsQuick.lean`). Headless (`want_video = false`) claims no picture.
 
 ### The simulation relation
 
@@ -1164,14 +1259,5 @@ A difference the proofs found: `sync` owed the APU dots in STOP mode, when `dot`
   assembled, and quick = cycle holds for the concrete display and sound units from power-on (picture
   on or off) and from any `SaneU` start state, with no hypothesis left.
 - **Open:**
-  3. The formal link of crates/quick to its Lean model. The plan is approved: AnTT specs, `ensures`,
-     export, and Link files (`LinkBlock*.lean`, `BehindLink.lean`, `LinkLib.lean`).
-
-     `lib.rt`: specifications `specs/QuickLib.antt` and `QuickLibStep.antt`, model = specification
-     in `Quick/LinkLib.lean` (audit `RatboyCheck/AxiomsQuickLib.lean`, `propext` and `Quot.sound`).
-     Linked: `plain_pc`, `m_ticks`, `cycles_to`, `runnable`, `leave_halt`, `hdma_on`, `plain`,
-     `plain_but_dma`, `skip_halt`, `skip_stall`, `complete` and `halted_cycle` (except HALT's check
-     M-cycle), `ly_now`, `ppu_cc_now`, `touches_apu`, `wram_at`, `vram_until`, `remap`,
-     `if_exact`; `near_oam` has its contract but no Lean theorem. Not linked: `quick_cycle`,
-     `dma_cycle`, `behind_cycle`, `step`, `quick_run`, `run`, `should_stop`, `at_stop_pc`,
-     `resynced`, `catch_up`, `settle`.
+  3. The formal link of crates/quick to its Lean model is done, picture included ("The code
+     that runs" above; `LinkBlock*.lean`, `BehindLink.lean`, `LinkLib.lean`, `LinkRun*.lean`).
