@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Machine.MachineLink
 /-! The functions of `clock.rt` that `Gb::cycle` runs: the model's (`Gb/ClockTick.lean`,
 `Gb/Clock.lean`) are the specifications of `GbClock.antt` through `absG`. -/
@@ -10,27 +11,6 @@ open Ratboy.Gb RatboyModel.Spec
 variable {P A : Type}
 
 /-! ## Numbers -/
-
-private theorem beq_u8 (x y : UInt8) : (x == y) = Nat.beq x.toNat y.toNat := by
-  cases h : Nat.beq x.toNat y.toNat with
-  | true =>
-    have e : x = y := UInt8.toNat_inj.mp (Nat.eq_of_beq_eq_true h)
-    rw [e]; exact decide_eq_true rfl
-  | false =>
-    refine decide_eq_false (fun e => ?_)
-    rw [e] at h
-    have r : Nat.beq y.toNat y.toNat = true := Nat.beq_eq ▸ rfl
-    rw [r] at h; exact Bool.noConfusion h
-
-private theorem pos32 (x : UInt32) : decide (x > 0) = !Nat.beq x.toNat 0 := by
-  cases h : Nat.beq x.toNat 0 with
-  | true =>
-    have e : x = 0 := UInt32.toNat_inj.mp (Nat.eq_of_beq_eq_true h)
-    rw [e]; rfl
-  | false =>
-    refine decide_eq_true (UInt32.lt_iff_toNat_lt.mpr ?_)
-    have : x.toNat ≠ 0 := fun e => by rw [e] at h; exact absurd h (by decide)
-    exact Nat.pos_of_ne_zero this
 
 private theorem add64 (x : UInt64) : (x + 1).toNat = GbClock.wrap64 (x.toNat + 1) := by
   rw [UInt64.toNat_add]; rfl
@@ -146,7 +126,7 @@ private theorem halt_checking_link (gb : Gb P A) :
     Clock.halt_checking gb.cpu = GbClock.halt_checking (absG gb) := by
   unfold Clock.halt_checking GbClock.halt_checking
   dsimp only
-  rw [beq_u8, beq_u8]
+  rw [Ratboy.beq8, Ratboy.beq8]
   have p : (absG gb).cpu.phase = Cpu.absPhase gb.cpu.phase := rfl
   rw [p]
   cases gb.cpu.phase <;> rfl
@@ -160,7 +140,7 @@ theorem halt_prefetch_link (gb : Gb P A) :
       !Nat.beq (Nat.land (Nat.land (absG gb).ie
         (Nat.lor (absG gb).iflag (absG gb).ppu_irq_hold)) 31) 0 := by
     show (!(gb.ie &&& (gb.iflag ||| gb.ppu_irq_hold) &&& 0x1F == 0)) = _
-    rw [beq_u8, UInt8.toNat_and, UInt8.toNat_and, UInt8.toNat_or]
+    rw [Ratboy.beq8, UInt8.toNat_and, UInt8.toNat_and, UInt8.toNat_or]
     rfl
   rw [e]
 
@@ -260,7 +240,7 @@ private theorem early_wake_link [ClockApu A] (g : Gb P A) :
       rw [this] at w; exact Bool.noConfusion w
   have z : (g.ie &&& g.iflag &&& 0x1F == 0) =
       Nat.beq (GbIrq.pending (absG g).ie (absG g).iflag) 0 := by
-    rw [beq_u8, pe]; rfl
+    rw [Ratboy.beq8, pe]; rfl
   have key : ∀ b c : Bool,
       absG (if b = true then g
         else if c = true then
@@ -391,7 +371,7 @@ private theorem dot_on_even_link (g : Gb P A) :
       · rfl
       · exact dot_link g
   have c : (g.tick_phase &&& 1 == 0) = Nat.beq (Nat.land g.tick_phase.toNat 1) 0 := by
-    rw [beq_u8, UInt8.toNat_and]; rfl
+    rw [Ratboy.beq8, UInt8.toNat_and]; rfl
   unfold m_dot_on_even
   rw [c]
   exact key _
@@ -408,7 +388,7 @@ private theorem crystal_link (g : Gb P A) : absG (m_crystal g) = GbClock.crystal
       · show _ = { absG g with cart := CartBoard.cart_tick (Cart.absCart g.cart) }
         rw [← Cart.tick_abs]; rfl
   have c : (g.tick_phase == 0) = Nat.beq g.tick_phase.toNat 0 := by
-    rw [beq_u8]; rfl
+    rw [Ratboy.beq8]; rfl
   unfold m_crystal
   rw [c]
   exact key _
@@ -584,12 +564,6 @@ private theorem ack_timer_link (gb : Gb P A) (cgb : UInt32) (c : Nat)
       rw [UInt8.toNat_or]; rfl
     rw [← o]; rfl
 
-private theorem not8 (mask : UInt8) : (~~~mask).toNat = 255 - mask.toNat := by
-  have all : ∀ n < 256, (~~~(UInt8.ofNat n)).toNat = 255 - n := by
-    set_option maxRecDepth 4000 in decide
-  have h := all mask.toNat mask.toNat_lt
-  rwa [UInt8.ofNat_toNat] at h
-
 theorem ack_irq_link (gb : Gb P A) (mask : UInt8) :
     absG (Clock.ack_irq gb mask) =
       GbClock.ack_irq (portOf P) (coreOf P) (absG gb) mask.toNat := by
@@ -614,7 +588,7 @@ theorem ack_irq_link (gb : Gb P A) (mask : UInt8) :
   have i0 : (absG g2).iflag = g2.iflag.toNat := rfl
   have bn : (g2.ppu_irq_hold != 0) = !Nat.beq g2.ppu_irq_hold.toNat 0 := by
     show (!(g2.ppu_irq_hold == 0)) = _
-    rw [beq_u8]; rfl
+    rw [Ratboy.beq8]; rfl
   dsimp only
   rw [h0, i0, bn]
   cases h : Nat.beq g2.ppu_irq_hold.toNat 0 with

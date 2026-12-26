@@ -121,7 +121,8 @@ theorem g_Pixel_fine_scroll (p q : Ppu) : Pixel.fine_scroll (graft p q) = Pixel.
 theorem g_Pixel_render (p q : Ppu) : Pixel.render (graft p q) = Pixel.render p := by
   unfold Pixel.render
   simp (config := { zeta := false }) only [gr_cgb, gr_cgb_dmg, gr_ds, gr_cpu_halted, gr_oam_dma, gr_oam, gr_vram, gr_bg_pal, gr_obj_pal, gr_dmg_colors, gr_io_opri, gr_oam_at, g_Pixel_bg_clear, g_Pixel_ob_clear, g_Pixel_push_bg_row, g_Pixel_insert_blank_bg, g_Pixel_overlay_object_row, g_Pixel_bg_color, g_Pixel_obj_color, g_Pixel_bg_color0, g_Pixel_fine_scroll]
-  all_goals rfl
+  -- `simp` leaves these under the `have`s; `rfl` through them takes ten seconds
+  rw [g_Pixel_fine_scroll, g_Pixel_obj_color, g_Pixel_bg_color]
 
 theorem g_Fetch_vram_read (p q : Ppu) : Fetch.vram_read (graft p q) = Fetch.vram_read p := by
   unfold Fetch.vram_read
@@ -533,12 +534,19 @@ theorem push_ctl (p f) : ctl (Fetch.push p f) = ctl f := by
 attribute [local irreducible] Fetch.push
 
 theorem high_t2_ctl (p f) : ctl (Fetch.high_t2 p f) = ctl f := by
+  -- `split` on this body takes eight seconds
+  have h : ∀ (c : Prop) [Decidable c] (a b : Fifo), ctl a = ctl f → ctl b = ctl f →
+      ctl (if c then a else b) = ctl f := by intro c _ a b x y; split <;> assumption
   unfold Fetch.high_t2
-  repeat' (first
-    | with_reducible rfl
-    | refine (push_ctl _ _).trans ?_
-    | split
-    | dsimp only)
+  refine h _ _ _ ?_ ?_
+  · dsimp only
+    exact h _ _ _ rfl rfl
+  · dsimp only
+    refine (push_ctl _ _).trans ?_
+    repeat' (first
+      | with_reducible exact rfl
+      | refine h _ _ _ ?_ ?_
+      | dsimp only)
 
 attribute [local irreducible] Fetch.get_tile_t2 Fetch.data_t1 Fetch.low_t2 Fetch.high_t2
 

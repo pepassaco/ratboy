@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Apu.RunTheorems
 import RatboyModel.Spec.ApuChannels
 /-! The sound model is the specification, for the functions listed here. `crates/apu` proves its
@@ -31,12 +32,11 @@ def absNoise (n : Noise) : ApuNoise :=
     counter := n.counter.toNat, reg := n.reg.toNat,
     cd := n.cd.toInt, live := n.live, nr4 := n.nr4.toNat, master := n.master }
 
-/-- `u8 == 0` and `u8 != 0` on the numbers. -/
-theorem u8_beq_toNat (x y : UInt8) : (x == y) = Nat.beq x.toNat y.toNat := by
-  rw [Bool.eq_iff_iff, beq_iff_eq, Nat.beq_eq, UInt8.toNat_inj]
+theorem u8_beq_toNat (x y : UInt8) : (x == y) = Nat.beq x.toNat y.toNat :=
+  Ratboy.beq8 x y
 
-theorem u16_beq_toNat (x y : UInt16) : (x == y) = Nat.beq x.toNat y.toNat := by
-  rw [Bool.eq_iff_iff, beq_iff_eq, Nat.beq_eq, UInt16.toNat_inj]
+theorem u16_beq_toNat (x y : UInt16) : (x == y) = Nat.beq x.toNat y.toNat :=
+  Ratboy.beq16 x y
 
 theorem dac_on_eq (e : Envelope) : e.dac_on = ApuChannels.apu_dac_on e.nr2.toNat := by
   unfold Envelope.dac_on ApuChannels.apu_dac_on bne

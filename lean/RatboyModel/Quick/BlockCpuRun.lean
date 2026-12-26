@@ -2,7 +2,7 @@
 import RatboyModel.Quick.BlockRun
 /-! The CPU **inside** an instruction the block executor accepts: the opcode latch is the opcode,
 and no address on the increment/decrement unit is in OAM's page when the registers are not near
-it. The predicates and the tactic of the per-opcode proofs (`BlockCpu0`-`3`, `BlockCpuCb0`-`3`). -/
+it. The predicates and the tactics of the per-opcode proofs (`BlockCpu0`-`3`, `BlockCpuCb0`-`3`). -/
 
 namespace Ratboy.Quick.Block
 
@@ -82,7 +82,8 @@ theorem pc1 {v : UInt16} (h : Far (v - 1)) : Out (v + 1) := by
 /-- The CPU's side: run the M-cycles and check each state. -/
 scoped macro "inside_side" : tactic => `(tactic| (
   simp [Inside, Trace, Good, started, busStep, add_write,
-    finish, Cpu.clock, Cpu.exec, fetch_done, exec_with, exec_low, exec_load, exec_arith, exec_ctl,
+    finish, Cpu.clock, Cpu.exec, fetch_done, exec_with0, exec_with1, exec_with2, exec_with3, exec_low, exec_load, exec_arith,
+    exec_ctl0, exec_ctl1, exec_ctl2, exec_ctl3, exec_ctl4, exec_ctl5, exec_ctl6, exec_ctl7,
     row0_low, store_sp, jr, stop, load_rr, Cpu.add_hl, load_indirect, inc_rr, Cpu.inc_dec,
     load_imm, Cpu.row0, ret_cond, high_imm, add_sp, load_hl_sp, Cpu.row1, ret, pop_rr, Cpu.row2,
     high_c, absolute, Cpu.jump, Cpu.row3, exec_cb, Cpu.call, call_cond, row5, push_rr, alu_imm,
@@ -102,5 +103,19 @@ scoped macro "far_side" : tactic => `(tactic| (
     | exact out0 f2 | exact out1 f2 | exact out2 f2 | exact outm1 f2 | exact outm2 f2
     | exact out0 f3 | exact out0 f4 | exact out0 f5
     | exact out1 f3 | exact out1 f4 | exact out1 f5))
+
+scoped macro "in_op" : tactic => `(tactic| (
+  intro M B v irqs s x a d c' p hex
+  block_side hex
+  all_goals inside_side
+  all_goals far_side))
+
+scoped macro "cbin_op" : tactic => `(tactic| (
+  intro M B v irqs s x a d c' p hr hex
+  simp only [dispatch, u8Shr, UInt8.reduceToNat, high, u8And, high3, prefixed, imm, with_rd, hr] at hex
+  block_side hex
+  all_goals (try (rename_i h; simp [bne] at h))
+  all_goals inside_side
+  all_goals far_side))
 
 end Ratboy.Quick.Block

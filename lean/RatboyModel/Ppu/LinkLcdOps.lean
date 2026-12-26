@@ -5,6 +5,7 @@ each theorem here takes, as hypotheses, the links of the runs it makes (`UpL`, `
 `catch_up_link` reduces a `CatchL` to the `UpL` of the runs of the event loop.
 SPDX-License-Identifier: GPL-2.0-only.
 -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.LinkLcd
 import RatboyModel.Ppu.LinkLcdEvents
 import RatboyModel.Spec.PpuRenderRun
@@ -16,7 +17,7 @@ namespace Ratboy.Ppu.LinkLcdOps
 open Ratboy.Ppu Ratboy.Ppu.PortLink Ratboy.Ppu.Lcd
 open RatboyModel.Spec
 open RatboyModel.Prelude
-open Ratboy.Ppu.LinkLcd (nblt nble nbeq)
+
 open Ratboy.Ppu.LinkCore (w64_add)
 
 /-- The run of the pixel engine to `t` from `p` is the specification's. -/
@@ -29,7 +30,7 @@ def CatchL (p : Core) (cc : UInt64) : Prop :=
 
 theorem lcd_off_link (p : Core) : PpuLcd.lcd_off (absCore p) = (p.lcdc &&& 0x80 == 0) := by
   show Nat.beq (Nat.land p.lcdc.toNat 128) 0 = _
-  rw [Ratboy.Ppu.LinkCore.u8_beq, UInt8.toNat_and]; rfl
+  rw [Ratboy.beq8, UInt8.toNat_and]; rfl
 
 theorem catchL_off (p : Core) (cc : UInt64) (h : (p.lcdc &&& 0x80 == 0) = true) : CatchL p cc := by
   have o : PpuLcd.lcd_off (absCore p) = true := by rw [lcd_off_link]; exact h
@@ -107,7 +108,7 @@ theorem loop_link (cc : UInt64) : ∀ (n : Nat) (p : Core), p.ly.toNat ≤ 153 �
     have e2 : (PpuLcd.next_mem_event (absCore p)).2 = (next_mem_event p).2 := by
       rw [← e]
     have f : Nat.ble (absCore p).ev_ly (next_mem_event p).1.toNat = ly_first p := by
-      rw [nble]
+      rw [Ratboy.ble_dec]
       exact decide_eq_decide.mpr UInt64.le_iff_toNat_le.symm
     have tm : (match ly_first p with
         | true => (absCore p).ev_ly
@@ -122,7 +123,7 @@ theorem loop_link (cc : UInt64) : ∀ (n : Nat) (p : Core), p.ly.toNat ≤ 153 �
       rw [e1, e2, f]
       unfold next_time
       cases ly_first p <;> rfl
-    rw [update_loop_succ, s, nblt]
+    rw [update_loop_succ, s, Ratboy.blt_dec]
     by_cases c : cc < next_time p
     · rw [if_pos c, decide_eq_true (UInt64.lt_iff_toNat_lt.mp c)]
     · rw [if_neg c, decide_eq_false (fun d => c (UInt64.lt_iff_toNat_lt.mpr d))]
@@ -198,7 +199,7 @@ theorem m0_time_link (p : Core) (cc : UInt64) (hl : p.ly.toNat ≤ 153)
       PpuLcd.m0_time (absCore p) cc.toNat := by
   have r : absCore (m0_time_of_current_line p cc).1 = PpuLcd.m0_refresh (absCore p) cc.toNat := by
     have c : Nat.ble (absCore p).next_m0_time cc.toNat = decide (p.next_m0_time ≤ cc) := by
-      rw [nble]; exact decide_eq_decide.mpr UInt64.le_iff_toNat_le.symm
+      rw [Ratboy.ble_dec]; exact decide_eq_decide.mpr UInt64.le_iff_toNat_le.symm
     unfold m0_time_of_current_line PpuLcd.m0_refresh
     try dsimp only
     rw [c]
@@ -216,7 +217,7 @@ theorem m0_time_link (p : Core) (cc : UInt64) (hl : p.ly.toNat ≤ 153)
     intro q
     have c : Nat.blt (absCore q).next_m0_time (absCore q).ly_time =
         decide (q.next_m0_time < q.ly_time) := by
-      rw [nblt]; exact decide_eq_decide.mpr UInt64.lt_iff_toNat_lt.symm
+      rw [Ratboy.blt_dec]; exact decide_eq_decide.mpr UInt64.lt_iff_toNat_lt.symm
     unfold PpuLcd.m0_result
     try dsimp only
     rw [c]
@@ -301,7 +302,7 @@ theorem from_m0_link (q : Core) (m t cc : UInt64) (h : t = cc + 2) :
   try dsimp only
   try dsimp only
   have e : (cc + 2).toNat = PpuLycnt.w64 (cc.toNat + 2) := w64_add cc 2
-  rw [← e, nble]
+  rw [← e, Ratboy.ble_dec]
   exact Prod.ext rfl (decide_eq_decide.mpr UInt64.le_iff_toNat_le)
 
 theorem lc_link (p : Core) (cc : UInt64) :
@@ -323,7 +324,7 @@ theorem lc_add (p q : Core) (cc k : UInt64) (hk : k.toNat < 4294967296) :
   rw [UInt64.toNat_add, lc_link]; omega
 
 theorem ge_vres (p : Core) : decide (p.ly.toUInt64 ≥ VRES) = Nat.ble 144 (absCore p).ly := by
-  rw [nble]; exact decide_eq_decide.mpr UInt64.le_iff_toNat_le
+  rw [Ratboy.ble_dec]; exact decide_eq_decide.mpr UInt64.le_iff_toNat_le
 
 /-- The tail both VRAM paths share. -/
 theorem vram_at_link (q : Core) (cc lim : UInt64) (n : Nat) (hn : lim.toNat = n)
@@ -346,7 +347,7 @@ theorem vram_at_link (q : Core) (cc lim : UInt64) (n : Nat) (hn : lim.toNat = n)
   have e2 : decide ((Lycnt.line_cycles q cc).toUInt64 + dsu q < lim) =
       Nat.blt (PpuLycnt.line_cycles (absCore q) cc.toNat + PpuLcd.dsu (absCore q)) n := by
     have d := dsu_le q
-    rw [nblt, ← dsu_nat, ← hn, ← lc_add q q cc (dsu q) (by omega)]
+    rw [Ratboy.blt_dec, ← dsu_nat, ← hn, ← lc_add q q cc (dsu q) (by omega)]
     exact decide_eq_decide.mpr UInt64.lt_iff_toNat_lt
   unfold PpuLcd.vram_at
   try dsimp only
@@ -409,7 +410,7 @@ theorem cgbp_accessible_link (p : Core) (cc : UInt64) (hl : p.ly.toNat ≤ 153) 
       Nat.blt (PpuLycnt.line_cycles (absCore q) cc.toNat + PpuLcd.dsu (absCore q)) 80 := by
     have d := dsu_le q
     have k : (80 : UInt64).toNat = 80 := rfl
-    rw [nblt, ← dsu_nat, ← k, ← lc_add q q cc (dsu q) (by omega)]
+    rw [Ratboy.blt_dec, ← dsu_nat, ← k, ← lc_add q q cc (dsu q) (by omega)]
     exact decide_eq_decide.mpr UInt64.lt_iff_toNat_lt
   rw [lcd_off_link, ← ge_vres, ← inactive_link, ← e2]
   cases c1 : (q.lcdc &&& 0x80 == 0 || decide (q.ly.toUInt64 ≥ VRES) || inactive q cc)
@@ -424,7 +425,7 @@ theorem cgbp_accessible_link (p : Core) (cc : UInt64) (hl : p.ly.toNat ≤ 153) 
       try dsimp only
       try dsimp only
       have e : (r.2 + 2).toNat = PpuLycnt.w64 (r.2.toNat + 2) := w64_add r.2 2
-      rw [← e, nble]
+      rw [← e, Ratboy.ble_dec]
       exact Prod.ext rfl (decide_eq_decide.mpr UInt64.le_iff_toNat_le)
   · rfl
 
@@ -434,7 +435,7 @@ theorem next_line_link (p : Core) :
   unfold PpuLcd.oam_next_line
   try dsimp only
   have a : (absCore p).ly = p.ly.toNat := rfl
-  rw [a, nble, nblt]
+  rw [a, Ratboy.ble_dec, Ratboy.blt_dec]
   exact congr (congrArg _ (decide_eq_decide.mpr UInt64.le_iff_toNat_le))
     (decide_eq_decide.mpr UInt64.lt_iff_toNat_lt)
 
@@ -464,7 +465,7 @@ theorem oam_readable_link (p : Core) (cc : UInt64) (hl : p.ly.toNat ≤ 153) (u 
       have s := lc_add q q cc 4 (by decide)
       have le : dsu q ≤ (Lycnt.line_cycles q cc).toUInt64 + 4 := by
         rw [UInt64.le_iff_toNat_le, s]; omega
-      rw [nble, ← dsu_nat]
+      rw [Ratboy.ble_dec, ← dsu_nat]
       apply decide_eq_decide.mpr
       show (456 : UInt64) ≤ _ ↔ _
       rw [UInt64.le_iff_toNat_le, UInt64.toNat_sub_of_le _ _ le, s, k, k']
@@ -509,7 +510,7 @@ theorem oam_writable_link (p : Core) (cc : UInt64) (hl : p.ly.toNat ≤ 153) (u 
     have e2 : decide ((Lycnt.line_cycles q cc).toUInt64 + 3 + cgbu q ≥ 456) =
         Nat.ble 456 (PpuLycnt.line_cycles (absCore q) cc.toNat + 3 + PpuLcd.cgbu (absCore q)) := by
       have k : (456 : UInt64).toNat = 456 := rfl
-      rw [nble, ← cgbu_nat]
+      rw [Ratboy.ble_dec, ← cgbu_nat]
       apply decide_eq_decide.mpr
       show (456 : UInt64) ≤ _ ↔ _
       have t : ((Lycnt.line_cycles q cc).toUInt64 + 3 + cgbu q).toNat =
@@ -535,7 +536,7 @@ theorem oam_writable_link (p : Core) (cc : UInt64) (hl : p.ly.toNat ≤ 153) (u 
         try dsimp only
         try dsimp only
         have e : (cc + 2).toNat = PpuLycnt.w64 (cc.toNat + 2) := w64_add cc 2
-        rw [← e, nble]
+        rw [← e, Ratboy.ble_dec]
         refine Prod.ext rfl ?_
         show (decide (cc + 2 ≥ r.2) || _) = (decide (r.2.toNat ≤ (cc + 2).toNat) || _)
         exact congrArg (· || _) (decide_eq_decide.mpr UInt64.le_iff_toNat_le)

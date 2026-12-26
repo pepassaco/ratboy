@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Quick.LinkBlock
 /-! The formal link of the block executor's $00-$BF (`block.rt` `low`, `load`, `alu_r`). -/
 
@@ -9,22 +10,22 @@ open RatboyModel RatboyModel.Spec
 
 private theorem u8n (x : UInt8) (k : Nat) (h : k < 256) :
     Nat.beq x.toNat k = (x == UInt8.ofNat k) := by
-  rw [← beq_nat8, UInt8.toNat_ofNat', Nat.mod_eq_of_lt h]
+  rw [← Ratboy.nbeq8, UInt8.toNat_ofNat', Nat.mod_eq_of_lt h]
 
 theorem and_toNat (x y : UInt8) : Nat.land x.toNat y.toNat = (x &&& y).toNat :=
-  (and_nat x y).symm
+  (Ratboy.and8 x y).symm
 
 theorem low3 (op : UInt8) : Nat.land op.toNat 7 = (op &&& 7).toNat := and_toNat op 7
 theorem low8 (op : UInt8) : Nat.land op.toNat 8 = (op &&& 8).toNat := and_toNat op 8
 
 theorem reg_of_eq (op : UInt8) : QuickBlockLow.reg_of op.toNat = ((op >>> 3) &&& 7).toNat := by
   simp only [QuickBlockLow.reg_of]
-  rw [and_nat, UInt8.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
+  rw [Ratboy.and8, UInt8.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
   rfl
 
 theorem pair_of_eq (op : UInt8) : QuickBlockLow.pair_of op.toNat = ((op >>> 4) &&& 3).toNat := by
   simp only [QuickBlockLow.pair_of]
-  rw [and_nat, UInt8.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
+  rw [Ratboy.and8, UInt8.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
   rfl
 
 theorem div8 (op : UInt8) : op.toNat / 8 = (op >>> 3).toNat := by
@@ -176,8 +177,8 @@ theorem indirect_eq {m rd} (hr : Reads m rd) (c : Cpu) (p : Block.Plan) (h : p.w
     intro c addr
     dsimp only [QuickBlockLow.bumped]
     rw [hn, ← inc16_q, ← dec16_q]
-    have e2 : Nat.beq ((op >>> 4) &&& 3).toNat 2 = ((op >>> 4) &&& 3 == 2) := beq_nat8 _ 2
-    have e3 : Nat.beq ((op >>> 4) &&& 3).toNat 3 = ((op >>> 4) &&& 3 == 3) := beq_nat8 _ 3
+    have e2 : Nat.beq ((op >>> 4) &&& 3).toNat 2 = ((op >>> 4) &&& 3 == 2) := Ratboy.nbeq8 _ 2
+    have e3 : Nat.beq ((op >>> 4) &&& 3).toNat 3 = ((op >>> 4) &&& 3 == 3) := Ratboy.nbeq8 _ 3
     rw [e2, e3]
     cases h2 : ((op >>> 4) &&& 3 == 2)
     · cases h3 : ((op >>> 4) &&& 3 == 3)
@@ -188,7 +189,7 @@ theorem indirect_eq {m rd} (hr : Reads m rd) (c : Cpu) (p : Block.Plan) (h : p.w
       rw [h3]
       simp only [Bool.false_eq_true, if_false, if_true]; exact set_rr_q _ _ _
   have e8 : Nat.beq (Nat.land op.toNat 8) 0 = (op &&& 0x08 == 0) := by
-    rw [low8]; exact beq_nat8 _ 0
+    rw [low8]; exact Ratboy.nbeq8 _ 0
   unfold Block.indirect
   dsimp only [QuickBlockLow.indirect, QuickBlockLow.indirect_load, QuickBlockLow.indirect_store]
   rw [e8, ← haddr]
@@ -213,9 +214,9 @@ theorem indirect_eq {m rd} (hr : Reads m rd) (c : Cpu) (p : Block.Plan) (h : p.w
 theorem inc_dec_op_eq {m rd} (hr : Reads m rd) (c : Cpu) (p : Block.Plan) (h : p.writes = [])
     (op : UInt8) :
     absR (Block.inc_dec_op m c p op) = QuickBlockLow.inc_dec_op rd (abs c) (absP p) op.toNat := by
-  have e6 : Nat.beq ((op >>> 3) &&& 7).toNat 6 = ((op >>> 3) &&& 7 == 6) := beq_nat8 _ 6
+  have e6 : Nat.beq ((op >>> 3) &&& 7).toNat 6 = ((op >>> 3) &&& 7 == 6) := Ratboy.nbeq8 _ 6
   have e5 : Nat.beq (Nat.land op.toNat 7) 5 = (op &&& 7 == 5) := by
-    rw [low3]; exact beq_nat8 _ 5
+    rw [low3]; exact Ratboy.nbeq8 _ 5
   have hl : (Block.pair c.h c.l).toNat = Spec.Alu.pair (abs c).h (abs c).l := pair_q _ _
   unfold Block.inc_dec_op
   dsimp only [QuickBlockLow.inc_dec_op, QuickBlockLow.inc_dec_reg, QuickBlockLow.inc_dec_mem]
@@ -244,7 +245,7 @@ theorem nz_of (c : Cpu) :
       { abs c with f := Nat.lor (Nat.land (abs c).f 128) 16 } ∧
     abs { c with f := (c.f &&& (Block.FZ ||| Block.FC)) ^^^ Block.FC } =
       { abs c with f := Nat.xor (Nat.land (abs c).f 144) 16 } := by
-  have no : (~~~c.a).toNat = 255 - c.a.toNat := Ratboy.Cpu.notNat c.a
+  have no : (~~~c.a).toNat = 255 - c.a.toNat := Ratboy.not8 c.a
   refine ⟨?_, ?_, ?_⟩
   · have f : (c.f ||| Block.FN ||| Block.FH).toNat = Nat.lor (Nat.lor c.f.toNat 64) 32 := by
       rw [UInt8.toNat_or, UInt8.toNat_or]; rfl
@@ -260,7 +261,7 @@ theorem nz_of (c : Cpu) :
 theorem accumulator_q (c : Cpu) (op : UInt8) :
     abs (Block.accumulator c op) = QuickBlockLow.accumulator (abs c) op.toNat := by
   have hk : ((op >>> 3) &&& 7).toNat < 8 := by
-    rw [and_nat]; exact Nat.lt_succ_of_le Nat.and_le_right
+    rw [Ratboy.and8]; exact Nat.lt_succ_of_le Nat.and_le_right
   have sh := shift_q c ((op >>> 3) &&& 7) c.a
   unfold Block.accumulator
   dsimp only [QuickBlockLow.accumulator]
@@ -270,7 +271,7 @@ theorem accumulator_q (c : Cpu) (op : UInt8) :
         a := (Block.shift c n c.a).2, f := (Block.shift c n c.a).1.f &&& ~~~Block.FZ } =
       QuickBlockLow.rotate_a (abs c) n.toNat := by
     have nz : ∀ f : UInt8, (f &&& ~~~Block.FZ).toNat = Nat.land f.toNat 127 := by
-      intro f; rw [and_nat]; rfl
+      intro f; rw [Ratboy.and8]; rfl
     dsimp only [QuickBlockLow.rotate_a]
     have a : (abs c).a = c.a.toNat := rfl
     rw [a, ← sh.1, ← sh.2]
@@ -294,9 +295,9 @@ theorem low_eq {m rd} (hr : Reads m rd) (c : Cpu) (p : Block.Plan) (h : p.writes
   have e0 : ∀ k : UInt8, Nat.beq (Nat.land op.toNat 7) k.toNat =
       Nat.beq (op &&& 7).toNat k.toNat := by intro k; rw [low3]
   have e8 : Nat.beq (Nat.land op.toNat 8) 0 = (op &&& 0x08 == 0) := by
-    rw [low8]; exact beq_nat8 _ 0
+    rw [low8]; exact Ratboy.nbeq8 _ 0
   have hk : (op &&& 7).toNat < 8 := by
-    rw [and_nat]; exact Nat.lt_succ_of_le Nat.and_le_right
+    rw [Ratboy.and8]; exact Nat.lt_succ_of_le Nat.and_le_right
   have c1 : absR (if op &&& 0x08 == 0 then
         Block.imm2 m c p fun c lo hi =>
           let c := { c with z := lo, w := hi }
@@ -334,7 +335,7 @@ theorem low_eq {m rd} (hr : Reads m rd) (c : Cpu) (p : Block.Plan) (h : p.writes
       QuickBlockLow.load_imm rd (abs c) (absP p) op.toNat := by
     dsimp only [QuickBlockLow.load_imm]
     refine imm_eq hr c p _ _ fun c1 v => ?_
-    have e6 : Nat.beq ((op >>> 3) &&& 7).toNat 6 = ((op >>> 3) &&& 7 == 6) := beq_nat8 _ 6
+    have e6 : Nat.beq ((op >>> 3) &&& 7).toNat 6 = ((op >>> 3) &&& 7 == 6) := Ratboy.nbeq8 _ 6
     rw [reg_of_eq, e6]
     cases h6 : ((op >>> 3) &&& 7 == 6)
     · simp only [Bool.false_eq_true, if_false]
@@ -377,11 +378,11 @@ theorem low_eq {m rd} (hr : Reads m rd) (c : Cpu) (p : Block.Plan) (h : p.writes
 
 theorem load_eq {m rd} (hr : Reads m rd) (c : Cpu) (p : Block.Plan) (h : p.writes = []) (op : UInt8) :
     absR (Block.load m c p op) = QuickBlockLoad.load rd (abs c) (absP p) op.toNat := by
-  have e76 : Nat.beq op.toNat 118 = (op == 0x76) := beq_nat8 op 0x76
+  have e76 : Nat.beq op.toNat 118 = (op == 0x76) := Ratboy.nbeq8 op 0x76
   have src : Nat.land op.toNat 7 = (op &&& 7).toNat := low3 op
   have dst : Nat.land (op.toNat / 8) 7 = ((op >>> 3) &&& 7).toNat := reg_of_eq op
-  have es : Nat.beq (op &&& 7).toNat 6 = (op &&& 7 == 6) := beq_nat8 _ 6
-  have ed : Nat.beq ((op >>> 3) &&& 7).toNat 6 = ((op >>> 3) &&& 7 == 6) := beq_nat8 _ 6
+  have es : Nat.beq (op &&& 7).toNat 6 = (op &&& 7 == 6) := Ratboy.nbeq8 _ 6
+  have ed : Nat.beq ((op >>> 3) &&& 7).toNat 6 = ((op >>> 3) &&& 7 == 6) := Ratboy.nbeq8 _ 6
   have hl : (Block.pair c.h c.l).toNat = Spec.Alu.pair (abs c).h (abs c).l := pair_q _ _
   unfold Block.load
   dsimp only [QuickBlockLoad.load, QuickBlockLoad.load_from, QuickBlockLoad.load_to]
@@ -412,7 +413,7 @@ theorem load_eq {m rd} (hr : Reads m rd) (c : Cpu) (p : Block.Plan) (h : p.write
 theorem alu_r_eq {m rd} (hr : Reads m rd) (c : Cpu) (p : Block.Plan) (op : UInt8) :
     absR (Block.alu_r m c p op) = QuickBlockLoad.alu_r rd (abs c) (absP p) op.toNat := by
   have src : Nat.land op.toNat 7 = (op &&& 7).toNat := low3 op
-  have es : Nat.beq (op &&& 7).toNat 6 = (op &&& 7 == 6) := beq_nat8 _ 6
+  have es : Nat.beq (op &&& 7).toNat 6 = (op &&& 7 == 6) := Ratboy.nbeq8 _ 6
   have hl : (Block.pair c.h c.l).toNat = Spec.Alu.pair (abs c).h (abs c).l := pair_q _ _
   unfold Block.alu_r
   dsimp only [QuickBlockLoad.alu_r]

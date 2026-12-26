@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.Ppu
 import RatboyModel.Ppu.AbsCore
 import RatboyModel.Spec.PpuLycnt
@@ -15,6 +16,11 @@ Linked: `lycnt.rt` (all functions, `Render.shl_ds`) and `irqs.rt` (all functions
 
 namespace Ratboy.Ppu.LinkCore
 
+
+/- Older names, used by files this pass left alone. -/
+theorem u8_beq (a b : UInt8) : (a == b) = Nat.beq a.toNat b.toNat := Ratboy.beq8 a b
+theorem u8_and (a b : UInt8) : (a &&& b).toNat = Nat.land a.toNat b.toNat := Ratboy.and8 a b
+theorem u16_beq (a b : UInt16) : (a == b) = Nat.beq a.toNat b.toNat := Ratboy.beq16 a b
 open Ratboy.Ppu Ratboy.Ppu.PortLink
 open RatboyModel.Spec
 
@@ -230,12 +236,9 @@ theorem reset_link (p : Core) (vc lu : UInt64) :
 
 /-! ## irqs.rt -/
 
-theorem u8_beq (a b : UInt8) : (a == b) = Nat.beq a.toNat b.toNat := by
-  cases h : Nat.beq a.toNat b.toNat
-  · apply Bool.eq_false_iff.mpr
-    intro hb
-    exact Nat.ne_of_beq_eq_false h (congrArg UInt8.toNat (beq_iff_eq.mp hb))
-  · exact beq_iff_eq.mpr (UInt8.toNat_inj.mp (Nat.eq_of_beq_eq_true h))
+theorem bool_set! (a : Array Bool) (i : Nat) (v : Bool) :
+    (a.set! i v).toList = a.toList.set i v := by
+  rw [Array.set!_eq_setIfInBounds, Array.toList_setIfInBounds]
 
 theorem u64_beq (a b : UInt64) : (a == b) = Nat.beq a.toNat b.toNat := by
   cases h : Nat.beq a.toNat b.toNat
@@ -244,15 +247,9 @@ theorem u64_beq (a b : UInt64) : (a == b) = Nat.beq a.toNat b.toNat := by
     exact Nat.ne_of_beq_eq_false h (congrArg UInt64.toNat (beq_iff_eq.mp hb))
   · exact beq_iff_eq.mpr (UInt64.toNat_inj.mp (Nat.eq_of_beq_eq_true h))
 
-theorem bit_ne (x m : UInt8) : (x &&& m != 0) = !(Nat.beq (Nat.land x.toNat m.toNat) 0) := by
-  unfold bne; rw [u8_beq, UInt8.toNat_and]; rfl
-
-theorem bit_eq (x m : UInt8) : (x &&& m == 0) = Nat.beq (Nat.land x.toNat m.toNat) 0 := by
-  rw [u8_beq, UInt8.toNat_and]; rfl
-
 theorem bit_or_ne (x y m : UInt8) :
     ((x ||| y) &&& m != 0) = !(Nat.beq (Nat.land (Nat.lor x.toNat y.toNat) m.toNat) 0) := by
-  rw [bit_ne, UInt8.toNat_or]; rfl
+  rw [Ratboy.some8, UInt8.toNat_or]; rfl
 
 theorem evAt_link (p : Core) (i : Nat) : (p.evAt i).toNat = PpuIrqs.ev_at (absCore p) i := by
   have hg : ∀ (l : List Nat) (i : Nat), RatboyModel.Prelude.listGetElem? l i = l[i]? := by
@@ -278,10 +275,10 @@ theorem schedule_link (p : Core) (stat lyc : UInt8) (cc : UInt64) (hly : p.ly.to
   have hl := lyc.toNat_lt
   have hc : (stat &&& 0x40 != 0 && decide (lyc.toUInt64 < LINES_PER_FRAME)) =
       (!(Nat.beq (Nat.land stat.toNat 64) 0) && Nat.blt lyc.toNat 154) := by
-    rw [bit_ne, u64_blt, UInt8.toNat_toUInt64]
+    rw [Ratboy.some8, u64_blt, UInt8.toNat_toUInt64]
     simp [LINES_PER_FRAME]
   have hz : (lyc != 0) = !(Nat.beq lyc.toNat 0) := by
-    unfold bne; rw [u8_beq]; rfl
+    unfold bne; rw [Ratboy.beq8]; rfl
   simp only [Irqs.schedule, PpuIrqs.schedule]
   rw [hc, hz]
   cases (!(Nat.beq (Nat.land stat.toNat 64) 0) && Nat.blt lyc.toNat 154)
@@ -307,7 +304,7 @@ theorem blocked_by_m2_or_m1_link (ly stat : UInt8) :
       rw [Bool.eq_iff_iff, decide_eq_true_iff, Nat.blt_eq, gt_iff_lt, UInt8.lt_iff_toNat_lt]; rfl
     rw [h1, h2]
   simp only [Irqs.blocked_by_m2_or_m1, PpuIrqs.blocked_by_m2_or_m1]
-  rw [hc, bit_ne, bit_ne]
+  rw [hc, Ratboy.some8, Ratboy.some8]
   cases (Nat.ble ly.toNat 144 && Nat.blt 0 ly.toNat) <;> rfl
 
 theorem match_pick_irqs :
@@ -451,7 +448,7 @@ theorem lyc_do_event_flag_link (p : Core) :
       Nat.beq p.lyc_cur.toNat
         (match Nat.beq p.ly.toNat 153 with | true => 0 | false => (p.ly.toNat + 1) % 256)) &&
       !PpuIrqs.blocked_by_m2_or_m1 p.lyc_cur.toNat p.lyc_stat_cur.toNat)
-  rw [bit_or_ne, u8_beq, hcmp, blocked_by_m2_or_m1_link]
+  rw [bit_or_ne, Ratboy.beq8, hcmp, blocked_by_m2_or_m1_link]
   have h64 : (0x40 : UInt8).toNat = 64 := rfl
   rw [h64]
   cases (!(Nat.beq (Nat.land (Nat.lor p.lyc_stat_cur.toNat p.lyc_stat_src.toNat) 64) 0)) <;> rfl
@@ -563,8 +560,8 @@ theorem ms_do_m0_flag_link (p : Core) (ly stat lyc : UInt8) :
     (!(Nat.beq (Nat.land (Nat.lor stat.toNat p.ms_stat.toNat) 8) 0) &&
       (Nat.beq (Nat.land p.ms_stat.toNat 64) 0 || !(Nat.beq ly.toNat p.ms_lyc.toNat)))
   have h : (ly != p.ms_lyc) = !(Nat.beq ly.toNat p.ms_lyc.toNat) := by
-    unfold bne; rw [u8_beq]
-  rw [bit_or_ne, bit_eq, h]; rfl
+    unfold bne; rw [Ratboy.beq8]
+  rw [bit_or_ne, Ratboy.zero8, h]; rfl
 
 theorem ms_do_m1_state_link (p : Core) (stat : UInt8) :
     absCore (Irqs.ms_do_m1 p stat).1 =
@@ -574,7 +571,7 @@ theorem ms_do_m1_flag_link (p : Core) (stat : UInt8) :
     (Irqs.ms_do_m1 p stat).2 = PpuIrqs.ms_do_m1_flag (absCore p) stat.toNat := by
   show (stat &&& 0x10 != 0 && p.ms_stat &&& (0x20 ||| 0x08) == 0) =
     (!(Nat.beq (Nat.land stat.toNat 16) 0) && Nat.beq (Nat.land p.ms_stat.toNat 40) 0)
-  rw [bit_ne, bit_eq]; rfl
+  rw [Ratboy.some8, Ratboy.zero8]; rfl
 
 theorem ms_do_m2_state_link (p : Core) (ly stat lyc : UInt8) :
     absCore (Irqs.ms_do_m2 p ly stat lyc).1 =
@@ -587,7 +584,7 @@ theorem ms_do_m2_flag_link (p : Core) (ly stat lyc : UInt8) :
     (!(Nat.beq ly.toNat 0 && !(Nat.beq (Nat.land p.ms_stat.toNat 16) 0)) &&
       !(!(Nat.beq (Nat.land p.ms_stat.toNat 64) 0) &&
         Nat.beq (match Nat.beq ly.toNat 0 with | true => 0 | false => ly.toNat - 1) p.ms_lyc.toNat))
-  have hz : (ly == 0) = Nat.beq ly.toNat 0 := by rw [u8_beq]; rfl
+  have hz : (ly == 0) = Nat.beq ly.toNat 0 := by rw [Ratboy.beq8]; rfl
   have hprev : (if ly == 0 then (0 : UInt8) else ly - 1).toNat =
       (match Nat.beq ly.toNat 0 with | true => 0 | false => ly.toNat - 1) := by
     have := ly.toNat_lt
@@ -600,6 +597,6 @@ theorem ms_do_m2_flag_link (p : Core) (ly stat lyc : UInt8) :
         omega
       simp only [Bool.false_eq_true, if_false, UInt8.toNat_sub_of_le _ _ h1, UInt8.reduceToNat]
     · rfl
-  rw [u8_beq _ p.ms_lyc, hprev, hz, bit_ne, bit_ne]; rfl
+  rw [Ratboy.beq8 _ p.ms_lyc, hprev, hz, Ratboy.some8, Ratboy.some8]; rfl
 
 end Ratboy.Ppu.LinkCore

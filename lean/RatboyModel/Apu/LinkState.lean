@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Apu.State
 import RatboyModel.Apu.LinkWrite
 import RatboyModel.Spec.ApuFlat
@@ -54,16 +55,13 @@ theorem put32_eq (out : List UInt8) (v : Int32) :
 theorem putb_eq (out : List UInt8) (v : Bool) : nats (b_ out v) = apu_putb (nats out) v := by
   cases v <;> simp [b_, apu_putb, apu_put8, nats]
 
-theorem listGet_eq {A : Type} (l : List A) (i : Nat) : listGetElem? l i = l[i]? :=
-  listGetElem?_eq l i
-
 theorem put_regs_eq (k i : Nat) (regs out : List Nat) (h : i + k ≤ regs.length) :
     apu_put_regs k i regs out = out ++ (regs.drop i).take k := by
   induction k generalizing i out with
   | zero => simp [apu_put_regs]
   | succ k ih =>
     have lt : i < regs.length := by omega
-    rw [apu_put_regs, ih _ _ (by omega), listGet_eq, List.getElem?_eq_getElem lt,
+    rw [apu_put_regs, ih _ _ (by omega), Ratboy.listGetElem?_eq, List.getElem?_eq_getElem lt,
       List.drop_eq_getElem_cons lt, List.take_succ_cons]
     simp [apu_put8, RatboyModel.Spec.ApuGsr.apu_byte]
 
@@ -158,7 +156,7 @@ local macro "rd" h:term : tactic => `(tactic| (refine Sim.bind $h fun _ => ?_; d
 theorem sim_u8 : Sim R.u8 apu_rd8 UInt8.toNat := by
   intro bytes i le
   dsimp only [apu_rd8]
-  rw [listGet_eq]
+  rw [Ratboy.listGetElem?_eq]
   by_cases lt : i < bytes.length
   · rw [List.drop_eq_getElem_cons lt]
     refine ⟨i + 1, lt, rfl, ?_⟩
@@ -216,8 +214,8 @@ theorem sim_b : Sim R.b apu_rdb id := by
   | cons v rest =>
     rw [c] at a
     obtain ⟨j, le', d, s⟩ := a
-    have z : Nat.beq v.toNat 0 = (v == 0) := (u8_beq_toNat v 0).symm
-    have o : Nat.beq v.toNat 1 = (v == 1) := (u8_beq_toNat v 1).symm
+    have z : Nat.beq v.toNat 0 = (v == 0) := (Ratboy.beq8 v 0).symm
+    have o : Nat.beq v.toNat 1 = (v == 1) := (Ratboy.beq8 v 1).symm
     have r : R.b (v :: rest)
         = if v == 0 then some (false, rest) else if v == 1 then some (true, rest) else none := rfl
     rw [r]
@@ -301,7 +299,7 @@ theorem get_regs_eq (b : List Nat) (k i at_ : Nat) (regs : List Nat) (h : i + k 
   | succ k ih =>
     unfold apu_get_regs
     dsimp only [apu_rd8]
-    rw [listGet_eq]
+    rw [Ratboy.listGetElem?_eq]
     by_cases lt : at_ < b.length
     · have li : i < regs.length := by omega
       rw [List.getElem?_eq_getElem lt]
@@ -382,7 +380,7 @@ theorem Apu.load_state_link (a : Apu) (bytes : List UInt8) (at_ : Nat) :
     | cons v rest =>
       rw [c] at t
       obtain ⟨j, le', d, s⟩ := t
-      have o : Nat.beq v.toNat 1 = (v == 1) := (u8_beq_toNat v 1).symm
+      have o : Nat.beq v.toNat 1 = (v == 1) := (Ratboy.beq8 v 1).symm
       have regs : (absCore g0).regs.length = 48 := by
         simp [absApu, absCore]
       have g := sim_gsr _ regs bytes j le'
@@ -404,7 +402,7 @@ theorem Apu.load_state_link (a : Apu) (bytes : List UInt8) (at_ : Nat) :
   · have d : bytes.drop at_ = [] := List.drop_eq_nil_of_le (by omega)
     have n : apu_rd8 (nats bytes) at_ = none := by
       dsimp only [apu_rd8]
-      rw [listGet_eq, List.getElem?_eq_none (by simp [nats]; omega)]
+      rw [Ratboy.listGetElem?_eq, List.getElem?_eq_none (by simp [nats]; omega)]
       rfl
     simp only [d, n, R.u8, apu_load_tag]
 

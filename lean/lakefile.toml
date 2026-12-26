@@ -1,5 +1,5 @@
 name = "ratboy"
-version = "0.1.0"
+version = "0.2.0"
 defaultTargets = ["RatboyModel", "RatboyCheck", "ratboy-cpu-check", "ratboy-timer-check", "ratboy-cart-check", "ratboy-apu-check", "ratboy-dma-check", "ratboy-machine", "ratboy-ppu-check"]
 
 [[lean_lib]]

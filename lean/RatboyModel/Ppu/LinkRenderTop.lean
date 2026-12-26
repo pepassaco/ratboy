@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.LinkFast
 import RatboyModel.Ppu.LinkCore
 /-! The formal link of `dispatch`, `run`, `update` and `set_lcdc` of `crates/ppu/src/render.rt`
@@ -10,6 +11,8 @@ links do not prove that `Ok` is kept. -/
 
 namespace Ratboy.Ppu.LinkRenderTop
 
+export Ratboy.Ppu.LinkRender (half_link)
+
 open Ratboy.Ppu Ratboy.Ppu.PortLink Ratboy.Ppu.Render
 open RatboyModel.Spec
 open RatboyModel.Prelude
@@ -17,8 +20,8 @@ open Ratboy.Ppu.LinkRender
 open Ratboy.Ppu.LinkRenderLoops
 open Ratboy.Ppu.LinkRenderStates
 open Ratboy.Ppu.LinkRenderRun
-open Ratboy.Ppu.LinkCore (bit_ne bit_eq u8_beq sub64_link w64_add shl_ds_link reset_link)
-open Ratboy.Ppu.LinkLcd (nblt nble nbeq intAdd_eq intSub_eq)
+open Ratboy.Ppu.LinkCore (sub64_link w64_add shl_ds_link reset_link)
+
 
 theorem dispatch_link (p : Core) (h : Ok p) :
     absCore (Render.dispatch p) = PpuRenderRun.dispatch (absCore p) := by
@@ -54,7 +57,7 @@ theorem run_loop_link : ∀ (n : Nat) (p : Core), RunOk n p →
     have c : (p.cycles ≥ 0) = (0 ≤ p.cycles.toInt) := by
       show ((0 : Int64) ≤ p.cycles) = _
       exact propext (by rw [Int64.le_iff_toInt_le, z])
-    rw [run_loop, PpuRenderRun.run_upto, ec, loops_intLeb]
+    rw [run_loop, PpuRenderRun.run_upto, ec, Ratboy.intLeb_eq]
     simp only [c]
     by_cases k : 0 ≤ p.cycles.toInt
     · have k' : Int.ofNat 0 ≤ p.cycles.toInt := k
@@ -85,7 +88,7 @@ theorem wrap64_eq (n : Int) : PpuRenderRun.wrap64 n = n.bmod 1844674407370955161
       rw [Int.negSucc_eq]; omega
   unfold PpuRenderRun.wrap64 PpuRender.signed64
   dsimp only
-  rw [m, nblt, Int.bmod_def]
+  rw [m, Ratboy.blt_dec, Int.bmod_def]
   by_cases h : (n % 18446744073709551616).toNat < 9223372036854775808
   · rw [decide_eq_true h]
     dsimp only
@@ -97,36 +100,11 @@ theorem wrap64_eq (n : Int) : PpuRenderRun.wrap64 n = n.bmod 1844674407370955161
     rw [if_neg (by omega)]
     unfold intDifference
     have b : Nat.ble 18446744073709551616 (n % 18446744073709551616).toNat = false := by
-      rw [nble]; exact decide_eq_false (by omega)
+      rw [Ratboy.ble_dec]; exact decide_eq_false (by omega)
     rw [b]
     dsimp only
     rw [Int.negSucc_eq]
     omega
-
-theorem half_link (d : Int64) : (d >>> (1 : Int64)).toInt = intFloorDiv d.toInt 2 := by
-  have f : ∀ n : Int, intFloorDiv n 2 = n / 2 := by
-    intro n
-    cases n with
-    | ofNat k =>
-      show (((k / 2 : Nat)) : Int) = (k : Int) / 2
-      omega
-    | negSucc k =>
-      show Int.negSucc (k / 2) = Int.negSucc k / 2
-      rw [Int.negSucc_eq, Int.negSucc_eq]; omega
-  have e : (d >>> (1 : Int64)).toInt = (d.toBitVec.sshiftRight 1).toInt := by
-    have : (d >>> (1 : Int64)).toBitVec = d.toBitVec.sshiftRight 1 := by
-      rw [Int64.toBitVec_shiftRight]
-      rfl
-    rw [← this]
-    rfl
-  have g : d.toInt = d.toBitVec.toInt := rfl
-  have h : d.toBitVec.sshiftRight 1 = BitVec.ofInt 64 (d.toBitVec.toInt >>> 1) := rfl
-  have r := i64_range d
-  rw [g] at r
-  have s : d.toBitVec.toInt >>> 1 = d.toBitVec.toInt / 2 := by
-    rw [Int.shiftRight_eq_div_pow]; rfl
-  rw [f, e, h, g, BitVec.toInt_ofInt, s]
-  exact Int.bmod_eq_of_le (by omega) (by omega)
 
 theorem update_link (p : Core) (cc : UInt64)
     (hc : -9223372036854775808 ≤ p.cycles.toInt +
@@ -192,7 +170,7 @@ theorem update_link (p : Core) (cc : UInt64)
     exact propext (by rw [Int64.le_iff_toInt_le, z])
   have le : intLeb (Int.ofNat 0) (PpuRenderRun.wrap64 (intAdd p.cycles.toInt cycles.toInt))
       = decide (0 ≤ (p.cycles + cycles).toInt) := by
-    rw [wr, loops_intLeb]; rfl
+    rw [wr, Ratboy.intLeb_eq]; rfl
   rw [le]
   simp only [ge]
   by_cases k : 0 ≤ (p.cycles + cycles).toInt
@@ -221,7 +199,7 @@ def sr (c : PpuState.PpuCore) : PpuState.PpuCore :=
 theorem sc_link (lcdc : UInt8) (b : Core) : sc lcdc.toNat (absCore b) = absCore (mc lcdc b) := by
   have w : (lcdc &&& 0x20 != 0 && b.wy == 0)
       = (!(Nat.beq (Nat.land lcdc.toNat 32) 0) && Nat.beq (absCore b).wy 0) := by
-    rw [bit_ne, u8_beq]; rfl
+    rw [Ratboy.some8, Ratboy.beq8]; rfl
   unfold sc mc
   rw [← w]; rfl
 
@@ -241,10 +219,10 @@ theorem set_lcdc_link (p : Core) (lcdc : UInt8) (cc : UInt64) :
   have x : ∀ m : UInt8, ((p.lcdc ^^^ lcdc) &&& m != 0)
       = !(Nat.beq (Nat.land (Nat.xor p.lcdc.toNat lcdc.toNat) m.toNat) 0) := by
     intro m
-    rw [bit_ne, UInt8.toNat_xor]; rfl
+    rw [Ratboy.some8, UInt8.toNat_xor]; rfl
   have r : ((p.lcdc ^^^ lcdc) &&& lcdc &&& 0x80 != 0)
       = !(Nat.beq (Nat.land (Nat.land (Nat.xor p.lcdc.toNat lcdc.toNat) lcdc.toNat) 128) 0) := by
-    rw [bit_ne, UInt8.toNat_and, UInt8.toNat_xor]; rfl
+    rw [Ratboy.some8, UInt8.toNat_and, UInt8.toNat_xor]; rfl
   -- the first block of each side
   let rising : Core :=
     let a := { p with now := cc, last_m0_time := 0 }
@@ -316,10 +294,10 @@ theorem set_lcdc_link (p : Core) (lcdc : UInt8) (cc : UInt64) :
   have h2 : absCore other = sother := by
     have a : ((p.lcdc ^^^ lcdc) &&& 0x20 != 0)
         = !(Nat.beq (Nat.land (Nat.xor p.lcdc.toNat lcdc.toNat) 32) 0) := x 0x20
-    have b : (lcdc &&& 0x20 == 0) = Nat.beq (Nat.land lcdc.toNat 32) 0 := bit_eq _ _
-    have c : (p.win_draw_state == WIN_DRAW_STARTED) = Nat.beq p.win_draw_state.toNat 2 := u8_beq _ _
+    have b : (lcdc &&& 0x20 == 0) = Nat.beq (Nat.land lcdc.toNat 32) 0 := Ratboy.zero8 _ _
+    have c : (p.win_draw_state == WIN_DRAW_STARTED) = Nat.beq p.win_draw_state.toNat 2 := Ratboy.beq8 _ _
     have d : (p.xpos.toUInt32 == XPOS_END) = Nat.beq p.xpos.toNat 168 := x168 _
-    have e : (p.win_draw_state == WIN_DRAW_START) = Nat.beq p.win_draw_state.toNat 1 := u8_beq _ _
+    have e : (p.win_draw_state == WIN_DRAW_START) = Nat.beq p.win_draw_state.toNat 1 := Ratboy.beq8 _ _
     dsimp only [other, sother]
     rw [a, b, c, d, e]
     cases (!(Nat.beq (Nat.land (Nat.xor p.lcdc.toNat lcdc.toNat) 32) 0))
@@ -353,11 +331,11 @@ theorem set_lcdc_link (p : Core) (lcdc : UInt8) (cc : UInt64) :
     have el : (absCore q).lcdc = q.lcdc.toNat := rfl
     have a : ((q.lcdc ^^^ lcdc) &&& 0x04 != 0)
         = !(Nat.beq (Nat.land (Nat.xor q.lcdc.toNat lcdc.toNat) 4) 0) := by
-      rw [bit_ne, UInt8.toNat_xor]; rfl
+      rw [Ratboy.some8, UInt8.toNat_xor]; rfl
     have b : (q.lcdc &&& lcdc &&& 0x80 != 0)
         = !(Nat.beq (Nat.land (Nat.land q.lcdc.toNat lcdc.toNat) 128) 0) := by
-      rw [bit_ne, UInt8.toNat_and]; rfl
-    have c : (lcdc &&& 0x04 != 0) = !(Nat.beq (Nat.land lcdc.toNat 4) 0) := bit_ne _ _
+      rw [Ratboy.some8, UInt8.toNat_and]; rfl
+    have c : (lcdc &&& 0x04 != 0) = !(Nat.beq (Nat.land lcdc.toNat 4) 0) := Ratboy.some8 _ _
     dsimp only [last, slast]
     rw [el, a, b, c]
     cases (!(Nat.beq (Nat.land (Nat.xor q.lcdc.toNat lcdc.toNat) 4) 0))

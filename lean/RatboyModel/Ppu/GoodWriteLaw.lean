@@ -8,13 +8,9 @@ namespace Ratboy.Ppu.GoodPpu
 open Ratboy.Gb Ratboy.Ppu Ratboy.Quick.Behind
 
 /-- **The register writes at single speed keep `Good`** (the hypothesis of `good_power_on`). -/
-theorem write_law : WriteLaw := by
-  intro u a v g room ds
-  unfold GoodR refreshP at g
-  have hd : ({ u with ppu := { u.ppu with toCore := Ppu.refresh_ev_next u.ppu.toCore } } : Unit).ppu.ds =
-      u.ppu.ds := by rw [GoodDot.refresh_eq]
-  refine good_write_nr u a v g room (fun h => absurd (h.symm.trans ds) (by decide)) (fun h _ => ?_)
-  rw [hd, ds] at h
-  exact absurd h (by decide)
+theorem write_law : WriteLaw := fun u a v g room hd => by
+  have e : (refreshP u.ppu).ds = u.ppu.ds := by rw [refreshP_eq]
+  exact good_write_nr u a v g room (fun h => absurd (hd.symm.trans h) (by decide))
+    (fun h _ => absurd (hd.symm.trans (e.symm.trans h)) (by decide))
 
 end Ratboy.Ppu.GoodPpu

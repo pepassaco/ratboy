@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Apu.Apu
 /-! The bulk path equals stepping: `Gsr.run n` is `n` calls of `Gsr.tick`. -/
 
@@ -34,13 +35,7 @@ theorem and_mask (x n : Nat) : x &&& (2 ^ n - 1) = x % 2 ^ n := by
   intro i
   rw [Nat.testBit_and, testBit_mask, Nat.testBit_mod_two_pow, Bool.and_comm]
 
-theorem int32_bounds (x : Int32) : -2147483648 ≤ x.toInt ∧ x.toInt < 2147483648 := by
-  have h := x.toBitVec.isLt
-  have e : x.toInt = x.toBitVec.toInt := rfl
-  rw [e, BitVec.toInt_eq_toNat_cond]
-  by_cases c : 2 * x.toBitVec.toNat < 2 ^ 32
-  · rw [if_pos c]; constructor <;> omega
-  · rw [if_neg c]; constructor <;> omega
+export Ratboy (int32_bounds)
 
 /-- `n` APU steps. -/
 def Gsr.steps : Nat → Gsr → Gsr

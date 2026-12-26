@@ -43,37 +43,8 @@ theorem ku_of {u v : Ppu.Unit}
   obtain ⟨a, b, e⟩ := f g (by omega) t l
   exact ⟨a, b, by omega, by omega⟩
 
-/-- Copied from `Quick/BodyLaws.lean` (`op_keeps`, private there). -/
-private theorem op_keeps' {k c : Nat} (hc : c + 8 < ROOM) {u v : Ppu.Unit} (e : Op u v)
-    (h : Good u ∧ GoodLy.G k u ∧ u.ppu.cc.toNat = c) : Good v ∧ GoodLy.G k v ∧ v.ppu.cc.toNat = c := by
-  obtain ⟨g, l, cc⟩ := h
-  have room : u.ppu.cc.toNat + 8 < ROOM := by omega
-  have o := Reach.unit_cc
-  have fin : ∀ w : Ppu.Unit, Good w → GoodLy.G k w → DmaPpu.cc w = DmaPpu.cc u →
-      Good w ∧ GoodLy.G k w ∧ w.ppu.cc.toNat = c := fun w a b e =>
-    ⟨a, b, (congrArg UInt64.toNat e).trans cc⟩
-  cases e
-  case irq_lines => exact fin _ (good_irq_lines _ g) (GoodLy.G_irq_lines _ l) (o.irq_lines _)
-  case take_hdma => exact fin _ (good_take_hdma_request _ g) (GoodLy.G_take_hdma_request _ l) (o.take_hdma _)
-  case dma_write i x => exact fin _ (good_dma_write _ _ _ g) (GoodLy.G_dma_write _ _ _ l) (o.dma_write _ _ _)
-  case set_compat on => exact fin _ (good_set_compat _ _ g) (GoodLy.G_set_compat _ _ l) (o.set_compat _ _)
-  case set_stopped on => exact fin _ (good_set_stopped _ _ g) (GoodLy.G_set_stopped _ _ l) (o.set_stopped _ _)
-  case set_oam v => exact fin _ (good_set_oam _ _ g) (GoodLy.G_set_oam _ _ l) (o.set_oam _ _)
-  case disable_hdma => exact fin _ (good_disable_hdma _ g room) (GoodLy.G_disable_hdma _ l) (o.disable_hdma _)
-  case enable_hdma => exact fin _ (good_enable_hdma _ g room) (GoodLy.G_enable_hdma _ g room l) (o.enable_hdma _)
-  case read a => exact fin _ (good_read _ _ g room) (GoodLy.G_read _ _ g room l) (o.read _ _)
-  case oam_bug a x => exact fin _ (good_oam_bug _ _ _ g room) (GoodLy.G_oam_bug _ _ _ g room l) (o.oam_bug _ _ _)
-  case hdma_period => exact fin _ (good_hdma_period _ g room) (GoodLy.G_hdma_period _ g room l) (o.hdma_period _)
-  case set_oam_dma on =>
-    exact fin _ (good_set_oam_dma _ _ g room) (GoodLy.G_set_oam_dma _ _ g room l) (o.set_oam_dma _ _)
-  case oam_read_blocked =>
-    exact fin _ (good_oam_read_blocked _ g room) (GoodLy.G_oam_read_blocked _ g room l) (o.oam_read_blocked _)
-  case oam_write_blocked =>
-    exact fin _ (good_oam_write_blocked _ g room) (GoodLy.G_oam_write_blocked _ g room l)
-      (o.oam_write_blocked _)
-
 theorem ku_op {u v : Ppu.Unit} (e : Op u v) : Ku 0 u v :=
-  ku_of fun g r _ l => op_keeps' (c := u.ppu.cc.toNat) r e ⟨g, l, rfl⟩
+  ku_of fun g r _ l => Ratboy.Quick.BodyLaws.op_keeps (c := u.ppu.cc.toNat) r e ⟨g, l, rfl⟩
 
 theorem ku_hip (u : Ppu.Unit) (b : Bool) : Ku 0 u (DmaPpu.set_hdma_in_progress u b) :=
   ku_of fun g _ _ l => ⟨good_set_hdma_in_progress _ _ g, GoodLy.G_set_hdma_in_progress _ _ l,
@@ -244,32 +215,6 @@ theorem hdma_runs (y : Gb Ppu.Unit A) (nr : y.hdma.copying = true → y.hdma.res
 
 /-! ## The body -/
 
-/-- Copied from `Quick/BodyLaws.lean` (`rg_walk`, private there). -/
-private theorem rg_walk' (k c : Nat) (hc : c + 8 < ROOM) : Walk (Ratboy.Quick.BodyLaws.Rg (A := A) k c) where
-  trans x y := ⟨y.1.trans x.1, fun h => y.2 (x.2 h)⟩
-  frame g g' p _ _ _ _ _ _ d := ⟨d, fun h => by rw [p]; exact h⟩
-  ppu g p e := ⟨rfl, op_keeps' hc e⟩
-  serial g s _ := ⟨rfl, id⟩
-
-/-- Copied from `Quick/BodyLaws.lean` (`rg_sync`, private there). -/
-private theorem rg_sync' (k c : Nat) (hc : c + 8 < ROOM) (two : 2 ≤ k) :
-    Sync (Ratboy.Quick.BodyLaws.Rg (A := A) k c) :=
-  fun g n hn => ⟨rfl, fun ⟨a, l, cc⟩ => by
-    have room : g.ppu.ppu.cc.toNat + 8 < ROOM := by omega
-    refine ⟨good_sync_ahead _ _ a room hn, ?_, (congrArg UInt64.toNat (Reach.unit_cc.sync_ahead _ _)).trans cc⟩
-    exact (Nat.max_eq_left two) ▸ GoodLy.G_sync_ahead _ _ a room hn l⟩
-
-/-- Copied from `Quick/BodyLaws.lean` (`rg_writes`, private there; `good_write` in place of
-`Laws.write`). -/
-private theorem rg_writes' (c : Nat) (hc : c + 8 < ROOM) (two : 2 ≤ c) :
-    Writes (Ratboy.Quick.BodyLaws.Rg (A := A) 4 c) where
-  write g a v := ⟨rfl, fun ⟨x, l, cc⟩ => by
-    have room : g.ppu.ppu.cc.toNat + 8 < ROOM := by omega
-    refine ⟨good_write _ _ _ x room (fun _ => by omega) l, ?_,
-      (congrArg UInt64.toNat (Reach.unit_cc.write _ _ _)).trans cc⟩
-    exact (Nat.max_eq_left (show 2 ≤ 4 by decide)) ▸ GoodLy.G_write _ _ _ x room l⟩
-  other g g' p _ d := ⟨d, fun h => by rw [p]; exact h⟩
-
 /-- **The body keeps the display invariant at its clock**: keeping the speed, `GoodLy.G 4`;
 switching it, `GoodLy.G 8` (`BodyLaws.good_body`'s walk). -/
 theorem body_keeps (g : Gb Ppu.Unit A) (ok : Good g.ppu) (pre : Ratboy.Quick.BodyLaws.Pre g) :
@@ -290,12 +235,12 @@ theorem body_keeps (g : Gb Ppu.Unit A) (ok : Good g.ppu) (pre : Ratboy.Quick.Bod
     have nw : ∀ (R : Gb Ppu.Unit A → Gb Ppu.Unit A → Prop), ¬(Clock.prologue g).stall > 0 →
         ∀ a v, (woken g).next = .write a v → Writes R ∧ Sync R := fun _ _ a v h => absurd h (calm.1 a v)
     by_cases ds : (Clock.m_cycle_body g {}).1.double_speed = g.double_speed
-    · rcases w_body (rg_walk' 4 _ hc) g {} (nw _) (.inl calm.2) with x | ⟨_, h, x, f⟩
+    · rcases w_body (Ratboy.Quick.BodyLaws.rg_walk 4 _ hc) g {} (nw _) (.inl calm.2) with x | ⟨_, h, x, f⟩
       · exact .inl ⟨ds, x.2 (start 4 pre.ly)⟩
       · rw [f.2.1, x.1] at ds
         exact absurd ds (by cases g.double_speed <;> decide)
     · obtain ⟨n, two⟩ := pre.near ds
-      rcases w_body (rg_walk' 0 _ hc) g {} (nw _) (.inl calm.2) with x | ⟨_, h, x, f⟩
+      rcases w_body (Ratboy.Quick.BodyLaws.rg_walk 0 _ hc) g {} (nw _) (.inl calm.2) with x | ⟨_, h, x, f⟩
       · exact absurd x.1 ds
       · have k := x.2 (start 0 n)
         have room : h.ppu.ppu.cc.toNat + 8 < ROOM := by have := k.2.2; omega
@@ -306,22 +251,22 @@ theorem body_keeps (g : Gb Ppu.Unit A) (ok : Good g.ppu) (pre : Ratboy.Quick.Bod
           exact GoodLy.G_switch _ _ k.1 room
         · rw [f.1]
           exact (congrArg UInt64.toNat (Reach.unit_cc.set_double_speed _ _)).trans k.2.2
-  · have S := rg_sync' (A := A) 4 _ hc (by decide)
+  · have S := Ratboy.Quick.BodyLaws.rg_sync (A := A) 4 _ hc (by decide)
     have hw : ¬(Clock.prologue g).stall > 0 → ∀ a v, (woken g).next = .write a v →
         Writes (Ratboy.Quick.BodyLaws.Rg (A := A) 4 g.ppu.ppu.cc.toNat) ∧
           Sync (Ratboy.Quick.BodyLaws.Rg (A := A) 4 g.ppu.ppu.cc.toNat) :=
       fun _ a v h => by
         by_cases young : g.ppu.ppu.cc.toNat < 2
         · exact absurd h ((pre.young young).1 a v)
-        · exact ⟨rg_writes' _ hc (by omega), S⟩
-    rcases w_body (rg_walk' 4 _ hc) g {} hw (.inr S) with x | ⟨st, _⟩
+        · exact ⟨Ratboy.Quick.BodyLaws.rg_writes Link.Real.laws _ hc (by omega), S⟩
+    rcases w_body (Ratboy.Quick.BodyLaws.rg_walk 4 _ hc) g {} hw (.inr S) with x | ⟨st, _⟩
     · exact .inl ⟨x.1, x.2 (start 4 pre.ly)⟩
     · exact absurd st cap
 
 /-- The prologue keeps the display invariant. -/
 theorem prologue_good (g : Gb Ppu.Unit A) (ok : Good g.ppu) (l : GoodLy.G 4 g.ppu)
     (hc : g.ppu.ppu.cc.toNat + 8 < ROOM) : Good (Clock.prologue g).ppu :=
-  ((w_prologue (rg_walk' 4 _ hc) g).2 ⟨ok, l, rfl⟩).1
+  ((w_prologue (Ratboy.Quick.BodyLaws.rg_walk 4 _ hc) g).2 ⟨ok, l, rfl⟩).1
 
 /-- A body the CPU does not run keeps the speed. -/
 theorem noran_ds (g : Gb Ppu.Unit A) (out : Gb.Output) (hr : (Clock.m_cycle_body g out).2.2 = false) :

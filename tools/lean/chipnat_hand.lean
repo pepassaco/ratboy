@@ -15,15 +15,15 @@ instance reads_nat : Reads f h (GbBusMachine.reads cA oA) (GbBusMachine.reads cB
     plain := fun g a => by simp [GbBusMachine.reads]
     result := fun g a => by simp [GbBusMachine.reads] }
 
--- @GbClock.early_wake
+-- @early_woken
 /-- `early_wake` with the interrupt's age taken as a number: rewriting the age in place would make
 the kernel compute with its 2^64. -/
-private def early_woken {X : Type} (g : GbCore P X) (age : Nat) : GbCore P X :=
+def early_woken {X : Type} (g : GbCore P X) (age : Nat) : GbCore P X :=
   cond (g.config.cgb || Nat.blt g.halt_cycles 2 || Nat.beq (pending g.ie g.iflag) 0) g
     (cond (Nat.ble 2 age && Nat.blt age 4)
       { g with cpu := clock g.cpu 255 (pending g.ie g.iflag) } g)
 
-private theorem early_wake_eq {X : Type} (x0 : GbPpuPort P) (g : GbCore P X) :
+theorem early_wake_eq {X : Type} (x0 : GbPpuPort P) (g : GbCore P X) :
     GbClock.early_wake x0 g = early_woken g (GbClock.irq_age x0 g) := by
   have e : GbClock.early_wake x0 g =
       (match (g.config.cgb || Nat.blt g.halt_cycles 2 || Nat.beq (pending g.ie g.iflag) 0) with
@@ -41,13 +41,14 @@ private theorem early_wake_eq {X : Type} (x0 : GbPpuPort P) (g : GbCore P X) :
   generalize ({ g with cpu := clock g.cpu 255 (pending g.ie g.iflag) } : GbCore P X) = w
   cases c <;> cases d <;> rfl
 
-private theorem early_woken_nat (g : GbCore P A) (q : Nat) :
+theorem early_woken_nat (g : GbCore P A) (q : Nat) :
     early_woken (mapC f h g) q = mapC f h (early_woken g q) := by
   unfold early_woken
   simp only [mapC_config, mapC_halt_cycles, mapC_ie, mapC_iflag, mapC_cpu]
   cases (g.config.cgb || Nat.blt g.halt_cycles 2 || Nat.beq (pending g.ie g.iflag) 0) <;>
     cases (Nat.ble 2 q && Nat.blt q 4) <;> simp only [cond_true, cond_false] <;> rfl
 
+-- @GbClock.early_wake
 @[simp] theorem GbClock_early_wake (x1 : GbCore P A) :
     GbClock.early_wake xB (mapC f h x1) = mapC f h (GbClock.early_wake xA x1) := by
   rw [early_wake_eq, early_wake_eq, GbClock_irq_age, early_woken_nat]
@@ -62,17 +63,9 @@ private theorem early_woken_nat (g : GbCore P A) (q : Nat) :
     rw [ih]
     exact GbClock_t_cycle _
 
--- @end
-/-! ## The whole cycle -/
-
-section
-open RatboyModel.Spec.GbCycle
-
-variable (uA : GbCore P A → GbCore P A) (uB : GbCore Q B → GbCore Q B)
-  (hu : ∀ s, uB (mapC f h s) = mapC f h (uA s))
-
+-- @settled
 include hu in
-private theorem settled_nat (s : GbCore P A) (power : Bool) :
+theorem settled_nat (s : GbCore P A) (power : Bool) :
     GbCycle.settled uB (mapC f h s) power = mapC f h (GbCycle.settled uA s power) := by
   have e : ∀ {R X : Type} (u : GbCore R X → GbCore R X) (t : GbCore R X),
       GbCycle.settled u t power = (match t.powered with
@@ -85,6 +78,7 @@ private theorem settled_nat (s : GbCore P A) (power : Bool) :
   · exact GbCycle_cut s
   · rfl
 
+-- @cycle
 include hu in
 /-- **`cycle` commutes with the change of chips**, given that powering up does. -/
 theorem cycle_nat (g : GbCore P A) (buttons : Nat) (power : Bool) :
@@ -98,6 +92,7 @@ theorem cycle_nat (g : GbCore P A) (buttons : Nat) (power : Bool) :
   rw [u, u, GbCycle_buttons_set, settled_nat uA uB hu]
   exact GbCycle_powered_cycle _ _
 
+-- @cycle_sent
 include hu in
 /-- The serial byte a cycle starts to send does not depend on the chips' states. -/
 theorem cycle_sent_nat [CoreAgrees f cA cB] [PortAgrees f xA xB] (g : GbCore P A) (buttons : Nat)
@@ -113,6 +108,7 @@ theorem cycle_sent_nat [CoreAgrees f cA cB] [PortAgrees f xA xB] (g : GbCore P A
   rw [u, u, GbCycle_buttons_set, settled_nat uA uB hu]
   exact GbCycle_m_cycle_sent _
 
+-- @cycle_video
 include hu in
 /-- `cycle` with the picture switch commutes too. -/
 theorem cycle_video_nat (g : GbCore P A) (buttons : Nat) (power video : Bool) :
@@ -127,10 +123,3 @@ theorem cycle_video_nat (g : GbCore P A) (buttons : Nat) (power video : Bool) :
   rw [u, u, GbCycle_buttons_set, settled_nat uA uB hu, GbCycle_switched]
   exact GbCycle_powered_cycle _ _
 
-end
-
-#print axioms cycle_nat
-#print axioms cycle_sent_nat
-#print axioms cycle_video_nat
-
-end Ratboy.Machine.Link.Nat

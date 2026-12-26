@@ -28,9 +28,6 @@ private theorem beq8 (x k : UInt8) : Nat.beq x.toNat k.toNat = true ↔ x = k :=
 private theorem beq16 (x k : UInt16) : Nat.beq x.toNat k.toNat = true ↔ x = k := by
   rw [Nat.beq_eq]; exact UInt16.toNat_inj
 
-private theorem beq32 (x k : UInt32) : Nat.beq x.toNat k.toNat = true ↔ x = k := by
-  rw [Nat.beq_eq]; exact UInt32.toNat_inj
-
 /-! ### The CPU's enumerations -/
 
 private theorem ph_fetch_iff (p : Cpu.Phase) : GbLoad.ph_fetch (absPhase p) = true ↔ p = .fetch := by

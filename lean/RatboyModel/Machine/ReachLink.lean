@@ -3,7 +3,7 @@ import RatboyModel.Machine.ReachCycle
 import RatboyModel.Ppu.GoodPower
 import RatboyModel.Machine.ReachPowerUp
 import RatboyModel.Machine.LinkLaws
-import RatboyModel.Ppu.GoodWrite
+import RatboyModel.Ppu.GoodWriteLaw
 import RatboyModel.Ppu.GoodFlip
 /-! **The whole machine with the real display and sound units is the specification over every input
 sequence** (`run_link_real`), from any state with the run invariant (`Run`), in particular from
@@ -123,11 +123,7 @@ theorem run_link_power_on (cart : Cart.Cart) (boot : ByteArray) (init : InitData
 -- `laws : Laws` is `Machine/LinkLaws.lean`'s.
 
 /-- **`WriteLaw` holds** (a CPU write at single speed to a unit whose event cache is stale). -/
-theorem write_law : Ratboy.Ppu.GoodPpu.WriteLaw := fun u a v g room hd => by
-  have e : (Ratboy.Ppu.GoodPpu.refreshP u.ppu).ds = u.ppu.ds := by
-    rw [Ratboy.Ppu.GoodPpu.refreshP_eq]
-  exact Ratboy.Ppu.GoodPpu.good_write_nr u a v g room (fun h => absurd (hd.symm.trans h) (by decide))
-    (fun h _ => absurd (hd.symm.trans (e.symm.trans h)) (by decide))
+theorem write_law : Ratboy.Ppu.GoodPpu.WriteLaw := Ratboy.Ppu.GoodPpu.write_law
 
 /-- **From power-on, `Machine.run` with the real display and sound units is the specification's
 run**, for every input sequence the display clock has room for (fewer than about 2^56 M-cycles). -/

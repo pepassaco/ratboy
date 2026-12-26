@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Quick.Behind
 import RatboyModel.Quick.TimerLink
 import RatboyModel.Spec.QuickBehind
@@ -16,8 +17,6 @@ open Ratboy.Gb Ratboy.Gb.Clock Ratboy.Timer Ratboy.Ppu
 open RatboyModel.Spec
 
 -- Not `Nat.and_two_pow_sub_one_eq_mod`, which brings in `Classical.choice`.
-private theorem land_one (x : Nat) : Nat.land x 1 = x % 2 := Nat.and_one_is_mod x
-
 private theorem testBit_255 (i : Nat) : Nat.testBit 255 i = decide (i < 8) := by
   by_cases h : i < 8
   · have : ∀ j : Fin 8, Nat.testBit 255 j.val = true := by decide
@@ -213,21 +212,14 @@ end
 section
 variable {A : Type} [QuickApu A]
 
-private theorem beq8 (x y : UInt8) : Nat.beq x.toNat y.toNat = (x == y) := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt8.toNat_inj]
-private theorem beq64 (x y : UInt64) : Nat.beq x.toNat y.toNat = (x == y) := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt64.toNat_inj]
 private theorem land8 (x y : UInt8) : Nat.land x.toNat y.toNat = (x &&& y).toNat := by
   rw [UInt8.toNat_and]; rfl
 private theorem ble64 (x y : UInt64) : Nat.ble x.toNat y.toNat = decide (x ≤ y) := by
   rw [Bool.eq_iff_iff, Nat.ble_eq, decide_eq_true_eq, UInt64.le_iff_toNat_le]
-private theorem blt64 (x y : UInt64) : Nat.blt x.toNat y.toNat = decide (x < y) := by
-  rw [Bool.eq_iff_iff, Nat.blt_eq, decide_eq_true_eq, UInt64.lt_iff_toNat_lt]
-
 theorem lcd_off_abs (u : Ppu.Unit) :
     QuickBehind.lcd_off (PortLink.absCore u.ppu.toCore) = (u.ppu.lcdc &&& 0x80 == 0) := by
   show Nat.beq (Nat.land u.ppu.lcdc.toNat (0x80 : UInt8).toNat) (0 : UInt8).toNat = _
-  rw [land8, beq8]
+  rw [land8, Ratboy.nbeq8]
 
 /-- The clock at which the frame of a switched-off LCD ends, as the model writes it. -/
 def off_end_of (u : Ppu.Unit) : UInt64 :=
@@ -262,7 +254,7 @@ theorem with_hold_abs (gb : Gb Ppu.Unit A) (best : UInt64) :
   show (match (!Nat.beq gb.ppu_irq_hold.toNat (0 : UInt8).toNat &&
       Nat.blt gb.ppu_irq_due.toNat best.toNat) with
     | true => gb.ppu_irq_due.toNat | false => best.toNat) = _
-  rw [beq8, blt64]
+  rw [Ratboy.nbeq8, blt64]
   show (match (gb.ppu_irq_hold != 0 && decide (gb.ppu_irq_due < best)) with
     | true => gb.ppu_irq_due.toNat | false => best.toNat) = _
   cases (gb.ppu_irq_hold != 0 && decide (gb.ppu_irq_due < best)) <;> rfl
@@ -336,7 +328,7 @@ theorem dots_to_event_abs (gb : Gb Ppu.Unit A) :
           (match QuickBehind.lcd_off (ppuCore gb) with
             | true => QuickBehind.off_end (ppuCore gb)
             | false => QuickBehind.min_upto 8 (ppuCore gb)))) = _
-  rw [m, h0, with_hold_abs, beq8]
+  rw [m, h0, with_hold_abs, Ratboy.nbeq8]
   show (match (u.ppu.irq != 0) with
     | true => 1 | false => QuickBehind.event_dots (ppuCore gb) best.toNat) = _
   cases (u.ppu.irq != 0)
@@ -345,7 +337,7 @@ theorem dots_to_event_abs (gb : Gb Ppu.Unit A) :
       | true => DISABLED.toNat
       | false => QuickBehind.dots_until best.toNat u.ppu.cc.toNat
           (QuickBehind.dot_step (ppuCore gb))) = _
-    rw [beq64]
+    rw [Ratboy.nbeq64]
     cases hb : best == DISABLED
     · have hne : best ≠ DISABLED := fun c => by
         rw [c] at hb; exact Bool.false_ne_true (hb.symm.trans (beq_iff_eq.mpr rfl))
@@ -383,7 +375,7 @@ theorem ppu_event_abs (gb : Gb Ppu.Unit A) (ie : UInt8) :
           | true => QuickBehind.stat_event (ppuCore gb) (PpuIrqs.ev_at (ppuCore gb) 2)
           | false => PpuIrqs.ev_at (ppuCore gb) 2)) = ev0.toNat := by
     have e : PpuIrqs.ev_at (ppuCore gb) 2 = (u.ppu.evAt EV_M1IRQ).toNat := LinkLcd.ev_abs _ _
-    rw [lcd_off_abs, off_end_abs, e, stat_event_abs, land8, beq8]
+    rw [lcd_off_abs, off_end_abs, e, stat_event_abs, land8, Ratboy.nbeq8]
     show (match (u.ppu.lcdc &&& 0x80 == 0) with
         | true => (off_end_of u).toNat
         | false => (match (ie &&& 0x02 != 0) with
@@ -425,7 +417,7 @@ theorem next_ppu_abs (gb : Gb Ppu.Unit A) (ie : UInt8) (now : UInt64) :
         | false => QuickBehind.dot_tick now.toNat gb.tick_phase.toNat
             (QuickBehind.dots_until (next_ppu_ev gb ie).toNat u.ppu.cc.toNat
               (QuickBehind.dot_step (ppuCore gb))))) = _
-  rw [m, beq8, beq64]
+  rw [m, Ratboy.nbeq8, Ratboy.nbeq64]
   show (match (u.ppu.irq != 0) with
     | true => QuickBehind.dot_tick now.toNat gb.tick_phase.toNat (1 : UInt64).toNat
     | false => (match (next_ppu_ev gb ie == DISABLED) with
@@ -481,7 +473,7 @@ theorem next_timer_abs (gb : Gb Ppu.Unit A) (ie : UInt8) (now p : UInt64) :
         (!Nat.beq (Nat.land (absTimer gb.timer).tac (4 : UInt8).toNat) (0 : UInt8).toNat)) =
         (ie &&& 0x04 != 0 && gb.timer.tac &&& 4 != 0) := by
       show (_ && !Nat.beq (Nat.land gb.timer.tac.toNat (4 : UInt8).toNat) _) = _
-      rw [land8, beq8, land8, beq8]
+      rw [land8, Ratboy.nbeq8, land8, Ratboy.nbeq8]
       rfl
     have o : QuickBehind.overflow_tick (QuickTimer.until_overflow (absTimer gb.timer)) now.toNat
         tpt.toNat = (match Quick.Timer.until_overflow gb.timer with
@@ -580,7 +572,7 @@ theorem next_event_for_abs (gb : Gb Ppu.Unit A) (q : Lag) (ie : UInt8)
     rw [mul]
   have c : ((!Nat.beq (Nat.land ie.toNat (8 : UInt8).toNat) (0 : UInt8).toNat) && s.active) =
       (ie &&& 0x08 != 0 && gb.serial.active) := by
-    rw [land8, beq8, ha]
+    rw [land8, Ratboy.nbeq8, ha]
     rfl
   have m2 : next_serial gb q.synced ie =
       (if (ie &&& 0x08 != 0 && gb.serial.active) = true then

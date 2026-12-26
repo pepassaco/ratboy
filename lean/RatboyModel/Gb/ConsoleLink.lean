@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Gb.Power
 import RatboyModel.Gb.SerialTheorems
 import RatboyModel.Spec.GbIrq
@@ -33,21 +34,6 @@ private theorem bool_ext {a b : Bool} (h : a = true ↔ b = true) : a = b := by
   · exact absurd (h.mpr rfl) Bool.false_ne_true
   · exact absurd (h.mp rfl) Bool.false_ne_true
   · rfl
-
-private theorem and8 (x y : UInt8) : (x &&& y).toNat = Nat.land x.toNat y.toNat := by
-  rw [UInt8.toNat_and]; rfl
-private theorem or8 (x y : UInt8) : (x ||| y).toNat = Nat.lor x.toNat y.toNat := by
-  rw [UInt8.toNat_or]; rfl
-private theorem not8 (x : UInt8) : (~~~x).toNat = 255 - x.toNat := by
-  have all : ∀ n : Fin 256, (~~~(UInt8.ofNat n.val)).toNat = 255 - n.val := by
-    set_option maxRecDepth 10000 in decide
-  have k := all ⟨x.toNat, x.toNat_lt⟩
-  rw [UInt8.ofNat_toNat] at k
-  exact k
-private theorem shr4 (x : UInt8) : (x >>> 4).toNat = x.toNat / 16 := by
-  rw [UInt8.toNat_shiftRight, Nat.shiftRight_eq_div_pow]; rfl
-private theorem beq8 (x y : UInt8) : (x == y) = Nat.beq x.toNat y.toNat := by
-  refine bool_ext ?_; rw [Nat.beq_eq, beq_iff_eq, UInt8.toNat_inj]
 
 /-! ## Serial -/
 
@@ -592,11 +578,6 @@ def absIo [ApuPort A] (gb : Gb P A) (a : UInt16) : GbConsole.GbIoCore :=
     ff73 := gb.ff73.toNat, ff74 := gb.ff74.toNat, ff75 := gb.ff75.toNat,
     pcm12 := (ApuPort.pcm12 gb.apu).toNat, pcm34 := (ApuPort.pcm34 gb.apu).toNat }
 
-private theorem nbeq {a b : Nat} (h : a ≠ b) : Nat.beq a b = false := by
-  cases e : Nat.beq a b
-  · rfl
-  · exact absurd (Nat.eq_of_beq_eq_true e) h
-
 private theorem sub16 (a : UInt16) (h : 65280 ≤ a.toNat) :
     a = UInt16.ofNat (65280 + (a - 0xFF00).toNat) := by
   have e : (a - 0xFF00).toNat = a.toNat - 65280 := by
@@ -761,26 +742,26 @@ theorem read_io_eq [ApuPort A] (gb : Gb P A) (a : UInt16) (lo : 65280 ≤ a.toNa
       | rfl
       | exact or8 _ _
       | exact (or8 _ _).trans (congrArg (fun x => Nat.lor x 62) (and8 _ _))
-  have b0 : Nat.beq (65280 + k) 65280 = false := nbeq (by omega)
-  have b1 : Nat.beq (65280 + k) 65281 = false := nbeq (by omega)
-  have b2 : Nat.beq (65280 + k) 65282 = false := nbeq (by omega)
-  have b4 : Nat.beq (65280 + k) 65284 = false := nbeq (by omega)
-  have b5 : Nat.beq (65280 + k) 65285 = false := nbeq (by omega)
-  have b6 : Nat.beq (65280 + k) 65286 = false := nbeq (by omega)
-  have b7 : Nat.beq (65280 + k) 65287 = false := nbeq (by omega)
-  have b15 : Nat.beq (65280 + k) 65295 = false := nbeq (by omega)
-  have b70 : Nat.beq (65280 + k) 65350 = false := nbeq (by omega)
-  have b76 : Nat.beq (65280 + k) 65356 = false := nbeq (by omega)
-  have b77 : Nat.beq (65280 + k) 65357 = false := nbeq (by omega)
-  have b85 : Nat.beq (65280 + k) 65365 = false := nbeq (by omega)
-  have b86 : Nat.beq (65280 + k) 65366 = false := nbeq (by omega)
-  have b112 : Nat.beq (65280 + k) 65392 = false := nbeq (by omega)
-  have b114 : Nat.beq (65280 + k) 65394 = false := nbeq (by omega)
-  have b115 : Nat.beq (65280 + k) 65395 = false := nbeq (by omega)
-  have b116 : Nat.beq (65280 + k) 65396 = false := nbeq (by omega)
-  have b117 : Nat.beq (65280 + k) 65397 = false := nbeq (by omega)
-  have b118 : Nat.beq (65280 + k) 65398 = false := nbeq (by omega)
-  have b119 : Nat.beq (65280 + k) 65399 = false := nbeq (by omega)
+  have b0 : Nat.beq (65280 + k) 65280 = false := Ratboy.nbeq_false (by omega)
+  have b1 : Nat.beq (65280 + k) 65281 = false := Ratboy.nbeq_false (by omega)
+  have b2 : Nat.beq (65280 + k) 65282 = false := Ratboy.nbeq_false (by omega)
+  have b4 : Nat.beq (65280 + k) 65284 = false := Ratboy.nbeq_false (by omega)
+  have b5 : Nat.beq (65280 + k) 65285 = false := Ratboy.nbeq_false (by omega)
+  have b6 : Nat.beq (65280 + k) 65286 = false := Ratboy.nbeq_false (by omega)
+  have b7 : Nat.beq (65280 + k) 65287 = false := Ratboy.nbeq_false (by omega)
+  have b15 : Nat.beq (65280 + k) 65295 = false := Ratboy.nbeq_false (by omega)
+  have b70 : Nat.beq (65280 + k) 65350 = false := Ratboy.nbeq_false (by omega)
+  have b76 : Nat.beq (65280 + k) 65356 = false := Ratboy.nbeq_false (by omega)
+  have b77 : Nat.beq (65280 + k) 65357 = false := Ratboy.nbeq_false (by omega)
+  have b85 : Nat.beq (65280 + k) 65365 = false := Ratboy.nbeq_false (by omega)
+  have b86 : Nat.beq (65280 + k) 65366 = false := Ratboy.nbeq_false (by omega)
+  have b112 : Nat.beq (65280 + k) 65392 = false := Ratboy.nbeq_false (by omega)
+  have b114 : Nat.beq (65280 + k) 65394 = false := Ratboy.nbeq_false (by omega)
+  have b115 : Nat.beq (65280 + k) 65395 = false := Ratboy.nbeq_false (by omega)
+  have b116 : Nat.beq (65280 + k) 65396 = false := Ratboy.nbeq_false (by omega)
+  have b117 : Nat.beq (65280 + k) 65397 = false := Ratboy.nbeq_false (by omega)
+  have b118 : Nat.beq (65280 + k) 65398 = false := Ratboy.nbeq_false (by omega)
+  have b119 : Nat.beq (65280 + k) 65399 = false := Ratboy.nbeq_false (by omega)
   have d : (match k with
       | 0x00 => gb.joypad.read
       | 0x01 => gb.serial.sb

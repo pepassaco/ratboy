@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Quick.LinkRun
 import RatboyModel.Quick.LinkFrame
 import RatboyModel.Quick.LinkFrame2
@@ -187,10 +188,6 @@ theorem slow_run_power_on (cart : Cart.Cart) (boot : ByteArray) (init : InitData
 
 /-! ## `run`'s loop head -/
 
-theorem le64 (a b : UInt64) : Nat.ble a.toNat b.toNat = decide (b ≥ a) := by
-  rw [LinkLib.ble_dec]
-  exact decide_eq_decide.mpr UInt64.le_iff_toNat_le.symm
-
 /-- The catch-up keeps the catch-up links' hypotheses. -/
 theorem catch_up_keeps {I0 : U → Prop} (law : Assembly.Laws QuickUnit.G I0) (ol : CaseObs.ObsLaws QuickUnit.G)
     (chunk : Bool) (q : Loop.Quick) (g : U) (ser : SerialBound g.serial) (good : QuickUnit.G g)
@@ -234,7 +231,7 @@ theorem headed_link {I0 : U → Prop} (law : Assembly.Laws QuickUnit.G I0) (ol :
     unfold QuickRun.at_event
     show (match Nat.ble q.next_event.toNat g.counters.ticks.toNat with
       | true => QuickStep.catch_up portS coreS chunk (absQA q) (absGS g) | false => absL (q, g, out)) = _ ∧ _
-    rw [le64]
+    rw [Ratboy.ble64]
     cases hd : decide (g.counters.ticks ≥ q.next_event)
     · rw [hd] at h1
       simp only [Bool.false_eq_true, if_false, Prod.mk.injEq] at h1
@@ -520,9 +517,9 @@ theorem fall_hyps (input : Input) (stop : Stop) (hst : stop.ticks.toNat ≤ 2 ^ 
     · dsimp only at hfall
       cases hfall with
       | same => exact h.x
-      | run g0 _ _ a1 a2 a3 a4 a5 a6 a7 a8 =>
+      | run g0 _ _ a1 a2 a3 a4 a5 a6 a7 Ratboy.u8_ofNat_toNat =>
         exact (AssembleRun.fall_run chunk H.env H.io H.hcs H.put H.vs H.sc f0 s0 o g0 q' g' h.x hs
-          a1 a2 a3 a4 a5 a6 a7 a8).1
+          a1 a2 a3 a4 a5 a6 a7 Ratboy.u8_ofNat_toNat).1
   exact slow_hyps chunk input q' g' o.2.2 hx (by rw [hr]; exact h.render) (fun x => by rw [hp]; exact h.pw x)
     (hk.1 h.ser)
 

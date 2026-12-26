@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Spec.QuickGbStep
 import RatboyModel.Quick.LinkStep
 import RatboyModel.Quick.LinkBlockRun
@@ -34,7 +35,7 @@ theorem jump_length_link (gb : U) («until» : UInt64) (stop : Lib.Stop) :
 
 theorem ne_zero8 (x : UInt8) : (x != 0) = !(Nat.beq x.toNat 0) := by
   show (!(x == (0 : UInt8))) = _
-  rw [← Ratboy.Gb.Hdma.beq8_nat]; rfl
+  rw [← Ratboy.nbeq8]; rfl
 
 theorem pending_ne (gb : U) :
     (gb.ie &&& gb.iflag &&& 0x1F != 0)

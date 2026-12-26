@@ -139,7 +139,6 @@ class Reads {P Q A B : Type} (f : P → Q) (h : A → B) (rA : outParam (GbDmaMa
 @[simp] theorem mapC_halt_cycles (g : GbCore P A) : (mapC f h g).halt_cycles = g.halt_cycles := rfl
 @[simp] theorem mapC_apu (g : GbCore P A) : (mapC f h g).apu = h g.apu := rfl
 
-
 @[local simp] theorem ag_tick [hA : Agrees h oA oB] (a : A) : oB.tick (h a) = h (oA.tick a) :=
   hA.tick a
 @[local simp] theorem ag_read [hA : Agrees h oA oB] (a : A) (x : Nat) : oB.read (h a) x = oA.read a x :=
@@ -202,7 +201,7 @@ macro "chip_nat " p:ident h:ident f:ident : tactic =>
 
 section
 open RatboyModel.Prelude
-open RatboyModel.Spec.GbMachine (GbApuOps GbCore GbPpuCore GbPpuPort)
+open RatboyModel.Spec.GbMachine (GbApuOps GbCore GbPpuCore GbPpuPicture GbPpuPort)
 open RatboyModel.Spec.Step (clock is_fetch is_halted is_stopped)
 open RatboyModel.Spec.CartBoard (cart_tick)
 open RatboyModel.Spec.GbDma (ticks_per_t)
@@ -307,7 +306,6 @@ open RatboyModel.Spec.GbIrq (GbFlagsCore clear counter_if counter_serial counter
     rw [ih]
     exact GbClock_tick _
 
-
 @[simp] theorem GbClock_t_cycle (x3 : GbCore P A) :
     GbClock.t_cycle xB cB oB (mapC f h x3) = mapC f h (GbClock.t_cycle xA cA oA x3) := by
   chip_nat f h GbClock.t_cycle
@@ -320,7 +318,6 @@ open RatboyModel.Spec.GbIrq (GbFlagsCore clear counter_if counter_serial counter
     unfold GbClock.run_t
     rw [ih]
     exact GbClock_t_cycle _
-
 
 @[simp] theorem GbClock_cgb_bit (x0 : GbCore P A) :
     GbClock.cgb_bit (mapC f h x0) = GbClock.cgb_bit x0 := by
@@ -368,12 +365,12 @@ open RatboyModel.Spec.GbIrq (GbFlagsCore clear counter_if counter_serial counter
 
 /-- `early_wake` with the interrupt's age taken as a number: rewriting the age in place would make
 the kernel compute with its 2^64. -/
-private def early_woken {X : Type} (g : GbCore P X) (age : Nat) : GbCore P X :=
+def early_woken {X : Type} (g : GbCore P X) (age : Nat) : GbCore P X :=
   cond (g.config.cgb || Nat.blt g.halt_cycles 2 || Nat.beq (pending g.ie g.iflag) 0) g
     (cond (Nat.ble 2 age && Nat.blt age 4)
       { g with cpu := clock g.cpu 255 (pending g.ie g.iflag) } g)
 
-private theorem early_wake_eq {X : Type} (x0 : GbPpuPort P) (g : GbCore P X) :
+theorem early_wake_eq {X : Type} (x0 : GbPpuPort P) (g : GbCore P X) :
     GbClock.early_wake x0 g = early_woken g (GbClock.irq_age x0 g) := by
   have e : GbClock.early_wake x0 g =
       (match (g.config.cgb || Nat.blt g.halt_cycles 2 || Nat.beq (pending g.ie g.iflag) 0) with
@@ -391,7 +388,7 @@ private theorem early_wake_eq {X : Type} (x0 : GbPpuPort P) (g : GbCore P X) :
   generalize ({ g with cpu := clock g.cpu 255 (pending g.ie g.iflag) } : GbCore P X) = w
   cases c <;> cases d <;> rfl
 
-private theorem early_woken_nat (g : GbCore P A) (q : Nat) :
+theorem early_woken_nat (g : GbCore P A) (q : Nat) :
     early_woken (mapC f h g) q = mapC f h (early_woken g q) := by
   unfold early_woken
   simp only [mapC_config, mapC_halt_cycles, mapC_ie, mapC_iflag, mapC_cpu]
@@ -401,7 +398,6 @@ private theorem early_woken_nat (g : GbCore P A) (q : Nat) :
 @[simp] theorem GbClock_early_wake (x1 : GbCore P A) :
     GbClock.early_wake xB (mapC f h x1) = mapC f h (GbClock.early_wake xA x1) := by
   rw [early_wake_eq, early_wake_eq, GbClock_irq_age, early_woken_nat]
-
 
 @[simp] theorem GbClock_dmg_early_wake (x1 : GbCore P A) :
     GbClock.dmg_early_wake xB (mapC f h x1) = mapC f h (GbClock.dmg_early_wake xA x1) := by
@@ -764,7 +760,7 @@ end
 
 section
 open RatboyModel.Prelude
-open RatboyModel.Spec.GbMachine (GbApuOps GbCore GbPpuCore GbPpuPort)
+open RatboyModel.Spec.GbMachine (GbApuOps GbCore GbPpuCore GbPpuPicture GbPpuPort)
 open RatboyModel.Spec.GbClock (cgb_bit latch_serial_g take_ppu_irqs)
 open RatboyModel.Spec.GbDmaMachine (GbBusReads cart_byte poll)
 open RatboyModel.Spec.CartBoard (cart_write)
@@ -833,7 +829,6 @@ instance reads_nat : Reads f h (GbBusMachine.reads cA oA) (GbBusMachine.reads cB
   { other := fun g a => by simp [GbBusMachine.reads]
     plain := fun g a => by simp [GbBusMachine.reads]
     result := fun g a => by simp [GbBusMachine.reads] }
-
 
 @[simp] theorem GbBusMachine_conflict_wram (x0 : GbCore P A) (x1 : Nat) :
     GbBusMachine.conflict_wram (mapC f h x0) x1 = GbBusMachine.conflict_wram x0 x1 := by
@@ -1034,10 +1029,10 @@ open RatboyModel.Spec.CartState (CartCore)
 open RatboyModel.Spec.GbConsole (off_cycles off_dots off_frames off_tick_phase off_ticks_count)
 open RatboyModel.Spec.State (Access AIdle ARead AWrite Core Phase PExec PFetch PHalted PInterrupt PLocked PStopped)
 open RatboyModel.Spec.Step (acked clock is_fetch is_halted is_stopped)
-open RatboyModel.Spec.GbMachine (GbApuOps GbCore GbPpuCore GbPpuPort)
-open RatboyModel.Spec.GbClock (ack_irq dmg_early_wake halt_checking halt_prefetch m_cycle_tail run_t shorten_pause_g)
-open RatboyModel.Spec.GbDmaMachine (after_clock copy_cycle copy_cycle_result dma_begin halt_check hdma_finish hdma_start stop_wake track_halt)
-open RatboyModel.Spec.GbBusMachine (cpu_read cpu_read_result cpu_write joypad_update reads sent_byte)
+open RatboyModel.Spec.GbMachine (GbApuOps GbCore GbPpuCore GbPpuPicture GbPpuPort)
+open RatboyModel.Spec.GbClock (ack_irq ack_irq_picture dmg_early_wake halt_checking halt_prefetch m_cycle_tail run_t run_t_picture shorten_pause_g)
+open RatboyModel.Spec.GbDmaMachine (after_clock copy_cycle copy_cycle_result copy_if dma_begin halt_check hdma_finish hdma_start stop_wake track_halt)
+open RatboyModel.Spec.GbBusMachine (cpu_read cpu_read_result cpu_write cpu_write_picture joypad_update reads sent_byte)
 open RatboyModel.Spec.GbHdma (GbReq RqGeneral RqHblank RqNone)
 
 variable [Reads f h rA rB]
@@ -1306,10 +1301,6 @@ variable [Reads f h rA rB]
     GbCycle.switched xB cB (mapC f h x2) x3 x4 = mapC f h (GbCycle.switched xA cA x2 x3 x4) := by
   chip_nat f h GbCycle.switched
 
-@[simp] theorem GbCycle_oam_bug_unless (x1 : Access) (x2 : GbCore P A) :
-    GbCycle.oam_bug_unless cB x1 (mapC f h x2) = mapC f h (GbCycle.oam_bug_unless cA x1 x2) := by
-  chip_nat f h GbCycle.oam_bug_unless
-
 end
 
 /-! ## `GbBoot` -/
@@ -1408,7 +1399,7 @@ variable (uA : GbCore P A → GbCore P A) (uB : GbCore Q B → GbCore Q B)
   (hu : ∀ s, uB (mapC f h s) = mapC f h (uA s))
 
 include hu in
-private theorem settled_nat (s : GbCore P A) (power : Bool) :
+theorem settled_nat (s : GbCore P A) (power : Bool) :
     GbCycle.settled uB (mapC f h s) power = mapC f h (GbCycle.settled uA s power) := by
   have e : ∀ {R X : Type} (u : GbCore R X → GbCore R X) (t : GbCore R X),
       GbCycle.settled u t power = (match t.powered with

@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Gb.HdmaLink
 import RatboyModel.Gb.SpeedTheorems
 import RatboyModel.Spec.GbIrq
@@ -71,15 +72,6 @@ theorem beq32_zero (x : UInt32) : Nat.beq x.toNat 0 = (x == 0) := by
       · exact absurd (Nat.eq_of_beq_eq_true e) n
     rw [l, beq_false_of_ne h]
 
-theorem pos32 (x : UInt32) : (decide (x > 0)) = !Nat.beq x.toNat 0 := by
-  rw [beq32_zero]
-  by_cases h : x = 0
-  · subst h; rfl
-  · have n : x.toNat ≠ 0 := fun c => h (UInt32.toNat_inj.mp c)
-    have l : x > 0 := UInt32.lt_iff_toNat_lt.mpr (show 0 < x.toNat by omega)
-    rw [beq_false_of_ne h]
-    exact decide_eq_true l
-
 theorem sub_one (x : UInt32) (h : 0 < x.toNat) : (x - 1).toNat = x.toNat - 1 := by
   rw [UInt32.toNat_sub_of_le]
   · rfl
@@ -143,7 +135,7 @@ theorem pause_step_eq (g : Gb P A) (h : 0 < g.switch_pause.toNat) :
         · rfl
         · exact absurd (Nat.eq_of_beq_eq_true e') n
       rw [l, beq_false_of_ne k]
-  have pn : Nat.beq pending.toNat 0 = (pending == 0) := Ratboy.Gb.Hdma.beq8_nat pending 0
+  have pn : Nat.beq pending.toNat 0 = (pending == 0) := Ratboy.nbeq8 pending 0
   have over : GbHdma.pause_over g.switch_pause.toNat pending.toNat
       = ((pending != 0 && !(g.switch_pause == SWITCH_PAUSE_M)) || (g.switch_pause - 1 == 0)) := by
     unfold GbHdma.pause_over

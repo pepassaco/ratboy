@@ -19,16 +19,9 @@ open RatboyModel.Spec.GbCycle (body_after body_runs rendered)
 attribute [local irreducible] sync cart_sync apu_flush m_cycle_body m_cycle_hdma m_cycle_tail next_event held
   Loop.remap Loop.resynced Loop.touches_apu
 
-/-- With the switch where it is asked to be, `rendered` changes nothing. -/
-theorem rendered_same (g : U) (w : Bool) (r : g.ppu.ppu.render = w) :
-    rendered portS coreS (absGS g) w = absGS g := by
-  show (match ((g.ppu.ppu.render && w) || (!g.ppu.ppu.render && !w)) with
-    | true => absGS g | false => _) = _
-  rw [r]
-  cases w <;> rfl
-
 set_option maxHeartbeats 1000000 in
-/-- `LinkStep.bodied_link` at either render setting: the display unit's switch at `chunk`. -/
+/-- The rest of **lib.rt `behind_cycle`** (`behind_finish`, `behind_serve`), from a console caught
+up but for the sound unit, its display unit's render switch at `chunk`. -/
 theorem bodied_link_any (chunk : Bool) (q : Loop.Quick) (gb : U) (out : Output) (c : Nat)
     (h : @InvR g4 chunk c (pre_of gb).ppu) (hi : c + 24 < ROOM) (rd : Ready (pre_of gb))
     (hsy : q.lag.synced = gb.counters.ticks) :
@@ -142,7 +135,7 @@ theorem bodied_link_any (chunk : Bool) (q : Loop.Quick) (gb : U) (out : Output) 
     rw [cu, hl6, same_held_eq]
     cases hh : (held g6 != held gb)
     · show QuickStep.finished portS _ (QuickStep.both (absQA q) (absGS g6)) = _
-      rw [LinkStep.finish_link]
+      rw [finish_link]
       rfl
     · have sb : SerialBound g6.serial := by
         have b := body_bounded (pre_of gb) out rd.serial
@@ -164,14 +157,14 @@ theorem bodied_link_any (chunk : Bool) (q : Loop.Quick) (gb : U) (out : Output) 
         omega
       show QuickStep.finished portS _ (QuickStep.synced_all portS coreS chunk
         (QuickStep.both (absQA q) (absGS g6))) = _
-      rw [LinkStep.sync_link chunk q g6 sb good room, LinkStep.finish_link]
+      rw [sync_link chunk q g6 sb good room, finish_link]
       rfl
 
 set_option maxHeartbeats 1000000 in
 /-- **lib.rt `behind_cycle`** is the loop's, for the real display and sound units, with or without
 the picture: the console before the M-cycle's body (`pre`) must have its display unit at grade 4,
-clock `c` and the render switch at `chunk` (`Output::want_video`), and be `Ready`. For
-`chunk = true` this is `LinkStep.behind_cycle_link` (`Any.invR_true`). -/
+clock `c` and the render switch at `chunk` (`Output::want_video`), and be `Ready`. `LinkStep.behind_cycle_link` below is
+the case `chunk = true`. -/
 theorem behind_cycle_link_any (chunk : Bool) (q : Loop.Quick) (gb : U) (out : Output)
     (ok : SerialBound gb.serial) (good : Ratboy.Ppu.GoodPpu.Good gb.ppu)
     (room : gb.ppu.ppu.cc.toNat + 2 * (gb.counters.ticks - q.lag.synced).toNat < ROOM)
@@ -192,5 +185,37 @@ theorem behind_cycle_link_any (chunk : Bool) (q : Loop.Quick) (gb : U) (out : Ou
   exact bodied_link_any chunk q3 g3 out c h hi rd hs
 
 end Ratboy.Quick.LinkStepAny
+
+/-! The statements for a rendering display unit and `chunk = true`. -/
+namespace Ratboy.Quick.LinkStep
+
+open Ratboy.Gb Ratboy.Gb.Clock Ratboy.Quick.Behind Ratboy.Machine.Link
+open Ratboy.Machine.Link.Real (portS coreS absGS Inv Ready g4 oA)
+open RatboyModel.Spec
+
+/-- The rest of **lib.rt `behind_cycle`** (`behind_finish`, `behind_serve`), from a console
+caught up but for the sound unit, its display unit rendering. -/
+theorem bodied_link (q : Loop.Quick) (gb : U) (out : Output) (c : Nat)
+    (h : @Inv g4 c (pre_of gb).ppu) (hi : c + 24 < ROOM) (rd : Ready (pre_of gb))
+    (hsy : q.lag.synced = gb.counters.ticks) :
+    QuickStep.bodied portS coreS oA true (QuickStep.both (absQA q) (absGS gb)) =
+      QuickStep.both (absQA (bodyPart true q gb out).1) (absGS (bodyPart true q gb out).2.1) :=
+  LinkStepAny.bodied_link_any true q gb out c h hi rd hsy
+
+/-- **lib.rt `behind_cycle`** is the loop's, for the real display and sound units: the console
+before the M-cycle's body (`pre`) must have its display unit at grade 4 and clock `c` (rendering:
+lib.rt runs it with the picture wanted), and be `Ready`. -/
+theorem behind_cycle_link (chunk : Bool) (q : Loop.Quick) (gb : U) (out : Output)
+    (ok : SerialBound gb.serial) (good : Ratboy.Ppu.GoodPpu.Good gb.ppu)
+    (room : gb.ppu.ppu.cc.toNat + 2 * (gb.counters.ticks - q.lag.synced).toNat < ROOM)
+    (c : Nat) (rv : chunk = true) (h : @Inv g4 c (pre chunk q gb).ppu) (hi : c + 24 < ROOM)
+    (rd : Ready (pre chunk q gb)) :
+    QuickStep.behind_cycle portS coreS oA chunk (absQA q) (absGS gb) =
+      QuickStep.both (absQA (Loop.behind_cycle chunk q gb out).1)
+        (absGS (Loop.behind_cycle chunk q gb out).2.1) := by
+  subst rv
+  exact LinkStepAny.behind_cycle_link_any true q gb out ok good room c h hi rd
+
+end Ratboy.Quick.LinkStep
 
 #print axioms Ratboy.Quick.LinkStepAny.behind_cycle_link_any

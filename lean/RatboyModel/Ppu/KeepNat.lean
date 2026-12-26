@@ -28,18 +28,21 @@ macro "keep_tac" : tactic =>
       (repeat' (split <;> (try keep_simp) <;> (try rfl)))))
 
 open Lean Meta Elab Command in
-/-- `keep_nat f`: `f .. p ..` has the `oam_dma` of its first `Core` argument `p`. -/
-syntax "keep_nat " ident : command
+/-- `keep_nat f`: `f .. p ..` has the `oam_dma` of its first `Core` argument `p`.
+`keep_nat f by n`: by induction on argument `n`. -/
+syntax "keep_nat " ident (" by " num)? : command
 
 open Lean Meta Elab Command in
 elab_rules : command
-  | `(command| keep_nat $f:ident) => do
+  | `(command| keep_nat $f:ident $[by $indn:num]?) => do
+    let ind : Option Ident := indn.map fun n => mkIdent (Name.mkSimple s!"a{n.getNat}")
     let name ← liftCoreM <| realizeGlobalConstNoOverload f
-    let (binders, lhs) ← liftTermElabM do
+    let (binders, lhs, others) ← liftTermElabM do
       let info ← getConstInfo name
       forallTelescopeReducing info.type fun xs ret => do
         let mut binders : Array (TSyntax ``Lean.Parser.Term.bracketedBinder) := #[]
         let mut args : Array Term := #[]
+        let mut others : Array Ident := #[]
         let mut st : Option Ident := none
         let mut i := 0
         for x in xs do
@@ -49,6 +52,7 @@ elab_rules : command
           let ty ← PrettyPrinter.delab d.type
           binders := binders.push (← `(bracketedBinder| ($nm : $ty)))
           args := args.push nm
+          if some nm.getId != ind.map (·.getId) then others := others.push nm
           if d.type.isConstOf ``Core && st.isNone then st := some nm
         let some s := st | throwError "keep_nat: no Core argument"
         let fid := mkIdent name
@@ -58,10 +62,18 @@ elab_rules : command
           else if ret.isAppOfArity ``Prod 2 && (ret.getArg! 0).isConstOf ``Core then `(($r0).1)
           else throwError "keep_nat: result is not a state"
         let lhs ← `(Core.oam_dma $r = Core.oam_dma $s)
-        return (binders, lhs)
+        return (binders, lhs, others)
     let thmRoot := mkIdent (`_root_ ++ name.appendAfter "_kh")
     let fid := mkIdent name
-    elabCommand (← `(command| @[kh] theorem $thmRoot $binders* : $lhs := by
-      unfold $fid:ident <;> keep_tac))
+    elabCommand (← match ind with
+      | none => `(command| @[kh] theorem $thmRoot $binders* : $lhs := by unfold $fid:ident <;> keep_tac)
+      | some n => `(command| @[kh] theorem $thmRoot $binders* : $lhs := by
+          revert $others*
+          induction $n:ident with
+          | zero => intros; simp only [$fid:ident]
+          | succ n ih =>
+            intros; simp only [$fid:ident]
+            ((try simp only [*, od_ite, fst_ite, kh_ite_self, kh]) <;>
+              (repeat' (split <;> (try simp only [*, od_ite, fst_ite, kh_ite_self, kh]))) <;> (try rfl))))
 
 end Ratboy.Ppu

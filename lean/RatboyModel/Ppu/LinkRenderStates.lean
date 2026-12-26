@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.LinkRender
 import RatboyModel.Ppu.LinkRenderLoops
 /-! The formal link of the state functions of `crates/ppu/src/render.rt` (`Tile`, `LoadSprites`,
@@ -12,8 +13,8 @@ open RatboyModel.Spec
 open RatboyModel.Prelude
 open Ratboy.Ppu.LinkRender
 open Ratboy.Ppu.LinkRenderLoops
-open Ratboy.Ppu.LinkCore (bit_ne bit_eq u8_beq)
-open Ratboy.Ppu.LinkLcd (nblt nble nbeq intAdd_eq intSub_eq)
+
+
 open Ratboy.Ppu.LinkPalette (at_bytes bytes_set!)
 
 /-! ## What the pixel steps keep -/
@@ -145,13 +146,13 @@ theorem xpos_end_base (p : Core) (b : Base p) :
   xpos_end_link p b.ly b.m2
 
 theorem x168 (x : UInt8) : (x.toUInt32 == XPOS_END) = Nat.beq x.toNat 168 := by
-  rw [loops_u32_beq, UInt8.toNat_toUInt32]; rfl
+  rw [Ratboy.beq32, UInt8.toNat_toUInt32]; rfl
 
 theorem oam_at_link (p : Core) (i : Nat) :
     (Render.oam_at p i).toNat = PpuRender.oam_at (absCore p) i := by
   have o : PpuPalette.at (absCore p).oam i = (p.oam.get! i).toNat := at_bytes _ _
   have e : (absCore p).oam_dma = p.oam_dma := rfl
-  have g : decide (i ≥ 160) = Nat.ble 160 i := by rw [nble]
+  have g : decide (i ≥ 160) = Nat.ble 160 i := by rw [Ratboy.ble_dec]
   unfold Render.oam_at
   simp only [PpuRender.oam_at]
   rw [o, e, ← g]
@@ -234,7 +235,7 @@ theorem load_inc_link (p : Core) (nx : PState) (b : Base p) (hx : p.xpos.toNat <
   have l := plot_pixel_if_no_sprite_link p hs hx
   unfold Render.load_inc PpuRender.load_inc
   dsimp only
-  rw [← l, loops_u8_beq]
+  rw [← l, Ratboy.beq8]
   have ex : ∀ q : Core, (absCore q).xpos = q.xpos.toNat := fun _ => rfl
   have ee : ∀ q : Core, (absCore q).endx = q.endx.toNat := fun _ => rfl
   rw [ex, ee]
@@ -473,7 +474,7 @@ theorem join_link (p : Core) (hs : p.next_sprite.toNat < 255) :
     absCore (join p) = spec_join (absCore p) := by
   have ec : (absCore p).next_sprite = p.next_sprite.toNat := rfl
   have nb : (cur p == p.next_sprite.toNat) = Nat.beq (cur p) p.next_sprite.toNat := by
-    rw [nbeq]; rfl
+    rw [Ratboy.beq_dec]; rfl
   unfold join
   rw [join_tail]
   unfold spec_join jmove jentry
@@ -532,7 +533,7 @@ theorem load_f5_link (p : Core) (b : Base p) (hx : p.xpos.toNat < 255)
     unfold join put jmove
     dsimp only
     split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
-  rw [← jl, loops_u8_beq]
+  rw [← jl, Ratboy.beq8]
   have ex : ∀ q : Core, (absCore q).xpos = q.xpos.toNat := fun _ => rfl
   have ee : ∀ q : Core, (absCore q).endx = q.endx.toNat := fun _ => rfl
   rw [ex, ee]

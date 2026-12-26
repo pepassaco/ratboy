@@ -356,8 +356,6 @@ theorem load_palettes_link (p : Ppu) (bg obj : ByteArray) :
 
 /-! ## Picture output -/
 
-private theorem u32_u64 (x : UInt32) : x.toUInt64.toNat = x.toNat := UInt32.toNat_toUInt64 x
-
 theorem push_pixel_link (p : Core) (x y : UInt32) (c : UInt16) :
     absCore (p.push_pixel x y c) = PpuPort.push_pixel (absCore p) x.toNat y.toNat c.toNat := by
   have w : (x.toUInt64 ||| (y.toUInt64 <<< 8) ||| (c.toUInt64 <<< 16)).toNat

@@ -260,6 +260,16 @@ theorem Same.of_view {q q' : Core} (h : view q' = view q) : Same q q' :=
 theorem set_same (p : Core) (i : Nat) (v : UInt64) : Same p (set_ev p i v) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, set_ev_size p i v⟩
 
+-- Rewriting with these three is much cheaper than `rfl` through a chain of `set_ev`s.
+theorem view_set_ev (p : Core) (i : Nat) (v : UInt64) :
+    view (set_ev p i v) = { view p with ev := (set_ev p i v).ev } := rfl
+
+theorem set_ev_stat_reg (p : Core) (i : Nat) (v : UInt64) : (set_ev p i v).stat_reg = p.stat_reg :=
+  rfl
+
+theorem mode1_set_ev (p : Core) (i : Nat) (v t : UInt64) :
+    Lcd.mode1_irq_schedule (set_ev p i v) t = Lcd.mode1_irq_schedule p t := rfl
+
 theorem evAt_of_view {q q' : Core} (h : view q' = view q) (j : Nat) : q'.evAt j = q.evAt j := by
   have := congrArg View.ev h
   simp only [view] at this
@@ -318,7 +328,11 @@ def m3hdma (p : Core) : Core :=
   else p
 
 theorem mode3_eq (p : Core) :
-    mode3_cycles_change p = m3hdma (m3m0 { p with next_m0_time := 0 }) := rfl
+    mode3_cycles_change p = m3hdma (m3m0 { p with next_m0_time := 0 }) := by
+  -- a bare `rfl` takes the kernel ten seconds
+  unfold mode3_cycles_change m3hdma m3m0
+  dsimp only
+  rfl
 
 theorem m3m0_calm (p : Core) : Calm p (m3m0 p) := by
   unfold m3m0
@@ -770,9 +784,12 @@ def cnt (p : Core) (t : Nat) : Nat :=
   (if (p.evAt 6).toNat = t then 1 else 0) + (if (p.evAt 7).toNat = t then 1 else 0)
 
 theorem cnt_le (p : Core) (t : Nat) : cnt p t ≤ 9 := by
+  have h : ∀ (c : Prop) [Decidable c], (if c then 1 else 0 : Nat) ≤ 1 := by
+    intro c _; split <;> decide
   unfold cnt
-  repeat' split
-  all_goals comega
+  exact Nat.add_le_add (Nat.add_le_add (Nat.add_le_add (Nat.add_le_add (Nat.add_le_add
+    (Nat.add_le_add (Nat.add_le_add (Nat.add_le_add (h _) (h _)) (h _)) (h _)) (h _)) (h _))
+    (h _)) (h _)) (h _)
 
 theorem cnt_render (p : Core) (u : UInt64) (t : Nat) : cnt (Render.update p u) t = cnt p t := by
   have hv := render_view p u
@@ -2034,11 +2051,12 @@ theorem pb_sched_spec (p : Core) (hds : p.ds = false) (hcc : p.cc = 0) (hnow : p
   rw [flyc]
   generalize hg : Lcd.set_ev f EV_LYCIRQ c.lyc_time = g
   have gm : Lcd.mode1_irq_schedule g 0 = Lcd.mode1_irq_schedule e 0 := by
-    rw [← hg, ← hf]; rfl
+    rw [← hg, ← hf]; simp only [mode1_set_ev]
   rw [gm]
   generalize hm : Lcd.mode1_irq_schedule e 0 = m1
   generalize hi : Lcd.set_ev g EV_M1IRQ m1 = i
-  have ist : i.stat_reg = 0x80 := by rw [← hi, ← hg, ← hf]; exact es
+  have ist : i.stat_reg = 0x80 := by
+    rw [← hi, ← hg, ← hf]; simp only [set_ev_stat_reg]; exact es
   have im2 : Lcd.mode2_irq_schedule i i.stat_reg 0 = DISABLED := by
     rw [ist]; unfold Lcd.mode2_irq_schedule; rw [if_pos (by decide)]
   rw [im2]
@@ -2062,7 +2080,7 @@ theorem pb_sched_spec (p : Core) (hds : p.ds = false) (hcc : p.cc = 0) (hnow : p
       simp only [Nat.reduceEqDiff, Nat.reduceLT, and_self, and_true, true_and, false_and,
         and_false, if_true, if_false]
   have vk : view k = { view e with ev := k.ev } := by
-    rw [← hk, ← hi, ← hg, ← hf]; rfl
+    rw [← hk, ← hi, ← hg, ← hf]; simp only [view_set_ev]
   have kds : k.ds = false := (congrArg View.ds vk : _).trans eds
   have kcc : k.cc = 0 := (congrArg View.cc vk : _).trans ecc
   have kly : k.ly = p.ly := (congrArg View.ly vk : _).trans ely

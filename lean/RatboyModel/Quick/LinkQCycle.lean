@@ -21,24 +21,9 @@ abbrev M (g : GbMachine.GbCore P Ratboy.Apu.Apu) :
 
 theorem absGS_eq (gb : U) : absGS gb = M (absG gb) := rfl
 
+open Ratboy.Machine.Link.Real (bytes_toBytes u8_toNat toPpu_core)
+
 /-! ## The display operations used here -/
-
-theorem bytes_toBytes (l : List Nat) : Cart.bytes (toBytes l) = l.map (fun x => x % 256) := by
-  unfold Cart.bytes toBytes
-  rw [List.map_map]
-  apply List.map_congr_left
-  intro x _
-  show (UInt8.ofNat x).toNat = x % 256
-  simp [UInt8.toNat_ofNat']
-
-theorem u8_toNat (x : Nat) : x.toUInt8.toNat = x % 256 := by
-  show (UInt8.ofNat x).toNat = _
-  simp [UInt8.toNat_ofNat']
-
-theorem toPpu_core (u v : Ppu.Unit) (x : PpuState.PpuCore)
-    (hc : Ratboy.Ppu.PortLink.absCore v.ppu.toCore = x) (hf : v.ppu.fifo = u.ppu.fifo)
-    (hr : v.ppu.render = u.ppu.render) : toPpu v = { toPpu u with core := x } := by
-  unfold toPpu; rw [hc, hf, hr]
 
 theorem vram_eq (u : Ppu.Unit) : portS.vram (toPpu u) = portR.vram u := rfl
 
@@ -252,7 +237,7 @@ theorem quick_cycle_gs (q : Loop.Quick) (gb : U) (m : UInt64) (fits : Fits q gb)
     QuickMachine.quick_cycle portS coreS (fun p => p.core) oA (absQ q) (absGS gb) m.toNat
       = { ok := (Loop.quick_cycle q gb m).1, q := absQ (Loop.quick_cycle q gb m).2.1,
           gb := absGS (Loop.quick_cycle q gb m).2.2 } := by
-  have l := Ratboy.Quick.LinkMachine.quick_cycle_link_loop q gb m fits
+  have l := Ratboy.Quick.LinkMachine.quick_cycle_link q gb m fits
   rw [absGS_eq, quick_cycle_map (absQ q) (absG gb) m.toNat hd, l]
   rfl
 

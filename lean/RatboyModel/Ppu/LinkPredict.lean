@@ -1,4 +1,6 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
+import RatboyModel.Ppu.LinkRender
 import RatboyModel.Ppu.Predict
 import RatboyModel.Ppu.LinkCore
 import RatboyModel.Ppu.LinkPalette
@@ -11,6 +13,8 @@ import RatboyModel.Spec.PpuRender
 specification `specs/PpuPredict.antt`. -/
 
 namespace Ratboy.Ppu.LinkPredict
+
+export Ratboy.Ppu.LinkRender (next_m2_time_link x0_sprite_wait_link wx0_extra_link u8_ne0)
 
 /- `omega` uses `Classical.choice` on a conjunction: split it first. -/
 local macro "omg" : tactic => `(tactic| ((repeat' apply And.intro) <;> omega))
@@ -31,14 +35,6 @@ theorem u32_sub (a b : UInt32) : (a - b).toNat = sub32 a.toNat b.toNat := by
   have f : sub32 a.toNat b.toNat = (a.toNat + 4294967296 - b.toNat) % 4294967296 := rfl
   rw [e, f]
   omg
-
-theorem i32_range (x : Int32) : -2147483648 ≤ x.toInt ∧ x.toInt < 2147483648 := by
-  have h : x.toInt = x.toBitVec.toInt := rfl
-  have l := x.toBitVec.isLt
-  rw [h, BitVec.toInt_eq_toNat_cond]
-  by_cases c : 2 * x.toBitVec.toNat < 2 ^ 32
-  · rw [if_pos c]; exact ⟨by omg, by omg⟩
-  · rw [if_neg c]; exact ⟨by omg, by omg⟩
 
 theorem i32_add (a b : Int32) (h : -2147483648 ≤ a.toInt + b.toInt)
     (h' : a.toInt + b.toInt < 2147483648) : (a + b).toInt = a.toInt + b.toInt := by
@@ -65,8 +61,8 @@ theorem i32_u32 (x : Int32) : x.toUInt32.toNat = u32_of x.toInt := by
     show n = 4294967296 - Nat.succ ((4294967295 - n) % 4294967296)
     omg
 
-open Ratboy.Ppu.LinkLcd (intAdd_eq intSub_eq intLeb_eq intLtb_eq cond_ite)
-open Ratboy.Ppu.LinkCore (sub64_link w64_add shl_ds_link u8_beq u64_beq)
+open Ratboy.Ppu.LinkLcd (cond_ite)
+open Ratboy.Ppu.LinkCore (sub64_link w64_add shl_ds_link u64_beq)
 open Ratboy.Ppu.LinkPalette (at_bytes)
 open Ratboy.Ppu.LinkSprites (ensure_sorted_link num_sprites_link)
 
@@ -90,28 +86,15 @@ theorem min_link (a b : Int32) :
 
 theorem win_en_link (p : Core) : Predict.win_en p = PpuRender.win_en (absCore p) := by
   show (p.lcdc &&& 32 != 0) = !(Nat.beq (Nat.land (absCore p).lcdc 32) 0)
-  rw [Ratboy.Ppu.LinkCore.bit_ne]; rfl
+  rw [Ratboy.some8]; rfl
 
 theorem obj_en_link (p : Core) : Predict.obj_en p = PpuRender.obj_en (absCore p) := by
   show (p.lcdc &&& 2 != 0) = !(Nat.beq (Nat.land (absCore p).lcdc 2) 0)
-  rw [Ratboy.Ppu.LinkCore.bit_ne]; rfl
+  rw [Ratboy.some8]; rfl
 
 /- `Render.win_en` and `Render.obj_en` are the same tests. -/
 theorem render_win_en (p : Core) : Render.win_en p = Predict.win_en p := rfl
 theorem render_obj_en (p : Core) : Render.obj_en p = Predict.obj_en p := rfl
-
-theorem intEqb_eq (a b : Int) : intEqb a b = decide (a = b) := by
-  unfold intEqb
-  have h : ∀ m n : Nat, Nat.beq m n = decide (m = n) := fun m n => by
-    by_cases c : m = n
-    · rw [decide_eq_true c, c, Nat.beq_refl]
-    · rw [decide_eq_false c]
-      cases e : Nat.beq m n
-      · rfl
-      · exact absurd (Nat.eq_of_beq_eq_true e) c
-  rw [h]
-  cases a <;> cases b <;> simp only [intPositivePart, intNegativePart, Int.ofNat_eq_natCast] <;>
-    exact decide_eq_decide.mpr ⟨fun h => by omg, fun h => by omg⟩
 
 theorem win_start_req_link (p : Core) (x : UInt32) (wds : UInt8) :
     PpuRender.win_start_req (absCore p) x.toNat wds.toNat =
@@ -131,136 +114,16 @@ theorem win_start_req_link (p : Core) (x : UInt32) (wds : UInt8) :
       set_option maxRecDepth 8000 in decide
     have := h ⟨y.toNat, y.toNat_lt⟩
     rwa [UInt8.ofNat_toNat] at this
-  have blt : Nat.blt x.toNat 167 = decide (x.toNat < 167) := Ratboy.Ppu.LinkLcd.nblt _ _
+  have blt : Nat.blt x.toNat 167 = decide (x.toNat < 167) := Ratboy.blt_dec _ _
   unfold PpuRender.win_start_req PpuRender.win_start_req_result Render.win_start_req
   simp only [e1, l, blt, w, WIN_DRAW_STARTED]
   cases hc : p.cgb <;> by_cases h : x.toNat < 167 <;>
     cases k : PpuRender.win_en (absCore p) <;>
     simp [h, k, a, b, z]
 
-theorem next_m2_time_link (p : Core) (hly : p.ly.toNat ≤ 154) :
-    (Render.next_m2_time p).toNat = PpuRender.next_m2_time (absCore p) := by
-  have lt := Ratboy.Ppu.LinkCore.line_time_link p
-  have e : (absCore p).ly = p.ly.toNat := rfl
-  have e1 : (absCore p).ly_time = p.ly_time.toNat := rfl
-  have e2 : (absCore p).cgb = p.cgb := rfl
-  have l : (p.ly.toUInt64 < VRES - 1) = (p.ly.toNat < 143) := by
-    rw [UInt64.lt_iff_toNat_lt, UInt8.toNat_toUInt64]; rfl
-  have lte : PpuRender.next_m2_time (absCore p) =
-      PpuLycnt.w64 (PpuLycnt.sub64 p.ly_time.toNat (PpuLycnt.line_time (absCore p)) +
-        PpuLycnt.shl_ds (absCore p)
-          (if p.ly.toNat < 143 then 450 else 456 * (154 - p.ly.toNat) + (if p.cgb then 2 else 1))) := by
-    unfold PpuRender.next_m2_time
-    simp only [e, e1, e2]
-    have blt : Nat.blt p.ly.toNat 143 = decide (p.ly.toNat < 143) := Ratboy.Ppu.LinkLcd.nblt _ _
-    rw [blt]
-    by_cases h : p.ly.toNat < 143
-    · rw [decide_eq_true h, if_pos h]
-    · have m : intModulo (PpuRender.we_master_check_ly0 (absCore p)) 18446744073709551616 =
-          (if p.cgb then 2 else 1) := by
-        show intModulo (match (absCore p).cgb with | true => Int.ofNat 2 | false => Int.ofNat 1)
-          18446744073709551616 = _
-        rw [e2]; cases p.cgb <;> rfl
-      rw [decide_eq_false h, if_neg h, m]
-  rw [lte]
-  unfold Render.next_m2_time
-  dsimp only
-  rw [w64_add, sub64_link, shl_ds_link, lt]
-  congr 3
-  simp only [l]
-  by_cases h : p.ly.toNat < 143
-  · rw [if_pos h, if_pos h]; rfl
-  · rw [if_neg h, if_neg h]
-    have w : (we_master_check_ly0 p).toUInt64.toNat = (if p.cgb then 2 else 1) := by
-      unfold we_master_check_ly0; cases p.cgb <;> decide
-    have s : (154 - p.ly.toUInt64).toNat = 154 - p.ly.toNat := by
-      rw [UInt64.toNat_sub_of_le, UInt8.toNat_toUInt64]
-      · rfl
-      · rw [UInt64.le_iff_toNat_le, UInt8.toNat_toUInt64]; exact hly
-    have q : (if p.cgb = true then 2 else 1) ≤ 2 := by cases p.cgb <;> decide
-    rw [UInt64.toNat_add, UInt64.toNat_mul, s, w, show (456 : UInt64).toNat = 456 from rfl]
-    omg
-
-theorem u8_ne0 (y : UInt8) : (y != 0) = !(Nat.beq y.toNat 0) := by
-  have h : ∀ n : Fin 256, (UInt8.ofNat n.val != 0) = !(Nat.beq n.val 0) := by
-    set_option maxRecDepth 8000 in decide
-  have := h ⟨y.toNat, y.toNat_lt⟩
-  rwa [UInt8.ofNat_toNat] at this
-
-theorem x0_sprite_wait_link (p : Core) (first : UInt32) :
-    (Render.x0_sprite_wait p first).toNat =
-      PpuRender.x0_sprite_wait (absCore p) first.toNat := by
-  have e1 : (absCore p).cgb = p.cgb := rfl
-  have e2 : (absCore p).scx = p.scx.toNat := rfl
-  have e3 : (absCore p).lcdc = p.lcdc.toNat := rfl
-  have f : (first != 0) = !(Nat.beq first.toNat 0) := by
-    have c : (first = 0) = (first.toNat = 0) := by
-      rw [← UInt32.toNat_inj]; rfl
-    rw [Ratboy.Ppu.LinkLcd.nbeq]
-    by_cases h : first.toNat = 0
-    · have : first = 0 := c ▸ h
-      subst this; rfl
-    · rw [decide_eq_false h]
-      have : first ≠ 0 := fun q => h (c ▸ q)
-      exact bne_iff_ne.mpr this
-  have o : (Render.obj_en p) = PpuRender.obj_en (absCore p) := obj_en_link p
-  have s7 : ((p.scx &&& 7).toUInt32).toNat = Nat.land p.scx.toNat 7 := by
-    rw [UInt8.toNat_toUInt32, UInt8.toNat_and]; rfl
-  have lt5 : ((p.scx &&& 7).toUInt32 < 5) = (Nat.land p.scx.toNat 7 < 5) := by
-    rw [UInt32.lt_iff_toNat_lt, s7]; rfl
-  unfold Render.x0_sprite_wait
-  show _ = (match (!(Nat.beq first.toNat 0) || !(PpuRender.obj_en (absCore p) || p.cgb)) with
-    | true => 0
-    | false => match Nat.blt (Nat.land p.scx.toNat 7) 5 with
-      | true => Nat.land p.scx.toNat 7
-      | false => 5)
-  dsimp only
-  rw [f, o, Ratboy.Ppu.LinkLcd.nblt]
-  generalize (!(Nat.beq first.toNat 0)) = A
-  generalize PpuRender.obj_en (absCore p) = B
-  cases A <;> cases B <;> cases p.cgb <;>
-    simp only [Bool.not_true, Bool.not_false, Bool.or_true, Bool.or_false, Bool.true_or,
-      Bool.false_or, Bool.false_eq_true, if_true, if_false] <;>
-    (try rfl) <;>
-    (simp only [lt5]
-     by_cases h : Nat.land p.scx.toNat 7 < 5
-     · rw [if_pos h, decide_eq_true h]; exact s7
-     · rw [if_neg h, decide_eq_false h]; rfl)
-
-theorem wx0_extra_link (p : Core) (x : Int32) (wds : UInt8) :
-    (Render.wx0_extra p x wds).toNat =
-      PpuRender.wx0_extra (absCore p) x.toInt wds.toNat := by
-  have e1 : (absCore p).wx = p.wx.toNat := rfl
-  have e2 : (absCore p).scx = p.scx.toNat := rfl
-  have e3 : (absCore p).lcdc = p.lcdc.toNat := rfl
-  have a : (p.wx == 0) = Nat.beq p.wx.toNat 0 := u8_beq _ _
-  have b : (x == 1) = intEqb x.toInt (Int.ofNat 1) := by
-    rw [intEqb_eq]
-    have k : (1 : Int32).toInt = Int.ofNat 1 := by decide
-    by_cases h : x.toInt = Int.ofNat 1
-    · rw [decide_eq_true h]
-      exact beq_iff_eq.mpr (Int32.toInt_inj.mp (h.trans k.symm))
-    · rw [decide_eq_false h]
-      exact beq_eq_false_iff_ne.mpr (fun c => h (by rw [c, k]))
-  have c : (p.scx &&& 7 != 0) = !(Nat.beq (Nat.land p.scx.toNat 7) 0) := by
-    rw [u8_ne0, UInt8.toNat_and]; rfl
-  have d : (wds &&& WIN_DRAW_STARTED != 0) = !(Nat.beq (Nat.land wds.toNat 2) 0) := by
-    rw [u8_ne0, UInt8.toNat_and]; rfl
-  have w : Render.win_en p = PpuRender.win_en (absCore p) := win_en_link p
-  unfold Render.wx0_extra
-  rw [a, b, c, d, w]
-  show _ = (match (Nat.beq p.wx.toNat 0 && intEqb x.toInt (Int.ofNat 1) &&
-    !(Nat.beq (Nat.land p.scx.toNat 7) 0) && !(Nat.beq (Nat.land wds.toNat 2) 0) &&
-    PpuRender.win_en (absCore p)) with | true => 1 | false => 0)
-  generalize (Nat.beq p.wx.toNat 0 && intEqb x.toInt (Int.ofNat 1) &&
-    !(Nat.beq (Nat.land p.scx.toNat 7) 0) && !(Nat.beq (Nat.land wds.toNat 2) 0) &&
-    PpuRender.win_en (absCore p)) = C
-  cases C <;> rfl
-
-
 /-! ## The predictor -/
 
-open Ratboy.Ppu.LinkLcd (nblt nble nbeq)
+
 
 def absPos (q : Predict.Pos) : PpuPos :=
   { xpos := q.xpos.toInt, endx := q.endx.toInt, ly := q.ly.toNat, next_sprite := q.next_sprite,
@@ -292,13 +155,13 @@ theorem add_loop_link (p : Core) (ly end_ : Nat) (max first : UInt32) :
     intro k prev sum h0 h1
     simp only [PpuPredict.add_loop, Predict.add_loop]
     by_cases hk : k < end_
-    · rw [if_pos hk, nblt k, decide_eq_true hk]
+    · rw [if_pos hk, Ratboy.blt_dec k, decide_eq_true hk]
       dsimp only
       rw [list_spx_link]
       generalize p.oam_buf.get! ((p.sprite_map.get! (ly * 10 + k)).toNat + 1) = b
       have eb : b.toUInt32.toNat = b.toNat := UInt8.toNat_toUInt32 b
       have gt : Nat.blt max.toNat b.toNat = decide (b.toUInt32 > max) := by
-        rw [nblt]; exact decide_eq_decide.mpr (by rw [gt_iff_lt, UInt32.lt_iff_toNat_lt, eb])
+        rw [Ratboy.blt_dec]; exact decide_eq_decide.mpr (by rw [gt_iff_lt, UInt32.lt_iff_toNat_lt, eb])
       rw [gt]
       by_cases hm : b.toUInt32 > max
       · rw [if_pos hm, decide_eq_true hm]
@@ -318,12 +181,12 @@ theorem add_loop_link (p : Core) (ly end_ : Nat) (max first : UInt32) :
         have c : (Nat.blt (rel.toNat % 8) 5 && !(Nat.beq tile.toNat prev.toNat)) =
             (decide ((rel % 8).toInt32 < 5) && (tile != prev)) := by
           have a : Nat.blt (rel.toNat % 8) 5 = decide ((rel % 8).toInt32 < 5) := by
-            rw [nblt]
+            rw [Ratboy.blt_dec]
             refine decide_eq_decide.mpr ?_
             rw [Int32.lt_iff_toInt_lt, di, show (5 : Int32).toInt = 5 by decide]
             exact ⟨fun h => by omg, fun h => by omg⟩
           have b' : (!(Nat.beq tile.toNat prev.toNat)) = (tile != prev) := by
-            rw [nbeq]
+            rw [Ratboy.beq_dec]
             by_cases q : tile = prev
             · subst q; rw [decide_eq_true rfl]; exact (bne_self_eq_false' (a := tile)).symm
             · have : tile.toNat ≠ prev.toNat := fun w => q (UInt32.toNat_inj.mp w)
@@ -353,7 +216,7 @@ theorem add_loop_link (p : Core) (ly end_ : Nat) (max first : UInt32) :
           refine step (11 - (rel % 8).toInt32) (11 - rel.toNat % 8) ?_ (Nat.sub_le _ _)
           rw [i32_sub _ _ (by rw [k11, di]; omg) (by rw [k11, di]; omg), k11, di]
           omg
-    · rw [if_neg hk, nblt k, decide_eq_false hk]
+    · rw [if_neg hk, Ratboy.blt_dec k, decide_eq_false hk]
 
 theorem add_sprite_cycles_link (p : Core) (ly start end_ : Nat) (max first prev acc : UInt32)
     (he : end_ ≤ 1000) :
@@ -400,7 +263,7 @@ theorem tile_sprites_link (p : Core) (q : Predict.Pos) (nwx tx : Int32) (c : UIn
   rw [eh, ek, ex, ee, ef, ← num_sprites_link]
   have le := num_sprites_le p' q.ly.toNat
   generalize Sprites.num_sprites p' q.ly.toNat = stop at le ⊢
-  rw [nble]
+  rw [Ratboy.ble_dec]
   by_cases hk : q.next_sprite ≥ stop
   · rw [if_pos hk, decide_eq_true hk]; exact ⟨rfl, rfl⟩
   · rw [if_neg hk, decide_eq_false hk]
@@ -492,7 +355,6 @@ theorem tile_sprites_link (p : Core) (q : Predict.Pos) (nwx tx : Int32) (c : UIn
     · exact fin c q.next_sprite
     · exact fin (c + (11 - d).toUInt32) (q.next_sprite + 1)
 
-
 theorem run_succ (n : Nat) (P : PpuState.PpuCore) (call : PpuPredCall) :
     predict_run (n + 1) P call = predict_after (predict_run n) (predict_step P call) := rfl
 
@@ -561,7 +423,7 @@ theorem n0f0_succ (n : Nat) (ih : Linked n) (p : Core) (wds : UInt8) (tx : Int32
   have wm : (p.we_master || (Predict.win_en p && p.ly == p.wy)) =
       ((absCore p).we_master || (PpuRender.win_en (absCore p) &&
         Nat.beq (absCore p).ly (absCore p).wy)) := by
-    rw [win_en_link, u8_beq]; rfl
+    rw [win_en_link, Ratboy.beq8]; rfl
   have cy : (c + (WE_MASTER_AFTER - WE_MASTER_PRIOR).toUInt64.toUInt32).toNat =
       PpuPredict.w32 (c.toNat + 4) := by
     rw [u32_add, show (WE_MASTER_AFTER - WE_MASTER_PRIOR).toUInt64.toUInt32.toNat = 4 by decide]
@@ -580,7 +442,7 @@ theorem n0f1_succ (n : Nat) (ih : Linked n) (p : Core) (wm0 : Bool) (wds : UInt8
   have wm : (wm0 || (Predict.win_en p && (p.ly + 1) == p.wy)) =
       (wm0 || (PpuRender.win_en (absCore p) &&
         Nat.beq (((absCore p).ly + 1) % 256) (absCore p).wy)) := by
-    rw [win_en_link, u8_beq, ly]; rfl
+    rw [win_en_link, Ratboy.beq8, ly]; rfl
   have cy : (c + (456 - WE_MASTER_AFTER + Render.m3_start_line_cycle p).toUInt64.toUInt32).toNat =
       PpuPredict.w32 (c.toNat + PpuPredict.u32_of
         (intAdd (Int.ofNat 2) (PpuRender.m3_start_line_cycle (absCore p)))) := by
@@ -606,7 +468,7 @@ theorem ly0_succ (n : Nat) (ih : Linked n) (p : Core) (wds : UInt8) (tx : Int32)
       predict_run (n + 1) (absCore p) (PpuPredCall.CallLy0 wds.toNat tx.toInt c.toNat) := by
   have wm : (Predict.win_en p && p.wy == 0) =
       (PpuRender.win_en (absCore p) && Nat.beq (absCore p).wy 0) := by
-    rw [win_en_link, u8_beq]; rfl
+    rw [win_en_link, Ratboy.beq8]; rfl
   have cy : (c + (Render.m3_start_line_cycle p - we_master_check_ly0 p).toUInt64.toUInt32).toNat =
       PpuPredict.w32 (c.toNat + PpuPredict.u32_of
         (intSub (PpuRender.m3_start_line_cycle (absCore p))
@@ -647,9 +509,9 @@ theorem next_line_succ (n : Nat) (ih : Linked n) (p : Core) (wds0 : UInt8) (tx :
       (Nat.beq p.wx.toNat 166 && !p.cgb && Nat.blt p.xpos.toNat 167 &&
         (p.we_master || (Nat.beq p.wy2.toNat p.ly.toNat && PpuRender.win_en (absCore p)))) := by
     have x : decide (p.xpos.toUInt32 < 167) = Nat.blt p.xpos.toNat 167 := by
-      rw [nblt]
+      rw [Ratboy.blt_dec]
       exact decide_eq_decide.mpr (by rw [UInt32.lt_iff_toNat_lt, UInt8.toNat_toUInt32]; rfl)
-    rw [u8_beq, u8_beq, x, win_en_link]; rfl
+    rw [Ratboy.beq8, Ratboy.beq8, x, win_en_link]; rfl
   have w : (if (p.wx == 166 && !p.cgb && decide (p.xpos.toUInt32 < 167) &&
           (p.we_master || (p.wy2 == p.ly && Predict.win_en p))) = true then
         WIN_DRAW_START ||| (if Predict.win_en p = true then WIN_DRAW_STARTED else 0)
@@ -703,7 +565,6 @@ theorem next_line_succ (n : Nat) (ih : Linked n) (p : Core) (wds0 : UInt8) (tx :
 theorem sorted_ly (p : Core) (ly : Nat) : (Sprites.ensure_sorted p ly).ly = p.ly :=
   congrArg LcdView.ly (Ratboy.Ppu.Sprites.ensure_sorted_lcdView p ly)
 
-
 theorem f1_succ (n : Nat) (hn : n < 64) (ih : Linked n) (p : Core) (xpos : UInt32) (ly : UInt8)
     (wm : Bool) (wds : UInt8) (tx : Int32) (c : UInt32) (hl : p.ly.toNat ≤ 153) (ht : TxOk tx) :
     R (Predict.m3_start_f1 (n + 1) p xpos ly wm wds tx c) =
@@ -729,7 +590,7 @@ theorem f1_succ (n : Nat) (hn : n < 64) (ih : Linked n) (p : Core) (xpos : UInt3
           (PpuPredict.sub32 80 xpos.toNat) with
         | true => PpuPredict.sub32 p.scx.toNat xpos.toNat % 8
         | false => PpuPredict.sub32 80 xpos.toNat) := by
-    rw [← a, ← b, nblt]
+    rw [← a, ← b, Ratboy.blt_dec]
     by_cases h : (p.scx.toUInt32 - xpos) % 8 < 80 - xpos
     · rw [if_pos h, decide_eq_true (UInt32.lt_iff_toNat_lt.mp h)]
     · rw [if_neg h, decide_eq_false (fun q => h (UInt32.lt_iff_toNat_lt.mpr q))]
@@ -740,7 +601,7 @@ theorem f1_succ (n : Nat) (hn : n < 64) (ih : Linked n) (p : Core) (xpos : UInt3
       (match Nat.blt 0 (PpuSprites.num_sprites (absCore s) ly.toNat) with
         | true => PpuPredict.list_spx (absCore s) ly.toNat 0
         | false => 255) := by
-    rw [← num_sprites_link, list_spx_link, nblt]
+    rw [← num_sprites_link, list_spx_link, Ratboy.blt_dec]
     by_cases h : Sprites.num_sprites s ly.toNat > 0
     · rw [if_pos h, decide_eq_true h]
       exact UInt8.toNat_toUInt32 _
@@ -751,7 +612,7 @@ theorem f1_succ (n : Nat) (hn : n < 64) (ih : Linked n) (p : Core) (xpos : UInt3
       (match Nat.blt (p.scx.toNat % 8) 5 with
         | true => Int.ofNat (p.scx.toNat % 8)
         | false => Int.ofNat 5) := by
-    rw [nblt]
+    rw [Ratboy.blt_dec]
     have c5 : (p.scx.toUInt32 % 8 < 5) = (p.scx.toNat % 8 < 5) := by
       rw [UInt32.lt_iff_toNat_lt, m8]; rfl
     by_cases h : p.scx.toNat % 8 < 5
@@ -759,7 +620,7 @@ theorem f1_succ (n : Nat) (hn : n < 64) (ih : Linked n) (p : Core) (xpos : UInt3
     · rw [if_neg (c5 ▸ h), decide_eq_false h]; show _ = Int.ofNat 5; decide
   have fr : 0 ≤ (if p.scx.toUInt32 % 8 < 5 then (p.scx.toUInt32 % 8).toInt32 else 5).toInt ∧
       (if p.scx.toUInt32 % 8 < 5 then (p.scx.toUInt32 % 8).toInt32 else 5).toInt ≤ 5 := by
-    rw [fno, nblt]
+    rw [fno, Ratboy.blt_dec]
     by_cases h : p.scx.toNat % 8 < 5
     · rw [decide_eq_true h]; show 0 ≤ Int.ofNat (p.scx.toNat % 8) ∧ Int.ofNat (p.scx.toNat % 8) ≤ 5
       simp only [Int.ofNat_eq_natCast]; omg
@@ -832,13 +693,13 @@ theorem tile_window_link (p : Core) (q : Predict.Pos) (tx : Int32) :
       (tx.toUInt32 - q.xpos.toUInt32).toNat := by
     rw [u32_sub, i32_u32 q.xpos, i32_u32 tx]
   have a : ∀ x y : UInt32, Nat.blt x.toNat y.toNat = decide (x < y) := fun x y => by
-    rw [nblt]; exact decide_eq_decide.mpr (by rw [UInt32.lt_iff_toNat_lt])
+    rw [Ratboy.blt_dec]; exact decide_eq_decide.mpr (by rw [UInt32.lt_iff_toNat_lt])
   have b : (q.wds &&& WIN_DRAW_STARTED == 0) = Nat.beq (Nat.land q.wds.toNat 2) 0 := by
-    rw [u8_beq, UInt8.toNat_and]; rfl
+    rw [Ratboy.beq8, UInt8.toNat_and]; rfl
   have d : (p.wx != 166) = !(Nat.beq p.wx.toNat 166) := by
     show (!(p.wx == 166)) = _
-    rw [u8_beq]; rfl
-  have w : (p.wy2 == q.ly) = Nat.beq p.wy2.toNat q.ly.toNat := u8_beq _ _
+    rw [Ratboy.beq8]; rfl
+  have w : (p.wy2 == q.ly) = Nat.beq p.wy2.toNat q.ly.toNat := Ratboy.beq8 _ _
   have e1 : (absCore p).wx = p.wx.toNat := rfl
   have e2 : (absCore p).wy2 = p.wy2.toNat := rfl
   have e3 : (absCore p).cgb = p.cgb := rfl
@@ -860,7 +721,7 @@ theorem tile_hit_link (n : Nat) (p : Core) (q : Predict.Pos) (h : Bool) (tx : In
   have e1 : (absCore p).wx = p.wx.toNat := rfl
   have e2 : (absCore p).scx = p.scx.toNat := rfl
   have e3 : (absCore p).cgb = p.cgb := rfl
-  have z1 : Nat.beq p.wx.toNat 0 = (p.wx == 0) := (u8_beq p.wx 0).symm
+  have z1 : Nat.beq p.wx.toNat 0 = (p.wx == 0) := (Ratboy.beq8 p.wx 0).symm
   have z2 : (!(Nat.beq (Nat.land p.scx.toNat 7) 0)) = (p.scx &&& 7 != 0) := by
     rw [u8_ne0, UInt8.toNat_and]; rfl
   have o : PpuRender.obj_en (absCore p) = Predict.obj_en p := (obj_en_link p).symm
@@ -1074,7 +935,7 @@ theorem win_succ (n : Nat) (hn : n < 64) (ih : Linked n) (p : Core) (q : Predict
     exact ⟨rfl, by omg, by omg⟩
   have idx : (match Nat.blt q.next_sprite 11 with | true => q.next_sprite | false => 10) =
       (if q.next_sprite < 11 then q.next_sprite else 10) := by
-    rw [nblt]
+    rw [Ratboy.blt_dec]
     by_cases h : q.next_sprite < 11
     · rw [if_pos h, decide_eq_true h]
     · rw [if_neg h, decide_eq_false h]
@@ -1198,24 +1059,6 @@ theorem linked : ∀ n, n ≤ 64 → Linked n := by
 
 open Ratboy.Ppu.LinkCore (shl_ds_link w64_add)
 
-theorem intModulo_int (a : Int) (n : Nat) (hn : 0 < n) : (intModulo a n : Int) = a % (n : Int) := by
-  cases a with
-  | ofNat m => exact (Int.natCast_emod m n)
-  | negSucc m =>
-    show ((n - Nat.succ (m % n) : Nat) : Int) = Int.negSucc m % (n : Int)
-    have h : m % n < n := Nat.mod_lt _ hn
-    have e : Int.negSucc m = ((n - Nat.succ (m % n) : Nat) : Int) +
-        (n : Int) * (-((m / n : Nat) : Int) - 1) := by
-      rw [Int.negSucc_eq]
-      have d := Nat.mod_add_div m n
-      have dc : ((m % n : Nat) : Int) + (n : Int) * ((m / n : Nat) : Int) = (m : Int) := by
-        exact_mod_cast d
-      have k : (n : Int) * (-((m / n : Nat) : Int) - 1) =
-          -((n : Int) * ((m / n : Nat) : Int)) - (n : Int) := by
-        rw [Int.mul_sub, Int.mul_neg, Int.mul_one]
-      rw [k]; omg
-    rw [e, Int.add_mul_emod_self_left, Int.emod_eq_of_lt (by omg) (by omg)]
-
 theorem neg_u32_link (c : Int64) :
     (Int64.neg c).toUInt64.toUInt32.toNat = PpuPredict.neg_u32 c.toInt := by
   have lhs : (Int64.neg c).toUInt64.toUInt32.toNat =
@@ -1233,7 +1076,7 @@ theorem neg_u32_link (c : Int64) :
   have m64 : ∀ v : Int, v = (if 2 * n < 2 ^ 64 then (n : Int) else (n : Int) - ((2 ^ 64 : Nat) : Int)) →
       intModulo (Int.ofNat 0 - v) 18446744073709551616 = (2 ^ 64 - n) % 2 ^ 64 := by
     intro v hv
-    have h := intModulo_int (Int.ofNat 0 - v) 18446744073709551616 (by decide)
+    have h := Ratboy.intModulo_eq (Int.ofNat 0 - v) 18446744073709551616 (by decide)
     have z : Int.ofNat 0 = 0 := rfl
     rw [z] at h ⊢
     by_cases c : 2 * n < 2 ^ 64
@@ -1245,10 +1088,10 @@ theorem neg_u32_link (c : Int64) :
   have fin : ∀ v : Int, (v = (k : Int) ∨ v = (k : Int) - 18446744073709551616) →
       intModulo v 4294967296 = k % 2 ^ 32 := by
     intro v hv
-    have h := intModulo_int v 4294967296 (by decide)
+    have h := Ratboy.intModulo_eq v 4294967296 (by decide)
     rcases hv with e | e <;> subst e <;> omg
   refine (fin _ ?_).symm
-  rw [nblt]
+  rw [Ratboy.blt_dec]
   by_cases h : k < 9223372036854775808
   · rw [decide_eq_true h]; exact Or.inl rfl
   · rw [decide_eq_false h]
@@ -1402,7 +1245,7 @@ theorem from_state_link (p : Core) (tx : Int32) (c : UInt32) (hl : p.ly.toNat �
           | true => 1 | false => 0)) % 256 := by
       have a : PpuLycnt.sub64 (absCore p).ly_time (absCore p).now = (p.ly_time - p.now).toNat := by
         rw [Ratboy.Ppu.LinkCore.sub64_link]; rfl
-      rw [a, nblt, UInt8.toNat_add]
+      rw [a, Ratboy.blt_dec, UInt8.toNat_add]
       have b : (p.ly_time - p.now < 16) = ((p.ly_time - p.now).toNat < 16) := by
         rw [UInt64.lt_iff_toNat_lt]; rfl
       by_cases h : (p.ly_time - p.now).toNat < 16
@@ -1426,7 +1269,7 @@ theorem from_state_link (p : Core) (tx : Int32) (c : UInt32) (hl : p.ly.toNat �
   case Load4 => rw [z4]; exact load_link p _ tx c hl r4 ht
   case Load5 => rw [z5]; exact load_link p _ tx c hl r5 ht
   case Win0 =>
-    have q : Nat.beq (absCore p).xpos (absCore p).endx = (p.xpos == p.endx) := (u8_beq _ _).symm
+    have q : Nat.beq (absCore p).xpos (absCore p).endx = (p.xpos == p.endx) := (Ratboy.beq8 _ _).symm
     rw [q, ← mn, ev, z0]
     cases (p.xpos == p.endx)
     · exact win_cur_link p _ _ tx c hl er r0 ht
@@ -1451,7 +1294,7 @@ theorem predicted_next_xpos_time_link (p : Core) (xpos : UInt32) (hl : p.ly.toNa
     have m : intModulo (Int.ofNat xpos.toNat) 4294967296 = xpos.toNat :=
       Nat.mod_eq_of_lt (by omg)
     dsimp only
-    rw [m, nblt, decide_eq_true (by omg : xpos.toNat < 2147483648)]
+    rw [m, Ratboy.blt_dec, decide_eq_true (by omg : xpos.toNat < 2147483648)]
     rfl
   have h := from_state_link p xpos.toInt32 (Int64.neg p.cycles).toUInt64.toUInt32 hl
     ⟨by rw [xi]; omg, by rw [xi]; omg⟩

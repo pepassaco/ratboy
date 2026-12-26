@@ -112,7 +112,7 @@ private theorem end_fill_link (p : Ppu) :
         show _ = (match Nat.beq f.lcd_x.toNat 0 with
           | true => PpuFifoA.bg_color0 (co p) (absFifo f)
           | false => f.last_color.toNat)
-        have b : (f.lcd_x == 0) = Nat.beq f.lcd_x.toNat 0 := beq8 f.lcd_x 0
+        have b : (f.lcd_x == 0) = Nat.beq f.lcd_x.toNat 0 := Ratboy.Ppu.LinkCore.u8_beq f.lcd_x 0
         rw [← b, ← LinkFifoA.bg_color0_link]
         cases f.lcd_x == 0 <;> rfl
       generalize (if (f.lcd_x == 0) = true then Pixel.bg_color0 p f else f.last_color) = color
@@ -140,9 +140,9 @@ theorem end_link (p : Ppu) (f : Fifo) (v : Video) :
   have es : PpuFifoB.end_start (absFifo f) = absFifo g ∧ g.lcd_x = f.lcd_x := by
     subst hg
     have b4 : (f.fetcher_state == Fetch.HIGH_T1) = Nat.beq f.fetcher_state.toNat 4 :=
-      beq8 f.fetcher_state 4
+      Ratboy.Ppu.LinkCore.u8_beq f.fetcher_state 4
     have b5 : (f.fetcher_state == Fetch.HIGH_T2) = Nat.beq f.fetcher_state.toNat 5 :=
-      beq8 f.fetcher_state 5
+      Ratboy.Ppu.LinkCore.u8_beq f.fetcher_state 5
     have u : PpuFifoB.end_start (absFifo f)
         = (let g := { absFifo f with m3_end := f.dot.toNat, position_in_line := 240,
                                      line_has_fractional_scrolling := false }
@@ -173,7 +173,7 @@ theorem end_link (p : Ppu) (f : Fifo) (v : Video) :
          match !p.cgb && r.1.wy_triggered && Nat.beq r.1.wx.toNat 166 with
          | true => { h with wx_triggered := PpuFifoA.set_in r.1.lcdc.toNat 32, win_pending := 2 }
          | false => h) := rfl
-  have b : (r.1.wx == 166) = Nat.beq r.1.wx.toNat 166 := beq8 r.1.wx 166
+  have b : (r.1.wx == 166) = Nat.beq r.1.wx.toNat 166 := Ratboy.Ppu.LinkCore.u8_beq r.1.wx 166
   have l : ((r.1.lcdc &&& 0x20) != 0) = PpuFifoA.set_in r.1.lcdc.toNat 32 :=
     LinkFifoA.u8_set r.1.lcdc 32
   rw [latch, ← b, ← l]
@@ -200,7 +200,7 @@ theorem finish_link (p : Ppu) (f : Fifo) (v : Video) :
         | true => PpuFifoB.«end» (co p) (absFifo h) (absVideo q.2)
         | false => { fifo := PpuFifoB.sleep (absFifo h) 0 1, video := absVideo q.2 }) := rfl
   have b : (h.position_in_line == 160) = Nat.beq h.position_in_line.toNat 160 :=
-    beq8 h.position_in_line 160
+    Ratboy.Ppu.LinkCore.u8_beq h.position_in_line 160
   rw [e, ← b]
   cases h.position_in_line == 160
   · rfl
@@ -214,7 +214,7 @@ theorem obj_wait_link (p : Ppu) (f : Fifo) :
         | false => PpuFifoB.sleep (PpuFifoA.advance (co p) (absFifo f)) 3 1) := rfl
   have a : decide (f.fetcher_state < Fetch.HIGH_T2) = Nat.blt f.fetcher_state.toNat 5 :=
     blt8 f.fetcher_state 5
-  have b : (f.bg_size == 0) = Nat.beq f.bg_size.toNat 0 := beq8 f.bg_size 0
+  have b : (f.bg_size == 0) = Nat.beq f.bg_size.toNat 0 := Ratboy.Ppu.LinkCore.u8_beq f.bg_size 0
   rw [u, ← a, ← b, ← LinkFifoA.advance_link]
   unfold Mode3.obj_wait
   by_cases c : f.fetcher_state < Fetch.HIGH_T2
@@ -253,7 +253,7 @@ private theorem drop_link (x : UInt8) : ∀ (fuel : Nat) (f : Fifo), f.n_vis.toN
   | succ fuel ih =>
     intro f h
     unfold Mode3.drop_objects
-    have b : (f.n_vis != 0) = !(Nat.beq f.n_vis.toNat 0) := by rw [bne, beq8]; rfl
+    have b : (f.n_vis != 0) = !(Nat.beq f.n_vis.toNat 0) := by rw [bne, Ratboy.Ppu.LinkCore.u8_beq]; rfl
     cases hn : f.n_vis.toNat with
     | zero =>
       rw [if_neg (by rw [b, hn]; simp [Nat.beq]), u, hn]
@@ -296,10 +296,10 @@ theorem after_window_link (p : Ppu) (f : Fifo) (v : Video) :
     subst hg
     have a : (f.wx == f.position_in_line + 7)
         = Nat.beq f.wx.toNat ((f.position_in_line.toNat + 7) % 256) := by
-      rw [beq8, UInt8.toNat_add]; rfl
+      rw [Ratboy.Ppu.LinkCore.u8_beq, UInt8.toNat_add]; rfl
     have b : (f.fetcher_state == Fetch.GET_TILE_T1) = Nat.beq f.fetcher_state.toNat 0 :=
-      beq8 f.fetcher_state 0
-    have c : (f.bg_size == 8) = Nat.beq f.bg_size.toNat 8 := beq8 f.bg_size 8
+      Ratboy.Ppu.LinkCore.u8_beq f.fetcher_state 0
+    have c : (f.bg_size == 8) = Nat.beq f.bg_size.toNat 8 := Ratboy.Ppu.LinkCore.u8_beq f.bg_size 8
     have u : PpuFifoB.insert_mark (absFifo f)
         = (match Nat.beq f.wx.toNat ((f.position_in_line.toNat + 7) % 256) && f.wx_triggered
               && !f.window_is_being_fetched && Nat.beq f.fetcher_state.toNat 0
@@ -371,10 +371,10 @@ theorem top_link (p : Ppu) (f : Fifo) (v : Video) :
                     && Nat.beq g.wx.toNat ((g.position_in_line.toNat + 7) % 256) with
                 | true => { absFifo g with window_y := (g.window_y.toNat + 1) % 256 }
                 | false => absFifo g) := rfl
-          have a : (g.wx == 166) = Nat.beq g.wx.toNat 166 := beq8 g.wx 166
+          have a : (g.wx == 166) = Nat.beq g.wx.toNat 166 := Ratboy.Ppu.LinkCore.u8_beq g.wx 166
           have b : (g.wx == g.position_in_line + 7)
               = Nat.beq g.wx.toNat ((g.position_in_line.toNat + 7) % 256) := by
-            rw [beq8, UInt8.toNat_add]; rfl
+            rw [Ratboy.Ppu.LinkCore.u8_beq, UInt8.toNat_add]; rfl
           rw [um, ← a, ← b]
           cases (!p.cgb && g.wx == 166 && g.wx == g.position_in_line + 7)
           · simp only [Bool.false_eq_true, if_false]
@@ -390,7 +390,7 @@ theorem top_link (p : Ppu) (f : Fifo) (v : Video) :
                 | true => { fifo := PpuFifoB.sleep (absFifo h) 1 1, video := absVideo v }
                 | false => PpuFifoB.after_window (co p) (PpuFifoB.window_tail (absFifo h))
                     (absVideo v)) := rfl
-          have a : (h.wx == 0) = Nat.beq h.wx.toNat 0 := beq8 h.wx 0
+          have a : (h.wx == 0) = Nat.beq h.wx.toNat 0 := Ratboy.Ppu.LinkCore.u8_beq h.wx 0
           have b : ((h.scx &&& 7) != 0) = !(Nat.beq (Nat.land h.scx.toNat 7) 0) := bit8 h.scx 7
           rw [us, ← a, ← b]
           cases (h.wx == 0 && (h.scx &&& 7) != 0 && !p.cgb)
@@ -465,7 +465,7 @@ theorem start_link (p : Ppu) (f : Fifo) (v : Video) :
     rfl
   have c : ∀ h : Fifo, PpuFifoB.start_pending (absFifo h) = absFifo (start_pending h) := by
     intro h
-    have w : (h.win_pending != 0) = !(Nat.beq h.win_pending.toNat 0) := by rw [bne, beq8]; rfl
+    have w : (h.win_pending != 0) = !(Nat.beq h.win_pending.toNat 0) := by rw [bne, Ratboy.Ppu.LinkCore.u8_beq]; rfl
     have l : ((h.lcdc &&& 0x20) != 0) = PpuFifoA.set_in h.lcdc.toNat 32 :=
       LinkFifoA.u8_set h.lcdc 32
     have u : PpuFifoB.start_pending (absFifo h)
@@ -632,7 +632,7 @@ theorem obj_d_link (p : Ppu) (f : Fifo) (v : Video) :
             | true => 0 | false => 1)) := rfl
     have b : ((f.obj_flags &&& 0x10) != 0) = !(Nat.beq (Nat.land f.obj_flags.toNat 16) 0) :=
       bit8 f.obj_flags 16
-    have m : (f.obj_flags &&& 7).toNat = Nat.land f.obj_flags.toNat 7 := and8 f.obj_flags 7
+    have m : (f.obj_flags &&& 7).toNat = Nat.land f.obj_flags.toNat 7 := Ratboy.Ppu.LinkCore.u8_and f.obj_flags 7
     rw [u, b, ← m]
     cases (p.cgb && !p.cgb_dmg)
     · cases Nat.beq (Nat.land f.obj_flags.toNat 16) 0 <;> rfl
@@ -785,7 +785,7 @@ theorem line_start_link (p : Ppu) (f : Fifo) (v : Video) :
     · rfl
     · have e : (if (f.line == 0) = true then (153 : UInt8) else f.line - 1).toNat
           = (match Nat.beq f.line.toNat 0 with | true => 153 | false => f.line.toNat - 1) := by
-        have b : (f.line == 0) = Nat.beq f.line.toNat 0 := beq8 f.line 0
+        have b : (f.line == 0) = Nat.beq f.line.toNat 0 := Ratboy.Ppu.LinkCore.u8_beq f.line 0
         cases h : f.line == 0
         · have ne : f.line.toNat ≠ 0 := by
             rw [b] at h; exact Nat.ne_of_beq_eq_false h
@@ -807,7 +807,7 @@ theorem line_start_link (p : Ppu) (f : Fifo) (v : Video) :
   generalize hg : (if (r.1.first_line && r.1.line != 0) = true then _ else r.1 : Fifo) = g
   have first : PpuFifoB.line_first (absFifo r.1) = absFifo g := by
     subst hg
-    have b : (r.1.line != 0) = !(Nat.beq r.1.line.toNat 0) := by rw [bne, beq8]; rfl
+    have b : (r.1.line != 0) = !(Nat.beq r.1.line.toNat 0) := by rw [bne, Ratboy.Ppu.LinkCore.u8_beq]; rfl
     have u : PpuFifoB.line_first (absFifo r.1)
         = (match r.1.first_line && !(Nat.beq r.1.line.toNat 0) with
           | true => { absFifo r.1 with first_line := false }
@@ -817,7 +817,7 @@ theorem line_start_link (p : Ppu) (f : Fifo) (v : Video) :
   generalize hh : (if (g.line == 0) = true then _ else g : Fifo) = h
   have frame : PpuFifoB.line_frame (absFifo g) = absFifo h := by
     subst hh
-    have b : (g.line == 0) = Nat.beq g.line.toNat 0 := beq8 g.line 0
+    have b : (g.line == 0) = Nat.beq g.line.toNat 0 := Ratboy.Ppu.LinkCore.u8_beq g.line 0
     have u : PpuFifoB.line_frame (absFifo g)
         = (match Nat.beq g.line.toNat 0 with
           | true => { absFifo g with wy_triggered := false, window_y := 255 }
@@ -860,12 +860,12 @@ private def rest (p : Ppu) (k : Fifo) (ln : UInt8) (d : UInt16) (v : Video) : Fi
 
 private theorem moved_link (p : Ppu) (f : Fifo) (ln : UInt8) (d : UInt16) :
     PpuFifoB.dot_moved (absFifo f) ln.toNat d.toNat = absFifo (moved p f ln d) := by
-  have a : (d == 0) = Nat.beq d.toNat 0 := beq16 d 0
+  have a : (d == 0) = Nat.beq d.toNat 0 := Ratboy.Ppu.LinkCore.u16_beq d 0
   have b : (ln != Line.next_line f.line)
       = !(Nat.beq ln.toNat (PpuFifoB.next_line f.line.toNat)) := by
-    rw [bne, beq8, next_line_link]
+    rw [bne, Ratboy.Ppu.LinkCore.u8_beq, next_line_link]
   have c : (d != 0) = !(Nat.beq d.toNat 0) := by rw [bne, a]
-  have e : (f.dot == 455) = Nat.beq f.dot.toNat 455 := beq16 f.dot 455
+  have e : (f.dot == 455) = Nat.beq f.dot.toNat 455 := Ratboy.Ppu.LinkCore.u16_beq f.dot 455
   have j : PpuFifoB.dot_jumped (absFifo f) ln.toNat d.toNat
       = (!f.synced || (d == 0 && ln != Line.next_line f.line) || (d != 0 && f.dot == 455)) := by
     rw [b, c, a, e]; rfl
@@ -880,16 +880,6 @@ private theorem moved_link (p : Ppu) (f : Fifo) (ln : UInt8) (d : UInt16) :
 private theorem wy_keep (p : Ppu) (x : Fifo) (l : UInt8) :
     (Line.wy_check p x l).line = x.line ∧ (Line.wy_check p x l).dot = x.dot := by
   unfold Line.wy_check; split <;> exact ⟨rfl, rfl⟩
-
-private theorem swy_keep (p : Ppu) (x : Fifo) :
-    (Line.scheduled_wy_check p x).line = x.line ∧ (Line.scheduled_wy_check p x).dot = x.dot := by
-  unfold Line.scheduled_wy_check
-  dsimp only
-  split
-  · exact ⟨rfl, rfl⟩
-  · split
-    · exact ⟨(wy_keep p _ _).1, (wy_keep p _ _).2⟩
-    · exact wy_keep p _ _
 
 private theorem abort_keep (l : UInt8) (w : UInt16) : ∀ (n : Nat) (x : Fifo) (y : Video),
     (Mode3.abort_fill l w n x y).1.line = x.line ∧ (Mode3.abort_fill l w n x y).1.dot = x.dot := by
@@ -912,26 +902,6 @@ private def wy_of (p : Ppu) (x : Fifo) : Fifo :=
 private def cut_of (p : Ppu) (x : Fifo) (y : Video) : Fifo × Video :=
   if x.m3 then Mode3.abort_line p x (if x.line == 0 then 153 else x.line - 1) y else (x, y)
 
-private theorem line_keep (p : Ppu) (x : Fifo) (y : Video) :
-    (Line.line_start p x y).1.line = x.line ∧ (Line.line_start p x y).1.dot = x.dot := by
-  have m : Line.line_start p x y
-      = (wy_of p (frame_of (first_of (cut_of p x y).1)), (cut_of p x y).2) := rfl
-  have a : ∀ z : Fifo, (first_of z).line = z.line ∧ (first_of z).dot = z.dot := by
-    intro z; unfold first_of; split <;> exact ⟨rfl, rfl⟩
-  have b : ∀ z : Fifo, (frame_of z).line = z.line ∧ (frame_of z).dot = z.dot := by
-    intro z; unfold frame_of; split <;> exact ⟨rfl, rfl⟩
-  have c : ∀ z : Fifo, (wy_of p z).line = z.line ∧ (wy_of p z).dot = z.dot := by
-    intro z; unfold wy_of; split
-    · exact wy_keep p _ _
-    · exact ⟨rfl, rfl⟩
-  have d : (cut_of p x y).1.line = x.line ∧ (cut_of p x y).1.dot = x.dot := by
-    unfold cut_of; split
-    · exact abort_keep _ _ _ _ _
-    · exact ⟨rfl, rfl⟩
-  rw [m]
-  exact ⟨(c _).1.trans ((b _).1.trans ((a _).1.trans d.1)),
-    (c _).2.trans ((b _).2.trans ((a _).2.trans d.2))⟩
-
 private theorem scanned_link (p : Ppu) (k : Fifo) (d : UInt16) :
     PpuFifoB.dot_scan (co p) d.toNat (absFifo k) = absFifo (scanned p k d) := by
   have u : PpuFifoB.dot_scan (co p) d.toNat (absFifo k)
@@ -942,7 +912,7 @@ private theorem scanned_link (p : Ppu) (k : Fifo) (d : UInt16) :
   have a : decide (d ≥ 4) = Nat.ble 4 d.toNat := ble16 4 d
   have b : decide (d ≤ 84) = Nat.ble d.toNat 84 := ble16 d 84
   have e : ((d &&& 1) == 0) = Nat.beq (Nat.land d.toNat 1) 0 := by
-    rw [beq16, UInt16.toNat_and]; rfl
+    rw [Ratboy.Ppu.LinkCore.u16_beq, UInt16.toNat_and]; rfl
   rw [u, ← a, ← b, ← e]
   unfold scanned
   cases hc : (decide (d ≥ 4) && decide (d ≤ 84) && (d &&& 1) == 0)
@@ -981,7 +951,7 @@ private theorem rest_link (p : Ppu) (k : Fifo) (ln : UInt8) (d : UInt16) (v : Vi
         | false => { fifo := absFifo s, video := absVideo v }) := rfl
   have m : (d == Line.mode3_start_dot p s)
       = Nat.beq d.toNat (PpuFifoB.mode3_start_dot (co p) (absFifo s)) := by
-    rw [beq16, mode3_start_dot_link]
+    rw [Ratboy.Ppu.LinkCore.u16_beq, mode3_start_dot_link]
   rw [ui, ← m]
   cases (d == Line.mode3_start_dot p s)
   · rfl
@@ -997,7 +967,7 @@ theorem dot_link (p : Ppu) (f : Fifo) (t : UInt64) (v : Video) :
          rest p (checked p r.1) ln d r.2) := rfl
   have bc : (f.synced && f.dot != 455) = PpuFifoB.dot_counting (absFifo f) := by
     show _ = (f.synced && !(Nat.beq f.dot.toNat 455))
-    have : (f.dot != 455) = !(Nat.beq f.dot.toNat 455) := by rw [bne, beq16]; rfl
+    have : (f.dot != 455) = !(Nat.beq f.dot.toNat 455) := by rw [bne, Ratboy.Ppu.LinkCore.u16_beq]; rfl
     rw [this]
   have eln : PpuFifoB.dot_line (co p) (absFifo f) t.toNat
       = (if f.synced && f.dot != 455 then f.line else (Line.position p t).1).toNat := by
@@ -1036,7 +1006,7 @@ theorem dot_link (p : Ppu) (f : Fifo) (t : UInt64) (v : Video) :
         = (match Nat.beq h.dot.toNat 0 with
           | true => PpuFifoB.line_start (co p) (absFifo h) (absVideo v)
           | false => { fifo := absFifo h, video := absVideo v }) := rfl
-    have a : (d == 0) = Nat.beq d.toNat 0 := beq16 d 0
+    have a : (d == 0) = Nat.beq d.toNat 0 := Ratboy.Ppu.LinkCore.u16_beq d 0
     rw [u, dl, ← a]
     unfold begun
     cases (d == 0)
@@ -1214,7 +1184,7 @@ private theorem idle_link (p : Ppu) (f : Fifo) (target step : UInt64)
     (c : f.cc + step ≤ target) :
     PpuFifoB.run_idle (co p) (absFifo f) target.toNat step.toNat
       = absFifo (idle p f target step) := by
-  have a : (f.q_n == 0) = Nat.beq f.q_n.toNat 0 := beq8 f.q_n 0
+  have a : (f.q_n == 0) = Nat.beq f.q_n.toNat 0 := Ratboy.Ppu.LinkCore.u8_beq f.q_n 0
   have b : ((f.lcdc &&& 0x80) != 0) = !(Nat.beq (Nat.land f.lcdc.toNat 128) 0) :=
     bit8 f.lcdc 128
   have e1 : (absFifo f).q_n = f.q_n.toNat := rfl
@@ -1248,7 +1218,7 @@ private theorem queued_link (p : Ppu) (i : Fifo) :
       = (match !(Nat.beq i.q_n.toNat 0) with
         | true => PpuFifoA.apply_due (co p) (absFifo i) i.cc.toNat
         | false => absFifo i) := rfl
-  have a : (i.q_n != 0) = !(Nat.beq i.q_n.toNat 0) := by rw [bne, beq8]; rfl
+  have a : (i.q_n != 0) = !(Nat.beq i.q_n.toNat 0) := by rw [bne, Ratboy.Ppu.LinkCore.u8_beq]; rfl
   rw [uq, ← a, ← LinkFifoA.apply_due_link]
   unfold queued
   cases (i.q_n != 0) <;> rfl
@@ -1363,8 +1333,8 @@ theorem run_link (p : Ppu) (f : Fifo) (v : Video) :
             t.toNat (PpuFifoB.run_step (co p))
             { fifo := absFifo f, video := absVideo v }) := rfl
   have a : ((f.lcdc &&& 0x80) == 0) = Nat.beq (Nat.land f.lcdc.toNat 128) 0 := by
-    rw [beq8, and8]; rfl
-  have b : (f.q_n == 0) = Nat.beq f.q_n.toNat 0 := beq8 f.q_n 0
+    rw [Ratboy.Ppu.LinkCore.u8_beq, Ratboy.Ppu.LinkCore.u8_and]; rfl
+  have b : (f.q_n == 0) = Nat.beq f.q_n.toNat 0 := Ratboy.Ppu.LinkCore.u8_beq f.q_n 0
   rw [uo, ← a, ← b]
   cases ((f.lcdc &&& 0x80) == 0 && f.q_n == 0)
   rotate_left

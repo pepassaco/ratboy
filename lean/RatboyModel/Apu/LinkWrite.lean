@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Apu.LinkUnit
 import RatboyModel.Apu.Theorems
 import RatboyModel.Spec.ApuIface
@@ -497,7 +498,7 @@ theorem write_wave_eq (g : Gsr) (reg : Nat) (v : UInt8) :
       rfl
     have sh : ∀ x : UInt8, (if (x == 0) = true then 4 else x - 1 : UInt8).toNat = apu_wave_shift x.toNat := by
       intro x
-      have z : (x == 0) = Nat.beq x.toNat 0 := u8_beq_toNat x 0
+      have z : (x == 0) = Nat.beq x.toNat 0 := Ratboy.beq8 x 0
       unfold apu_wave_shift
       dsimp only
       rw [z]

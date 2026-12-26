@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Spec.GbBoot
 import RatboyModel.Machine.LinkAbs
 /-! The model's `apply_io`, `post_boot` and `boot_choice` are the specification
@@ -31,18 +32,15 @@ theorem with_regs_link (r : Cpu.Cpu) :
 
 /-! ## The header's path (init.rt) -/
 
-theorem beqb (x y : UInt8) : Nat.beq x.toNat y.toNat = (x == y) := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt8.toNat_inj]
-
 theorem beqw (x y : UInt16) : Nat.beq x.toNat y.toNat = (x == y) := by
   rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt16.toNat_inj]
 
 theorem licensee_link (old new0 new1 : UInt8) :
     GbBoot.licensee_t old.toNat new0.toNat new1.toNat = (licensee_t old new0 new1).toNat := by
-  have a : Nat.beq old.toNat 1 = (old == 1) := beqb old 1
-  have b : Nat.beq old.toNat 51 = (old == 0x33) := beqb old 0x33
-  have c : Nat.beq new0.toNat 48 = (new0 == 0x30) := beqb new0 0x30
-  have d : Nat.beq new1.toNat 49 = (new1 == 0x31) := beqb new1 0x31
+  have a : Nat.beq old.toNat 1 = (old == 1) := Ratboy.nbeq8 old 1
+  have b : Nat.beq old.toNat 51 = (old == 0x33) := Ratboy.nbeq8 old 0x33
+  have c : Nat.beq new0.toNat 48 = (new0 == 0x30) := Ratboy.nbeq8 new0 0x30
+  have d : Nat.beq new1.toNat 49 = (new1 == 0x31) := Ratboy.nbeq8 new1 0x31
   unfold GbBoot.licensee_t licensee_t
   dsimp only
   rw [a, b, c, d]
@@ -85,7 +83,7 @@ theorem row_scan_link (sum letter : UInt8) (n : Nat) : ∀ (i any : Nat),
   | succ n ih =>
     intro i any
     have s : Nat.beq (CartHuc3.byte_at GbBoot.row_sum i) sum.toNat = (ROW_SUM[i]! == sum) := by
-      rw [row_sum_table, at8, beqb]
+      rw [row_sum_table, at8, Ratboy.nbeq8]
     have l : Nat.beq (CartHuc3.byte_at GbBoot.row_letter i) letter.toNat
         = (ROW_LETTER[i]! == letter.toUInt16) := by
       rw [row_letter_table, at16, ← UInt8.toNat_toUInt16 letter, beqw]
@@ -121,10 +119,10 @@ theorem boot_choice_link (sum letter old new0 new1 : UInt8) (cgb dmg_cart : Bool
       = absChoice (boot_choice sum letter old new0 new1 cgb dmg_cart) := by
   have nin : GbBoot.nintendo old.toNat new0.toNat new1.toNat
       = (old == 0x01 || (old == 0x33 && new0 == 0x30 && new1 == 0x31)) := by
-    have a : Nat.beq old.toNat 1 = (old == 1) := beqb old 1
-    have b : Nat.beq old.toNat 51 = (old == 0x33) := beqb old 0x33
-    have c : Nat.beq new0.toNat 48 = (new0 == 0x30) := beqb new0 0x30
-    have d : Nat.beq new1.toNat 49 = (new1 == 0x31) := beqb new1 0x31
+    have a : Nat.beq old.toNat 1 = (old == 1) := Ratboy.nbeq8 old 1
+    have b : Nat.beq old.toNat 51 = (old == 0x33) := Ratboy.nbeq8 old 0x33
+    have c : Nat.beq new0.toNat 48 = (new0 == 0x30) := Ratboy.nbeq8 new0 0x30
+    have d : Nat.beq new1.toNat 49 = (new1 == 0x31) := Ratboy.nbeq8 new1 0x31
     unfold GbBoot.nintendo
     dsimp only
     rw [a, b, c, d]
@@ -286,7 +284,7 @@ theorem dmg_link (g : Gb P A) : GbBoot.dmg_cartridge (absG g) = dmgCart g := by
       = (cartByte g 0x0143 &&& 0x80 == 0) := by
     rw [show Nat.land (cartByte g 0x0143).toNat 128 = (cartByte g 0x0143 &&& 0x80).toNat from by
       rw [UInt8.toNat_and]; rfl]
-    exact beqb _ 0
+    exact Ratboy.nbeq8 _ 0
   rw [e]
 
 theorem choice_link (g : Gb P A) : GbBoot.header_choice (absG g) = absChoice (choiceOf g) := by
@@ -334,7 +332,7 @@ theorem boot_start_link (g : Gb P A) (d : Bool) (c : BootChoice) :
     dsimp only
     have e : Nat.beq (Nat.land x.toNat 4) 0 = (x &&& 0x04 == 0) := by
       rw [show Nat.land x.toNat 4 = (x &&& 0x04).toNat from by rw [UInt8.toNat_and]; rfl]
-      exact beqb _ 0
+      exact Ratboy.nbeq8 _ 0
     rw [e]; rfl
   have regs : GbBoot.boot_cpu (GbConsole.post_boot_regs g.config.is_cgb g.config.is_agb d
         (cartByte g 0x014D).toNat c.title_b.toNat)
@@ -395,8 +393,8 @@ theorem boot_hram_link (g : Gb P A) (d : Bool) (tb : UInt8) :
       = GbBoot.boot_hram g.config.is_cgb d (GbBoot.logo_title_b tb.toNat) (Cart.absCart g.cart)
           (Cart.bytes g.hram) := by
   have logo : GbBoot.logo_title_b tb.toNat = (tb == 0x43 || tb == 0x58) := by
-    have a : Nat.beq tb.toNat 67 = (tb == 0x43) := beqb tb 0x43
-    have b : Nat.beq tb.toNat 88 = (tb == 0x58) := beqb tb 0x58
+    have a : Nat.beq tb.toNat 67 = (tb == 0x43) := Ratboy.nbeq8 tb 0x43
+    have b : Nat.beq tb.toNat 88 = (tb == 0x58) := Ratboy.nbeq8 tb 0x58
     unfold GbBoot.logo_title_b
     dsimp only
     rw [a, b]
@@ -535,7 +533,7 @@ theorem apply_io_link (g : Gb P A) (init : InitData) :
       = (init.io.get! 0x4D &&& 1 != 0) := by
     rw [show Nat.land (init.io.get! 0x4D).toNat 1 = (init.io.get! 0x4D &&& 1).toNat from m _ 1]
     show (!Nat.beq _ (0 : UInt8).toNat) = _
-    rw [beqb]; rfl
+    rw [Ratboy.nbeq8]; rfl
   have hr : GbBoot.io_hram (absG g).hram (Cart.bytes init.io) 127
       = Cart.bytes ((List.range 127).foldl (fun h i => h.set! i (init.io.get! (0x80 + i))) g.hram) :=
     (io_hram_link _ _ _).symm

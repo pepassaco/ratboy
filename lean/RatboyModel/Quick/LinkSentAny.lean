@@ -5,7 +5,7 @@ import RatboyModel.Quick.LinkStepAny
 
 The serial byte of lib.rt `step`'s slow paths (`QuickRun.behind_sent`, `whole`) and the picture
 switch of `cycle_video`, for the real display and sound units with the render switch at the
-setting asked (`Output::want_video`), on top of `Machine/LinkPpuAny.lean`. -/
+setting asked (`Output::want_video`), on top of `Machine/LinkPpuAny.lean`. At the end, the same for a rendering unit (`namespace LinkSent`). -/
 
 namespace Ratboy.Quick.LinkSentAny
 
@@ -82,7 +82,7 @@ theorem behind_sent_link_any (chunk : Bool) (q : Loop.Quick) (gb : U) (out : Out
         absGS (pre chunk q gb) :=
     (set_halted_link (flushPart chunk q gb).2).symm
   rw [e, flush_part_link chunk q gb ok good room, told,
-    LinkStepAny.rendered_same _ chunk h.2.2.1]
+    rendered_same _ chunk h.2.2.1]
   exact body_sent_any _ out c h.inv (by omega)
 
 /-! ### The whole cycle's byte -/
@@ -206,6 +206,51 @@ theorem cycle_video_any (g : U) (i : Input) (want : Bool) (hr : g.ppu.ppu.render
 end Video
 
 end Ratboy.Quick.LinkSentAny
+
+/-! The statements for a rendering display unit and the picture wanted. -/
+namespace Ratboy.Quick.LinkSent
+
+open Ratboy.Gb Ratboy.Gb.Clock Ratboy.Quick.Behind Ratboy.Machine.Link Ratboy.Quick.LinkStep
+open Ratboy.Machine.Link.Real (portS coreS absGS upS Inv Ready g4 oA)
+open RatboyModel.Spec
+open RatboyModel.Spec.GbCycle (cycle cycle_video cycle_video_sent cycle_sent buttons_set)
+
+/-- **lib.rt `behind_cycle`'s serial byte** is `QuickRun.behind_sent`, under the hypotheses of
+`LinkStep.behind_cycle_link`. -/
+theorem behind_sent_link (chunk : Bool) (q : Loop.Quick) (gb : U) (out : Output)
+    (ok : SerialBound gb.serial) (good : Ratboy.Ppu.GoodPpu.Good gb.ppu)
+    (room : gb.ppu.ppu.cc.toNat + 2 * (gb.counters.ticks - q.lag.synced).toNat < ROOM)
+    (c : Nat) (rv : chunk = true) (h : @Inv g4 c (pre chunk q gb).ppu) (hi : c + 24 < ROOM)
+    (_rd : Ready (pre chunk q gb)) :
+    Sent out (Loop.behind_cycle chunk q gb out).2.2
+      (QuickRun.behind_sent portS coreS chunk (absQA q) (absGS gb)) := by
+  subst rv
+  exact LinkSentAny.behind_sent_link_any true q gb out ok good room c h hi _rd
+
+/-- **The whole cycle's serial byte**, with a running output, under the hypotheses of
+`cycle_link_real`. -/
+theorem whole_sent_link (g : U) (i : Input) (out : Output) (c c0 : Nat)
+    (h : @Inv g4 c g.ppu) (hi : c + 24 < ROOM) (serial : SerialBound g.serial)
+    (up : g.powered = false → i.power = true →
+      @Inv g4 c0 (Ratboy.Gb.power_up (pressed g i)).ppu ∧ c0 + 24 < ROOM)
+    (rd : i.power = true → Ready (Ratboy.Gb.settle (pressed g i) i.power).1) :
+    Sent out (Loop.whole i g out).2
+      (cycle_sent portS coreS (upS (pressed g i)) (absGS g) i.buttons.toNat i.power) :=
+  LinkSentAny.whole_sent_link_any g i out c c0 (((Any.invR_true (γ := g4) c g.ppu).1 h).inv) hi serial
+    (fun a b => ⟨((Any.invR_true (γ := g4) c0 _).1 (up a b).1).inv, (up a b).2⟩) rd
+
+/-- `LinkSentAny.cycle_video_any` with the picture wanted, under the hypotheses of
+`cycle_link_real`. -/
+theorem cycle_video_real (g : U) (i : Input) (c c0 : Nat) (h : @Inv g4 c g.ppu)
+    (_up : g.powered = false → i.power = true →
+      @Inv g4 c0 (Ratboy.Gb.power_up (pressed g i)).ppu ∧ c0 + 24 < ROOM) :
+    cycle_video portS coreS Ratboy.Machine.Link.Real.oA (upS (pressed g i)) (absGS g) i.buttons.toNat i.power true =
+        cycle portS coreS Ratboy.Machine.Link.Real.oA (upS (pressed g i)) (absGS g) i.buttons.toNat i.power ∧
+      cycle_video_sent portS coreS (upS (pressed g i)) (absGS g) i.buttons.toNat i.power true =
+        cycle_sent portS coreS (upS (pressed g i)) (absGS g) i.buttons.toNat i.power :=
+  LinkSentAny.cycle_video_any g i true h.2.2.1 (fun _ _ => rfl)
+
+end Ratboy.Quick.LinkSent
 
 #print axioms Ratboy.Quick.LinkSentAny.behind_sent_link_any
 #print axioms Ratboy.Quick.LinkSentAny.whole_sent_link_any

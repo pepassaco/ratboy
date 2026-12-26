@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Load.Common
 import RatboyModel.Ppu.GoodPpu
 import RatboyModel.Ppu.QuickAssembly
@@ -15,8 +16,6 @@ specification's state of a display unit holds exactly when the unit is `Good`, h
 namespace Ratboy.Load
 open RatboyModel.Spec Ratboy.Ppu Ratboy.Ppu.PortLink Ratboy.Ppu.CatchUp Ratboy.Ppu.GoodDot
 
-attribute [local irreducible] PpuPort.ev_min_upto Ppu.refresh_ev_next_go
-
 private theorem orNot (a b : Bool) : (!a || b) = true ↔ (a = true → b = true) := by
   cases a <;> cases b <;> decide
 
@@ -30,6 +29,8 @@ private theorem u64_beq (a b : UInt64) : Nat.beq a.toNat b.toNat = true ↔ a = 
 private theorem at_eq (b : ByteArray) (i : Nat) :
     PpuPalette.«at» (PortLink.bytes b) i = (b.get! i).toNat := LinkPalette.at_bytes b i
 
+-- unfolding the two event minima over the whole state does not finish
+attribute [local irreducible] PpuPort.ev_min_upto Ppu.refresh_ev_next_go in
 private theorem refreshed_iff (p : Core) :
     PpuLoad.refreshed (absCore p) = true ↔ Refreshed p := by
   have h : (Ppu.refresh_ev_next_go p NUM_EVENTS 0 p.ev_ly).toNat = PpuPort.ev_min_upto 8 (absCore p) :=
@@ -258,7 +259,7 @@ private theorem ahead_eq (p : Core) :
     PpuLoad.ahead (absCore p) = (p.now.toNat : Int) - (stepN p : Int) * p.cycles.toInt := by
   show RatboyModel.Prelude.intSub (Int.ofNat p.now.toNat)
     (RatboyModel.Prelude.intMul (Int.ofNat (PpuLoad.stepn (absCore p))) p.cycles.toInt) = _
-  rw [stepn_eq, mul_ofNat, LinkLcd.intSub_eq]
+  rw [stepn_eq, mul_ofNat, Ratboy.intSub_eq]
   rfl
 
 private theorem ds_or (d b : Bool) : (!d || b) = true ↔ (d = true → b = true) := orNot d b
@@ -281,14 +282,14 @@ private theorem evs_iff (p : Core) :
 
 private theorem tm_iff (p : Core) : PpuLoad.tm (absCore p) = true ↔ Tm p := by
   have neg : RatboyModel.Prelude.intLtb p.cycles.toInt (Int.ofNat 0) = true ↔ p.cycles.toInt < 0 := by
-    rw [LinkLcd.intLtb_eq, decide_eq_true_iff]; exact Iff.rfl
+    rw [Ratboy.intLtb_eq, decide_eq_true_iff]; exact Iff.rfl
   have lo : RatboyModel.Prelude.intLeb (PpuLoad.ahead (absCore p)) (Int.ofNat (p.cc.toNat + 1048576)) = true ↔
       (p.now.toNat : Int) - stepN p * p.cycles.toInt ≤ p.cc.toNat + 2 ^ 20 := by
-    rw [LinkLcd.intLeb_eq, decide_eq_true_iff, ahead_eq]; exact Iff.rfl
+    rw [Ratboy.intLeb_eq, decide_eq_true_iff, ahead_eq]; exact Iff.rfl
   have cyc : RatboyModel.Prelude.intLeb (PpuLoad.ahead (absCore p))
         (Int.ofNat (p.cc.toNat + 262144 * stepN p)) = true ↔
       (p.now.toNat : Int) - stepN p * p.cycles.toInt ≤ p.cc.toNat + 2 ^ 18 * stepN p := by
-    rw [LinkLcd.intLeb_eq, decide_eq_true_iff, ahead_eq]
+    rw [Ratboy.intLeb_eq, decide_eq_true_iff, ahead_eq]
     have : (Int.ofNat (p.cc.toNat + 262144 * stepN p)) = (p.cc.toNat : Int) + 2 ^ 18 * (stepN p : Int) := by
       show ((p.cc.toNat + 262144 * stepN p : Nat) : Int) = _
       rw [Int.natCast_add, Int.natCast_mul]; rfl
@@ -461,7 +462,7 @@ private theorem caught_iff (u : Ppu.Unit)
     have a : Nat.blt u.ppu.cc.toNat u.ppu.ev_next.toNat = true ↔ u.ppu.cc < u.ppu.ev_next := by
       rw [Nat.blt_eq, UInt64.lt_iff_toNat_lt]
     have b : RatboyModel.Prelude.intLtb u.ppu.cycles.toInt (Int.ofNat 0) = true ↔ u.ppu.cycles < 0 := by
-      rw [LinkLcd.intLtb_eq, decide_eq_true_iff, show (Int.ofNat 0) = Int64.toInt 0 from rfl]
+      rw [Ratboy.intLtb_eq, decide_eq_true_iff, show (Int.ofNat 0) = Int64.toInt 0 from rfl]
       exact Int64.lt_iff_toInt_lt.symm
     have c : Nat.beq u.ppu.now.toNat u.ppu.cc.toNat = true ↔ u.ppu.now = u.ppu.cc := u64_beq _ _
     have d : u.ppu.ds = true →

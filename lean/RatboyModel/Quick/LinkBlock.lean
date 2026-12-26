@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Quick.BlockAlu
 import RatboyModel.Cpu.Link
 import RatboyModel.Spec.QuickBlockExec
@@ -52,8 +53,6 @@ theorem writable_eq (p : Block.Plan) (a : UInt16) :
   unfold Block.writable QuickBlock.writable
   rw [ge, lt, ge, lt, ge, lt]
   rfl
-
-theorem beq_nat8 (x y : UInt8) : Nat.beq x.toNat y.toNat = (x == y) := Ratboy.Cpu.beq_nat x y
 
 theorem past_eq (c : Cpu) : abs { c with pc := c.pc + 1 } = QuickBlock.past (abs c) := by
   simp [abs, QuickBlock.past, Spec.Regs.inc16, UInt16.toNat_add]

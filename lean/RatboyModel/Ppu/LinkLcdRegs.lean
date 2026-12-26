@@ -4,6 +4,8 @@ computes the functions of `Spec/PpuLcd.lean`. As in `LinkLcdOps.lean`, the runs 
 function makes are hypotheses (`CatchL`), collected per function in the `…L` predicates.
 SPDX-License-Identifier: GPL-2.0-only.
 -/
+import RatboyModel.LinkLemmas
+import RatboyModel.Ppu.LinkRender
 import RatboyModel.Ppu.LinkLcdOps
 import RatboyModel.Ppu.LinkPalette
 import RatboyModel.Ppu.LinkSprites
@@ -11,10 +13,12 @@ import RatboyModel.Spec.PpuRender
 
 namespace Ratboy.Ppu.LinkLcdRegs
 
+export Ratboy.Ppu.LinkRender (i64_range u64_i64 half_link)
+
 open Ratboy.Ppu Ratboy.Ppu.PortLink Ratboy.Ppu.Lcd
 open RatboyModel.Spec
 open RatboyModel.Prelude
-open Ratboy.Ppu.LinkLcd (nblt nble nbeq intLeb_eq intLtb_eq intAdd_eq intSub_eq)
+
 open Ratboy.Ppu.LinkCore (w64_add)
 open Ratboy.Ppu.LinkLcdOps
 open Ratboy.Ppu.LinkLcdEvents (set_ev_link predict_ly predict_ev_link disabled_link bne_disabled)
@@ -29,67 +33,12 @@ theorem all_u8 {P : UInt8 → Prop} (h : ∀ n : Fin 256, P (UInt8.ofNat n.val))
   rwa [UInt8.ofNat_toNat] at this
 
 theorem u8_and_eq (a m : UInt8) : (a &&& m == 0) = Nat.beq (a.toNat &&& m.toNat) 0 :=
-  Ratboy.Ppu.LinkCore.bit_eq a m
+  Ratboy.zero8 a m
 
 theorem u8_and_ne (a m : UInt8) : (a &&& m != 0) = !(Nat.beq (a.toNat &&& m.toNat) 0) :=
-  Ratboy.Ppu.LinkCore.bit_ne a m
+  Ratboy.some8 a m
 
 /-! ## `Int64` (local copies, so that this file does not wait for the renderer's links) -/
-
-theorem i64_range (x : Int64) :
-    -9223372036854775808 ≤ x.toInt ∧ x.toInt < 9223372036854775808 := by
-  have h : x.toInt = x.toBitVec.toInt := rfl
-  have l := x.toBitVec.isLt
-  rw [h, BitVec.toInt_eq_toNat_cond]
-  generalize x.toBitVec.toNat = n at l ⊢
-  by_cases c : 2 * n < 2 ^ 64
-  · rw [if_pos c]; exact ⟨by omega, by omega⟩
-  · rw [if_neg c]; exact ⟨by omega, by omega⟩
-
-theorem u64_i64 (x : UInt64) : (UInt64.toInt64 x).toInt = PpuRender.signed64 x.toNat := by
-  have h : (UInt64.toInt64 x).toInt = x.toBitVec.toInt := rfl
-  have e : x.toBitVec.toNat = x.toNat := rfl
-  have l := x.toNat_lt
-  rw [h, BitVec.toInt_eq_toNat_cond, e]
-  unfold PpuRender.signed64
-  dsimp only
-  rw [nblt]
-  generalize x.toNat = n at l ⊢
-  by_cases c : n < 9223372036854775808
-  · rw [if_pos (by omega), decide_eq_true c]; rfl
-  · rw [if_neg (by omega), decide_eq_false c]
-    show _ = intDifference n 18446744073709551616
-    unfold intDifference
-    have : Nat.ble 18446744073709551616 n = false := by
-      rw [nble]; exact decide_eq_false (by omega)
-    rw [this]
-    show _ = Int.negSucc (18446744073709551616 - Nat.succ n)
-    rw [Int.negSucc_eq]; omega
-
-theorem half_link (d : Int64) : (d >>> (1 : Int64)).toInt = intFloorDiv d.toInt 2 := by
-  have f : ∀ n : Int, intFloorDiv n 2 = n / 2 := by
-    intro n
-    cases n with
-    | ofNat k =>
-      show (((k / 2 : Nat)) : Int) = (k : Int) / 2
-      omega
-    | negSucc k =>
-      show Int.negSucc (k / 2) = Int.negSucc k / 2
-      rw [Int.negSucc_eq, Int.negSucc_eq]; omega
-  have e : (d >>> (1 : Int64)).toInt = (d.toBitVec.sshiftRight 1).toInt := by
-    have : (d >>> (1 : Int64)).toBitVec = d.toBitVec.sshiftRight 1 := by
-      rw [Int64.toBitVec_shiftRight]
-      rfl
-    rw [← this]
-    rfl
-  have g : d.toInt = d.toBitVec.toInt := rfl
-  have h : d.toBitVec.sshiftRight 1 = BitVec.ofInt 64 (d.toBitVec.toInt >>> 1) := rfl
-  have r := i64_range d
-  rw [g] at r
-  have s : d.toBitVec.toInt >>> 1 = d.toBitVec.toInt / 2 := by
-    rw [Int.shiftRight_eq_div_pow]; rfl
-  rw [f, e, h, g, BitVec.toInt_ofInt, s]
-  exact Int.bmod_eq_of_le (by omega) (by omega)
 
 /-! ## STAT -/
 
@@ -106,7 +55,7 @@ theorem stat_lyc_link (q : Core) (s lyc : UInt8) (cc : UInt64) :
   have c : (lyc == (lyc_cmp_ly q cc).1 && decide ((lyc_cmp_ly q cc).2 > 2)) =
       (Nat.beq lyc.toNat (lyc_cmp_ly q cc).1.toNat &&
         intLtb (Int.ofNat 2) (lyc_cmp_ly q cc).2.toInt) := by
-    rw [Ratboy.Ppu.LinkCore.u8_beq, intLtb_eq]
+    rw [Ratboy.beq8, intLtb_eq]
     exact congrArg (_ && ·) (decide_eq_decide.mpr Int64.lt_iff_toInt_lt)
   rw [c]
   cases (Nat.beq lyc.toNat (lyc_cmp_ly q cc).1.toNat &&
@@ -268,7 +217,7 @@ theorem get_stat_link (p : Core) (lyc : UInt8) (cc : UInt64) (hl : p.ly.toNat �
   try dsimp only
   have e : (cc + 2).toNat = PpuLycnt.w64 (cc.toNat + 2) := w64_add cc 2
   have c : decide (cc + 2 < r.2) = Nat.blt (PpuLycnt.w64 (cc.toNat + 2)) r.2.toNat := by
-    rw [nblt, ← e]; exact decide_eq_decide.mpr UInt64.lt_iff_toNat_lt
+    rw [Ratboy.blt_dec, ← e]; exact decide_eq_decide.mpr UInt64.lt_iff_toNat_lt
   rw [← c, ← stat_inactive]
   cases (decide (cc + 2 < r.2) && !Sprites.inactive_after_enable r.1 (cc + 1)) <;> rfl
 
@@ -297,7 +246,7 @@ theorem get_ly_reg_link (p : Core) (cc : UInt64) (u : p.ly_time ≤ cc → Catch
     rfl
   simp only [Bool.false_eq_true, if_false]
   have c : Nat.ble (absCore p).ly_time cc.toNat = decide (p.ly_time ≤ cc) := by
-    rw [nble]; exact decide_eq_decide.mpr UInt64.le_iff_toNat_le.symm
+    rw [Ratboy.ble_dec]; exact decide_eq_decide.mpr UInt64.le_iff_toNat_le.symm
   have r : absCore (if cc ≥ p.ly_time then Lcd.update p cc else p) =
       PpuLcd.ly_refresh (absCore p) cc.toNat := by
     unfold PpuLcd.ly_refresh
@@ -362,7 +311,7 @@ def RegReadL (p : Core) (addr : UInt16) (cc : UInt64) : Prop :=
 
 theorem u16_nbeq (a k : UInt16) (n : Nat) (h : k.toNat = n) (ne : a ≠ k) :
     Nat.beq a.toNat n = false := by
-  rw [nbeq]
+  rw [Ratboy.beq_dec]
   exact decide_eq_false (fun e => ne (UInt16.toNat_inj.mp (e.trans h.symm)))
 
 section
@@ -472,7 +421,7 @@ end
 
 theorem u16_range (a lo hi : UInt16) (l h : Nat) (el : lo.toNat = l) (eh : hi.toNat = h) :
     (decide (a ≥ lo) && decide (a ≤ hi)) = (Nat.ble l a.toNat && Nat.ble a.toNat h) := by
-  rw [nble, nble, ← el, ← eh]
+  rw [Ratboy.ble_dec, Ratboy.ble_dec, ← el, ← eh]
   exact congr (congrArg _ (decide_eq_decide.mpr UInt16.le_iff_toNat_le))
     (decide_eq_decide.mpr UInt16.le_iff_toNat_le)
 
@@ -530,7 +479,7 @@ theorem cpu_read_link (p : Core) (addr : UInt16) (hl : p.ly.toNat ≤ 153) (u : 
     have e : (addr &&& 0xFF).toNat = Nat.land addr.toNat 255 := by rw [UInt16.toNat_and]; rfl
     unfold PpuLcd.oam_byte
     try dsimp only
-    rw [← e, nblt]
+    rw [← e, Ratboy.blt_dec]
     have a : (absCore r.1).oam = PortLink.bytes r.1.oam := rfl
     have b : (absCore r.1).extra_oam = PortLink.bytes r.1.extra_oam := rfl
     by_cases h : (addr &&& 0xFF).toNat < 160

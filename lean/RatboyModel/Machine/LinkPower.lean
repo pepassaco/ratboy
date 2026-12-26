@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Machine.LinkCycle
 import RatboyModel.Machine
 /-! The whole of `Gb::cycle`: the buttons, the power line, the M-cycle or the powerless one, and
@@ -17,7 +18,7 @@ variable {P A : Type} [MachinePpu P] [MachineApu A]
 private theorem and81 (v : UInt8) :
     (v &&& 0x81 != 0x81) = !Nat.beq (Nat.land v.toNat 129) 129 := by
   show (!(v &&& 0x81 == 0x81)) = _
-  rw [← Gb.Hdma.beq8_nat, UInt8.toNat_and]; rfl
+  rw [← Ratboy.nbeq8, UInt8.toNat_and]; rfl
 
 /-- The bytes `out'` has beyond `out`, as the specification states them. -/
 def Sent (out out' : Gb.Output) (s : Option Nat) : Prop :=

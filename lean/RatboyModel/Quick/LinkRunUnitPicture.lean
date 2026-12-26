@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Quick.LinkRunUnit
 import RatboyModel.Quick.LinkRunPicture
 import RatboyModel.Quick.LinkPicture2
@@ -45,7 +46,7 @@ theorem headed_pic {I0 : U → Prop} (law : Assembly.Laws QuickUnit.G I0) (ol : 
       | true => QuickStep.catch_up portS coreS true (absQA q) (absGS g) | false => absL (q, g, out)) = _ ∧
       (match Nat.ble q.next_event.toNat g.counters.ticks.toNat with
       | true => QuickStep.catch_up_picture portS coreS picS true (absQA q) (absGS g) (vid g) | false => vid g) = _ ∧ _
-    rw [le64]
+    rw [Ratboy.ble64]
     cases hd : decide (g.counters.ticks ≥ q.next_event)
     · rw [hd] at h1
       simp only [Bool.false_eq_true, if_false, Prod.mk.injEq] at h1

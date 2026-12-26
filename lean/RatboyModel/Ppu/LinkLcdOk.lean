@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.LinkPortLcd
 import RatboyModel.Ppu.RunMeasure
 import RatboyModel.Ppu.GoodKeeps
@@ -18,7 +19,7 @@ open Ratboy.Ppu.LinkRenderStates
 open Ratboy.Ppu.LinkRenderRun
 open Ratboy.Ppu.LinkRenderTop
 open Ratboy.Ppu.LinkCore (sub64_link w64_add shl_ds_link)
-open Ratboy.Ppu.LinkLcd (intAdd_eq)
+
 open Ratboy.Ppu.LinkLcdOps (UpL CatchL LoopL step ly_first next_time)
 
 /-! ## `update` without the budget bounds -/
@@ -77,7 +78,7 @@ theorem update_link_gen (p : Core) (cc : UInt64)
     exact propext (by rw [Int64.le_iff_toInt_le, z])
   have le : intLeb (Int.ofNat 0) (PpuRenderRun.wrap64 (intAdd p.cycles.toInt cycles.toInt))
       = decide (0 ≤ (p.cycles + cycles).toInt) := by
-    rw [wr, loops_intLeb]; rfl
+    rw [wr, Ratboy.intLeb_eq]; rfl
   rw [le]
   simp only [ge]
   by_cases k : 0 ≤ (p.cycles + cycles).toInt

@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Apu.LinkGsr
 /-! The whole unit (`Gsr`): the model's functions are the specification's. -/
 
@@ -26,13 +27,7 @@ def absCore (g : Gsr) : ApuCore :=
 
 /-! ## Registers -/
 
-theorem listGetElem?_eq {A : Type} (l : List A) (i : Nat) : listGetElem? l i = l[i]? := by
-  induction l generalizing i with
-  | nil => rfl
-  | cons a l ih =>
-    cases i with
-    | zero => rfl
-    | succ i => exact ih i
+export Ratboy (listGetElem?_eq)
 
 theorem reg_abs (g : Gsr) (i : Nat) (h : i < 48) : apu_reg (absCore g) i = g.regs[i]!.toNat := by
   unfold apu_reg absCore
@@ -396,7 +391,7 @@ theorem tick_eq (g : Gsr) : absCore g.tick = apu_tick (absCore g) := by
   · simp only [Bool.not_true, Bool.not_false, if_true]
     have sk : (absCore { g with dot_phase := false }).skip = g.skip.toNat := rfl
     have z : (g.skip != 0) = !Nat.beq g.skip.toNat 0 := by
-      unfold bne; rw [u8_beq_toNat]; rfl
+      unfold bne; rw [Ratboy.beq8]; rfl
     rw [sk, z]
     cases h : Nat.beq g.skip.toNat 0
     · simp only [Bool.not_false, if_true]

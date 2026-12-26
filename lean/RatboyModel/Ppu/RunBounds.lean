@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.LinkRenderTop
 import RatboyModel.Ppu.Frame
 import RatboyModel.Ppu.FastOk
@@ -602,26 +603,6 @@ theorem join_frame (r : Core) : (join r).sprite_num = r.sprite_num ∧ (join r).
   dsimp only
   split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-theorem size_set (b : ByteArray) (i : Nat) (v : UInt8) : (b.set! i v).size = b.size := by
-  cases b with
-  | mk d => simp only [ByteArray.set!, ByteArray.size, Array.set!_eq_setIfInBounds,
-              Array.size_setIfInBounds]
-
-theorem get_set_ne (b : ByteArray) (i j : Nat) (v : UInt8) (h : i ≠ j) :
-    (b.set! i v).get! j = b.get! j := by
-  cases b with
-  | mk d =>
-    show (d.set! i v)[j]! = d[j]!
-    simp only [Array.set!_eq_setIfInBounds, getElem!_def, Array.getElem?_setIfInBounds_ne h]
-
-theorem get_set_eq (b : ByteArray) (i : Nat) (v : UInt8) (h : i < b.size) :
-    (b.set! i v).get! i = v := by
-  cases b with
-  | mk d =>
-    have h' : i < d.size := h
-    show (d.set! i v)[i]! = v
-    simp only [Array.set!_eq_setIfInBounds, getElem!_def, Array.getElem?_setIfInBounds_self_of_lt h']
-
 theorem load_f5_good {n : Nat} (p : Core) (h : F n p) (m : Mid p) (cur : p.current_sprite.toNat < n) :
     Good p (load_f5 p) := by
   refine cw_good p h m.pre (fun c =>
@@ -657,10 +638,10 @@ theorem load_f5_good {n : Nat} (p : Core) (h : F n p) (m : Mid p) (cur : p.curre
         have c' : q.current_sprite.toNat < n := qc
         have e'' : q.current_sprite.toNat = q.next_sprite.toNat := e'
         exact ⟨rfl, rfl, show (q.next_sprite + 1).toNat ≤ n by omega⟩
-      · exact ⟨size_set _ _ _, get_set_ne _ _ _ _ (by omega), ns⟩
+      · exact ⟨Ratboy.Mem.size_set! _ _ _, Ratboy.Mem.get!_set!_ne _ _ _ _ (by omega), ns⟩
     refine ⟨j.1 ▸ s.f.num, ?_, le, ?_, ?_⟩
-    · rw [j.2.2.2.2.1, size_set, mv.1]; exact s.f.sz
-    · rw [j.2.2.2.2.1, get_set_ne _ _ _ _ (by omega), mv.2.1]; exact s.f.sent
+    · rw [j.2.2.2.2.1, Ratboy.Mem.size_set!, mv.1]; exact s.f.sz
+    · rw [j.2.2.2.2.1, Ratboy.Mem.get!_set!_ne _ _ _ _ (by omega), mv.2.1]; exact s.f.sent
     · rw [j.2.2.2.2.2]; exact mv.2.2
   have tx : (join q).xpos.toNat = q.xpos.toNat := by rw [j.2.1]
   have te : (join q).endx.toNat = p.endx.toNat := by rw [j.2.2.1, s.endx, ce]
@@ -762,7 +743,7 @@ theorem loop_spx (ly n : Nat) : ∀ (fuel i : Nat) (p : Core),
     by_cases h : i < n
     · rw [loop_step _ _ _ _ _ h]
       have k := loop_spx ly n f (i + 1) (entry ly i p)
-      exact ⟨k.1.trans (size_set _ _ _), k.2.1, k.2.2⟩
+      exact ⟨k.1.trans (Ratboy.Mem.size_set! _ _ _), k.2.1, k.2.2⟩
     · rw [load_sprite_list_loop, if_neg h]
       exact ⟨rfl, rfl, rfl⟩
 
@@ -775,7 +756,7 @@ theorem sorted_num (p : Core) (ly : Nat) (h : ∀ i, (p.sprite_num.get! i &&& 0x
     by_cases e : ly = i
     · subst e
       by_cases l : ly < p.sprite_num.size
-      · rw [get_set_eq _ _ _ l, UInt8.and_assoc, UInt8.and_self]
+      · rw [Ratboy.Mem.get!_set!_eq _ _ _ l, UInt8.and_assoc, UInt8.and_self]
         exact h ly
       · have : p.sprite_num.set! ly (p.sprite_num.get! ly &&& 0x7F) = p.sprite_num := by
           cases hb : p.sprite_num with
@@ -784,7 +765,7 @@ theorem sorted_num (p : Core) (ly : Nat) (h : ∀ i, (p.sprite_num.get! i &&& 0x
             simp only [ByteArray.set!, Array.set!_eq_setIfInBounds, Array.setIfInBounds, l',
               dif_neg, not_false_eq_true]
         rw [this]; exact h ly
-    · rw [get_set_ne _ _ _ _ e]; exact h i
+    · rw [Ratboy.Mem.get!_set!_ne _ _ _ _ e]; exact h i
   unfold Sprites.ensure_sorted
   dsimp only
   split
@@ -816,9 +797,9 @@ theorem finish_good (p : Core) (num : ∀ i, (p.sprite_num.get! i &&& 0x7F).toNa
     · show ∀ i, (r.sprite_num.get! i &&& 0x7F).toNat ≤ 10
       rw [k.2.1]; exact so.1
     · show 10 < (r.sp_x.set! n 0xFF).size
-      rw [size_set, rs]; exact sz
+      rw [Ratboy.Mem.size_set!, rs]; exact sz
     · show (r.sp_x.set! n 0xFF).get! n = 0xFF
-      exact get_set_eq _ _ _ (by omega)
+      exact Ratboy.Mem.get!_set!_eq _ _ _ (by omega)
   obtain ⟨n, f, t⟩ := l
   unfold finish
   dsimp only

@@ -1,4 +1,6 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
+import RatboyModel.Ppu.LinkCore
 import RatboyModel.Ppu.Fifo.Queue
 import RatboyModel.Ppu.AbsFifo
 import RatboyModel.Ppu.AbsVideo
@@ -10,6 +12,8 @@ here prove the model equal to the same. No size hypotheses. -/
 
 namespace Ratboy.Ppu.LinkFifoA
 
+export Ratboy.Ppu.LinkCore (bool_set!)
+
 open Ratboy.Ppu Ratboy.Ppu.Fifo Ratboy.Ppu.PortLink Ratboy.Ppu.LinkPalette
 open RatboyModel.Spec
 
@@ -18,50 +22,23 @@ abbrev core (p : Ppu.Ppu) : PpuState.PpuCore := absCore p.toCore
 
 /-! ## Numbers -/
 
-theorem u8_beq (a b : UInt8) : (a == b) = Nat.beq a.toNat b.toNat := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt8.toNat_inj]
-
-theorem u16_beq (a b : UInt16) : (a == b) = Nat.beq a.toNat b.toNat := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt16.toNat_inj]
-
-theorem u8_bne (a b : UInt8) : (a != b) = !Nat.beq a.toNat b.toNat := by rw [bne, u8_beq]
-
 theorem u8_set (x m : UInt8) : (x &&& m != 0) = PpuFifoA.set_in x.toNat m.toNat := by
-  rw [u8_bne, UInt8.toNat_and]; rfl
-
-theorem u8_clear (x m : UInt8) : (x &&& m == 0) = Nat.beq (Nat.land x.toNat m.toNat) 0 := by
-  rw [u8_beq, UInt8.toNat_and]; rfl
+  rw [Ratboy.bne8, UInt8.toNat_and]; rfl
 
 theorem u8_add (a b : UInt8) : (a + b).toNat = (a.toNat + b.toNat) % 256 := UInt8.toNat_add a b
-
-theorem u8_and (a b : UInt8) : (a &&& b).toNat = Nat.land a.toNat b.toNat := UInt8.toNat_and a b
-
-theorem u8_or (a b : UInt8) : (a ||| b).toNat = Nat.lor a.toNat b.toNat := UInt8.toNat_or a b
-
-theorem u8_xor (a b : UInt8) : (a ^^^ b).toNat = Nat.xor a.toNat b.toNat := UInt8.toNat_xor a b
 
 theorem ite_match {α : Type} (b : Bool) (x y : α) :
     (if b = true then x else y) = (match b with | true => x | false => y) := by
   cases b <;> rfl
 
-theorem getElem?_any {α : Type} : ∀ (l : List α) (i : Nat),
-    RatboyModel.Prelude.listGetElem? l i = l[i]?
-  | [], i => by cases i <;> rfl
-  | _ :: _, 0 => rfl
-  | a :: l, i + 1 => by rw [List.getElem?_cons_succ]; exact getElem?_any l i
-
 theorem atb_list (a : Array Bool) (i : Nat) : PpuFifoA.atb a.toList i = a[i]! := by
   show PpuFifoA.bit_value (RatboyModel.Prelude.listGetElem? a.toList i) = _
-  rw [getElem?_any, Array.getElem?_toList, getElem!_def]
+  rw [Ratboy.listGetElem?_eq, Array.getElem?_toList, getElem!_def]
   cases a[i]? <;> rfl
 
 theorem at_u64 (a : Array UInt64) (i : Nat) :
     PpuPalette.at (a.toList.map UInt64.toNat) i = a[i]!.toNat :=
   at_map UInt64.toNat rfl a i
-
-theorem bool_set! (a : Array Bool) (i : Nat) (v : Bool) :
-    (a.set! i v).toList = a.toList.set i v := by
-  rw [Array.set!_eq_setIfInBounds, Array.toList_setIfInBounds]
 
 /-! ## `mode3::stop`, `pixel::{bg_clear, ob_clear, insert_blank_bg}` -/
 
@@ -77,7 +54,7 @@ theorem ob_clear_link (p : Ppu.Ppu) (f : Fifo) :
 theorem insert_blank_bg_link (p : Ppu.Ppu) (f : Fifo) :
     absFifo (Pixel.insert_blank_bg p f) = PpuFifoA.insert_blank_bg (absFifo f) := by
   have e : Nat.land ((f.bg_read.toNat + 7) % 256) 7 = ((f.bg_read + 7) &&& 7).toNat := by
-    rw [u8_and, u8_add]; rfl
+    rw [Ratboy.and8, u8_add]; rfl
   show _ = PpuFifoA.insert_blank_at (absFifo f) (Nat.land ((f.bg_read.toNat + 7) % 256) 7)
   rw [e]
   unfold Pixel.insert_blank_bg PpuFifoA.insert_blank_at absFifo
@@ -100,7 +77,7 @@ theorem row_px (lo hi bit : UInt8) (h : bit.toNat < 8) :
   show _ = Nat.lor (Nat.land (lo.toNat / 2 ^ bit.toNat) 1)
     (Nat.land (hi.toNat / 2 ^ bit.toNat) 1 * 2 ^ 1 % 256)
   have e : bit.toNat % 8 = bit.toNat := Nat.mod_eq_of_lt h
-  rw [u8_or, UInt8.toNat_shiftLeft, u8_and, u8_and, UInt8.toNat_shiftRight,
+  rw [Ratboy.or8, UInt8.toNat_shiftLeft, Ratboy.and8, Ratboy.and8, UInt8.toNat_shiftRight,
     UInt8.toNat_shiftRight, e, Nat.shiftRight_eq_div_pow, Nat.shiftRight_eq_div_pow,
     Nat.shiftLeft_eq]
   rfl
@@ -161,7 +138,7 @@ theorem padStep_link (g : Fifo) :
     absFifo (padStep g) = PpuFifoA.pad_entry (absFifo g)
       (Nat.land ((g.ob_read.toNat + g.ob_size.toNat) % 256) 7) := by
   have e : Nat.land ((g.ob_read.toNat + g.ob_size.toNat) % 256) 7 =
-      ((g.ob_read + g.ob_size) &&& 7).toNat := by rw [u8_and, u8_add]; rfl
+      ((g.ob_read + g.ob_size) &&& 7).toNat := by rw [Ratboy.and8, u8_add]; rfl
   have e' : (g.ob_size + 1).toNat = (g.ob_size.toNat + 1) % 256 := u8_add _ _
   rw [e]
   unfold padStep PpuFifoA.pad_entry absFifo
@@ -260,7 +237,7 @@ theorem mergeStep_link (lo hi pal : UInt8) (pri : Bool) (order : UInt8) (flip : 
       have l : decide (g.ob_order.get! s > order) =
           Nat.blt order.toNat (g.ob_order.get! s).toNat := by
         rw [Bool.eq_iff_iff, Nat.blt_eq, decide_eq_true_iff]; exact UInt8.lt_iff_toNat_lt
-      rw [a, b, u8_bne, u8_beq, l]; rfl
+      rw [a, b, Ratboy.bne8, Ratboy.beq8, l]; rfl
     rw [← cnd]
     cases c != 0 && (g.ob_px.get! s == 0 || decide (g.ob_order.get! s > order))
     · rfl
@@ -270,10 +247,10 @@ theorem mergeStep_link (lo hi pal : UInt8) (pri : Bool) (order : UInt8) (flip : 
   cases flip
   · refine put _ ?_
     show Nat.land ((g.ob_read.toNat + i) % 256) 7 = ((g.ob_read + i.toUInt8) &&& 7).toNat
-    rw [u8_and, u8_add, k']; rfl
+    rw [Ratboy.and8, u8_add, k']; rfl
   · refine put _ ?_
     show Nat.land ((g.ob_read.toNat + (7 - i)) % 256) 7 = ((g.ob_read + (7 - i.toUInt8)) &&& 7).toNat
-    rw [u8_and, u8_add, k]; rfl
+    rw [Ratboy.and8, u8_add, k]; rfl
 
 theorem overlay_object_row_link (p : Ppu.Ppu) (f : Fifo) (lo hi pal : UInt8) (pri : Bool)
     (order : UInt8) (flip : Bool) :
@@ -332,7 +309,7 @@ theorem ram_color_link (ram : ByteArray) (pal px : UInt8) :
 theorem shade_link (reg px : UInt8) :
     ((reg >>> (px <<< 1)) &&& 3).toNat = PpuFifoA.shade reg.toNat px.toNat := by
   show _ = Nat.land (reg.toNat / 2 ^ (px.toNat * 2 ^ 1 % 256 % 8)) 3
-  rw [u8_and, UInt8.toNat_shiftRight, UInt8.toNat_shiftLeft, Nat.shiftRight_eq_div_pow,
+  rw [Ratboy.and8, UInt8.toNat_shiftRight, UInt8.toNat_shiftLeft, Nat.shiftRight_eq_div_pow,
     Nat.shiftLeft_eq]
   rfl
 
@@ -361,7 +338,7 @@ theorem obj_color_link (p : Ppu.Ppu) (f : Fifo) (pal px : UInt8) :
   have r : (match !Nat.beq pal.toNat 0 with
       | true => (absFifo f).obp1 | false => (absFifo f).obp0)
       = (if (pal != 0) = true then f.obp1 else f.obp0).toNat := by
-    rw [u8_bne]
+    rw [Ratboy.bne8]
     show _ = (if (!Nat.beq pal.toNat 0) = true then f.obp1 else f.obp0).toNat
     cases Nat.beq pal.toNat 0 <;> rfl
   have s := shade_link (if (pal != 0) = true then f.obp1 else f.obp0) px
@@ -396,15 +373,15 @@ theorem fine_scroll_link (p : Ppu.Ppu) (f : Fifo) :
     rw [Bool.eq_iff_iff, Nat.ble_eq, decide_eq_true_iff, ge_iff_le, UInt8.le_iff_toNat_le, u8_add]
     rfl
   have h2 : Nat.beq f.position_in_line.toNat 239 = (f.position_in_line == 0xEF) :=
-    (u8_beq f.position_in_line 0xEF).symm
+    (Ratboy.beq8 f.position_in_line 0xEF).symm
   have h3 : Nat.beq (Nat.land f.position_in_line.toNat 7) (Nat.land f.scx.toNat 7) =
-      ((f.position_in_line &&& 7) == (f.scx &&& 7)) := by rw [u8_beq, u8_and, u8_and]; rfl
+      ((f.position_in_line &&& 7) == (f.scx &&& 7)) := by rw [Ratboy.beq8, Ratboy.and8, Ratboy.and8]; rfl
   have h4 : Nat.beq (Nat.land f.position_in_line.toNat 7) 6 =
-      ((f.position_in_line &&& 7) == 6) := by rw [u8_beq, u8_and]; rfl
+      ((f.position_in_line &&& 7) == 6) := by rw [Ratboy.beq8, Ratboy.and8]; rfl
   have h5 : Nat.beq (Nat.land f.scx.toNat 7) 7 = ((f.scx &&& 7) == 7) := by
-    rw [u8_beq, u8_and]; rfl
+    rw [Ratboy.beq8, Ratboy.and8]; rfl
   have h6 : Nat.beq f.position_in_line.toNat 247 = (f.position_in_line == 0xF7) :=
-    (u8_beq f.position_in_line 0xF7).symm
+    (Ratboy.beq8 f.position_in_line 0xF7).symm
   have e1 : PpuFifoA.fine_scroll (absFifo f) =
       match Nat.ble 8 ((f.position_in_line.toNat + 16) % 256) with
       | true => absFifo f
@@ -511,7 +488,7 @@ theorem popped_link (f : Fifo) (h : f.bg_size ≠ 0) :
         | true => { absFifo g with
             ob_read := Nat.land ((g.ob_read.toNat + 1) % 256) 7, ob_size := g.ob_size.toNat - 1 }
         | false => absFifo g := rfl
-    have b : (!Nat.beq g.ob_size.toNat 0) = (g.ob_size != 0) := (u8_bne g.ob_size 0).symm
+    have b : (!Nat.beq g.ob_size.toNat 0) = (g.ob_size != 0) := (Ratboy.bne8 g.ob_size 0).symm
     rw [e, b]
     unfold popOb
     cases c : (g.ob_size != 0)
@@ -521,7 +498,7 @@ theorem popped_link (f : Fifo) (h : f.bg_size ≠ 0) :
         have : g.ob_size = 0 := UInt8.toNat_inj.mp z
         rw [this] at c; exact absurd c (by decide)
       have r : Nat.land ((g.ob_read.toNat + 1) % 256) 7 = ((g.ob_read + 1) &&& 7).toNat := by
-        rw [u8_and, u8_add]; rfl
+        rw [Ratboy.and8, u8_add]; rfl
       have s : g.ob_size.toNat - 1 = (g.ob_size - 1).toNat := by
         rw [UInt8.toNat_sub_of_le]
         · rfl
@@ -538,7 +515,7 @@ theorem popped_link (f : Fifo) (h : f.bg_size ≠ 0) :
     cases hi : f.insert_bg_pixel
     · have nz : f.bg_size.toNat ≠ 0 := fun z => h (UInt8.toNat_inj.mp z)
       have r : Nat.land ((f.bg_read.toNat + 1) % 256) 7 = ((f.bg_read + 1) &&& 7).toNat := by
-        rw [u8_and, u8_add]; rfl
+        rw [Ratboy.and8, u8_add]; rfl
       have s : f.bg_size.toNat - 1 = (f.bg_size - 1).toNat := by
         rw [UInt8.toNat_sub_of_le]
         · rfl
@@ -555,7 +532,7 @@ theorem take_link (f : Fifo) : PpuFifoA.take_ob (absFifo f) = takeOb f := by
   show (!Nat.beq f.ob_size.toNat 0 && !Nat.beq (PpuPalette.at (absFifo f).ob_px
       (absFifo f).ob_read) 0 && PpuFifoA.set_in f.lcdc.toNat 2) = _
   unfold takeOb
-  rw [a, u8_bne, u8_bne, u8_set]; rfl
+  rw [a, Ratboy.bne8, Ratboy.bne8, u8_set]; rfl
 
 theorem waits_link (p : Ppu.Ppu) (f : Fifo) :
     PpuFifoA.render_waits (core p) (absFifo f) = (waits p f || f.bg_size == 0) := by
@@ -563,7 +540,7 @@ theorem waits_link (p : Ppu.Ppu) (f : Fifo) :
       && Nat.beq (PpuPalette.at (PortLink.bytes f.vis_x) (f.n_vis.toNat - 1)) 0)
       || Nat.beq f.bg_size.toNat 0) = _
   unfold waits
-  rw [at_bytes, u8_bne, u8_set, u8_beq, u8_beq]
+  rw [at_bytes, Ratboy.bne8, u8_set, Ratboy.beq8, Ratboy.beq8]
   cases c : Nat.beq f.n_vis.toNat 0
   · have nz : f.n_vis.toNat ≠ 0 := Nat.ne_of_beq_eq_false c
     have s : (f.n_vis - 1).toNat = f.n_vis.toNat - 1 := by
@@ -719,7 +696,7 @@ theorem render_link (p : Ppu.Ppu) (f : Fifo) (v : Video) :
   by_cases c : g.position_in_line ≥ 160
   · rw [if_pos c, decide_eq_true c]; exact ⟨rfl, rfl⟩
   rw [if_neg c, decide_eq_false c]
-  have off : ((g.lcdc &&& 0x01) == 0) = Nat.beq (Nat.land (absFifo g).lcdc 1) 0 := u8_clear _ _
+  have off : ((g.lcdc &&& 0x01) == 0) = Nat.beq (Nat.land (absFifo g).lcdc 1) 0 := Ratboy.zero8 _ _
   have colour : PpuFifoA.out_color (core p) (absFifo f) =
       (if (if (if (!(((g.lcdc &&& 0x01) == 0) && !(p.cgb && !p.cgb_dmg))) then x else 0) != 0
             && (if ((g.lcdc &&& 0x01) == 0) && (p.cgb && !p.cgb_dmg) then false else bpri1)
@@ -738,7 +715,7 @@ theorem render_link (p : Ppu.Ppu) (f : Fifo) (v : Video) :
     rw [bp, pv]
     generalize (if (!(o && !m)) = true then x else 0) = px
     generalize (if (o && m) = true then false else bpri1) = pr
-    have nz : (!Nat.beq px.toNat 0) = (px != 0) := (u8_bne px 0).symm
+    have nz : (!Nat.beq px.toNat 0) = (px != 0) := (Ratboy.bne8 px 0).symm
     rw [nz]
     cases h : px != 0 && pr
     · simp only [Bool.false_eq_true, if_false]
@@ -800,17 +777,17 @@ theorem update_wx_glitch_link (p : Ppu.Ppu) (f : Fifo) :
           | true => { absFifo f with cgb_wx_glitch := (Nat.ble ((f.position_in_line.toNat + 16) % 256) 8 || (Nat.beq f.position_in_line.toNat 249 && f.line_has_fractional_scrolling)) }
           | false => { absFifo f with cgb_wx_glitch := (Nat.beq (((f.position_in_line.toNat + 7) % 256 + (match f.window_is_being_fetched with | true => 1 | false => 0)) % 256) f.wx.toNat) } := rfl
   have h1 : Nat.beq (Nat.land f.lcdc.toNat 32) 0 = ((f.lcdc &&& 0x20) == 0) :=
-    (u8_clear f.lcdc 0x20).symm
-  have h2 : Nat.beq f.wx.toNat 0 = (f.wx == 0) := (u8_beq f.wx 0).symm
+    (Ratboy.zero8 f.lcdc 0x20).symm
+  have h2 : Nat.beq f.wx.toNat 0 = (f.wx == 0) := (Ratboy.beq8 f.wx 0).symm
   have h3 : Nat.ble ((f.position_in_line.toNat + 16) % 256) 8 =
       decide (f.position_in_line + 16 ≤ 8) := by
     rw [Bool.eq_iff_iff, Nat.ble_eq, decide_eq_true_iff, UInt8.le_iff_toNat_le, u8_add]; rfl
   have h4 : Nat.beq f.position_in_line.toNat 249 = (f.position_in_line == 0xF9) :=
-    (u8_beq f.position_in_line 0xF9).symm
+    (Ratboy.beq8 f.position_in_line 0xF9).symm
   have h5 : Nat.beq (((f.position_in_line.toNat + 7) % 256
         + (match f.window_is_being_fetched with | true => 1 | false => 0)) % 256) f.wx.toNat =
       (f.position_in_line + 7 + (if f.window_is_being_fetched then 1 else 0) == f.wx) := by
-    rw [u8_beq, u8_add, u8_add]
+    rw [Ratboy.beq8, u8_add, u8_add]
     cases f.window_is_being_fetched <;> rfl
   rw [e, h1, h2, h3, h4, h5]
   unfold Fetch.update_wx_glitch
@@ -877,7 +854,7 @@ theorem tile_column_link (p : Ppu.Ppu) (f : Fifo) :
     omega
   show _ = Nat.land ((((f.scx.toNat + f.position_in_line.toNat) % 256 + 8) % 256 + 256
     - lag.toNat) % 256 / 2 ^ 3) 31
-  rw [u8_and, UInt8.toNat_shiftRight, Nat.shiftRight_eq_div_pow, s]; rfl
+  rw [Ratboy.and8, UInt8.toNat_shiftRight, Nat.shiftRight_eq_div_pow, s]; rfl
 
 theorem get_tile_t1_link (p : Ppu.Ppu) (f : Fifo) :
     absFifo (Fetch.get_tile_t1 p f) = PpuFifoA.get_tile_t1 (core p) (absFifo f) := by
@@ -894,7 +871,7 @@ theorem get_tile_t1_link (p : Ppu.Ppu) (f : Fifo) :
         | true => { absFifo g with wx_triggered := false }
         | false => absFifo g := rfl
     have h : Nat.beq (Nat.land g.lcdc.toNat 32) 0 = ((g.lcdc &&& 0x20) == 0) :=
-      (u8_clear g.lcdc 0x20).symm
+      (Ratboy.zero8 g.lcdc 0x20).symm
     rw [e, h]
     rcases Bool.eq_false_or_eq_true ((g.lcdc &&& 0x20) == 0) with c | c <;> rw [c] <;> rfl
   have keep : (if (g.lcdc &&& 0x20) == 0 then { g with wx_triggered := false } else g).lcdc
@@ -950,7 +927,7 @@ theorem get_tile_t2_link (p : Ppu.Ppu) (f : Fifo) :
         | true => PpuFifoA.get_tile_t1 (core p) (absFifo f)
         | false => absFifo f := rfl
     have h : Nat.beq (Nat.land f.lcdc.toNat 32) 0 = ((f.lcdc &&& 0x20) == 0) :=
-      (u8_clear f.lcdc 0x20).symm
+      (Ratboy.zero8 f.lcdc 0x20).symm
     rw [e, h, ← get_tile_t1_link]
     rcases Bool.eq_false_or_eq_true (!p.cgb && f.wx_triggered && (f.lcdc &&& 0x20) == 0)
       with c | c <;> rw [c] <;> rfl
@@ -1023,7 +1000,7 @@ theorem tile_addr_link (p : Ppu.Ppu) (f : Fifo) (high last : Bool)
     have z : (0 : UInt16).toNat = 0 := rfl
     have m : (f.cur_tile.toUInt16 &&& 0x80).toNat = Nat.land f.cur_tile.toNat 128 := by
       rw [UInt16.toNat_and, UInt8.toNat_toUInt16]; rfl
-    rw [bne, u16_beq, m, z]
+    rw [bne, Ratboy.beq16, m, z]
   have d : ((f.lcdc &&& 0x10) != 0) = PpuFifoA.set_in f.lcdc.toNat 16 := u8_set f.lcdc 0x10
   subst hl
   dsimp only
@@ -1076,7 +1053,7 @@ theorem tile_addr_link (p : Ppu.Ppu) (f : Fifo) (high last : Bool)
     · exact ⟨rfl, Or.inr rfl⟩
   rw [h2'.1]
   have x : Nat.xor (Nat.land y.toNat 7) fl.toNat = ((y &&& 7) ^^^ fl).toNat := by
-    rw [u8_xor, u8_and]; rfl
+    rw [Ratboy.xor8, Ratboy.and8]; rfl
   rw [x]
   have r := row_lt y fl h2'.2
   generalize ((y &&& 7) ^^^ fl) = row at r ⊢
@@ -1123,7 +1100,7 @@ theorem tile_sel_glitch_data_link (p : Ppu.Ppu) (f : Fifo) :
       | true => Nat.beq (Nat.land f.cur_tile.toNat 128) 0
       | false => true := rfl
   have h : Nat.beq (Nat.land f.cur_tile.toNat 128) 0 = ((f.cur_tile &&& 0x80) == 0) :=
-    (u8_clear f.cur_tile 0x80).symm
+    (Ratboy.zero8 f.cur_tile 0x80).symm
   rw [e1, e2, h]
   unfold Fetch.tile_sel_glitch_data
   cases f.last_tileset <;> exact ⟨rfl, rfl⟩
@@ -1319,7 +1296,7 @@ theorem pushBody_link (p : Ppu.Ppu) (g : Fifo) :
           && !g.disable_window_pixel_insertion_glitch
           && Nat.beq g.wx.toNat (match Nat.blt 167 l with | true => 0 | false => l)) := rfl
     have a : Nat.beq (Nat.land g.lcdc.toNat 32) 0 = ((g.lcdc &&& 0x20) == 0) :=
-      (u8_clear g.lcdc 0x20).symm
+      (Ratboy.zero8 g.lcdc 0x20).symm
     have l : (g.position_in_line.toNat + 7) % 256 = (g.position_in_line + 7).toNat :=
       (u8_add g.position_in_line 7).symm
     have m : (match Nat.blt 167 (g.position_in_line + 7).toNat with
@@ -1334,7 +1311,7 @@ theorem pushBody_link (p : Ppu.Ppu) (g : Fifo) :
       · rw [if_neg d, decide_eq_false d]
     rw [e, a]
     dsimp only
-    rw [l, m, ← u8_beq]
+    rw [l, m, ← Ratboy.beq8]
   rw [due]
   rcases Bool.eq_false_or_eq_true (g.wy_triggered && (g.lcdc &&& 0x20) == 0 && !p.cgb
         && !g.disable_window_pixel_insertion_glitch
@@ -1347,7 +1324,7 @@ theorem pushBody_link (p : Ppu.Ppu) (g : Fifo) :
           (PpuPalette.at (PortLink.bytes g.cur_data) 1) (Nat.land g.cur_attr.toNat 7)
           (PpuFifoA.set_in g.cur_attr.toNat 128) (PpuFifoA.set_in g.cur_attr.toNat 32) with
         fetcher_state := 0 } := rfl
-  have a : Nat.land g.cur_attr.toNat 7 = (g.cur_attr &&& 7).toNat := (u8_and g.cur_attr 7).symm
+  have a : Nat.land g.cur_attr.toNat 7 = (g.cur_attr &&& 7).toNat := (Ratboy.and8 g.cur_attr 7).symm
   have b : PpuFifoA.set_in g.cur_attr.toNat 128 = ((g.cur_attr &&& 0x80) != 0) :=
     (u8_set g.cur_attr 0x80).symm
   have c' : PpuFifoA.set_in g.cur_attr.toNat 32 = ((g.cur_attr &&& 0x20) != 0) :=
@@ -1374,7 +1351,7 @@ theorem next_window_tile_link (f : Fifo) :
           window_tile_x := Nat.land ((f.window_tile_x.toNat + 1) % 256) 31 }
       | false => absFifo f := rfl
   have a : Nat.land ((f.window_tile_x.toNat + 1) % 256) 31 =
-      ((f.window_tile_x + 1) &&& 0x1F).toNat := by rw [u8_and, u8_add]; rfl
+      ((f.window_tile_x + 1) &&& 0x1F).toNat := by rw [Ratboy.and8, u8_add]; rfl
   rw [e, a]
   rcases Bool.eq_false_or_eq_true f.wx_triggered with c | c <;> rw [c] <;>
     simp only [absFifo, c, Bool.not_false, Bool.not_true, Bool.false_eq_true, if_true, if_false] <;> rfl
@@ -1490,7 +1467,7 @@ theorem object_line_address_link (p : Ppu.Ppu) (f : Fifo) (y tile flags : UInt8)
       (match tall with | true => Nat.land tile.toNat 254 | false => tile.toNat) := by
     cases tall
     · rfl
-    · exact u8_and tile 0xFE
+    · exact Ratboy.and8 tile 0xFE
   rw [← tk]
   clear tk
   have mk : (if tall = true then (15 : UInt8) else 7).toNat =
@@ -1508,9 +1485,9 @@ theorem object_line_address_link (p : Ppu.Ppu) (f : Fifo) (y tile flags : UInt8)
        | true => Nat.xor (Nat.land d.toNat mask.toNat) mask.toNat
        | false => Nat.land d.toNat mask.toNat) := by
     cases yflip
-    · exact u8_and _ _
+    · exact Ratboy.and8 _ _
     · show ((d &&& mask) ^^^ mask).toNat = _
-      rw [u8_xor, u8_and]
+      rw [Ratboy.xor8, Ratboy.and8]
   have rb : (if yflip = true then (d &&& mask) ^^^ mask else d &&& mask).toNat < 16 := by
     cases yflip
     · exact r0
@@ -1533,9 +1510,6 @@ theorem object_line_address_link (p : Ppu.Ppu) (f : Fifo) (y tile flags : UInt8)
     rw [UInt16.toNat_add, v, s, Nat.mod_eq_of_lt (by omega)]
 
 /-! ## `queue.rt` -/
-
-theorem u64_add (a b : UInt64) : (a + b).toNat = (a.toNat + b.toNat) % 18446744073709551616 :=
-  UInt64.toNat_add a b
 
 theorem satSub_toNat (a b : UInt64) : (satSub a b).toNat = a.toNat - b.toNat := by
   unfold satSub
@@ -1589,8 +1563,8 @@ theorem lcd_edge_link (p : Ppu.Ppu) (f : Fifo) (v : UInt8) :
         | false => absFifo f := rfl
   have a : PpuFifoA.set_in v.toNat 128 = ((v &&& 0x80) != 0) := (u8_set v 0x80).symm
   have b : Nat.beq (Nat.land f.lcdc.toNat 128) 0 = ((f.lcdc &&& 0x80) == 0) :=
-    (u8_clear f.lcdc 0x80).symm
-  have c : Nat.beq (Nat.land v.toNat 128) 0 = ((v &&& 0x80) == 0) := (u8_clear v 0x80).symm
+    (Ratboy.zero8 f.lcdc 0x80).symm
+  have c : Nat.beq (Nat.land v.toNat 128) 0 = ((v &&& 0x80) == 0) := (Ratboy.zero8 v 0x80).symm
   have d : PpuFifoA.set_in f.lcdc.toNat 128 = ((f.lcdc &&& 0x80) != 0) := (u8_set f.lcdc 0x80).symm
   rw [e, a, b, c, d, ← lcd_on_link p]
   unfold lcdEdgeM
@@ -1613,7 +1587,7 @@ theorem win_cancel_link (p : Ppu.Ppu) (old v : UInt8) (f : Fifo) :
       match !p.cgb && Nat.beq (Nat.land v.toNat 32) 0 && PpuFifoA.set_in old.toNat 32 && !f.m3 with
       | true => { absFifo f with wx_triggered := false }
       | false => absFifo f := rfl
-  have a : Nat.beq (Nat.land v.toNat 32) 0 = ((v &&& 0x20) == 0) := (u8_clear v 0x20).symm
+  have a : Nat.beq (Nat.land v.toNat 32) 0 = ((v &&& 0x20) == 0) := (Ratboy.zero8 v 0x20).symm
   have b : PpuFifoA.set_in old.toNat 32 = ((old &&& 0x20) != 0) := (u8_set old 0x20).symm
   rw [e, a, b]
   unfold winCancelM
@@ -1630,9 +1604,9 @@ theorem win_start_link (p : Ppu.Ppu) (old v : UInt8) (f : Fifo) :
                                   window_y := (f.window_y.toNat + 1) % 256 }
       | false => absFifo f := rfl
   have a : PpuFifoA.set_in v.toNat 32 = ((v &&& 0x20) != 0) := (u8_set v 0x20).symm
-  have b : Nat.beq (Nat.land old.toNat 32) 0 = ((old &&& 0x20) == 0) := (u8_clear old 0x20).symm
+  have b : Nat.beq (Nat.land old.toNat 32) 0 = ((old &&& 0x20) == 0) := (Ratboy.zero8 old 0x20).symm
   have c : (!Nat.beq f.win_pending.toNat 0) = (f.win_pending != 0) :=
-    (u8_bne f.win_pending 0).symm
+    (Ratboy.bne8 f.win_pending 0).symm
   have d : (f.window_y.toNat + 1) % 256 = (f.window_y + 1).toNat := (u8_add f.window_y 1).symm
   rw [e, a, b, c, d]
   unfold winStartM
@@ -1648,7 +1622,7 @@ theorem obj_abort_link (p : Ppu.Ppu) (old v : UInt8) (f : Fifo) :
       | true => { absFifo f with object_fetch_aborted := true }
       | false => absFifo f := rfl
   have a : PpuFifoA.set_in old.toNat 2 = ((old &&& 0x02) != 0) := (u8_set old 0x02).symm
-  have b : Nat.beq (Nat.land v.toNat 2) 0 = ((v &&& 0x02) == 0) := (u8_clear v 0x02).symm
+  have b : Nat.beq (Nat.land v.toNat 2) 0 = ((v &&& 0x02) == 0) := (Ratboy.zero8 v 0x02).symm
   rw [e, a, b]
   unfold objAbortM
   rw [ite_abs]
@@ -1685,22 +1659,22 @@ theorem dmg1_value_link (f : Fifo) (v : UInt8) :
           | true => Nat.land o1 254
           | false => o1
        Nat.lor o2 (Nat.land v.toNat 1)) := rfl
-  have a : Nat.beq (Nat.land v.toNat 2) 0 = ((v &&& 0x02) == 0) := (u8_clear v 0x02).symm
-  have b : Nat.beq (Nat.land v.toNat 1) 0 = ((v &&& 0x01) == 0) := (u8_clear v 0x01).symm
+  have a : Nat.beq (Nat.land v.toNat 2) 0 = ((v &&& 0x02) == 0) := (Ratboy.zero8 v 0x02).symm
+  have b : Nat.beq (Nat.land v.toNat 1) 0 = ((v &&& 0x01) == 0) := (Ratboy.zero8 v 0x01).symm
   have c : Nat.beq f.position_in_line.toNat 0 = (f.position_in_line == 0) :=
-    (u8_beq f.position_in_line 0).symm
+    (Ratboy.beq8 f.position_in_line 0).symm
   have x : (f.lcdc &&& 0xA3 ||| v &&& 0x5C).toNat =
       Nat.lor (Nat.land f.lcdc.toNat 163) (Nat.land v.toNat 92) := by
-    rw [u8_or, u8_and, u8_and]; rfl
-  have m2 : ∀ o : UInt8, (o &&& ~~~0x02).toNat = Nat.land o.toNat 253 := fun o => u8_and o _
-  have m1 : ∀ o : UInt8, (o &&& ~~~0x01).toNat = Nat.land o.toNat 254 := fun o => u8_and o _
-  have y : (v &&& 0x01).toNat = Nat.land v.toNat 1 := u8_and v 1
+    rw [Ratboy.or8, Ratboy.and8, Ratboy.and8]; rfl
+  have m2 : ∀ o : UInt8, (o &&& ~~~0x02).toNat = Nat.land o.toNat 253 := fun o => Ratboy.and8 o _
+  have m1 : ∀ o : UInt8, (o &&& ~~~0x01).toNat = Nat.land o.toNat 254 := fun o => Ratboy.and8 o _
+  have y : (v &&& 0x01).toNat = Nat.land v.toNat 1 := Ratboy.and8 v 1
   rw [e, a, b, c, ← x, ← y]
   dsimp only
   generalize (f.lcdc &&& 0xA3 ||| v &&& 0x5C) = o0
   cases (v &&& 0x02) == 0 && (f.position_in_line == 0 || f.during_object_fetch) <;>
     cases (v &&& 0x01) == 0 && f.position_in_line == 0 <;>
-    simp only [Bool.false_eq_true, if_true, if_false, u8_or, m1, m2]
+    simp only [Bool.false_eq_true, if_true, if_false, Ratboy.or8, m1, m2]
 
 def dmg1M (f : Fifo) (v : UInt8) : UInt8 :=
   let o0 : UInt8 := (f.lcdc &&& 0xA3) ||| (v &&& 0x5C)
@@ -1742,7 +1716,7 @@ theorem tsg_bit (v old : UInt8) :
     (!Nat.beq (Nat.land (Nat.xor v.toNat old.toNat) 16) 0) = (((v ^^^ old) &&& 0x10) != 0) := by
   have z : (0 : UInt8).toNat = 0 := rfl
   have s : (0x10 : UInt8).toNat = 16 := rfl
-  rw [u8_bne, u8_and, u8_xor, z, s]
+  rw [Ratboy.bne8, Ratboy.and8, Ratboy.xor8, z, s]
 
 theorem lcdc_cgb_link (p : Ppu.Ppu) (f : Fifo) (kind v : UInt8) :
     absFifo (lcdcCgbM p f kind v) =
@@ -1766,18 +1740,18 @@ theorem lcdc_cgb_link (p : Ppu.Ppu) (f : Fifo) (kind v : UInt8) :
                   (Nat.lor (Nat.land v.toNat 126) (Nat.land f.lcdc.toNat 129))
               | false => PpuFifoA.set_lcdc (core p)
                   (absFifo { f with tile_sel_glitch := false }) v.toNat := rfl
-  have k : ∀ n : UInt8, Nat.beq kind.toNat n.toNat = (kind == n) := fun n => (u8_beq kind n).symm
+  have k : ∀ n : UInt8, Nat.beq kind.toNat n.toNat = (kind == n) := fun n => (Ratboy.beq8 kind n).symm
   have k15 : Nat.beq kind.toNat 15 = (kind == 15) := k 15
   have k21 : Nat.beq kind.toNat 21 = (kind == 21) := k 21
   have k16 : Nat.beq kind.toNat 16 = (kind == 16) := k 16
   have k19 : Nat.beq kind.toNat 19 = (kind == 19) := k 19
   have k17 : Nat.beq kind.toNat 17 = (kind == 17) := k 17
   have a : Nat.lor (Nat.land v.toNat 251) (Nat.land f.lcdc.toNat 4) =
-      ((v &&& ~~~0x04) ||| (f.lcdc &&& 0x04)).toNat := by rw [u8_or, u8_and, u8_and]; rfl
+      ((v &&& ~~~0x04) ||| (f.lcdc &&& 0x04)).toNat := by rw [Ratboy.or8, Ratboy.and8, Ratboy.and8]; rfl
   have b : Nat.lor (Nat.land f.lcdc.toNat 251) (Nat.land v.toNat 4) =
-      ((f.lcdc &&& ~~~0x04) ||| (v &&& 0x04)).toNat := by rw [u8_or, u8_and, u8_and]; rfl
+      ((f.lcdc &&& ~~~0x04) ||| (v &&& 0x04)).toNat := by rw [Ratboy.or8, Ratboy.and8, Ratboy.and8]; rfl
   have c : Nat.lor (Nat.land v.toNat 126) (Nat.land f.lcdc.toNat 129) =
-      ((v &&& ~~~0x81) ||| (f.lcdc &&& 0x81)).toNat := by rw [u8_or, u8_and, u8_and]; rfl
+      ((v &&& ~~~0x81) ||| (f.lcdc &&& 0x81)).toNat := by rw [Ratboy.or8, Ratboy.and8, Ratboy.and8]; rfl
   rw [e, k15, k21, k16, k19, k17, a, b, c, tsg_bit,
     ← set_lcdc_link, ← set_lcdc_link, ← set_lcdc_link, ← set_lcdc_link]
   unfold lcdcCgbM
@@ -1809,7 +1783,7 @@ theorem dmg2_link (v : UInt8) (f : Fifo) :
       | false => absFifo f := rfl
   have a : PpuFifoA.set_in f.lcdc_conflict_old.toNat 32 = ((f.lcdc_conflict_old &&& 0x20) != 0) :=
     (u8_set f.lcdc_conflict_old 0x20).symm
-  have b : Nat.beq (Nat.land v.toNat 32) 0 = ((v &&& 0x20) == 0) := (u8_clear v 0x20).symm
+  have b : Nat.beq (Nat.land v.toNat 32) 0 = ((v &&& 0x20) == 0) := (Ratboy.zero8 v 0x20).symm
   rw [e, a, b]
   unfold dmg2M
   rw [ite_abs]
@@ -1825,8 +1799,8 @@ theorem apply_lcdc_kind_link (p : Ppu.Ppu) (f : Fifo) (kind v : UInt8) :
       | false => match Nat.beq kind.toNat 12 with
         | true => PpuFifoA.dmg2_glitch (PpuFifoA.set_lcdc (core p) (absFifo f) v.toNat) v.toNat
         | false => PpuFifoA.lcdc_cgb (core p) (absFifo f) kind.toNat v.toNat := rfl
-  have k11 : Nat.beq kind.toNat 11 = (kind == 11) := (u8_beq kind 11).symm
-  have k12 : Nat.beq kind.toNat 12 = (kind == 12) := (u8_beq kind 12).symm
+  have k11 : Nat.beq kind.toNat 11 = (kind == 11) := (Ratboy.beq8 kind 11).symm
+  have k12 : Nat.beq kind.toNat 12 = (kind == 12) := (Ratboy.beq8 kind 12).symm
   have d : PpuFifoA.dmg1_value (absFifo f) v.toNat = (dmg1M f v).toNat :=
     (dmg1_value_link f v).symm
   rw [e, k11, k12, d, ← set_lcdc_link, ← set_lcdc_link, ← dmg2_link, ← lcdc_cgb_link,
@@ -1865,7 +1839,7 @@ theorem apply_link (p : Ppu.Ppu) (f : Fifo) (kind v : UInt8) :
       | false => match Nat.beq kind.toNat 14 with
       | true => absFifo { f with wx_just_changed := false }
       | false => PpuFifoA.apply_lcdc_kind (core p) (absFifo f) kind.toNat v.toNat := rfl
-  have k : ∀ n : UInt8, Nat.beq kind.toNat n.toNat = (kind == n) := fun n => (u8_beq kind n).symm
+  have k : ∀ n : UInt8, Nat.beq kind.toNat n.toNat = (kind == n) := fun n => (Ratboy.beq8 kind n).symm
   have k0 : Nat.beq kind.toNat 0 = (kind == 0) := k 0
   have k1 : Nat.beq kind.toNat 1 = (kind == 1) := k 1
   have k20 : Nat.beq kind.toNat 20 = (kind == 20) := k 20
@@ -1880,7 +1854,7 @@ theorem apply_link (p : Ppu.Ppu) (f : Fifo) (kind v : UInt8) :
   have s : ({ absFifo f with scx := Nat.lor (Nat.land f.scx.toNat 7) (Nat.land v.toNat 248) } :
       PpuState.PpuFifo) = absFifo { f with scx := (f.scx &&& 7) ||| (v &&& 0xF8) } := by
     have x : Nat.lor (Nat.land f.scx.toNat 7) (Nat.land v.toNat 248) =
-        ((f.scx &&& 7) ||| (v &&& 0xF8)).toNat := by rw [u8_or, u8_and, u8_and]; rfl
+        ((f.scx &&& 7) ||| (v &&& 0xF8)).toNat := by rw [Ratboy.or8, Ratboy.and8, Ratboy.and8]; rfl
     rw [x]; rfl
   rw [e, k0, k1, k20, k2, k3, k4, k5, k6, k7, k13, k14, s, ← set_lcdc_link,
     ← update_wx_glitch_link, ← apply_lcdc_kind_link]
@@ -2094,7 +2068,7 @@ theorem cpu_write_link (p : Ppu.Ppu) (f : Fifo) (addr : UInt16) (v : UInt8) :
     fun g a which w => (palette_link p g a which w).symm
   have s2 : p.cc.toNat - 2 = (satSub p.cc 2).toNat := (satSub_toNat p.cc 2).symm
   have s1 : p.cc.toNat - 1 = (satSub p.cc 1).toNat := (satSub_toNat p.cc 1).symm
-  have next : (p.cc.toNat + 1) % 18446744073709551616 = (p.cc + 1).toNat := (u64_add p.cc 1).symm
+  have next : (p.cc.toNat + 1) % 18446744073709551616 = (p.cc + 1).toNat := (Ratboy.Ppu.LinkCore.add_toNat p.cc 1).symm
   have lcdc : PpuFifoA.write_lcdc (core p) p.render (absFifo f) v.toNat =
       absFifo (
         if !p.cgb then
@@ -2229,7 +2203,7 @@ theorem cpu_write_link (p : Ppu.Ppu) (f : Fifo) (addr : UInt16) (v : UInt8) :
     rw [d]
     exact push f _ 2 v
   have k : ∀ n : UInt16, Nat.beq addr.toNat n.toNat = (addr == n) :=
-    fun n => (u16_beq addr n).symm
+    fun n => (Ratboy.beq16 addr n).symm
   have k0 : Nat.beq addr.toNat 65344 = (addr == 0xFF40) := k 0xFF40
   have k2 : Nat.beq addr.toNat 65346 = (addr == 0xFF42) := k 0xFF42
   have k3 : Nat.beq addr.toNat 65347 = (addr == 0xFF43) := k 0xFF43
@@ -2274,7 +2248,7 @@ theorem apply_due_loop_link (p : Ppu.Ppu) (t : UInt64) : ∀ (fuel : Nat) (f : F
     have a : PpuPalette.at (absFifo f).q_due 0 = f.q_due[0]!.toNat := at_u64 f.q_due 0
     have b : (!Nat.beq f.q_n.toNat 0 && Nat.ble f.q_due[0]!.toNat t.toNat) =
         (f.q_n != 0 && decide (f.q_due[0]! ≤ t)) := by
-      have x : (!Nat.beq f.q_n.toNat 0) = (f.q_n != 0) := (u8_bne f.q_n 0).symm
+      have x : (!Nat.beq f.q_n.toNat 0) = (f.q_n != 0) := (Ratboy.bne8 f.q_n 0).symm
       have y : Nat.ble f.q_due[0]!.toNat t.toNat = decide (f.q_due[0]! ≤ t) := by
         rw [Bool.eq_iff_iff, Nat.ble_eq, decide_eq_true_iff, UInt64.le_iff_toNat_le]
       rw [x, y]
@@ -2300,7 +2274,7 @@ theorem apply_all_loop_link (p : Ppu.Ppu) : ∀ (fuel : Nat) (f : Fifo),
         match !Nat.beq f.q_n.toNat 0 with
         | true => PpuFifoA.apply_all_loop (core p) k (PpuFifoA.pop_front (core p) (absFifo f))
         | false => absFifo f := rfl
-    have b : (!Nat.beq f.q_n.toNat 0) = (f.q_n != 0) := (u8_bne f.q_n 0).symm
+    have b : (!Nat.beq f.q_n.toNat 0) = (f.q_n != 0) := (Ratboy.bne8 f.q_n 0).symm
     have m : Queue.apply_all_loop p (k + 1) f =
         if (f.q_n != 0) = true then Queue.apply_all_loop p k (Queue.pop_front p f) else f := rfl
     rw [e, b, m, ← pop_front_link, ← ih, ite_abs]

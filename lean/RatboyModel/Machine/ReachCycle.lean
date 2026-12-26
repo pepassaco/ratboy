@@ -13,35 +13,6 @@ open Ratboy.Apu (absApu)
 section Generic
 variable {P A : Type} [MachinePpu P] [MachineApu A]
 
-theorem phase_speed_switch (g : Gb P A) : (Gb.Hdma.speed_switch g).cpu.phase = g.cpu.phase := by
-  have e : ∀ h : Gb P A, (Gb.Hdma.enabled_in_period h).1.cpu = h.cpu := fun h => by
-    unfold Gb.Hdma.enabled_in_period Gb.Hdma.hdma_period
-    split <;> rfl
-  have p : (Gb.Hdma.enabled_in_period (Gb.Hdma.poll g)).1.cpu = g.cpu :=
-    (e _).trans (Reach.poll_same g).1
-  have kp : ∀ k : Gb P A, (Gb.Hdma.keep_prefetch k).cpu.phase = k.cpu.phase := fun k => by
-    unfold Gb.Hdma.keep_prefetch
-    dsimp only
-    have r := (Reach.read_plain_same ({ k with cpu := { k.cpu with pc := k.cpu.pc - 1 } } : Gb P A)
-      (k.cpu.pc - 1)).1
-    generalize read_plain ({ k with cpu := { k.cpu with pc := k.cpu.pc - 1 } } : Gb P A)
-      (k.cpu.pc - 1) = q at r ⊢
-    obtain ⟨y, v⟩ := q
-    dsimp only at r ⊢
-    rw [r]
-  have mid : ∀ (k : Gb P A) (b : Bool), k.cpu.phase = g.cpu.phase →
-      (if b then Gb.Hdma.keep_prefetch k else k).cpu.phase = g.cpu.phase := fun k b h => by
-    split
-    · exact (kp k).trans h
-    · exact h
-  have fin : ∀ (k : Gb P A) (c : Bool) (x : Ratboy.Gb.Hdma), k.cpu.phase = g.cpu.phase →
-      (if c then { k with hdma := x } else k).cpu.phase = g.cpu.phase := fun k c x h => by
-    split
-    · exact h
-    · exact h
-  unfold Gb.Hdma.speed_switch
-  exact fin _ _ _ (mid _ _ (congrArg (·.phase) p))
-
 /-- After a speed switch the CPU is still stopped. -/
 theorem after_clock_flip_phase (y : Gb P A)
     (h : (Gb.Speed.after_clock y).double_speed ≠ y.double_speed) :
@@ -54,7 +25,7 @@ theorem after_clock_flip_phase (y : Gb P A)
     rfl
   rw [e]
   show (Gb.Hdma.speed_switch (Gb.Speed.switch_counter y)).cpu.phase = _
-  rw [phase_speed_switch]
+  rw [(speed_switch_keeps _).1]
   unfold Gb.Speed.switch_counter
   split
   · exact ph

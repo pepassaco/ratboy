@@ -1,6 +1,7 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
 -- Derived from Gambatte-Speedrun r717 libgambatte/src/cpu.cpp (GPL-2.0-only),
 -- Copyright (C) 2007 sinamas and contributors.
+import RatboyModel.LinkLemmas
 import RatboyModel.Quick.Loop
 import RatboyModel.Quick.Assembly
 import RatboyModel.Quick.Sim
@@ -376,20 +377,6 @@ theorem mstep_bus (q : Loop.Quick) (vbase : Nat) (v : Bool) (g m : Gb P A) (hg :
     obtain ⟨h1, h2⟩ := h
     subst h2
     exact ⟨trivial, h1, frame_adv g m hg _ _ _, rfl, rfl, rfl, rfl⟩
-
-/-- `UInt64.one_mul` without its classical proof. -/
-theorem one_mul64 (x : UInt64) : 1 * x = x := by
-  apply UInt64.toNat_inj.mp
-  rw [UInt64.toNat_mul, show (1 : UInt64).toNat = 1 from rfl, Nat.one_mul]
-  exact Nat.mod_eq_of_lt x.toBitVec.isLt
-
-theorem sum_step (t x : UInt64) (n : Nat) :
-    t + x + UInt64.ofNat n * x = t + UInt64.ofNat (n + 1) * x := by
-  rw [UInt64.ofNat_add, UInt64.add_mul, show UInt64.ofNat 1 = 1 from rfl, one_mul64,
-    UInt64.add_assoc, UInt64.add_comm x]
-
-theorem sum_one (t : UInt64) (n : Nat) : t + 1 + UInt64.ofNat n = t + UInt64.ofNat (n + 1) := by
-  rw [UInt64.ofNat_add, show UInt64.ofNat 1 = 1 from rfl, UInt64.add_assoc, UInt64.add_comm 1]
 
 /-- **The M-cycles of one instruction**: a successful `busRun` is `n` `msteps`. -/
 theorem msteps_run (q : Loop.Quick) (vbase : Nat) (v : Bool) (irq : Irq) :
@@ -855,10 +842,6 @@ theorem mstep_real (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good
     rw [e]
     exact ⟨lag _ _ _ _ _, plain_idle_step chunk law h out hn cond s.room s.owed s.pend s.en s.rq s.idle⟩
 
-theorem size_set (b : ByteArray) (i : Nat) (v : UInt8) : (b.set! i v).size = b.size := by
-  show (b.data.set! i v).size = b.data.size
-  rw [Array.set!_eq_setIfInBounds, Array.size_setIfInBounds]
-
 /-- A write moves no mapping. -/
 theorem map_mstep {q : Loop.Quick} {vbase : Nat} {g : Gb P A} (m : Map q g) : Map q (mstep q vbase g) := by
   have k : (mem_next q vbase g).boot_mapped = g.boot_mapped ∧ (mem_next q vbase g).cart = g.cart ∧
@@ -870,7 +853,7 @@ theorem map_mstep {q : Loop.Quick} {vbase : Nat} {g : Gb P A} (m : Map q g) : Ma
       split
       · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
       · split
-        · exact ⟨rfl, rfl, rfl, rfl, size_set _ _ _⟩
+        · exact ⟨rfl, rfl, rfl, rfl, Ratboy.Mem.size_set! _ _ _⟩
         · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
     · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   have w : wram_index (mstep q vbase g) 0xD000 = wram_index g 0xD000 := by

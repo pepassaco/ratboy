@@ -3,6 +3,7 @@ import RatboyModel.Quick.BodyWalk
 import RatboyModel.Quick.BehindCase
 import RatboyModel.Machine.ReachUnit
 import RatboyModel.Machine.ReachHalted
+import RatboyModel.Machine.ReachFrozen
 import RatboyModel.Ppu.GoodHdma
 import RatboyModel.Ppu.GoodOam
 /-! # What the body of an M-cycle keeps, for the concrete PPU
@@ -171,24 +172,6 @@ private theorem rm_sync : Sync (Rm (A := A)) := fun g _ _ => rm_refl g
 theorem woken_write (g : Gb Ppu.Unit A) (a : UInt16) (v : UInt8) (h : (woken g).next = .write a v) :
     g.cpu.next = .write a v := by
   have p : (Clock.prologue g).cpu.next = .write a v → g.cpu.next = .write a v := by
-    have t : ∀ k : Gb Ppu.Unit A, (Gb.Hdma.track_halt k).cpu = k.cpu := fun k => by
-      have po : (Gb.Hdma.poll k).cpu = k.cpu := by
-        unfold Gb.Hdma.poll Gb.Hdma.take_request
-        dsimp only
-        split <;> rfl
-      have ex : ∀ q : Gb Ppu.Unit A, (Gb.Hdma.halt_exit q).cpu = q.cpu := fun q => by
-        unfold Gb.Hdma.halt_exit Gb.Hdma.hdma_period
-        dsimp only
-        repeat' split
-        all_goals rfl
-      unfold Gb.Hdma.track_halt
-      dsimp only
-      generalize Gb.Hdma.poll k = q at po ⊢
-      split
-      · exact po
-      split
-      · exact (ex q).trans po
-      · exact po
     have sw : ∀ k : Gb Ppu.Unit A, (Gb.Speed.stop_wake k).cpu.next = .write a v → k.cpu.next = .write a v := by
       intro k
       unfold Gb.Speed.stop_wake
@@ -202,7 +185,7 @@ theorem woken_write (g : Gb Ppu.Unit A) (a : UInt16) (v : UInt8) (h : (woken g).
     intro e
     have q : Clock.prologue g = Gb.Hdma.track_halt (Gb.Speed.stop_wake (joypad_update
         { g with counters := { g.counters with cycles := g.counters.cycles + 1 } })) := rfl
-    rw [q, t] at e
+    rw [q, (ReachFrozen.track_halt_fz _).cpu] at e
     exact sw (joypad_update { g with counters := { g.counters with cycles := g.counters.cycles + 1 } }) e
   apply p
   unfold woken Clock.dmg_early_wake at h
@@ -287,7 +270,7 @@ def Rg (k c : Nat) (g g' : Gb Ppu.Unit A) : Prop :=
     (Good g.ppu ∧ GoodLy.G k g.ppu ∧ g.ppu.ppu.cc.toNat = c →
       Good g'.ppu ∧ GoodLy.G k g'.ppu ∧ g'.ppu.ppu.cc.toNat = c)
 
-private theorem op_keeps {k c : Nat} (hc : c + 8 < Ratboy.Quick.Behind.ROOM) {u v : Ppu.Unit} (e : Op u v)
+theorem op_keeps {k c : Nat} (hc : c + 8 < Ratboy.Quick.Behind.ROOM) {u v : Ppu.Unit} (e : Op u v)
     (h : Good u ∧ GoodLy.G k u ∧ u.ppu.cc.toNat = c) : Good v ∧ GoodLy.G k v ∧ v.ppu.cc.toNat = c := by
   obtain ⟨g, l, cc⟩ := h
   have room : u.ppu.cc.toNat + 8 < Ratboy.Quick.Behind.ROOM := by omega
@@ -315,19 +298,19 @@ private theorem op_keeps {k c : Nat} (hc : c + 8 < Ratboy.Quick.Behind.ROOM) {u 
     exact fin _ (good_oam_write_blocked _ g room) (GoodLy.G_oam_write_blocked _ g room l)
       (o.oam_write_blocked _)
 
-private theorem rg_walk (k c : Nat) (hc : c + 8 < Ratboy.Quick.Behind.ROOM) : Walk (Rg (A := A) k c) where
+theorem rg_walk (k c : Nat) (hc : c + 8 < Ratboy.Quick.Behind.ROOM) : Walk (Rg (A := A) k c) where
   trans x y := ⟨y.1.trans x.1, fun h => y.2 (x.2 h)⟩
   frame g g' p _ _ _ _ _ _ d := ⟨d, fun h => by rw [p]; exact h⟩
   ppu g p e := ⟨rfl, op_keeps hc e⟩
   serial g s _ := ⟨rfl, id⟩
 
-private theorem rg_sync (k c : Nat) (hc : c + 8 < Ratboy.Quick.Behind.ROOM) (two : 2 ≤ k) : Sync (Rg (A := A) k c) :=
+theorem rg_sync (k c : Nat) (hc : c + 8 < Ratboy.Quick.Behind.ROOM) (two : 2 ≤ k) : Sync (Rg (A := A) k c) :=
   fun g n hn => ⟨rfl, fun ⟨a, l, cc⟩ => by
     have room : g.ppu.ppu.cc.toNat + 8 < Ratboy.Quick.Behind.ROOM := by omega
     refine ⟨good_sync_ahead _ _ a room hn, ?_, (congrArg UInt64.toNat (Reach.unit_cc.sync_ahead _ _)).trans cc⟩
     exact (Nat.max_eq_left two) ▸ GoodLy.G_sync_ahead _ _ a room hn l⟩
 
-private theorem rg_writes (L : Link.Real.Laws) (c : Nat) (hc : c + 8 < Ratboy.Quick.Behind.ROOM) (two : 2 ≤ c) :
+theorem rg_writes (L : Link.Real.Laws) (c : Nat) (hc : c + 8 < Ratboy.Quick.Behind.ROOM) (two : 2 ≤ c) :
     Writes (Rg (A := A) 4 c) where
   write g a v := ⟨rfl, fun ⟨x, l, cc⟩ => by
     have room : g.ppu.ppu.cc.toNat + 8 < Ratboy.Quick.Behind.ROOM := by omega

@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Spec.QuickStep
 import RatboyModel.Quick.BehindSyncLink
 import RatboyModel.Quick.Loop
@@ -107,9 +108,6 @@ theorem absGS_absU (gb : U) : absGS gb = Ratboy.Machine.Link.Nat.mapC id Ratboy.
 
 /-! ### `behind::sync` -/
 
-theorem beq_toNat (a b : UInt64) : Nat.beq a.toNat b.toNat = (a == b) := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt64.toNat_inj]
-
 theorem len_toNat (a b : UInt64) :
     QuickSync.behind_len a.toNat b.toNat = (a - b).toNat := by
   show (a.toNat + 18446744073709551616 - b.toNat) % 18446744073709551616 = _
@@ -195,7 +193,7 @@ theorem sync_link (chunk : Bool) (q : Loop.Quick) (gb : U) (ok : SerialBound gb.
               cart := QuickBehind.cart_ticks
                 (QuickBehind.cart_periods gb.tick_phase.toNat q.lag.synced.toNat q.lag.cart_at.toNat
                   gb.counters.ticks.toNat) (Cart.absCart gb.cart) }) := rfl
-    rw [e, beq_toNat]
+    rw [e, Ratboy.nbeq64]
     cases h : gb.counters.ticks == q.lag.synced
     · have ne : gb.counters.ticks ≠ q.lag.synced := fun c => by rw [beq_iff_eq.mpr c] at h; exact Bool.noConfusion h
       rw [sync_cart_ne chunk q.lag gb ne, (cart_sync_abs gb q.lag).1]
@@ -229,7 +227,7 @@ theorem sync_link (chunk : Bool) (q : Loop.Quick) (gb : U) (ok : SerialBound gb.
       cases h : Nat.beq gb.counters.ticks.toNat q.lag.synced.toNat
       · show QuickSync.owed _ _ _ = QuickSync.owed _ _ _
         have ne : gb.counters.ticks ≠ q.lag.synced := fun c => by
-          rw [beq_toNat, beq_iff_eq.mpr c] at h; exact Bool.noConfusion h
+          rw [Ratboy.nbeq64, beq_iff_eq.mpr c] at h; exact Bool.noConfusion h
         have st : (QuickSync.dots_done portS coreS chunk (absQA q).synced
             (QuickStep.cart_of (absQA q) (absGS gb))).stop_mode = gb.stop_mode := by
           have a := congrArg GbCore.stop_mode sg
@@ -378,7 +376,7 @@ theorem wrote_abs (gb : U) :
       (match gb.cpu.next with
         | .write _ _ => gb.stall == 0
         | _ => false) := by
-  have st : Nat.beq gb.stall.toNat 0 = (gb.stall == 0) := (LinkLib.beq32 gb.stall 0).symm
+  have st : Nat.beq gb.stall.toNat 0 = (gb.stall == 0) := (Ratboy.beq32 gb.stall 0).symm
   show (QuickStep.writes (Ratboy.Cpu.absAccess gb.cpu.next) && Nat.beq gb.stall.toNat 0) = _
   rw [st]
   cases gb.cpu.next <;> rfl
@@ -524,8 +522,7 @@ theorem flush_synced (chunk : Bool) (q : Loop.Quick) (gb : U) :
     rw [s2, s1, t2, t1]
 
 section Body
-open Ratboy.Machine.Link.Real (Inv Ready Laws g4 PA CA oA Resumes At at_body body_runs_eq
-  at_m_cycle_hdma body_after_ds)
+open Ratboy.Machine.Link.Real (Inv Ready Laws g4 PA CA oA Resumes At at_m_cycle_hdma)
 open RatboyModel.Spec.GbCycle (body_after body_runs rendered)
 
 attribute [local irreducible] sync cart_sync apu_flush m_cycle_body m_cycle_hdma m_cycle_tail next_event held
@@ -552,12 +549,13 @@ theorem behind_split (chunk : Bool) (q : Loop.Quick) (gb : U) (out : Output) :
     cases Loop.touches_apu g2 <;> rfl
   rw [e1, e2]
 
-theorem rendered_true (g : U) (r : g.ppu.ppu.render = true) :
-    rendered portS coreS (absGS g) true = absGS g := by
-  show (match ((g.ppu.ppu.render && true) || (!g.ppu.ppu.render && !true)) with
+/-- With the switch where it is asked to be, `rendered` changes nothing. -/
+theorem rendered_same (g : U) (w : Bool) (r : g.ppu.ppu.render = w) :
+    rendered portS coreS (absGS g) w = absGS g := by
+  show (match ((g.ppu.ppu.render && w) || (!g.ppu.ppu.render && !w)) with
     | true => absGS g | false => _) = _
   rw [r]
-  rfl
+  cases w <;> rfl
 
 theorem same_held_eq (a b : Bool) : QuickStep.same_held a b = !(a != b) := by
   cases a <;> cases b <;> rfl
@@ -616,168 +614,6 @@ theorem serve_link (q : Loop.Quick) (g : U)
       (GbClock.m_cycle_tail portS (GbCycle.m_cycle_hdma portS coreS oA (absGS (apu_flush q.lag g).2))))
     (GbClock.m_cycle_tail portS (GbCycle.m_cycle_hdma portS coreS oA (absGS (apu_flush q.lag g).2))) = _
   rw [hd, ← tail_abs, ← resynced_abs]
-
-set_option maxHeartbeats 1000000 in
-/-- The rest of **lib.rt `behind_cycle`** (`behind_finish`, `behind_serve`), from a console
-caught up but for the sound unit, its display unit rendering. -/
-theorem bodied_link (q : Loop.Quick) (gb : U) (out : Output) (c : Nat)
-    (h : @Inv g4 c (pre_of gb).ppu) (hi : c + 24 < ROOM) (rd : Ready (pre_of gb))
-    (hsy : q.lag.synced = gb.counters.ticks) :
-    QuickStep.bodied portS coreS oA true (QuickStep.both (absQA q) (absGS gb)) =
-      QuickStep.both (absQA (bodyPart true q gb out).1) (absGS (bodyPart true q gb out).2.1) := by
-  letI : Ratboy.Machine.Link.Real.Grade := g4
-  have L : Laws := Ratboy.Machine.Link.Real.laws
-  have cc : (pre_of gb).ppu.ppu.cc.toNat = c := h.2.2.2
-  obtain ⟨⟨g5, o5, ran⟩, hb⟩ : ∃ p, m_cycle_body (pre_of gb) out = p := ⟨_, rfl⟩
-  -- the body, on the specification's states
-  obtain ⟨γ', hγ, e, c', l, u, inv⟩ := at_body L c (pre_of gb) h (by omega) rd
-  have c'c : c' = c := by omega
-  subst c'c
-  have br := body_real (pre_of gb) out
-  rw [hb] at br
-  have rr := runs_real (pre_of gb) out
-  rw [hb] at rr
-  have body : body_after portS coreS oA (absGS (pre_of gb)) = absGS g5 := by
-    have e' := e
-    rw [br] at e'
-    exact e'
-  have runs : body_runs portS coreS (absGS (pre_of gb)) = ran :=
-    (body_runs_eq (γ := g4) L c' (absGA (pre_of gb)) h (by omega)).trans rr
-  have told : (QuickStep.told_held portS (QuickStep.both (absQA q) (absGS gb))).gb = absGS (pre_of gb) :=
-    (set_halted_link gb).symm
-  have rnd : rendered portS coreS (absGS (pre_of gb)) true = absGS (pre_of gb) :=
-    rendered_true _ h.2.2.1
-  have hl : GbClock.held_g (absGS gb) = held gb := (held_link gb).symm
-  have spec : QuickStep.bodied portS coreS oA true (QuickStep.both (absQA q) (absGS gb)) =
-      QuickStep.after_body portS coreS oA true (held gb)
-        (match gb.cpu.next with
-          | .write _ _ => gb.stall == 0
-          | _ => false) ran (QuickStep.both (absQA q) (absGS g5)) := by
-    show QuickStep.after_body portS coreS oA true (GbClock.held_g (absGS gb)) (QuickStep.wrote_bank (absGS gb))
-      (body_runs portS coreS (rendered portS coreS
-        (QuickStep.told_held portS (QuickStep.both (absQA q) (absGS gb))).gb true))
-      (QuickStep.both (absQA q) (body_after portS coreS oA (rendered portS coreS
-        (QuickStep.told_held portS (QuickStep.both (absQA q) (absGS gb))).gb true))) = _
-    rw [told, rnd, body, runs, hl, wrote_abs]
-  rw [spec]
-  have model : bodyPart true q gb out = (if ran then
-      (let g6 := { g5 with counters := { g5.counters with ticks := g5.counters.ticks + Lib.m_ticks g5 } }
-       let r := if held g6 != held gb then sync true q.lag g6 else (q.lag, g6)
-       let q7 := { q with lag := r.1 }
-       let g8 := m_cycle_tail r.2
-       let q8 := { q7 with next_event := next_event g8 q7.lag }
-       (if (match gb.cpu.next with
-          | .write _ _ => gb.stall == 0
-          | _ => false) then Loop.remap q8 g8 else q8, g8, o5))
-    else
-      (let r := apu_flush q.lag g5
-       let q' := { q with lag := r.1 }
-       let g' := m_cycle_tail (Clock.m_cycle_hdma r.2)
-       (Loop.resynced q' g', g', o5))) := by
-    unfold bodyPart
-    simp only [show m_cycle_body { gb with ppu := DmaPpu.set_halted gb.ppu (held gb) } out = (g5, o5, ran) from hb]
-  rw [model]
-  have br' : body_after PA CA oA (absGA (pre_of gb)) = absGA g5 := br
-  rw [br'] at inv
-  cases ran
-  · -- an HDMA/GDMA service: `behind_serve`
-    have hbr : body_runs PA CA (absGA (pre_of gb)) = false := rr
-    have g' : γ' = g4 := hγ (body_after_ds (absGA (pre_of gb)) hbr)
-    subst g'
-    have only := apu_flush_only q.lag g5
-    have inv' : @Inv g4 c' (absGA (apu_flush q.lag g5).2).ppu := by
-      show @Inv g4 c' (apu_flush q.lag g5).2.ppu
-      rw [only]
-      exact inv
-    have two : 2 ≤ c' := cc ▸ rd.hdma hbr
-    have res0 : Resumes c' (absGA g5) := by
-      have r := rd.resume
-      rw [cc, br'] at r
-      exact r
-    have res : Resumes c' (absGA (apu_flush q.lag g5).2) := by
-      have e : absGA (apu_flush q.lag g5).2 =
-          { absGA g5 with apu := Ratboy.Apu.absApu (apu_flush q.lag g5).2.apu } := by
-        conv => lhs; rw [only]
-        rfl
-      rw [e]
-      exact resumes_apu c' _ _ res0
-    have sb5 : SerialBound g5.serial := by
-      have b := body_bounded (pre_of gb) out rd.serial
-      rw [hb] at b
-      exact b
-    have sb : SerialBound (apu_flush q.lag g5).2.serial := by rw [only]; exact sb5
-    have k := at_m_cycle_hdma (γ := g4) L (by decide) c' _ inv' (by omega) two res
-    have hd : GbCycle.m_cycle_hdma portS coreS oA (absGS (apu_flush q.lag g5).2) =
-        absGS (Clock.m_cycle_hdma (apu_flush q.lag g5).2) := by
-      have k1 := k.1
-      rw [hdma_real _ sb] at k1
-      exact k1
-    show QuickStep.served portS coreS oA (QuickStep.both (absQA q) (absGS g5)) = _
-    rw [serve_link q g5 hd]
-    rfl
-  · -- the body ran: `behind_finish`
-    dsimp only [↓reduceIte]
-    show QuickStep.finished portS _ (QuickStep.caught_up portS coreS true (held gb)
-      (QuickStep.both (absQA q) (QuickStep.ticked_m (absGS g5)))) = _
-    rw [ticked_abs]
-    generalize hg6 : ({ g5 with counters := { g5.counters with
-      ticks := g5.counters.ticks + Lib.m_ticks g5 } } : U) = g6
-    have hl6 : GbClock.held_g (absGS g6) = held g6 := (held_link g6).symm
-    have cu : QuickStep.caught_up portS coreS true (held gb) (QuickStep.both (absQA q) (absGS g6)) =
-        (match QuickStep.same_held (GbClock.held_g (absGS g6)) (held gb) with
-          | true => QuickStep.both (absQA q) (absGS g6)
-          | false => QuickStep.synced_all portS coreS true (QuickStep.both (absQA q) (absGS g6))) := rfl
-    rw [cu, hl6, same_held_eq]
-    cases hh : (held g6 != held gb)
-    · show QuickStep.finished portS _ (QuickStep.both (absQA q) (absGS g6)) = _
-      rw [finish_link]
-      rfl
-    · have sb : SerialBound g6.serial := by
-        have b := body_bounded (pre_of gb) out rd.serial
-        rw [hb] at b
-        rw [← hg6]
-        exact b
-      have good : Ratboy.Ppu.GoodPpu.Good g6.ppu := by rw [← hg6]; exact inv.1
-      have room : g6.ppu.ppu.cc.toNat + 2 * (g6.counters.ticks - q.lag.synced).toNat < ROOM := by
-        have c6 : g6.ppu.ppu.cc.toNat = c' := by rw [← hg6]; exact inv.2.2.2
-        have t5 : g5.counters.ticks = gb.counters.ticks := by
-          have t := BodyTicks.body_ticks (pre_of gb) out
-          rw [hb] at t
-          exact t
-        have d : (g6.counters.ticks - q.lag.synced).toNat ≤ 8 := by
-          rw [← hg6, hsy]
-          show (g5.counters.ticks + Lib.m_ticks g5 - gb.counters.ticks).toNat ≤ 8
-          rw [t5, add_sub_self]
-          exact m_ticks_le g5
-        omega
-      show QuickStep.finished portS _ (QuickStep.synced_all portS coreS true
-        (QuickStep.both (absQA q) (absGS g6))) = _
-      rw [sync_link true q g6 sb good room, finish_link]
-      rfl
-
-set_option maxHeartbeats 1000000 in
-/-- **lib.rt `behind_cycle`** is the loop's, for the real display and sound units: the console
-before the M-cycle's body (`pre`) must have its display unit at grade 4 and clock `c` (rendering:
-lib.rt runs it with the picture wanted), and be `Ready`. -/
-theorem behind_cycle_link (chunk : Bool) (q : Loop.Quick) (gb : U) (out : Output)
-    (ok : SerialBound gb.serial) (good : Ratboy.Ppu.GoodPpu.Good gb.ppu)
-    (room : gb.ppu.ppu.cc.toNat + 2 * (gb.counters.ticks - q.lag.synced).toNat < ROOM)
-    (c : Nat) (rv : chunk = true) (h : @Inv g4 c (pre chunk q gb).ppu) (hi : c + 24 < ROOM)
-    (rd : Ready (pre chunk q gb)) :
-    QuickStep.behind_cycle portS coreS oA chunk (absQA q) (absGS gb) =
-      QuickStep.both (absQA (Loop.behind_cycle chunk q gb out).1)
-        (absGS (Loop.behind_cycle chunk q gb out).2.1) := by
-  subst rv
-  have e : QuickStep.behind_cycle portS coreS oA true (absQA q) (absGS gb) =
-      QuickStep.bodied portS coreS oA true
-        (QuickStep.flushed_if (QuickStep.touches (QuickStep.caught portS coreS true (absQA q) (absGS gb)).gb)
-          (QuickStep.caught portS coreS true (absQA q) (absGS gb))) := rfl
-  rw [e, flush_part_link true q gb ok good room, behind_split]
-  have hs := flush_synced true q gb
-  unfold pre at h rd
-  generalize flushPart true q gb = fp at h rd hs ⊢
-  obtain ⟨q3, g3⟩ := fp
-  exact bodied_link q3 g3 out c h hi rd hs
 
 end Body
 

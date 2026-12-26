@@ -72,24 +72,26 @@ theorem real_set_halted_w (chunk : Bool) {Good Idle : Gb P A → Prop} (law : La
 
 /-! ## Any CPU-side update -/
 
-/-- **A quick M-cycle with any CPU-side update `U` is a reference M-cycle of the real state.**
-As `Assembly.step_generic`; `U` neither reads nor writes the cartridge. -/
-theorem step_generic_w (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good Idle) {q : Lag}
+/-- **A quick M-cycle with a CPU-side update `U` is a reference M-cycle of the real state**, the
+common core of `step_generic_w` and its variants that may write the PPU: `hR0` moves `U` across the
+`n` T-cycles behind, `hsh` and `hhalt` move the halt flag across `U` and the M-cycle. -/
+theorem step_core (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good Idle) {q : Lag}
     {gb gb' : Gb P A} {n : Nat} (h : LagW Good q gb n) (h' : LagW Good q gb' (n + 4))
     (U : Gb P A → Gb P A) (c : Cart.Cart)
     (hcart : gb'.cart = gb.cart) (hphase : gb'.tick_phase = gb.tick_phase)
     (hticks : gb'.counters.ticks = gb.counters.ticks + UInt64.ofNat (4 * ticks_per_t gb))
-    (_hUc : ∀ g : Gb P A, (U g).cart = g.cart)
     (hUs : ∀ (g : Gb P A) (k : Cart.Cart), U (Sc k g) = Sc k (U g))
-    (hbase : base q gb' c = U (base q gb c))
-    (hrun : ∀ k, run_t k (U (base q gb c)) = U (run_t k (base q gb c)))
-    (hppu : ∀ g : Gb P A, (U g).ppu = g.ppu)
-    (hset : ∀ (g : Gb P A) (p : P), U { g with ppu := p } = { U g with ppu := p })
-    (hidle : Idle (U (run_t n (base q gb c))))
-    (hen : DmaPpu.hdma_enabled (flushed chunk q gb).ppu = false) (out out' : Output)
+    (hR0 : U (run_t n (base q gb c)) = run_t n (base q gb' c))
+    (hsh : ∀ b : Bool, U { run_t n (base q gb c) with
+          ppu := DmaPpu.set_halted (run_t n (base q gb c)).ppu b } =
+        { U (run_t n (base q gb c)) with ppu := DmaPpu.set_halted (U (run_t n (base q gb c))).ppu b })
+    (hhalt : ∀ b : Bool, run_t M_T { U (run_t n (base q gb c)) with
+          ppu := DmaPpu.set_halted (U (run_t n (base q gb c))).ppu b } =
+        { run_t M_T (U (run_t n (base q gb c))) with
+          ppu := DmaPpu.set_halted (run_t M_T (U (run_t n (base q gb c)))).ppu b })
+    (out out' : Output)
     (hbody : m_cycle_body (real chunk q gb) out = (U (real chunk q gb), out', true)) :
     m_cycle (real chunk q gb) out = (real chunk q gb', out') := by
-  -- the tick counts: no wrap, and the speed is the same
   have p1 : ticks_per_t gb = 1 ∨ ticks_per_t gb = 2 := by
     unfold ticks_per_t; split <;> first | exact Or.inl rfl | exact Or.inr rfl
   have p2 : ticks_per_t gb' = 1 ∨ ticks_per_t gb' = 2 := by
@@ -110,7 +112,6 @@ theorem step_generic_w (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws 
     rcases p1 with p1 | p1 <;> rcases p2 with p2 | p2 <;> rw [p1] at hle tn ⊢ <;>
       rw [p2] at hle' ⊢ <;> refine And.intro ?_ ?_ <;> omega
   obtain ⟨tn', tpt'⟩ := both
-  -- the two lagging consoles
   have F := flushed_lagW chunk law h c
   have F' := flushed_lagW chunk law h' c
   have K : (cart_sync q gb).2.cart = iter Cart.Cart.tick (hits (phase_at gb q q.cart_at)
@@ -119,7 +120,6 @@ theorem step_generic_w (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws 
   have K' : (cart_sync q gb').2.cart = iter Cart.Cart.tick (hits (phase_at gb' q q.cart_at)
       (gb'.counters.ticks - q.cart_at).toNat 256) gb'.cart := by
     rw [cart_sync_eq]; rfl
-  have hR0 : U (run_t n (base q gb c)) = run_t n (base q gb' c) := by rw [hbase, hrun]
   have rest := run_t_rest n (base q gb' c)
   have tptU : ticks_per_t (U (run_t n (base q gb c))) = ticks_per_t gb := by
     rw [hR0, ← tpt']
@@ -130,7 +130,6 @@ theorem step_generic_w (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws 
       gb.tick_phase + UInt8.ofNat (n * ticks_per_t gb) := by
     rw [hR0, run_t_phase, ← hphase, ← tpt']
     rfl
-  have ppuF : (flushed chunk q gb).ppu = (run_t n (base q gb c)).ppu := by rw [F]; rfl
   have rR : real chunk q gb = Sc (cart_sync q gb).2.cart (tail (run_t n (base q gb c))) := by
     unfold real; rw [F]; rfl
   simp only [m_cycle, hbody, if_true]
@@ -139,14 +138,11 @@ theorem step_generic_w (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws 
         ppu := DmaPpu.set_halted (U (run_t n (base q gb c))).ppu (held (run_t n (base q gb c))) } := by
     rw [rR, hUs]
     unfold tail
-    rw [hset, hppu]
-  have hen' : DmaPpu.hdma_enabled (U (run_t n (base q gb c))).ppu = false := by
-    rw [hppu, ← ppuF]; exact hen
-  have e2 := law.halt_flag M_T _ (held (run_t n (base q gb c))) hidle hen'
+    rw [hsh]
+  have e2 := hhalt (held (run_t n (base q gb c)))
   have e3 : run_t M_T (U (run_t n (base q gb c))) = run_t (n + 4) (base q gb' c) := by
     rw [hR0, ← Equiv.run_t_add]
     rfl
-  -- the crystal's ticks in this M-cycle
   have crystal : iter Cart.Cart.tick
         (hits (U (run_t n (base q gb c))).tick_phase.toNat
           (M_T * ticks_per_t (U (run_t n (base q gb c)))) 256) (cart_sync q gb).2.cart =
@@ -180,6 +176,31 @@ theorem step_generic_w (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws 
   rw [F']
   simp only [m_cycle_tail, tail, Sc, law.halted_twice]
   rfl
+
+/-- **A quick M-cycle with any CPU-side update `U` is a reference M-cycle of the real state.**
+As `Assembly.step_generic`; `U` neither reads nor writes the cartridge. -/
+theorem step_generic_w (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good Idle) {q : Lag}
+    {gb gb' : Gb P A} {n : Nat} (h : LagW Good q gb n) (h' : LagW Good q gb' (n + 4))
+    (U : Gb P A → Gb P A) (c : Cart.Cart)
+    (hcart : gb'.cart = gb.cart) (hphase : gb'.tick_phase = gb.tick_phase)
+    (hticks : gb'.counters.ticks = gb.counters.ticks + UInt64.ofNat (4 * ticks_per_t gb))
+    (_hUc : ∀ g : Gb P A, (U g).cart = g.cart)
+    (hUs : ∀ (g : Gb P A) (k : Cart.Cart), U (Sc k g) = Sc k (U g))
+    (hbase : base q gb' c = U (base q gb c))
+    (hrun : ∀ k, run_t k (U (base q gb c)) = U (run_t k (base q gb c)))
+    (hppu : ∀ g : Gb P A, (U g).ppu = g.ppu)
+    (hset : ∀ (g : Gb P A) (p : P), U { g with ppu := p } = { U g with ppu := p })
+    (hidle : Idle (U (run_t n (base q gb c))))
+    (hen : DmaPpu.hdma_enabled (flushed chunk q gb).ppu = false) (out out' : Output)
+    (hbody : m_cycle_body (real chunk q gb) out = (U (real chunk q gb), out', true)) :
+    m_cycle (real chunk q gb) out = (real chunk q gb', out') := by
+  have hR0 : U (run_t n (base q gb c)) = run_t n (base q gb' c) := by rw [hbase, hrun]
+  have hen' : DmaPpu.hdma_enabled (U (run_t n (base q gb c))).ppu = false := by
+    have ppuF : (flushed chunk q gb).ppu = (run_t n (base q gb c)).ppu := by
+      rw [flushed_lagW chunk law h c]; rfl
+    rw [hppu, ← ppuF]; exact hen
+  exact step_core chunk law h h' U c hcart hphase hticks hUs hR0
+    (fun b => by rw [hset, hppu]) (fun b => law.halt_flag M_T _ b hidle hen') out out' hbody
 
 /-! ## Plain M-cycles -/
 

@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.Ppu
 /-! The save/load round trip of the flat state encoding (`Ppu/State.lean`).
 
@@ -814,10 +815,6 @@ theorem load_r717 (p : Ppu) (bytes : ByteArray) (at_ : Nat) (q : Ppu) (n : Nat)
 
 /-! ### A fresh PPU is well formed -/
 
-theorem size_set_bytes (b : ByteArray) (i : Nat) (v : UInt8) : (b.set! i v).size = b.size := by
-  cases b
-  simp [ByteArray.set!, ByteArray.size]
-
 theorem size_bytes (n : Nat) (v : UInt8) : (Ratboy.Ppu.bytes n v).size = n := by
   simp [Ratboy.Ppu.bytes, ByteArray.size]
 
@@ -868,7 +865,7 @@ theorem power_on_bg_wf (fuel i : Nat) (p : Core) (h : WellFormedCore p) :
   | succ n ih =>
     unfold power_on_bg
     split
-    · exact ih _ _ { h with bg_pal := by simpa [size_set_bytes] using h.bg_pal }
+    · exact ih _ _ { h with bg_pal := by simpa [Ratboy.Mem.size_set!] using h.bg_pal }
     · exact h
 
 theorem power_on_dmg_wf (fuel i : Nat) (p : Core) (h : WellFormedCore p) :
@@ -889,8 +886,8 @@ theorem dmg_regs_wf (p : Core) (h : WellFormedCore p) :
     else p) := by
   split
   · exact { h with
-      bg_pal := by simpa [size_set_bytes] using h.bg_pal,
-      obj_pal := by simpa [size_set_bytes] using h.obj_pal }
+      bg_pal := by simpa [Ratboy.Mem.size_set!] using h.bg_pal,
+      obj_pal := by simpa [Ratboy.Mem.size_set!] using h.obj_pal }
   · exact h
 
 theorem power_on_palettes_wf (p : Core) (h : WellFormedCore p) :

@@ -223,9 +223,6 @@ theorem pair_write_irq_register (g : GbCore P A) (v : V) (addr x : Nat) :
     subst e
     exact NatW.GbBusMachine_div_written (f := fun p : P => (p, v)) (h := id) (oA := apu) g
 
-private theorem irq_port_of {addr : Nat} (h : Nat.beq addr 65295 = true) : is_irq_port addr = true := by
-  simp [is_irq_port, h]
-
 theorem pair_write_io (g : GbCore P A) (v : V) (addr x : Nat) :
     write_io (pairPort port pic w) (pairCore core pic) apu (lift g v) addr x =
       lift (write_io port core apu g addr x) (write_picture pic g addr v) := by

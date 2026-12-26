@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.LinkRenderStates
 import RatboyModel.Ppu.LinkSprites
 import RatboyModel.Spec.PpuRenderRun
@@ -13,8 +14,8 @@ open RatboyModel.Prelude
 open Ratboy.Ppu.LinkRender
 open Ratboy.Ppu.LinkRenderLoops
 open Ratboy.Ppu.LinkRenderStates
-open Ratboy.Ppu.LinkCore (bit_ne bit_eq u8_beq)
-open Ratboy.Ppu.LinkLcd (nblt nble nbeq intAdd_eq intSub_eq)
+
+
 open Ratboy.Ppu.LinkPalette (at_bytes bytes_set!)
 
 /-! ## Mode 3 start -/
@@ -401,11 +402,11 @@ theorem wok_link (p : Core) : wok p = PpuRender.whole_tile_ok (absCore p) := by
         && !((p.we_master || (Nat.beq p.wy2.toNat p.ly.toNat && PpuRender.win_en (absCore p)))
               && Nat.ble p.xpos.toNat p.wx.toNat && Nat.blt p.wx.toNat (p.xpos.toNat + 8)
               && Nat.blt p.wx.toNat 167)) := rfl
-  have w : (p.wy2 == p.ly) = Nat.beq p.wy2.toNat p.ly.toNat := loops_u8_beq _ _
-  rw [e, hat, loops_intLtb, nble, nble, nblt, nblt, nblt]
+  have w : (p.wy2 == p.ly) = Nat.beq p.wy2.toNat p.ly.toNat := Ratboy.beq8 _ _
+  rw [e, hat, Ratboy.intLtb_eq, Ratboy.ble_dec, Ratboy.ble_dec, Ratboy.blt_dec, Ratboy.blt_dec, Ratboy.blt_dec]
   unfold wok
   dsimp only
-  rw [w, loops_win_en]
+  rw [w, Ratboy.Ppu.LinkRender.win_en_link]
   simp only [c1, c2, c3, c4, c5, c6]
   generalize (p.we_master || (Nat.beq p.wy2.toNat p.ly.toNat && PpuRender.win_en (absCore p))) = W
   have o : (Int.ofNat 7) = 7 := rfl
@@ -441,7 +442,7 @@ theorem wok_bounds (p : Core) (h : wok p = true) :
     have : ∀ a b c : Bool, (a && b && c) = true → a = true := by decide
     exact this _ _ _ k
   have k := e h
-  rw [loops_intLtb, nble] at k
+  rw [Ratboy.intLtb_eq, Ratboy.ble_dec] at k
   have o : (Int.ofNat 7) = 7 := rfl
   rw [o] at k
   by_cases a : p.cycles.toInt < 7
@@ -706,7 +707,7 @@ theorem f5_loop_link (e : UInt8) : ∀ (k : Nat) (p : Core), Run5 e p →
         = (c.sp_x.get! c.next_sprite.toNat).toNat := at_bytes c.sp_x _
     have ex : (absCore c).xpos = c.xpos.toNat := rfl
     have eg : (absCore c).cgb = c.cgb := rfl
-    rw [hat, ex, eg, ← loops_u8_beq, ← loops_obj_en]
+    rw [hat, ex, eg, ← Ratboy.beq8, ← Ratboy.Ppu.LinkRender.obj_en_link]
     cases ha : (c.sp_x.get! c.next_sprite.toNat == c.xpos && (obj_en c || c.cgb))
     case true => rfl
     simp only [Bool.false_eq_true, if_false]
@@ -746,13 +747,13 @@ theorem f5_loop_link (e : UInt8) : ∀ (k : Nat) (p : Core), Run5 e p →
       rw [← pl]
       generalize plot_pixel d = r at px pb pn ⊢
       have rx : (absCore r).xpos = r.xpos.toNat := rfl
-      rw [rx, loops_u8_beq]
+      rw [rx, Ratboy.beq8]
       cases hx : Nat.beq r.xpos.toNat e.toNat
       case true =>
         simp only [if_true]
         have lt : (e.toUInt32 < XPOS_END) = (e.toNat < 168) := by
           rw [UInt32.lt_iff_toNat_lt, UInt8.toNat_toUInt32]; rfl
-        rw [nblt]
+        rw [Ratboy.blt_dec]
         simp only [lt]
         by_cases c2 : e.toNat < 168
         · rw [if_pos c2, decide_eq_true c2]
@@ -786,7 +787,7 @@ theorem f5_loop_link (e : UInt8) : ∀ (k : Nat) (p : Core), Run5 e p →
       | (refine Eq.trans (?_ : _ = nx5 (k + 1) (absCore { r with cycles := r.cycles - 1 }) e.toNat)
            (congrArg (fun t => nx5 (k + 1) t e.toNat) tq)
          have tc : (absCore { r with cycles := r.cycles - 1 }).cycles = r.cycles.toInt - 1 := cyc
-         rw [nx5, tc, loops_intLtb]
+         rw [nx5, tc, Ratboy.intLtb_eq]
          by_cases n : r.cycles - 1 < 0
          · have n' : r.cycles.toInt - 1 < Int.ofNat 0 := negp n
            rw [if_pos n, decide_eq_true n']
@@ -880,7 +881,7 @@ theorem win_f0_link (p : Core) (b : Base p) (hx : p.xpos.toNat < 255)
     have ex : (absCore p).xpos = p.xpos.toNat := rfl
     have ee : (absCore p).endx = p.endx.toNat := rfl
     show absCore (ite _ _ _) = _
-    rw [ex, ee, ← loops_u8_beq, ← end_of_tile_x_link]
+    rw [ex, ee, ← Ratboy.beq8, ← end_of_tile_x_link]
     cases (p.xpos == p.endx)
     · rfl
     · rfl
@@ -902,7 +903,7 @@ theorem win_f0_link (p : Core) (b : Base p) (hx : p.xpos.toNat < 255)
       | true => PpuRender.fetch_map (absCore r) (PpuRender.win_map_row (absCore r))
       | false => PpuRender.fetch_map (absCore r) (PpuRender.bg_map_row (absCore r))) := by
     have a : (r.win_draw_state &&& WIN_DRAW_STARTED != 0)
-        = !(Nat.beq (Nat.land (absCore r).win_draw_state 2) 0) := bit_ne _ _
+        = !(Nat.beq (Nat.land (absCore r).win_draw_state 2) 0) := Ratboy.some8 _ _
     show absCore (ite _ _ _) = _
     rw [a, ← win_map_row_link, ← bg_map_row_link, ← LinkRender.fetch_map_link,
       ← LinkRender.fetch_map_link]
@@ -935,7 +936,7 @@ theorem win_f0_link (p : Core) (b : Base p) (hx : p.xpos.toNat < 255)
     generalize wx0_extra t t.xpos.toNat.toInt32 t.win_draw_state = v
     have c : (v = 0) = (v.toNat = 0) := by
       rw [← UInt32.toNat_inj]; rfl
-    rw [nbeq]
+    rw [Ratboy.beq_dec]
     by_cases h : v.toNat = 0
     · have : v = 0 := c ▸ h
       subst this; rfl

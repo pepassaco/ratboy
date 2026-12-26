@@ -4,6 +4,7 @@ The write path of lcd.rt: the model (`Ppu/Lcd.lean`) computes the functions of
 makes are hypotheses, collected per function in the `…L` predicates.
 SPDX-License-Identifier: GPL-2.0-only.
 -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.LinkLcdRegs
 import RatboyModel.Ppu.LinkRenderTop
 
@@ -12,7 +13,7 @@ namespace Ratboy.Ppu.LinkLcdWrite
 open Ratboy.Ppu Ratboy.Ppu.PortLink Ratboy.Ppu.Lcd
 open RatboyModel.Spec
 open RatboyModel.Prelude
-open Ratboy.Ppu.LinkLcd (nblt nble nbeq ev_abs flag_irq_link)
+open Ratboy.Ppu.LinkLcd (ev_abs flag_irq_link)
 open Ratboy.Ppu.LinkCore (w64_add)
 open Ratboy.Ppu.LinkLcdOps
 open Ratboy.Ppu.LinkLcdRegs
@@ -22,17 +23,11 @@ open Ratboy.Ppu.LinkLcdEvents (set_ev_link predict_ly predict_ev_link disabled_l
 attribute [local irreducible] Lcd.update Lcd.schedule_all Lcd.mode3_cycles_change Lcd.get_stat
   PpuLcd.catch_up PpuLcd.schedule_all PpuLcd.mode3_cycles_change PpuLcd.get_stat
 
-theorem bne0 (a m : UInt8) : (a &&& m != 0) = !(Nat.beq (Nat.land a.toNat m.toNat) 0) :=
-  Ratboy.Ppu.LinkCore.bit_ne a m
-
-theorem beq0 (a m : UInt8) : (a &&& m == 0) = Nat.beq (Nat.land a.toNat m.toNat) 0 :=
-  Ratboy.Ppu.LinkCore.bit_eq a m
-
 theorem beq_self_eq_true' (a : UInt8) : (a == a) = true := beq_iff_eq.mpr rfl
 
 theorem u8_n (a k : UInt8) (n : Nat) (h : k.toNat = n) (ne : a = k → False) :
     Nat.beq a.toNat n = false := by
-  rw [nbeq]
+  rw [Ratboy.beq_dec]
   exact decide_eq_false (fun e => ne (UInt8.toNat_inj.mp (e.trans h.symm)))
 
 theorem ds_abs (p : Core) : (absCore p).ds = p.ds := rfl
@@ -382,9 +377,6 @@ theorem cgbp_dmg (p : Core) (cc : UInt64) : (Lcd.cgbp_accessible p cc).1.cgb_dmg
     | exact catch_dmg p cc
     | exact (m0_dmg _ _).trans (catch_dmg p cc)
 
-theorem u8_bne (a b : UInt8) : (a != b) = !(Nat.beq a.toNat b.toNat) := by
-  unfold bne; rw [Ratboy.Ppu.LinkCore.u8_beq]
-
 theorem write_color_link (p : Core) (bg : Bool) (v : UInt8) (cc : UInt64) (hl : p.ly.toNat ≤ 153)
     (u : ColorL p bg v cc) :
     absCore (Lcd.write_color p bg v cc) =
@@ -423,7 +415,7 @@ theorem write_color_link (p : Core) (bg : Bool) (v : UInt8) (cc : UInt64) (hl : 
       PpuLcd.color_set (absCore p) bg (reg &&& 0x3F).toNat current.toNat v.toNat cc.toNat := by
     unfold PpuLcd.color_set
     try dsimp only
-    have n : Nat.beq current.toNat v.toNat = !(current != v) := by rw [u8_bne, Bool.not_not]
+    have n : Nat.beq current.toNat v.toNat = !(current != v) := by rw [Ratboy.bne8, Bool.not_not]
     rw [n]
     cases e : current != v
     · rfl
@@ -502,7 +494,7 @@ theorem stat_m0_on_link (q : Core) (data : UInt8) (cc : UInt64) (hl : q.ly.toNat
   have c : (data &&& 0x08 != 0 && q.evAt EV_M0IRQ == DISABLED) =
       (Bool.not (Nat.beq (Nat.land data.toNat 8) 0) &&
         Nat.beq (PpuIrqs.ev_at (absCore q) 7) PpuIrqs.disabled) := by
-    rw [bne0, Ratboy.Ppu.LinkCore.u64_beq, disabled_link, ev_abs]; rfl
+    rw [Ratboy.some8, Ratboy.Ppu.LinkCore.u64_beq, disabled_link, ev_abs]; rfl
   unfold stat_m0 PpuLcd.stat_m0_on
   try dsimp only
   rw [← c]
@@ -534,13 +526,13 @@ theorem dmg_trigger_link (q : Core) (old : UInt8) (cc : UInt64) (hl : q.ly.toNat
       (PpuLcd.stat_triggers_dmg (absCore q) old.toNat cc.toNat).2 := by
   have hit : ((lyc_cmp_ly q cc).1 == q.lyc_src) =
       Nat.beq (PpuLcd.lyc_cmp_ly (absCore q) cc.toNat).1 (absCore q).lyc_src := by
-    rw [Ratboy.Ppu.LinkCore.u8_beq, ← Ratboy.Ppu.LinkLcd.lyc_cmp_ly_link]; rfl
-  have b64 : (old &&& 0x40 == 0) = Nat.beq (Nat.land old.toNat 64) 0 := beq0 old 0x40
-  have b8 : (old &&& 0x08 == 0) = Nat.beq (Nat.land old.toNat 8) 0 := beq0 old 0x08
-  have b16 : (old &&& 0x10 == 0) = Nat.beq (Nat.land old.toNat 16) 0 := beq0 old 0x10
-  have n40 : (old &&& 0x40 != 0) = !(Nat.beq (Nat.land old.toNat 64) 0) := bne0 old 0x40
+    rw [Ratboy.beq8, ← Ratboy.Ppu.LinkLcd.lyc_cmp_ly_link]; rfl
+  have b64 : (old &&& 0x40 == 0) = Nat.beq (Nat.land old.toNat 64) 0 := Ratboy.zero8 old 0x40
+  have b8 : (old &&& 0x08 == 0) = Nat.beq (Nat.land old.toNat 8) 0 := Ratboy.zero8 old 0x08
+  have b16 : (old &&& 0x10 == 0) = Nat.beq (Nat.land old.toNat 16) 0 := Ratboy.zero8 old 0x10
+  have n40 : (old &&& 0x40 != 0) = !(Nat.beq (Nat.land old.toNat 64) 0) := Ratboy.some8 old 0x40
   have lt : decide (q.ly.toUInt64 < VRES) = Nat.blt (absCore q).ly 144 := by
-    rw [nblt]; exact decide_eq_decide.mpr UInt64.lt_iff_toNat_lt
+    rw [Ratboy.blt_dec]; exact decide_eq_decide.mpr UInt64.lt_iff_toNat_lt
   have m : Lcd.stat_triggers_dmg q old cc =
       (let h := (lyc_cmp_ly q cc).1 == q.lyc_src
        if q.ly.toUInt64 < VRES then
@@ -572,7 +564,7 @@ theorem dmg_trigger_link (q : Core) (old : UInt8) (cc : UInt64) (hl : q.ly.toNat
     have cnd : (q.evAt EV_M0IRQ == DISABLED && decide (q.ly_time - cc < 456 - 80 - 160)) =
         (Nat.beq (PpuIrqs.ev_at (absCore q) 7) PpuIrqs.disabled &&
           Nat.blt (PpuLycnt.sub64 (absCore q).ly_time cc.toNat) 216) := by
-      rw [Ratboy.Ppu.LinkCore.u64_beq, disabled_link, ev_abs, nblt]
+      rw [Ratboy.Ppu.LinkCore.u64_beq, disabled_link, ev_abs, Ratboy.blt_dec]
       refine congrArg (_ && ·) (decide_eq_decide.mpr ?_)
       rw [UInt64.lt_iff_toNat_lt, ← Ratboy.Ppu.LinkLcd.sub64_toNat, k]; rfl
     have z : (q.evAt EV_M0IRQ).toNat = PpuIrqs.ev_at (absCore q) 7 := (ev_abs q 7).symm
@@ -594,7 +586,7 @@ theorem dmg_trigger_link (q : Core) (old : UInt8) (cc : UInt64) (hl : q.ly.toNat
   try dsimp only
   have c2 : (s.2 == DISABLED || decide (s.2 < s.1.ly_time)) =
       (Nat.beq s.2.toNat PpuIrqs.disabled || Nat.blt s.2.toNat (absCore s.1).ly_time) := by
-    rw [Ratboy.Ppu.LinkCore.u64_beq, disabled_link, nblt]
+    rw [Ratboy.Ppu.LinkCore.u64_beq, disabled_link, Ratboy.blt_dec]
     exact congrArg (_ || ·) (decide_eq_decide.mpr UInt64.lt_iff_toNat_lt)
   rw [← c2, ← b64, ← b8]
   cases s.2 == DISABLED || decide (s.2 < s.1.ly_time)
@@ -727,7 +719,7 @@ theorem write_stat_link (p : Core) (data : UInt8) (cc : UInt64) (hl : p.ly.toNat
           Bool.not (Nat.beq (Nat.land (absCore q).io_stat 4) 0) &&
           Nat.beq (Nat.land (absCore q).io_stat 64) 0 &&
           Bool.not (Nat.beq (Nat.land (if q.cgb then data else (0xFF : UInt8)).toNat 64) 0)) := by
-      rw [stat_mask, beq0, bne0, beq0, bne0, ← Bool.and_assoc]; rfl
+      rw [stat_mask, Ratboy.zero8, Ratboy.some8, Ratboy.zero8, Ratboy.some8, ← Bool.and_assoc]; rfl
     rw [← c]
     cases q.io_lcdc &&& 0x80 == 0 && q.io_stat &&& 0x04 != 0 &&
       (~~~q.io_stat &&& 0x40 &&& (if q.cgb then data else (0xFF : UInt8))) != 0
@@ -759,7 +751,7 @@ theorem lyc_change_link (p : Core) (data : UInt8) (cc : UInt64) (hl : p.ly.toNat
     absCore (Lcd.lyc_change p data cc) =
       PpuLcd.lyc_change (absCore p) data.toNat cc.toNat := by
   have c : Nat.beq data.toNat (absCore p).lyc_src = (data == p.lyc_src) :=
-    (Ratboy.Ppu.LinkCore.u8_beq _ _).symm
+    (Ratboy.beq8 _ _).symm
   unfold Lcd.lyc_change PpuLcd.lyc_change
   try dsimp only
   rw [c]
@@ -888,7 +880,7 @@ def LcdcL (p : Core) (data : UInt8) (cc : UInt64) : Prop :=
 theorem changed_link (old d m : UInt8) :
     ((old ^^^ d) &&& m != 0) = PpuLcd.changed old.toNat d.toNat m.toNat := by
   unfold PpuLcd.changed
-  rw [bne0, UInt8.toNat_xor]; rfl
+  rw [Ratboy.some8, UInt8.toNat_xor]; rfl
 
 theorem no_events_link :
     (Array.replicate 8 DISABLED).toList.map UInt64.toNat = PpuLcd.no_events := by decide
@@ -915,7 +907,7 @@ theorem lcdc_change_link (p : Core) (data : UInt8) (cc : UInt64) (hl : p.ly.toNa
   have lc : (absCore p).lcdc = p.lcdc.toNat := rfl
   have c80 : ((p.lcdc ^^^ data) &&& 0x80 != 0) =
       PpuLcd.changed p.lcdc.toNat data.toNat 128 := changed_link _ _ 0x80
-  have d80 : (data &&& 0x80 != 0) = !(Nat.beq (Nat.land data.toNat 128) 0) := bne0 data 0x80
+  have d80 : (data &&& 0x80 != 0) = !(Nat.beq (Nat.land data.toNat 128) 0) := Ratboy.some8 data 0x80
   have e1 : (cc + 1).toNat = PpuLycnt.w64 (cc.toNat + 1) := w64_add cc 1
   have e2 : (cc + 2).toNat = PpuLycnt.w64 (cc.toNat + 2) := w64_add cc 2
   unfold LcdcL at u
@@ -1117,7 +1109,7 @@ theorem lcd_on_irq_link (q : Core) (stat : UInt8) :
   have c : (q.io_stat &&& 0x40 != 0 && q.io_lyc == 0 && stat &&& 0x04 == 0) =
       (Bool.not (Nat.beq (Nat.land (absCore q).io_stat 64) 0) &&
         Nat.beq (absCore q).io_lyc 0 && Nat.beq (Nat.land stat.toNat 4) 0) := by
-    rw [bne0, beq0, Ratboy.Ppu.LinkCore.u8_beq]; rfl
+    rw [Ratboy.some8, Ratboy.zero8, Ratboy.beq8]; rfl
   rw [← c]
   cases (q.io_stat &&& 0x40 != 0 && q.io_lyc == 0 && stat &&& 0x04 == 0)
   · rfl
@@ -1159,7 +1151,7 @@ theorem write_lcdc_link (p : Core) (data : UInt8) (cc : UInt64) (hl : p.ly.toNat
     absCore (Lcd.write_lcdc p data cc) =
       PpuLcd.write_lcdc (absCore p) data.toNat cc.toNat := by
   have c : Nat.beq (absCore p).io_lcdc data.toNat = (p.io_lcdc == data) :=
-    (Ratboy.Ppu.LinkCore.u8_beq _ _).symm
+    (Ratboy.beq8 _ _).symm
   unfold PpuLcd.write_lcdc
   try dsimp only
   rw [c]
@@ -1197,7 +1189,7 @@ theorem write_lcdc_link (p : Core) (data : UInt8) (cc : UInt64) (hl : p.ly.toNat
   refine congrArg (fun y : PpuState.PpuCore => { y with io_lcdc := data.toNat }) ?_
   have c80 : ((p.io_lcdc ^^^ data) &&& 0x80 != 0) =
       PpuLcd.changed (absCore p).io_lcdc data.toNat 128 := changed_link _ _ 0x80
-  have d80 : (data &&& 0x80 != 0) = !(Nat.beq (Nat.land data.toNat 128) 0) := bne0 data 0x80
+  have d80 : (data &&& 0x80 != 0) = !(Nat.beq (Nat.land data.toNat 128) 0) := Ratboy.some8 data 0x80
   unfold PpuLcd.lcdc_written
   try dsimp only
   rw [← c80]
@@ -1502,7 +1494,7 @@ theorem cpu_write_link (p : Core) (addr : UInt16) (v : UInt8) (hl : p.ly.toNat �
     have e : (addr &&& 0xFF).toNat = Nat.land addr.toNat 255 := by rw [UInt16.toNat_and]; rfl
     have d : (absCore r.1).oam_dma = r.1.oam_dma := rfl
     have g : (absCore r.1).cgb = r.1.cgb := rfl
-    rw [← e, d, g, nblt]
+    rw [← e, d, g, Ratboy.blt_dec]
     generalize (addr &&& 0xFF).toNat = a
     cases w : (r.2 && !r.1.oam_dma && (decide (a < 160) || r.1.cgb))
     · rfl
@@ -1511,7 +1503,7 @@ theorem cpu_write_link (p : Core) (addr : UInt16) (v : UInt8) (hl : p.ly.toNat �
     generalize oam_change r.1 p.cc = s
     unfold PpuLcd.oam_store
     try dsimp only
-    rw [nblt]
+    rw [Ratboy.blt_dec]
     have o : (absCore s).oam = PortLink.bytes s.oam := rfl
     have x : (absCore s).extra_oam = PortLink.bytes s.extra_oam := rfl
     by_cases h : a < 160

@@ -125,92 +125,9 @@ theorem step_ppu_w (chunk : Bool) {Good Idle : Gb P A → Prop} (law : Laws Good
     (hidle : Idle (U (run_t n (base q gb c))))
     (hen : DmaPpu.hdma_enabled (U (run_t n (base q gb c))).ppu = false) (out out' : Output)
     (hbody : m_cycle_body (real chunk q gb) out = (U (real chunk q gb), out', true)) :
-    m_cycle (real chunk q gb) out = (real chunk q gb', out') := by
-  have p1 : ticks_per_t gb = 1 ∨ ticks_per_t gb = 2 := by
-    unfold ticks_per_t; split <;> first | exact Or.inl rfl | exact Or.inr rfl
-  have p2 : ticks_per_t gb' = 1 ∨ ticks_per_t gb' = 2 := by
-    unfold ticks_per_t; split <;> first | exact Or.inl rfl | exact Or.inr rfl
-  have hsy := h.sync
-  have hca := h.cart
-  have hle := h.len
-  have hle' := h'.len
-  have hsy' := h'.sync
-  have hca' := h'.cart
-  have lt := gb.counters.ticks.toNat_lt
-  have tn : gb'.counters.ticks.toNat =
-      (gb.counters.ticks.toNat + 4 * ticks_per_t gb) % 2 ^ 64 := by
-    rw [hticks, UInt64.toNat_add, UInt64.toNat_ofNat',
-      Nat.mod_eq_of_lt (a := 4 * ticks_per_t gb) (by omega)]
-  have both : gb'.counters.ticks.toNat = gb.counters.ticks.toNat + 4 * ticks_per_t gb ∧
-      ticks_per_t gb' = ticks_per_t gb := by
-    rcases p1 with p1 | p1 <;> rcases p2 with p2 | p2 <;> rw [p1] at hle tn ⊢ <;>
-      rw [p2] at hle' ⊢ <;> refine And.intro ?_ ?_ <;> omega
-  obtain ⟨tn', tpt'⟩ := both
-  have F := flushed_lagW chunk law h c
-  have F' := flushed_lagW chunk law h' c
-  have K : (cart_sync q gb).2.cart = iter Cart.Cart.tick (hits (phase_at gb q q.cart_at)
-      (gb.counters.ticks - q.cart_at).toNat 256) gb.cart := by
-    rw [cart_sync_eq]; rfl
-  have K' : (cart_sync q gb').2.cart = iter Cart.Cart.tick (hits (phase_at gb' q q.cart_at)
-      (gb'.counters.ticks - q.cart_at).toNat 256) gb'.cart := by
-    rw [cart_sync_eq]; rfl
-  have rest := run_t_rest n (base q gb' c)
-  have tptU : ticks_per_t (U (run_t n (base q gb c))) = ticks_per_t gb := by
-    rw [hR0, ← tpt']
-    unfold ticks_per_t
-    rw [rest.double_speed]
-    rfl
-  have phU : (U (run_t n (base q gb c))).tick_phase =
-      gb.tick_phase + UInt8.ofNat (n * ticks_per_t gb) := by
-    rw [hR0, run_t_phase, ← hphase, ← tpt']
-    rfl
-  have ppuF : (flushed chunk q gb).ppu = (run_t n (base q gb c)).ppu := by rw [F]; rfl
-  have rR : real chunk q gb = Sc (cart_sync q gb).2.cart (tail (run_t n (base q gb c))) := by
-    unfold real; rw [F]; rfl
-  simp only [m_cycle, hbody, if_true]
-  have e1 : U (real chunk q gb) = Sc (cart_sync q gb).2.cart
-      { U (run_t n (base q gb c)) with
-        ppu := DmaPpu.set_halted (U (run_t n (base q gb c))).ppu (held (run_t n (base q gb c))) } := by
-    rw [rR, hUs]
-    unfold tail
-    rw [hhalt]
-  have e2 := law.halt_flag M_T _ (held (run_t n (base q gb c))) hidle hen
-  have e3 : run_t M_T (U (run_t n (base q gb c))) = run_t (n + 4) (base q gb' c) := by
-    rw [hR0, ← Equiv.run_t_add]
-    rfl
-  have crystal : iter Cart.Cart.tick
-        (hits (U (run_t n (base q gb c))).tick_phase.toNat
-          (M_T * ticks_per_t (U (run_t n (base q gb c)))) 256) (cart_sync q gb).2.cart =
-      (cart_sync q gb').2.cart := by
-    rw [K, K', hcart, ← iter_add, tptU, phU]
-    have d1 : (gb.counters.ticks - q.cart_at).toNat = gb.counters.ticks.toNat - q.cart_at.toNat :=
-      UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; omega)
-    have d2 : (gb'.counters.ticks - q.cart_at).toNat =
-        gb.counters.ticks.toNat - q.cart_at.toNat + 4 * ticks_per_t gb := by
-      rw [UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; omega), tn']
-      omega
-    have d3 : (q.cart_at - q.synced).toNat = q.cart_at.toNat - q.synced.toNat :=
-      UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; omega)
-    have pa : phase_at gb q q.cart_at =
-        (gb.tick_phase.toNat + (q.cart_at.toNat - q.synced.toNat)) % 256 := by
-      unfold phase_at; rw [d3]
-    have pa' : phase_at gb' q q.cart_at = phase_at gb q q.cart_at := by
-      unfold phase_at; rw [hphase]
-    have plt : phase_at gb q q.cart_at < 256 := by rw [pa]; omega
-    have ph : (gb.tick_phase + UInt8.ofNat (n * ticks_per_t gb)).toNat =
-        (phase_at gb q q.cart_at + (gb.counters.ticks.toNat - q.cart_at.toNat)) % 256 := by
-      rw [pa, UInt8.toNat_add, UInt8.toNat_ofNat', ← hle]
-      omega
-    have m : M_T = 4 := rfl
-    rw [pa', d1, d2, ph, m, hits_split256 _ _ _ plt]
-  rw [e1, run_t_Sc]
-  rw [show ∀ (x : Gb P A) (p : P), ({ x with ppu := p } : Gb P A).tick_phase = x.tick_phase from fun _ _ => rfl,
-    show ∀ (x : Gb P A) (p : P), ticks_per_t ({ x with ppu := p } : Gb P A) = ticks_per_t x from fun _ _ => rfl,
-    e2, e3, crystal]
-  unfold real
-  rw [F']
-  simp only [m_cycle_tail, tail, Sc, law.halted_twice]
-  rfl
+    m_cycle (real chunk q gb) out = (real chunk q gb', out') :=
+  step_core chunk law h h' U c hcart hphase hticks hUs hR0 (fun b => hhalt _ b)
+    (fun b => law.halt_flag M_T _ b hidle hen) out out' hbody
 
 /-- **quick's direct VRAM store is a reference M-cycle of the real state.** -/
 theorem vram_write_step_w (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P → Prop} (law : Laws Good Idle)

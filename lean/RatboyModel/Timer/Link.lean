@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Timer
 import RatboyModel.Cpu.KernelRfl
 import RatboyModel.Spec.GbTimer
@@ -24,16 +25,6 @@ def absEdges (e : Edges) : GbTimer.EdgesCore :=
 
 /-! ## Numbers -/
 
-private theorem and8 (x y : UInt8) : (x &&& y).toNat = Nat.land x.toNat y.toNat := by
-  rw [UInt8.toNat_and]; rfl
-private theorem and16 (x y : UInt16) : (x &&& y).toNat = Nat.land x.toNat y.toNat := by
-  rw [UInt16.toNat_and]; rfl
-private theorem beq8 (x y : UInt8) : (x == y) = Nat.beq x.toNat y.toNat := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt8.toNat_inj]
-private theorem beq16 (x y : UInt16) : (x == y) = Nat.beq x.toNat y.toNat := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt16.toNat_inj]
-private theorem bne8 (x y : UInt8) : (x != y) = !Nat.beq x.toNat y.toNat := by
-  show (!(x == y)) = _; rw [beq8]
 private theorem bne16 (x y : UInt16) : (x != y) = !Nat.beq x.toNat y.toNat := by
   show (!(x == y)) = _; rw [beq16]
 

@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Gb.Irq
 import RatboyModel.Timer.Link
 import RatboyModel.Spec.GbIrq
@@ -14,17 +15,8 @@ open RatboyModel.Prelude
 open RatboyModel.Spec
 open Ratboy.Timer (absTimer)
 
-private theorem and8 (x y : UInt8) : (x &&& y).toNat = Nat.land x.toNat y.toNat := by
-  rw [UInt8.toNat_and]; rfl
-private theorem or8 (x y : UInt8) : (x ||| y).toNat = Nat.lor x.toNat y.toNat := by
-  rw [UInt8.toNat_or]; rfl
-
 private theorem not8_all : ∀ n < 256, (~~~(UInt8.ofNat n)).toNat = 255 - n := by
   set_option maxRecDepth 4000 in decide
-
-private theorem not8 (x : UInt8) : (~~~x).toNat = 255 - x.toNat := by
-  have h := not8_all x.toNat x.toNat_lt
-  rwa [UInt8.ofNat_toNat] at h
 
 theorem request_abs (s : Irqs) (irq : Bool) (bit : UInt8) :
     (s.request irq bit).iflag.toNat = GbIrq.request s.iflag.toNat irq bit.toNat ∧

@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Quick.Loop
 import RatboyModel.Quick.Block
 import RatboyModel.Cpu.Link
@@ -22,23 +23,11 @@ variable {P A : Type}
 
 /-! ## Comparisons -/
 
-theorem ble_dec (a b : Nat) : Nat.ble a b = decide (a ≤ b) := by
-  by_cases h : a ≤ b
-  · rw [decide_eq_true h, Nat.ble_eq_true_of_le h]
-  · rw [decide_eq_false h]
-    cases e : Nat.ble a b
-    · rfl
-    · exact absurd (Nat.le_of_ble_eq_true e) h
+export Ratboy (ble_dec)
 
-theorem blt_dec (a b : Nat) : Nat.blt a b = decide (a < b) := ble_dec (a + 1) b
+export Ratboy (blt_dec)
 
-theorem beq_dec (a b : Nat) : Nat.beq a b = decide (a = b) := by
-  by_cases h : a = b
-  · subst h; rw [Nat.beq_refl, decide_eq_true rfl]
-  · rw [decide_eq_false h]
-    cases e : Nat.beq a b
-    · rfl
-    · exact absurd (Nat.eq_of_beq_eq_true e) h
+export Ratboy (beq_dec)
 
 /-! ## The loop's decisions -/
 
@@ -164,12 +153,7 @@ theorem cycles_to_link (gb : Gb P A) («until» : UInt64) (stop : Stop) :
 
 /-! ## Leaving HALT and the jumps -/
 
-theorem beq32 (a : UInt32) (n : UInt32) : (a == n) = Nat.beq a.toNat n.toNat := by
-  rw [beq_dec]
-  by_cases h : a = n
-  · rw [h, decide_eq_true rfl]; exact beq_iff_eq.mpr rfl
-  · have m : a.toNat ≠ n.toNat := fun c => h (UInt32.toNat_inj.mp c)
-    rw [beq_false_of_ne h, decide_eq_false m]
+export Ratboy (beq32)
 
 theorem held_link (gb : Gb P A) : held gb = GbHdma.held
     (match absPhase gb.cpu.phase with | .PHalted => true | _ => false)
@@ -200,7 +184,7 @@ theorem leave_halt_link [DmaPpu P] (gb : Gb P A) :
         (DmaPpu.hdma_enabled gb.ppu) gb.halt_cycles.toNat (Dma.absDma gb.dma)
       = leftHalt gb (leave_halt gb) := by
   have two : Nat.beq gb.hdma.halt_state.toNat 2 = (gb.hdma.halt_state == 2) :=
-    Ratboy.Gb.Hdma.beq8_nat gb.hdma.halt_state 2
+    Ratboy.nbeq8 gb.hdma.halt_state 2
   have r : QuickLibStep.running (absPhase gb.cpu.phase) gb.cpu.step.toNat = Lib.running gb :=
     (running_link gb).symm
   have w : (absHdma gb.hdma).was_halted = gb.hdma.was_halted := rfl
@@ -350,8 +334,8 @@ theorem skip_stall_link (gb g : Gb P A) («until» : UInt64) (stop : Stop)
 theorem halt_check_due_link (c : Cpu.Cpu) :
     (c.phase == .exec && c.opcode == 0x76 && c.step == 1)
       = QuickLibStep.halt_check_due (absPhase c.phase) c.opcode.toNat c.step.toNat := by
-  have o : (c.opcode == 0x76) = Nat.beq c.opcode.toNat 118 := (Ratboy.Gb.Hdma.beq8_nat _ 0x76).symm
-  have s : (c.step == 1) = Nat.beq c.step.toNat 1 := (Ratboy.Gb.Hdma.beq8_nat _ 1).symm
+  have o : (c.opcode == 0x76) = Nat.beq c.opcode.toNat 118 := (Ratboy.nbeq8 _ 0x76).symm
+  have s : (c.step == 1) = Nat.beq c.step.toNat 1 := (Ratboy.nbeq8 _ 1).symm
   unfold QuickLibStep.halt_check_due
   rw [o, s]
   cases c.phase <;> rfl
@@ -380,7 +364,7 @@ theorem refused_link (gb : Gb P A) :
       = !(Nat.beq (QuickLibStep.pending gb.ie.toNat gb.iflag.toNat) 0) := by
     rw [← pending_link]
     show (!(_ == (0 : UInt8))) = _
-    rw [← Ratboy.Gb.Hdma.beq8_nat]; rfl
+    rw [← Ratboy.nbeq8]; rfl
   have n : (gb.cpu.next != .idle) = !(QuickLibStep.idle (absAccess gb.cpu.next)) := by
     cases gb.cpu.next <;> rfl
   unfold QuickLibStep.halted_refused
@@ -509,7 +493,7 @@ theorem ly_now_link [LibPpu P] (q : Loop.Quick) (gb : Gb P A) (p : PpuState.PpuC
       = QuickLibStep.ly_now p (Loop.ppu_cc_now q gb).toNat := by
   have z : (Behind.QuickPpu.lcdc gb.ppu &&& 0x80 == 0)
       = Nat.beq (Nat.land p.lcdc 128) 0 := by
-    rw [hl, ← Ratboy.Gb.Hdma.beq8_nat, UInt8.toNat_and]; rfl
+    rw [hl, ← Ratboy.nbeq8, UInt8.toNat_and]; rfl
   dsimp only [QuickLibStep.ly_now]
   unfold Loop.ly_now
   rw [z, ble_dec, ht]
@@ -554,7 +538,7 @@ theorem vram_until_link [LibPpu P] (q : Loop.Quick) (gb : Gb P A)
       else LibPpu.wake gb.ppu) = h at hh hle ⊢
   have z : (Behind.QuickPpu.lcdc gb.ppu &&& 0x80 == 0)
       = Nat.beq (Nat.land (Behind.QuickPpu.lcdc gb.ppu).toNat 128) 0 := by
-    rw [← Ratboy.Gb.Hdma.beq8_nat, UInt8.toNat_and]; rfl
+    rw [← Ratboy.nbeq8, UInt8.toNat_and]; rfl
   have ly : decide ((LibPpu.ly gb.ppu).toUInt64 < Loop.VRES)
       = Nat.blt (LibPpu.ly gb.ppu).toNat 144 := by
     rw [blt_dec]
@@ -637,7 +621,7 @@ theorem touches_apu_link (gb : Gb P A) :
     Loop.touches_apu gb = QuickLibStep.touches_apu (absAccess gb.cpu.next) gb.cpu.opcode.toNat
       (absPhase gb.cpu.phase) gb.switch_pause.toNat := by
   have o : (gb.cpu.opcode == 0x10) = Nat.beq gb.cpu.opcode.toNat 16 :=
-    (Ratboy.Gb.Hdma.beq8_nat _ 0x10).symm
+    (Ratboy.nbeq8 _ 0x10).symm
   have p : (gb.switch_pause != 0) = !(Nat.beq gb.switch_pause.toNat 0) := by
     show (!(gb.switch_pause == 0)) = _
     rw [beq32]; rfl
@@ -678,17 +662,17 @@ theorem plain_but_dma_link [LibPpu P] [DmaPpu P] (gb : Gb P A) (input : Input) :
     rw [beq32]; rfl
   have h : (gb.ppu_irq_hold != 0) = !(Nat.beq gb.ppu_irq_hold.toNat 0) := by
     show (!(gb.ppu_irq_hold == 0)) = _
-    rw [← Ratboy.Gb.Hdma.beq8_nat]; rfl
+    rw [← Ratboy.nbeq8]; rfl
   have b : (gb.joypad.buttons != input.buttons)
       = !(Nat.beq (absJoypad gb.joypad).buttons input.buttons.toNat) := by
     show (!(gb.joypad.buttons == input.buttons)) = _
-    rw [← Ratboy.Gb.Hdma.beq8_nat]; rfl
+    rw [← Ratboy.nbeq8]; rfl
   have l : (gb.joypad.lines_now == gb.joypad.lines)
       = Nat.beq (GbConsole.lines_now (absJoypad gb.joypad)) (absJoypad gb.joypad).lines := by
-    rw [← lines_now_eq, ← Ratboy.Gb.Hdma.beq8_nat]; rfl
+    rw [← lines_now_eq, ← Ratboy.nbeq8]; rfl
   have f : (gb.joypad.lines_now == 0x0F)
       = Nat.beq (GbConsole.lines_now (absJoypad gb.joypad)) 15 := by
-    rw [← lines_now_eq, ← Ratboy.Gb.Hdma.beq8_nat]; rfl
+    rw [← lines_now_eq, ← Ratboy.nbeq8]; rfl
   have held : ∀ x y : Bool, (x == !y) = (match x with | true => !y | false => y) := by
     intro x y; cases x <;> cases y <;> rfl
   have j : (gb.joypad.lines_now == gb.joypad.lines &&

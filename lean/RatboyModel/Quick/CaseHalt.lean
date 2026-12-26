@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Quick.Sound
 import RatboyModel.Quick.AssemblyW
 /-! # quick = cycle: the `skip_halt` and `halted_cycle` steps
@@ -42,20 +43,6 @@ theorem satN_toNat (k : Nat) (a : UInt32) : (satN k a).toNat = min (a.toNat + k)
     rw [ih, sat_add_toNat, show (1 : UInt32).toNat = 1 from rfl]
     omega
 
-/-- `UInt64.one_mul` without its classical proof (as `CaseBlock.one_mul64`). -/
-theorem one_mul64' (x : UInt64) : 1 * x = x := by
-  apply UInt64.toNat_inj.mp
-  rw [UInt64.toNat_mul, show (1 : UInt64).toNat = 1 from rfl, Nat.one_mul]
-  exact Nat.mod_eq_of_lt x.toBitVec.isLt
-
-theorem sum_mul (t x : UInt64) (n : Nat) :
-    t + x + UInt64.ofNat n * x = t + UInt64.ofNat (n + 1) * x := by
-  rw [UInt64.ofNat_add, UInt64.add_mul, show UInt64.ofNat 1 = 1 from rfl, one_mul64',
-    UInt64.add_assoc, UInt64.add_comm x]
-
-theorem sum_one (t : UInt64) (n : Nat) : t + 1 + UInt64.ofNat n = t + UInt64.ofNat (n + 1) := by
-  rw [UInt64.ofNat_add, show UInt64.ofNat 1 = 1 from rfl, UInt64.add_assoc, UInt64.add_comm 1]
-
 /-- The console after `k` halted M-cycles, written out. -/
 theorem advhN_eq (k : Nat) (g : Gb P A) : advhN k g =
     { g with
@@ -72,7 +59,7 @@ theorem advhN_eq (k : Nat) (g : Gb P A) : advhN k g =
     rfl
   | succ k ih =>
     have e1 := sum_one g.counters.cycles k
-    have e2 := sum_mul g.counters.ticks (UInt64.ofNat (4 * ticks_per_t g)) k
+    have e2 := sum_step g.counters.ticks (UInt64.ofNat (4 * ticks_per_t g)) k
     rw [← e1, ← e2]
     show advhN k (advh g) = _
     rw [ih (advh g)]

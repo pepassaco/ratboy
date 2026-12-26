@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Spec.GbDmaMachine
 import RatboyModel.Machine.LinkAbs
 import RatboyModel.Gb.SpeedLink
@@ -36,7 +37,7 @@ theorem held_abs (g : Gb P A) : GbClock.held_g (absG g) = held g := by
   have r : GbHdma.held (g.cpu.phase == .halted) (g.cpu.phase == .stopped) g.switch_pause.toNat
       g.stop_mode = held g := by
     unfold GbHdma.held held
-    rw [Speed.pos32]
+    rw [Ratboy.pos32]
   unfold GbClock.held_g
   dsimp only
   rw [h, s]
@@ -82,7 +83,7 @@ theorem source_byte_link (g : Gb P A) (i : UInt8) :
       have b : Bool.not (Nat.beq (DmaPpu.vram_bank g.ppu).toNat 0)
           = (DmaPpu.vram_bank g.ppu != 0) := by
         rw [show Nat.beq (DmaPpu.vram_bank g.ppu).toNat 0 = (DmaPpu.vram_bank g.ppu == 0) from
-          Gb.Hdma.beq8_nat _ 0]
+          Ratboy.nbeq8 _ 0]
         rfl
       have l : Nat.blt 8192 (Cart.bytes (PpuPort.vram g.ppu)).length
           = decide ((PpuPort.vram g.ppu).size > 0x2000) := by
@@ -120,7 +121,7 @@ theorem source_byte_link (g : Gb P A) (i : UInt8) :
 theorem advance_link (g : Gb P A) :
     absG (Dma.advance g) = GbDmaMachine.advance_g (coreOf P) (absG g) := by
   have s : GbHdma.starts_now (Dma.absDma g.dma) = (g.dma.pos + 1 == g.dma.start_pos) := by
-    rw [← Gb.Hdma.beq8_nat]
+    rw [← Ratboy.nbeq8]
     unfold GbHdma.starts_now Dma.absDma
     simp [UInt8.toNat_add]
   have d := Gb.Hdma.advanced_dma_eq g
@@ -157,7 +158,7 @@ private theorem blt_pos (x : UInt8) : Nat.blt x.toNat 160 = decide (x < Dma.OAM_
   rw [Bool.eq_iff_iff, decide_eq_true_eq, Nat.blt_eq, UInt8.lt_iff_toNat_lt]; rfl
 
 private theorem beq_pos (x : UInt8) : Nat.beq x.toNat 160 = (x == Dma.OAM_SIZE) :=
-  Gb.Hdma.beq8_nat x Dma.OAM_SIZE
+  Ratboy.nbeq8 x Dma.OAM_SIZE
 
 private theorem dma_end_link (g : Gb P A) :
     absG (if (g.dma.pos == Dma.OAM_SIZE) = true then Dma.finish_dma g else g)
@@ -192,7 +193,7 @@ theorem step_link (g : Gb P A) :
     rw [w, v]
     show absG { a with ppu := DmaPpu.dma_write a.ppu a.dma.pos (Dma.source_byte a a.dma.pos) }
       = absG { a with ppu := DmaPpu.dma_write a.ppu (UInt8.ofNat a.dma.pos.toNat) (UInt8.ofNat (Dma.source_byte a a.dma.pos).toNat) }
-    rw [Dma.ofNat_toNat, Dma.ofNat_toNat]
+    rw [Ratboy.u8_ofNat_toNat, Ratboy.u8_ofNat_toNat]
   · rw [if_neg h, decide_eq_false h]
     exact dma_end_link a
 
@@ -234,9 +235,6 @@ theorem step_during_hdma_keeps (g : Gb P A) (src : UInt16) (v : UInt8) :
   all_goals exact ⟨rfl, rfl⟩
 
 /-! ## HDMA requests and HALT -/
-
-private theorem take_link (g : Gb P A) :
-    absG (Gb.Hdma.take_request g).1 = GbDmaMachine.take_request (portOf P) (absG g) := rfl
 
 theorem poll_link (g : Gb P A) :
     absG (Gb.Hdma.poll g) = GbDmaMachine.poll (portOf P) (absG g) := by
@@ -291,7 +289,7 @@ theorem halt_exit_link (g : Gb P A) :
     have e : GbDmaMachine.wake_asks (portOf P) (absG g)
         = (DmaPpu.hdma_enabled g.ppu && Nat.beq g.hdma.halt_state.toNat 0) := rfl
     rw [e, show Nat.beq g.hdma.halt_state.toNat 0 = (g.hdma.halt_state == 0) from
-      Gb.Hdma.beq8_nat _ 0]
+      Ratboy.nbeq8 _ 0]
   have e : GbDmaMachine.halt_exit (portOf P) (coreOf P) (absG g)
       = GbDmaMachine.left_halt
           (match GbDmaMachine.wake_asks (portOf P) (absG g) with
@@ -468,7 +466,7 @@ private theorem vram_put_link (g : Gb P A) (dst : UInt16) (v : UInt8) :
   have a : UInt16.ofNat dst.toNat = dst := by
     apply UInt16.toNat_inj.mp
     simp [UInt16.toNat_ofNat', Nat.mod_eq_of_lt dst.toNat_lt]
-  rw [a, Dma.ofNat_toNat]
+  rw [a, Ratboy.u8_ofNat_toNat]
   rfl
 
 theorem step_during_hdma_link (g : Gb P A) (src : UInt16) (v : UInt8) :
@@ -518,7 +516,7 @@ theorem step_during_hdma_link (g : Gb P A) (src : UInt16) (v : UInt8) :
         intro b
         cases b with
         | mk d =>
-          have m : ∀ x : UInt8, x.toNat.toUInt8 = x := Dma.ofNat_toNat
+          have m : ∀ x : UInt8, x.toNat.toUInt8 = x := Ratboy.u8_ofNat_toNat
           have id' : (Nat.toUInt8 ∘ UInt8.toNat) = id := funext m
           simp [toBytes, Cart.bytes, id']
       rw [s]
@@ -703,7 +701,7 @@ theorem hdma_finish_link (g : Gb P A) :
         | true => absG x
         | false => GbDmaMachine.disabled (portOf P) (GbDmaMachine.off_cleared (absG x))) := rfl
   have b : Nat.beq (Nat.land x.hdma.ff55.toNat 128) 0 = (x.hdma.ff55 &&& 0x80 == 0) := by
-    rw [← Gb.Hdma.beq8_nat, UInt8.toNat_and]; rfl
+    rw [← Ratboy.nbeq8, UInt8.toNat_and]; rfl
   rw [s, b]
   unfold Gb.Hdma.switch_off
   cases h : (x.hdma.ff55 &&& 0x80 == 0)
@@ -724,7 +722,7 @@ theorem hdma_finish_link (g : Gb P A) :
 
 theorem stop_wake_link (g : Gb P A) :
     absG (Gb.Speed.stop_wake g) = GbDmaMachine.stop_wake (portOf P) (absG g) := by
-  have l : Nat.beq g.joypad.lines.toNat 15 = (g.joypad.lines == 0x0F) := Gb.Hdma.beq8_nat _ 0x0F
+  have l : Nat.beq g.joypad.lines.toNat 15 = (g.joypad.lines == 0x0F) := Ratboy.nbeq8 _ 0x0F
   have e : GbDmaMachine.stop_wake (portOf P) (absG g)
       = (match (g.stop_mode && !(Nat.beq g.joypad.lines.toNat 15)) with
         | true => GbDmaMachine.woken (portOf P) (absG g) | false => absG g) := rfl
@@ -766,7 +764,7 @@ theorem after_running_link (g : Gb P A) :
   have lc : GbHdma.late_counting g.switch_pause.toNat g.counter_reset_due
       = (decide (g.switch_pause > 0) && g.counter_reset_due) := by
     unfold GbHdma.late_counting
-    rw [Gb.Speed.pos32]
+    rw [Ratboy.pos32]
   have e : GbDmaMachine.after_running (apuOf A) (absG g)
       = (match GbHdma.reset_now g.switch_pause.toNat g.counter_reset_due with
         | true => GbDmaMachine.counter_reset (apuOf A) (GbDmaMachine.count_reset (absG g)) true
@@ -843,7 +841,7 @@ private theorem switch_counter_link (g : Gb P A) :
         | true => GbDmaMachine.counter_reset (apuOf A) (absG g) true
         | false => GbDmaMachine.reset_later (absG g)) := rfl
   rw [e, pend, show Nat.beq (g.ie &&& g.iflag &&& 0x1F).toNat 0 = (g.ie &&& g.iflag &&& 0x1F == 0)
-    from Gb.Hdma.beq8_nat _ 0]
+    from Ratboy.nbeq8 _ 0]
   unfold Gb.Speed.switch_counter
   cases h : (g.ie &&& g.iflag &&& 0x1F == 0)
   · have n : (g.ie &&& g.iflag &&& 0x1F != 0) = true := by simp [bne, h]

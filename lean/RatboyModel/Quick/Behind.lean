@@ -3,6 +3,7 @@
 -- Copyright (C) 2007 sinamas and contributors.
 import RatboyModel.Gb.ClockTick
 import RatboyModel.Quick.Timer
+import RatboyModel.Quick.Sim
 /-! Catching up (`crates/quick/src/behind.rt`), transliterated over the console record, and the
 catch-up invariant: **`sync` and `apu_flush` are the T-cycles of `Gb::cycle`** (`Clock.run_t`), and
 those T-cycles commute with everything the CPU does to plain memory in the meantime.
@@ -52,9 +53,7 @@ structure Lag where
   apu_owed : UInt64
 deriving Repr, DecidableEq, Inhabited
 
-def iter {α : Type} (f : α → α) : Nat → α → α
-  | 0, x => x
-  | n + 1, x => iter f n (f x)
+export Ratboy.Quick.Sim (iter iter_add iter_succ')
 
 /-! ## `behind.rt` -/
 

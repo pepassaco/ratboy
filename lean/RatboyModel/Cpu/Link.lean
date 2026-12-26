@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Cpu.Core
 import RatboyModel.Cpu.KernelRfl
 import RatboyModel.Cpu.SpecEq
@@ -35,9 +36,6 @@ def abs (c : Cpu) : State.Core :=
 
 /-! ## Words and bytes -/
 
-theorem beq_nat (x y : UInt8) : Nat.beq x.toNat y.toNat = (x == y) := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt8.toNat_inj]
-
 theorem hi8_eq (v : UInt16) : (hi8 v).toNat = Spec.Regs.hi8 v.toNat := by
   have := v.toNat_lt
   simp [hi8, Spec.Regs.hi8, UInt16.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
@@ -54,35 +52,29 @@ theorem dec16_eq (v : UInt16) : (v - 1).toNat = Spec.Regs.dec16 v.toNat := by
   simp only [UInt16.toNat_sub, Spec.Regs.dec16, UInt16.toNat_one]
   omega
 
-theorem step_succ (x : UInt8) : (x + 1).toNat = (x.toNat + 1) % 256 := by
-  simp [UInt8.toNat_add]
-
-theorem and_nat (x y : UInt8) : (x &&& y).toNat = Nat.land x.toNat y.toNat := by
-  rw [UInt8.toNat_and]; kernel_rfl
-
 /-! ## regs.rt -/
 
 theorem read_abs (c : Cpu) (a : UInt16) : abs (read c a) = Spec.Regs.read (abs c) a.toNat := by
-  simp [abs, read, Spec.Regs.read, absAccess, step_succ]
+  simp [abs, read, Spec.Regs.read, absAccess, Ratboy.succ8]
 
 theorem write_abs (c : Cpu) (a : UInt16) (v : UInt8) :
     abs (write c a v) = Spec.Regs.write (abs c) a.toNat v.toNat := by
-  simp [abs, write, Spec.Regs.write, absAccess, step_succ]
+  simp [abs, write, Spec.Regs.write, absAccess, Ratboy.succ8]
 
 theorem idle_abs (c : Cpu) : abs (idle c) = Spec.Regs.idle (abs c) := by
-  simp [abs, idle, Spec.Regs.idle, absAccess, step_succ]
+  simp [abs, idle, Spec.Regs.idle, absAccess, Ratboy.succ8]
 
 theorem finish_abs (c : Cpu) : abs (finish c) = Spec.Regs.finish (abs c) := by
   simp [abs, finish, Spec.Regs.finish, absAccess, absPhase]
 
 theorem read_imm_abs (c : Cpu) : abs (read_imm c) = Spec.Regs.read_imm (abs c) := by
-  simp [abs, read_imm, read, Spec.Regs.read_imm, Spec.Regs.read, absAccess, Spec.Regs.inc16, UInt16.toNat_add, step_succ]
+  simp [abs, read_imm, read, Spec.Regs.read_imm, Spec.Regs.read, absAccess, Spec.Regs.inc16, UInt16.toNat_add, Ratboy.succ8]
 
 theorem pop_abs (c : Cpu) : abs (pop c) = Spec.Regs.pop (abs c) := by
-  simp [abs, pop, read, Spec.Regs.pop, Spec.Regs.read, absAccess, Spec.Regs.inc16, UInt16.toNat_add, step_succ]
+  simp [abs, pop, read, Spec.Regs.pop, Spec.Regs.read, absAccess, Spec.Regs.inc16, UInt16.toNat_add, Ratboy.succ8]
 
 theorem push_abs (c : Cpu) (v : UInt8) : abs (push c v) = Spec.Regs.push (abs c) v.toNat := by
-  simp [abs, push, write, Spec.Regs.push, Spec.Regs.write, absAccess, step_succ]
+  simp [abs, push, write, Spec.Regs.push, Spec.Regs.write, absAccess, Ratboy.succ8]
   exact dec16_eq c.sp
 
 theorem wz_eq (c : Cpu) : (wz c).toNat = Spec.Regs.wz (abs c) := pair_eq c.w c.z
@@ -90,7 +82,7 @@ theorem wz_eq (c : Cpu) : (wz c).toNat = Spec.Regs.wz (abs c) := pair_eq c.w c.z
 theorem hl_eq (c : Cpu) : (hl c).toNat = Spec.Regs.hl (abs c) := pair_eq c.h c.l
 
 private theorem idx (n m : UInt8) (k : Nat) (hm : m.toNat = k) :
-    (n &&& m).toNat = Nat.land n.toNat k := by rw [and_nat, hm]
+    (n &&& m).toNat = Nat.land n.toNat k := by rw [Ratboy.and8, hm]
 
 theorem get_rr_eq (c : Cpu) (n : UInt8) : (get_rr c n).toNat = Spec.Regs.get_rr (abs c) n.toNat := by
   have h : (n &&& 3).toNat = Nat.land n.toNat 3 := idx _ _ _ rfl
@@ -141,9 +133,9 @@ theorem condition_eq (c : Cpu) (n : UInt8) :
   have h : (n &&& 3).toNat = Nat.land n.toNat 3 := idx _ _ _ rfl
   have hk : Nat.land n.toNat 3 < 4 := Nat.lt_succ_of_le Nat.and_le_right
   have z : (c.f &&& 0x80 == 0) = Nat.beq (Nat.land c.f.toNat 128) 0 := by
-    rw [← beq_nat, and_nat]; kernel_rfl
+    rw [← Ratboy.nbeq8, Ratboy.and8]; kernel_rfl
   have cy : (c.f &&& 0x10 == 0) = Nat.beq (Nat.land c.f.toNat 16) 0 := by
-    rw [← beq_nat, and_nat]; kernel_rfl
+    rw [← Ratboy.nbeq8, Ratboy.and8]; kernel_rfl
   dsimp only [condition, Spec.Regs.condition]
   rw [h]
   generalize Nat.land n.toNat 3 = k at hk ⊢
@@ -172,7 +164,7 @@ theorem sub_abs (c : Cpu) (v carry : UInt8) (hc : carry.toNat < 2) :
 
 theorem logic_abs (c : Cpu) (r : UInt8) (half : Bool) :
     abs (logic c r half) = Spec.Step.arith_logic (abs c) r.toNat half := by
-  have z : (r == 0) = Nat.beq r.toNat 0 := (beq_nat r 0).symm
+  have z : (r == 0) = Nat.beq r.toNat 0 := (Ratboy.nbeq8 r 0).symm
   have f : (flags (r == 0) false half false).toNat =
       Spec.Alu.flags (Nat.beq r.toNat 0) false half false := by rw [flags_eq, z]
   simp only [abs, logic, Spec.Step.arith_logic, f]
@@ -201,7 +193,7 @@ theorem arith_abs (c : Cpu) (op v : UInt8) :
   | 1, _ => exact (add_abs c v _ (carry_lt c)).trans (by rw [cin])
   | 2, _ => exact sub_abs c v 0 (by decide)
   | 3, _ => exact (sub_abs c v _ (carry_lt c)).trans (by rw [cin])
-  | 4, _ => exact (logic_abs c _ true).trans (by rw [and_nat]; rfl)
+  | 4, _ => exact (logic_abs c _ true).trans (by rw [Ratboy.and8]; rfl)
   | 5, _ => exact (logic_abs c _ false).trans (by rw [UInt8.toNat_xor]; rfl)
   | 6, _ => exact (logic_abs c _ false).trans (by rw [UInt8.toNat_or]; rfl)
   | 7, _ => exact cp_abs c v
@@ -257,20 +249,7 @@ open RatboyModel.Spec
 
 /-! ## Small facts -/
 
-theorem nbeq_false {a b : Nat} (h : a ≠ b) : Nat.beq a b = false := by
-  cases e : Nat.beq a b with
-  | false => rfl
-  | true => exact absurd (Nat.eq_of_beq_eq_true e) h
-
-theorem eq8 (x : UInt8) (k : UInt8) : (x == k) = Nat.beq x.toNat k.toNat := (beq_nat x k).symm
-
-theorem ne8 (x : UInt8) (k : UInt8) : (x != k) = !Nat.beq x.toNat k.toNat := by
-  show (!(x == k)) = _; rw [eq8]
-
 theorem shr3 (x : UInt8) : (x >>> 3).toNat = x.toNat / 8 := by
-  simp [UInt8.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
-
-theorem shr4 (x : UInt8) : (x >>> 4).toNat = x.toNat / 16 := by
   simp [UInt8.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
 
 theorem shr6 (x : UInt8) : (x >>> 6).toNat = x.toNat / 64 := by
@@ -288,10 +267,6 @@ set_option maxRecDepth 4000 in
 private theorem notNat_all : ∀ n < 256, (~~~(UInt8.ofNat n)).toNat = 255 - n := by decide
 
 -- Core's `UInt8.toNat_not` brings in `Classical.choice`.
-theorem notNat (x : UInt8) : (~~~x).toNat = 255 - x.toNat := by
-  have h := notNat_all x.toNat x.toNat_lt
-  rwa [UInt8.ofNat_toNat] at h
-
 theorem nb {x k : Nat} (h : x = k) (m : Nat) : Nat.beq x m = Nat.beq k m := by rw [h]
 
 theorem sb {c : Cpu} {n : Nat} (h : c.step.toNat = n) (k : Nat) :
@@ -305,7 +280,7 @@ theorem apply_cb_abs (c : Cpu) (v : UInt8) :
     abs (apply_cb c v).1 = Spec.Step.apply_st (abs c) v.toNat ∧
     (apply_cb c v).2.toNat = Spec.Step.apply_res (abs c) v.toNat := by
   have hn : ((c.cb_opcode >>> 3) &&& 7).toNat = Nat.land (c.cb_opcode.toNat / 8) 7 := by
-    rw [and_nat, shr3]; kernel_rfl
+    rw [Ratboy.and8, shr3]; kernel_rfl
   have hn7 : Nat.land (c.cb_opcode.toNat / 8) 7 ≤ 7 := Nat.and_le_right
   have hop : (c.cb_opcode >>> 6).toNat = c.cb_opcode.toNat / 64 := shr6 _
   have h64 : c.cb_opcode.toNat / 64 < 4 := by have := c.cb_opcode.toNat_lt; omega
@@ -321,7 +296,7 @@ theorem apply_cb_abs (c : Cpu) (v : UInt8) :
   rw [hn] at sh bt
   have res : (v &&& ~~~((1 : UInt8) <<< ((c.cb_opcode >>> 3) &&& 7))).toNat =
       Nat.land v.toNat (255 - 2 ^ Nat.land (c.cb_opcode.toNat / 8) 7) := by
-    rw [and_nat, notNat, hs]
+    rw [Ratboy.and8, Ratboy.not8, hs]
   have set : (v ||| ((1 : UInt8) <<< ((c.cb_opcode >>> 3) &&& 7))).toNat =
       Nat.lor v.toNat (2 ^ Nat.land (c.cb_opcode.toNat / 8) 7) := by
     rw [UInt8.toNat_or, hs]; kernel_rfl
@@ -352,8 +327,8 @@ theorem exec_cb_abs (c : Cpu) (data : UInt8) :
     exact read_imm_abs c
   | 1 =>
     simp only [sb h, Nat.beq]
-    have h7 : (data &&& 7).toNat = Nat.land data.toNat 7 := by rw [and_nat]; kernel_rfl
-    have t : ((data &&& 7) == 6) = Nat.beq (Nat.land data.toNat 7) 6 := by rw [eq8, h7]; kernel_rfl
+    have h7 : (data &&& 7).toNat = Nat.land data.toNat 7 := by rw [Ratboy.and8]; kernel_rfl
+    have t : ((data &&& 7) == 6) = Nat.beq (Nat.land data.toNat 7) 6 := by rw [Ratboy.beq8, h7]; kernel_rfl
     show abs (if (data &&& 7 == 6) = true then _ else _) = Spec.Step.cb_second (abs c) data.toNat
     dsimp only [Spec.Step.cb_second]
     rw [t]
@@ -373,7 +348,7 @@ theorem exec_cb_abs (c : Cpu) (data : UInt8) :
     have k := apply_cb_keeps c data
     have a := apply_cb_abs c data
     have t : ((apply_cb c data).1.cb_opcode >>> 6 == 1) =
-        Nat.beq (c.cb_opcode.toNat / 64) 1 := by rw [k.2.2, eq8, shr6]; kernel_rfl
+        Nat.beq (c.cb_opcode.toNat / 64) 1 := by rw [k.2.2, Ratboy.beq8, shr6]; kernel_rfl
     have hl' : hl (apply_cb c data).1 = hl c := by
       show pair _ _ = pair _ _; rw [k.1, k.2.1]
     show abs (if _ then _ else _) = Spec.Step.cb_memory (abs c) data.toNat
@@ -429,7 +404,7 @@ theorem jr_abs (c : Cpu) (data : UInt8) : abs (jr c data) = Spec.Step.jr (abs c)
     simp only [sb h, Nat.beq]
     have t : (c.opcode == 0x18 || condition c (c.opcode >>> 3)) =
         (Nat.beq c.opcode.toNat 24 || Spec.Regs.condition (abs c) (c.opcode.toNat / 8)) := by
-      rw [eq8, condition_shr]; kernel_rfl
+      rw [Ratboy.beq8, condition_shr]; kernel_rfl
     show abs (if _ then _ else _) = _
     rw [t]
     cases (Nat.beq c.opcode.toNat 24 || Spec.Regs.condition (abs c) (c.opcode.toNat / 8)) with
@@ -453,9 +428,9 @@ theorem wait_abs (c : Cpu) (ph : Phase) :
 theorem stop_abs (c : Cpu) (irq : Irq) :
     abs (stop c irq) = Spec.Step.stop (abs c) irq.pending.toNat := by
   have hs : (abs c).step = c.step.toNat := rfl
-  have t0 : (c.step == 0) = Nat.beq c.step.toNat 0 := eq8 _ _
+  have t0 : (c.step == 0) = Nat.beq c.step.toNat 0 := Ratboy.beq8 _ _
   have tp : (irq.pending &&& 0x1F != 0) = !Nat.beq (Nat.land irq.pending.toNat 31) 0 := by
-    rw [ne8, and_nat]; kernel_rfl
+    rw [Ratboy.bne8, Ratboy.and8]; kernel_rfl
   have go : ∀ (x : Cpu) (p : Bool),
       abs (if (!x.joypad_held) = true then wait x .stopped
         else if (!p) = true then wait x .halted else finish x) = Spec.Step.stop_go (abs x) p := by
@@ -516,7 +491,7 @@ theorem load_rr_abs (c : Cpu) (data : UInt8) :
     rw [finish_abs, set_rr_abs, shr4, wz_eq]; kernel_rfl
 
 theorem add_hl_op_abs (c : Cpu) : abs (add_hl c) = Spec.Step.add_hl_op (abs c) := by
-  have t : (c.step == 0) = Nat.beq (abs c).step 0 := eq8 _ _
+  have t : (c.step == 0) = Nat.beq (abs c).step 0 := Ratboy.beq8 _ _
   unfold add_hl
   dsimp only [Spec.Step.add_hl_op]
   rw [t]
@@ -528,13 +503,13 @@ theorem add_hl_op_abs (c : Cpu) : abs (add_hl c) = Spec.Step.add_hl_op (abs c) :
 
 private theorem pair_idx (c : Cpu) :
     ((c.opcode >>> 4) &&& 3).toNat = Spec.Step.pair_index (abs c) := by
-  rw [and_nat, shr4]; kernel_rfl
+  rw [Ratboy.and8, shr4]; kernel_rfl
 
 theorem load_indirect_abs (c : Cpu) (data : UInt8) :
     abs (load_indirect c data) = Spec.Step.load_indirect (abs c) data.toNat := by
-  have t0 : (c.step == 0) = Nat.beq (abs c).step 0 := eq8 _ _
+  have t0 : (c.step == 0) = Nat.beq (abs c).step 0 := Ratboy.beq8 _ _
   have tl : (c.opcode &&& 0x08 != 0) = !Nat.beq (Nat.land (abs c).opcode 8) 0 := by
-    rw [ne8, and_nat]; kernel_rfl
+    rw [Ratboy.bne8, Ratboy.and8]; kernel_rfl
   have hk : Spec.Step.pair_index (abs c) < 4 := Nat.lt_succ_of_le Nat.and_le_right
   have en : (c.opcode >>> 4) &&& 3 = UInt8.ofNat (Spec.Step.pair_index (abs c)) := by
     rw [← pair_idx c, UInt8.ofNat_toNat]
@@ -603,9 +578,9 @@ theorem load_indirect_abs (c : Cpu) (data : UInt8) :
         rw [u, write_abs, down, hl_eq, av]
 
 theorem inc_rr_abs (c : Cpu) : abs (inc_rr c) = Spec.Step.inc_rr (abs c) := by
-  have t0 : (c.step == 0) = Nat.beq (abs c).step 0 := eq8 _ _
+  have t0 : (c.step == 0) = Nat.beq (abs c).step 0 := Ratboy.beq8 _ _
   have td : (c.opcode &&& 0x08 == 0) = Nat.beq (Nat.land (abs c).opcode 8) 0 := by
-    rw [eq8, and_nat]; kernel_rfl
+    rw [Ratboy.beq8, Ratboy.and8]; kernel_rfl
   unfold inc_rr
   dsimp only [Spec.Step.inc_rr, Spec.Step.inc_rr_value]
   rw [t0]
@@ -651,13 +626,13 @@ theorem step_value_abs (c : Cpu) (v : UInt8) (down : Bool) :
 
 private theorem reg_idx (c : Cpu) :
     ((c.opcode >>> 3) &&& 7).toNat = Spec.Step.reg_index (abs c) := by
-  rw [and_nat, shr3]; kernel_rfl
+  rw [Ratboy.and8, shr3]; kernel_rfl
 
 theorem inc_dec_abs (c : Cpu) (data : UInt8) (down : Bool) :
     abs (inc_dec c data down) = Spec.Step.inc_dec (abs c) data.toNat down := by
   have hn := reg_idx c
   have t6 : ((c.opcode >>> 3) &&& 7 != 6) = !Nat.beq (Spec.Step.reg_index (abs c)) 6 := by
-    rw [ne8, hn]; kernel_rfl
+    rw [Ratboy.bne8, hn]; kernel_rfl
   unfold inc_dec
   dsimp only [Spec.Step.inc_dec]
   rw [t6]
@@ -686,7 +661,7 @@ theorem load_imm_abs (c : Cpu) (data : UInt8) :
     abs (load_imm c data) = Spec.Step.load_imm (abs c) data.toNat := by
   have hn := reg_idx c
   have t6 : ((c.opcode >>> 3) &&& 7 == 6) = Nat.beq (Spec.Step.reg_index (abs c)) 6 := by
-    rw [eq8, hn]; kernel_rfl
+    rw [Ratboy.beq8, hn]; kernel_rfl
   unfold load_imm
   dsimp only [Spec.Step.load_imm]
   match h : c.step.toNat with
@@ -721,11 +696,11 @@ theorem accumulator_abs (c : Cpu) : abs (accumulator c) = Spec.Step.accumulator 
   have f5 : (c.f ||| (FLAG_N ||| FLAG_H)).toNat = Nat.lor c.f.toNat 96 := by
     rw [UInt8.toNat_or]; kernel_rfl
   have f6 : ((c.f &&& FLAG_Z) ||| FLAG_C).toNat = Nat.lor (Nat.land c.f.toNat 128) 16 := by
-    rw [UInt8.toNat_or, and_nat]; kernel_rfl
+    rw [UInt8.toNat_or, Ratboy.and8]; kernel_rfl
   have f7 : ((c.f &&& (FLAG_Z ||| FLAG_C)) ^^^ FLAG_C).toNat =
       Nat.xor (Nat.land c.f.toNat 144) 16 := by
-    rw [UInt8.toNat_xor, and_nat]; kernel_rfl
-  have a5 : (~~~c.a).toNat = 255 - c.a.toNat := by rw [notNat]
+    rw [UInt8.toNat_xor, Ratboy.and8]; kernel_rfl
+  have a5 : (~~~c.a).toNat = 255 - c.a.toNat := by rw [Ratboy.not8]
   have rot : abs { (shift c ((c.opcode >>> 3) &&& 7) c.a).1 with
         a := (shift c ((c.opcode >>> 3) &&& 7) c.a).2,
         f := (shift c ((c.opcode >>> 3) &&& 7) c.a).1.f &&& ~~~FLAG_Z } =
@@ -736,7 +711,7 @@ theorem accumulator_abs (c : Cpu) : abs (accumulator c) = Spec.Step.accumulator 
     rw [← sh.1, ← sh.2]
     have m : ((shift c ((c.opcode >>> 3) &&& 7) c.a).1.f &&& ~~~FLAG_Z).toNat =
         Nat.land (shift c ((c.opcode >>> 3) &&& 7) c.a).1.f.toNat 127 := by
-      rw [and_nat]; kernel_rfl
+      rw [Ratboy.and8]; kernel_rfl
     show _ = { abs (shift c ((c.opcode >>> 3) &&& 7) c.a).1 with
       a := (shift c ((c.opcode >>> 3) &&& 7) c.a).2.toNat,
       f := Nat.land (shift c ((c.opcode >>> 3) &&& 7) c.a).1.f.toNat 127 }
@@ -760,10 +735,10 @@ theorem accumulator_abs (c : Cpu) : abs (accumulator c) = Spec.Step.accumulator 
 
 theorem exec_low_abs (c : Cpu) (data : UInt8) (irq : Irq) :
     abs (exec_low c data irq) = Spec.Step.exec_low (abs c) data.toNat irq.pending.toNat := by
-  have h7 : (c.opcode &&& 7).toNat = Nat.land (abs c).opcode 7 := by rw [and_nat]; kernel_rfl
+  have h7 : (c.opcode &&& 7).toNat = Nat.land (abs c).opcode 7 := by rw [Ratboy.and8]; kernel_rfl
   have hk : Nat.land (abs c).opcode 7 < 8 := Nat.lt_succ_of_le Nat.and_le_right
   have t8 : (c.opcode &&& 0x08 == 0) = Nat.beq (Nat.land (abs c).opcode 8) 0 := by
-    rw [eq8, and_nat]; kernel_rfl
+    rw [Ratboy.beq8, Ratboy.and8]; kernel_rfl
   unfold exec_low
   dsimp only [Spec.Step.exec_low]
   rw [h7]
@@ -790,9 +765,6 @@ namespace Ratboy.Cpu
 open RatboyModel
 open RatboyModel.Prelude
 open RatboyModel.Spec
-
-private theorem setw (c : Cpu) (x : UInt8) (a : UInt16) :
-    abs { c with idu_addr := some a } = { abs c with idu_addr := some a.toNat } := rfl
 
 theorem hi_page (x : UInt8) : (0xFF00 ||| x.toUInt16).toNat = Nat.lor 65280 x.toNat := by
   rw [UInt16.toNat_or, UInt8.toNat_toUInt16]; rfl
@@ -927,15 +899,15 @@ theorem pop_rr_abs (c : Cpu) (data : UInt8) :
     have hn : (UInt8.land (UInt8.shiftRight c.opcode 4) 3).toNat =
         Nat.land ((abs c).opcode / 16) 3 := by
       show ((c.opcode >>> 4) &&& 3).toNat = _
-      rw [and_nat, shr4]; rfl
+      rw [Ratboy.and8, shr4]; rfl
     have t : (UInt8.land (UInt8.shiftRight c.opcode 4) 3 == 3) =
-        Nat.beq (Nat.land ((abs c).opcode / 16) 3) 3 := by rw [eq8, hn]; rfl
+        Nat.beq (Nat.land ((abs c).opcode / 16) 3) 3 := by rw [Ratboy.beq8, hn]; rfl
     show abs (if (_ == 3) = true then _ else _) = Spec.Regs.finish (Spec.Step.popped _ _)
     dsimp only [Spec.Step.popped]
     rw [t]
     cases Nat.beq (Nat.land ((abs c).opcode / 16) 3) 3 with
     | true =>
-      have f : (c.z &&& 0xF0).toNat = Nat.land c.z.toNat 240 := by rw [and_nat]; rfl
+      have f : (c.z &&& 0xF0).toNat = Nat.land c.z.toNat 240 := by rw [Ratboy.and8]; rfl
       show abs (finish { c with w := data, a := data, f := c.z &&& 0xF0 }) =
         Spec.Regs.finish { abs c with
           w := data.toNat, a := data.toNat, f := Nat.land (abs c).z 240 }
@@ -957,7 +929,7 @@ theorem load_sp_hl_abs (c : Cpu) :
         let x := idle { c with sp := hl c }
         { x with idu_addr := some x.sp }
       else finish c) = Spec.Step.load_sp_hl (abs c) := by
-  have t : (c.step == 0) = Nat.beq (abs c).step 0 := eq8 _ _
+  have t : (c.step == 0) = Nat.beq (abs c).step 0 := Ratboy.beq8 _ _
   dsimp only [Spec.Step.load_sp_hl]
   rw [t]
   cases Nat.beq (abs c).step 0 with
@@ -995,7 +967,7 @@ theorem row1_abs (c : Cpu) (data : UInt8) :
 
 theorem high_c_abs (c : Cpu) (data : UInt8) (load : Bool) :
     abs (high_c c data load) = Spec.Step.high_c (abs c) data.toNat load := by
-  have t : (c.step == 0) = Nat.beq (abs c).step 0 := eq8 _ _
+  have t : (c.step == 0) = Nat.beq (abs c).step 0 := Ratboy.beq8 _ _
   unfold high_c
   dsimp only [Spec.Step.high_c]
   rw [t]
@@ -1154,9 +1126,9 @@ theorem call_cond_abs (c : Cpu) (data : UInt8) :
 
 theorem push_rr_abs (c : Cpu) : abs (push_rr c) = Spec.Step.push_rr (abs c) := by
   have hn : ((c.opcode >>> 4) &&& 3).toNat = Nat.land ((abs c).opcode / 16) 3 := by
-    rw [and_nat, shr4]; rfl
+    rw [Ratboy.and8, shr4]; rfl
   have t : ((c.opcode >>> 4) &&& 3 == 3) = Nat.beq (Nat.land ((abs c).opcode / 16) 3) 3 := by
-    rw [eq8, hn]; rfl
+    rw [Ratboy.beq8, hn]; rfl
   have val : (if ((c.opcode >>> 4) &&& 3 == 3) = true then pair c.a c.f
         else get_rr c ((c.opcode >>> 4) &&& 3)).toNat = Spec.Step.push_value (abs c) := by
     rw [t]
@@ -1192,8 +1164,8 @@ theorem push_rr_abs (c : Cpu) : abs (push_rr c) = Spec.Step.push_rr (abs c) := b
 theorem row5_abs (c : Cpu) (data : UInt8) :
     abs (row5 c data) = Spec.Step.row5 (abs c) data.toNat := by
   have t8 : (c.opcode &&& 0x08 == 0) = Nat.beq (Nat.land (abs c).opcode 8) 0 := by
-    rw [eq8, and_nat]; rfl
-  have tc : (c.opcode == 0xCD) = Nat.beq (abs c).opcode 205 := eq8 _ _
+    rw [Ratboy.beq8, Ratboy.and8]; rfl
+  have tc : (c.opcode == 0xCD) = Nat.beq (abs c).opcode 205 := Ratboy.beq8 _ _
   unfold row5
   dsimp only [Spec.Step.row5]
   rw [t8, tc]
@@ -1206,7 +1178,7 @@ theorem row5_abs (c : Cpu) (data : UInt8) :
 
 theorem alu_imm_abs (c : Cpu) (data : UInt8) :
     abs (alu_imm c data) = Spec.Step.alu_imm (abs c) data.toNat := by
-  have t : (c.step == 0) = Nat.beq (abs c).step 0 := eq8 _ _
+  have t : (c.step == 0) = Nat.beq (abs c).step 0 := Ratboy.beq8 _ _
   unfold alu_imm
   dsimp only [Spec.Step.alu_imm]
   rw [t]
@@ -1240,13 +1212,13 @@ theorem rst_abs (c : Cpu) : abs (rst c) = Spec.Step.rst (abs c) := by
     show abs { push c (lo8 c.pc) with pc := (c.opcode &&& 0x38).toUInt16 } =
       { Spec.Regs.push (abs c) (Spec.Regs.lo8 (abs c).pc) with pc := Nat.land (abs c).opcode 56 }
     have p : ((c.opcode &&& 0x38).toUInt16).toNat = Nat.land c.opcode.toNat 56 := by
-      rw [UInt8.toNat_toUInt16, and_nat]; rfl
+      rw [UInt8.toNat_toUInt16, Ratboy.and8]; rfl
     rw [u, push_abs, lo8_eq, p]; rfl
   | _ + 3 => simp only [sb h, Nat.beq]; exact finish_abs c
 
 theorem exec_ctl_abs (c : Cpu) (data : UInt8) :
     abs (exec_ctl c data) = Spec.Step.exec_ctl (abs c) data.toNat := by
-  have h7 : (c.opcode &&& 7).toNat = Nat.land (abs c).opcode 7 := by rw [and_nat]; rfl
+  have h7 : (c.opcode &&& 7).toNat = Nat.land (abs c).opcode 7 := by rw [Ratboy.and8]; rfl
   have hk : Nat.land (abs c).opcode 7 < 8 := Nat.lt_succ_of_le Nat.and_le_right
   unfold exec_ctl
   dsimp only [Spec.Step.exec_ctl]
@@ -1310,14 +1282,14 @@ theorem acknowledge_abs (c : Cpu) (irq : Irq) :
     | true => rfl
     | false =>
       show (irq.pending &&& 0x1F).toNat = Nat.land irq.pending.toNat 31
-      rw [and_nat]; rfl
+      rw [Ratboy.and8]; rfl
   unfold acknowledge
   dsimp only [Spec.Step.acknowledge]
   rw [← lines]
   generalize (if (c.sp == 0xFFFF || c.sp == 0xFF0F) = true then c.irq_latch
         else irq.pending &&& 0x1F) = l
   have bit : ∀ (m : UInt8), (l &&& m != 0) = !Nat.beq (Nat.land l.toNat m.toNat) 0 := by
-    intro m; rw [ne8, and_nat]; rfl
+    intro m; rw [Ratboy.bne8, Ratboy.and8]; rfl
   have s0 : (1 : UInt8) <<< (0 : Nat).toUInt8 = 1 := by decide
   have s1 : (1 : UInt8) <<< (1 : Nat).toUInt8 = 2 := by decide
   have s2 : (1 : UInt8) <<< (2 : Nat).toUInt8 = 4 := by decide
@@ -1378,7 +1350,7 @@ theorem int_step_abs (c : Cpu) (irq : Irq) :
     rw [push_abs, hi8_eq]; rfl
   | 3 =>
     simp only [sb h, Nat.beq]
-    have p : (irq.pending &&& 0x1F).toNat = Nat.land irq.pending.toNat 31 := by rw [and_nat]; rfl
+    have p : (irq.pending &&& 0x1F).toNat = Nat.land irq.pending.toNat 31 := by rw [Ratboy.and8]; rfl
     show abs (push { c with irq_latch := irq.pending &&& 0x1F } (lo8 c.pc)) =
       Spec.Regs.push { abs c with irq_latch := Nat.land irq.pending.toNat 31 }
         (Spec.Regs.lo8 (abs c).pc)
@@ -1387,7 +1359,7 @@ theorem int_step_abs (c : Cpu) (irq : Irq) :
 
 private theorem pend (irq : Irq) :
     (irq.pending &&& 0x1F == 0) = Nat.beq (Nat.land irq.pending.toNat 31) 0 := by
-  rw [eq8, and_nat]; rfl
+  rw [Ratboy.beq8, Ratboy.and8]; rfl
 
 theorem to_halted_abs (c : Cpu) :
     abs { idle c with phase := .halted } = Spec.Step.to_halted (abs c) := by
@@ -1401,7 +1373,7 @@ private theorem ifFinish (b : Bool) (x y : Cpu) :
 
 theorem halt_hw_abs (c : Cpu) (irq : Irq) :
     abs (halt_hw c irq) = Spec.Step.halt_hw (abs c) irq.pending.toNat := by
-  have t : (c.step == 0) = Nat.beq (abs c).step 0 := eq8 _ _
+  have t : (c.step == 0) = Nat.beq (abs c).step 0 := Ratboy.beq8 _ _
   unfold halt_hw
   dsimp only [Spec.Step.halt_hw]
   rw [t, pend]
@@ -1446,9 +1418,9 @@ theorem load_mem_abs (c : Cpu) (data : UInt8) :
     abs (if c.step == 0 then read c (hl c)
         else finish (set_r c ((c.opcode >>> 3) &&& 7) data)) =
       Spec.Step.load_mem (abs c) data.toNat := by
-  have t : (c.step == 0) = Nat.beq (abs c).step 0 := eq8 _ _
+  have t : (c.step == 0) = Nat.beq (abs c).step 0 := Ratboy.beq8 _ _
   have hd : ((c.opcode >>> 3) &&& 7).toNat = Spec.Step.reg_index (abs c) := by
-    rw [and_nat, shr3]; rfl
+    rw [Ratboy.and8, shr3]; rfl
   dsimp only [Spec.Step.load_mem]
   rw [t]
   cases Nat.beq (abs c).step 0 with
@@ -1462,8 +1434,8 @@ theorem load_mem_abs (c : Cpu) (data : UInt8) :
 theorem store_mem_abs (c : Cpu) :
     abs (if c.step == 0 then write c (hl c) (get_r c (c.opcode &&& 7)) else finish c) =
       Spec.Step.store_mem (abs c) := by
-  have t : (c.step == 0) = Nat.beq (abs c).step 0 := eq8 _ _
-  have hs : (c.opcode &&& 7).toNat = Spec.Step.src_index (abs c) := by rw [and_nat]; rfl
+  have t : (c.step == 0) = Nat.beq (abs c).step 0 := Ratboy.beq8 _ _
+  have hs : (c.opcode &&& 7).toNat = Spec.Step.src_index (abs c) := by rw [Ratboy.and8]; rfl
   dsimp only [Spec.Step.store_mem]
   rw [t]
   cases Nat.beq (abs c).step 0 with
@@ -1476,14 +1448,14 @@ theorem store_mem_abs (c : Cpu) :
 theorem exec_load_abs (again : Cpu → Cpu) (c : Cpu) (data : UInt8) (irq : Irq)
     (halted : State.Core) (hh : c.opcode = 0x76 → abs (halt again c irq) = halted) :
     abs (exec_load again c data irq) = Spec.Step.exec_load (abs c) data.toNat halted := by
-  have t76 : (c.opcode == 0x76) = Nat.beq (abs c).opcode 118 := eq8 _ _
-  have hs : (c.opcode &&& 7).toNat = Spec.Step.src_index (abs c) := by rw [and_nat]; rfl
+  have t76 : (c.opcode == 0x76) = Nat.beq (abs c).opcode 118 := Ratboy.beq8 _ _
+  have hs : (c.opcode &&& 7).toNat = Spec.Step.src_index (abs c) := by rw [Ratboy.and8]; rfl
   have hd : ((c.opcode >>> 3) &&& 7).toNat = Spec.Step.reg_index (abs c) := by
-    rw [and_nat, shr3]; rfl
+    rw [Ratboy.and8, shr3]; rfl
   have t6 : (c.opcode &&& 7 == 6) = Nat.beq (Spec.Step.src_index (abs c)) 6 := by
-    rw [eq8, hs]; rfl
+    rw [Ratboy.beq8, hs]; rfl
   have d6 : ((c.opcode >>> 3) &&& 7 == 6) = Nat.beq (Spec.Step.reg_index (abs c)) 6 := by
-    rw [eq8, hd]; rfl
+    rw [Ratboy.beq8, hd]; rfl
   unfold exec_load
   dsimp only [Spec.Step.exec_load]
   rw [← t76]
@@ -1508,12 +1480,12 @@ theorem exec_load_abs (again : Cpu → Cpu) (c : Cpu) (data : UInt8) (irq : Irq)
 
 theorem exec_arith_abs (c : Cpu) (data : UInt8) :
     abs (exec_arith c data) = Spec.Step.exec_arith (abs c) data.toNat := by
-  have hs : (c.opcode &&& 7).toNat = Spec.Step.src_index (abs c) := by rw [and_nat]; rfl
+  have hs : (c.opcode &&& 7).toNat = Spec.Step.src_index (abs c) := by rw [Ratboy.and8]; rfl
   have hd : ((c.opcode >>> 3) &&& 7).toNat = Spec.Step.reg_index (abs c) := by
-    rw [and_nat, shr3]; rfl
+    rw [Ratboy.and8, shr3]; rfl
   have t6 : (c.opcode &&& 7 != 6) = !Nat.beq (Spec.Step.src_index (abs c)) 6 := by
-    rw [ne8, hs]; rfl
-  have t : (c.step == 0) = Nat.beq (abs c).step 0 := eq8 _ _
+    rw [Ratboy.bne8, hs]; rfl
+  have t : (c.step == 0) = Nat.beq (abs c).step 0 := Ratboy.beq8 _ _
   unfold exec_arith
   dsimp only [Spec.Step.exec_arith]
   rw [t6]
@@ -1581,7 +1553,7 @@ theorem start_instr_abs (c : Cpu) (data : UInt8) :
 private theorem ints (c : Cpu) (irq : Irq) :
     (c.ime && irq.pending &&& 0x1F != 0) = Spec.Step.interrupts (abs c) irq.pending.toNat := by
   have p : (irq.pending &&& 0x1F != 0) = !Nat.beq (Nat.land irq.pending.toNat 31) 0 := by
-    rw [ne8, and_nat]; rfl
+    rw [Ratboy.bne8, Ratboy.and8]; rfl
   rw [p]; rfl
 
 theorem fetch_inner_abs (c : Cpu) (data : UInt8) (irq : Irq) :
@@ -1600,7 +1572,7 @@ theorem fetch_inner_abs (c : Cpu) (data : UInt8) (irq : Irq) :
 theorem halt_abs (c : Cpu) (data : UInt8) (irq : Irq) :
     abs (halt (fun x => fetch_inner x data irq) c irq) =
       Spec.Step.halt (abs c) data.toNat irq.pending.toNat := by
-  have t : (c.step == 0) = Nat.beq (abs c).step 0 := eq8 _ _
+  have t : (c.step == 0) = Nat.beq (abs c).step 0 := Ratboy.beq8 _ _
   have pick : ∀ (b : Bool) (x y : Cpu) (x' y' : State.Core), abs x = x' → abs y = y' →
       abs (if b = true then x else y) = (match b with | true => x' | false => y') := by
     intro b x y x' y' hx hy
@@ -1658,7 +1630,7 @@ theorem fetch_done_abs (c : Cpu) (data : UInt8) (irq : Irq) :
 theorem halted_done_abs (c : Cpu) (irq : Irq) :
     abs (halted_done c irq) = Spec.Step.halted_done (abs c) irq.pending.toNat := by
   have p : (irq.pending &&& 0x1F != 0) = !Nat.beq (Nat.land irq.pending.toNat 31) 0 := by
-    rw [ne8, and_nat]; rfl
+    rw [Ratboy.bne8, Ratboy.and8]; rfl
   unfold halted_done
   dsimp only [Spec.Step.halted_done]
   rw [p]

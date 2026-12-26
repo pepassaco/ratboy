@@ -971,14 +971,15 @@ theorem tile_steps_spec (p t : Core) (s : Nat) (hs : s ≤ 5) (hr : p.r717_pixel
       · simp only [hw, Bool.false_eq_true, if_false, exx]; rfl
     · rfl
   simp only [] at hf0
-  rw [hf0] at h
+  -- `simp only`, not `rw`: the motive check of `rw` on this `h` takes minutes
+  simp only [hf0] at h
   have hl : (let q := if s = 0 then f0_pre p else p
       let q := if s ≤ 2 ∧ 2 ≤ s + npix s p - 1 then { q with reg0 := tile_byte q false } else q
       if s ≤ 4 ∧ 4 ≤ s + npix s p - 1 then
         { q with ntileword := Fast.tile_word q.reg0 (tile_byte q true) q.nattrib } else q)
       = latch s (npix s p) p := rfl
   simp only [] at hl
-  rw [hl] at h
+  simp only [hl] at h
   rw [skip_pixels_skipN _ _ (by omega), hn] at h
   have hnp : (n == pix) = decide (npix s p = tend s p - p.xpos.toNat) := by
     rw [Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_eq, ← UInt32.toNat_inj, hn, hpix]

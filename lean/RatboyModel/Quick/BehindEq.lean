@@ -12,16 +12,6 @@ variable {P A : Type} [QuickPpu P] [QuickApu A]
 
 /-! ## Iteration -/
 
-theorem iter_add {α} (f : α → α) (m n : Nat) (x : α) : iter f (m + n) x = iter f n (iter f m x) := by
-  induction m generalizing x with
-  | zero => simp [iter]
-  | succ m ih =>
-    rw [Nat.add_right_comm]
-    exact ih (f x)
-
-theorem iter_succ' {α} (f : α → α) (n : Nat) (x : α) : iter f (n + 1) x = f (iter f n x) := by
-  rw [iter_add]; rfl
-
 theorem iter_comm {α} (f g : α → α) (h : ∀ x, f (g x) = g (f x)) (n : Nat) (x : α) :
     iter f n (g x) = g (iter f n x) := by
   induction n generalizing x with

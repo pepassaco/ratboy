@@ -19,9 +19,7 @@ theorem prologue_copying (g : Gb P A) : (Clock.prologue g).hdma.copying = g.hdma
   have w : (Gb.Speed.stop_wake (joypad_update x)).hdma.copying = g.hdma.copying := by
     unfold Gb.Speed.stop_wake
     split <;> rfl
-  have t := c_track_halt (Gb.Speed.stop_wake (joypad_update x))
-  unfold CpB at t
-  rw [e, t]
+  rw [e, (track_halt_fz _).copying]
   exact w
 
 /-- **The body's state copies only when the prologue's does, and is then the prologue.** -/
@@ -37,7 +35,7 @@ theorem body_copying (g : Gb P A) (out : Gb.Output)
   · exfalso
     rw [if_neg c] at h
     split at h
-    · exact c ((c_begin x).symm.trans h)
+    · exact c ((begin_fz x).copying.symm.trans h)
     · have w : (Clock.dmg_early_wake x).hdma.copying = x.hdma.copying := by
         rw [Ratboy.Gb.dmg_wake_hdma]
       split at h
@@ -105,40 +103,15 @@ structure Sp (g g' : Gb P A) : Prop where
 theorem Sp.trans {a b c : Gb P A} (x : Sp a b) (y : Sp b c) : Sp a c :=
   ⟨y.phase.trans x.phase, x.f4.trans y.f4, y.ds.trans x.ds⟩
 
-local macro "spr" : tactic => `(tactic| exact ⟨rfl, ⟨rfl, rfl, rfl, rfl⟩, rfl⟩)
-local macro "spp" : tactic => `(tactic| (all_goals ((repeat' split) <;> spr)))
-
-theorem sp_take_irqs (g : Gb P A) : Sp g (Clock.take_ppu_irqs g) := by
-  unfold Clock.take_ppu_irqs; dsimp only; spp
-
-theorem sp_ack_irq (g : Gb P A) (m : UInt8) : Sp g (Clock.ack_irq g m) := by
-  have s : ∀ (h : Gb P A) (c : UInt32), Sp h (Clock.ack_serial h c) := fun h c => by
-    unfold Clock.ack_serial; dsimp only; spp
-  have t : ∀ (h : Gb P A) (c : UInt32), Sp h (Clock.ack_timer h c) := fun h c => by
-    unfold Clock.ack_timer; dsimp only; spp
-  have e : ∀ k : Gb P A, Sp k (if k.ppu_irq_hold != 0
-      then { k with iflag := k.iflag ||| k.ppu_irq_hold, ppu_irq_hold := 0 } else k) := fun k => by
-    split <;> spr
-  have u : ∀ (h k : Gb P A), Sp h k →
-      Sp h (Clock.take_ppu_irqs { k with ppu := PpuPort.sync_ahead k.ppu 2 }) := fun h k x =>
-    x.trans (Sp.trans (b := { k with ppu := PpuPort.sync_ahead k.ppu 2 })
-      ⟨rfl, ⟨rfl, rfl, rfl, rfl⟩, rfl⟩ (sp_take_irqs _))
-  have v : ∀ h k : Gb P A, Sp h k → Sp h
-      { (if k.ppu_irq_hold != 0 then { k with iflag := k.iflag ||| k.ppu_irq_hold, ppu_irq_hold := 0 }
-          else k) with
-        iflag := (if k.ppu_irq_hold != 0
-          then { k with iflag := k.iflag ||| k.ppu_irq_hold, ppu_irq_hold := 0 } else k).iflag &&& ~~~m } :=
-    fun h k x => (x.trans (e k)).trans ⟨rfl, ⟨rfl, rfl, rfl, rfl⟩, rfl⟩
-  unfold Clock.ack_irq
-  exact v _ _ (u _ _ ((s _ _).trans (t _ _)))
+theorem _root_.Ratboy.Machine.ReachFrozen.Fz.sp {g g' : Gb P A} (x : Fz g g') : Sp g g' := ⟨congrArg (·.phase) x.cpu, Fz.f4 x, x.ds⟩
 
 theorem ack_facts (g : Gb P A) : Sp g (Clock.acknowledge g) := by
   unfold Clock.acknowledge Ratboy.Cpu.ack
   dsimp only
   split
   · exact Sp.trans (b := { g with cpu := { g.cpu with irq_ack := none } })
-      ⟨rfl, ⟨rfl, rfl, rfl, rfl⟩, rfl⟩ (sp_ack_irq _ _)
-  · spr
+      ⟨rfl, ⟨rfl, rfl, rfl, rfl⟩, rfl⟩ (ack_irq_fz _ _).sp
+  · exact ⟨rfl, ⟨rfl, rfl, rfl, rfl⟩, rfl⟩
 
 theorem clock_facts (g : Gb P A) (d : UInt8) :
     (∃ i, (Clock.clock_cpu g d).cpu.phase = (Ratboy.Cpu.clock g.cpu d i).phase) ∧
@@ -238,24 +211,10 @@ theorem early_facts (g : Gb P A) :
     | exact ⟨.inl rfl, rfl, ⟨rfl, rfl, rfl, rfl⟩, rfl⟩
     | exact ⟨(hc _ _).1, (hc _ _).2, ⟨rfl, rfl, rfl, rfl⟩, rfl⟩
 
-theorem ds_track_halt (g : Gb P A) : (Gb.Hdma.track_halt g).double_speed = g.double_speed := by
-  have x : ∀ h : Gb P A, (Gb.Hdma.halt_exit h).double_speed = h.double_speed := fun h => by
-    unfold Gb.Hdma.halt_exit Gb.Hdma.hdma_period; dsimp only; (repeat' split) <;> rfl
-  have p : (Gb.Hdma.poll g).double_speed = g.double_speed := by
-    unfold Gb.Hdma.poll Gb.Hdma.take_request; dsimp only; (repeat' split) <;> rfl
-  unfold Gb.Hdma.track_halt
-  dsimp only
-  generalize Gb.Hdma.poll g = q at p ⊢
-  split
-  · exact p
-  split
-  · exact (x q).trans p
-  · exact p
-
 theorem ds_prologue (g : Gb P A) : (Clock.prologue g).double_speed = g.double_speed := by
   let x : Gb P A := { g with counters := { g.counters with cycles := g.counters.cycles + 1 } }
   have e : Clock.prologue g = Gb.Hdma.track_halt (Gb.Speed.stop_wake (joypad_update x)) := rfl
-  rw [e, ds_track_halt]
+  rw [e, (track_halt_fz _).ds]
   unfold Gb.Speed.stop_wake
   split <;> rfl
 

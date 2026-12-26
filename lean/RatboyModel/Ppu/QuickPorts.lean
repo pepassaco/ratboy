@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.QuickAssembly
 import RatboyModel.Ppu.FifoSplit
 import RatboyModel.Quick.CaseBlockW
@@ -18,7 +19,7 @@ theorem put_laws : CaseBlockW.PutLaws Unit where
   index_put p i v a := by
     show Lcd.vram_index { p.ppu.toCore with vram := p.ppu.vram.set! i v } a = Lcd.vram_index p.ppu.toCore a
     unfold Lcd.vram_index
-    rw [FifoSplit.ba_size_set]
+    rw [Ratboy.Mem.size_set!]
   index_off p a lo hi := by
     show Lcd.vram_index p.ppu.toCore a = Lcd.vram_index p.ppu.toCore 0x8000 + (a &&& 0x1FFF).toNat
     unfold Lcd.vram_index

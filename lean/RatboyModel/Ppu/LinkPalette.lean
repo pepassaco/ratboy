@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.Palette
 import RatboyModel.Ppu.LinkCore
 import RatboyModel.Spec.PpuPalette
@@ -10,6 +11,9 @@ writes nothing on both sides. -/
 
 namespace Ratboy.Ppu.LinkPalette
 
+
+/- Older names, used by files this pass left alone. -/
+export Ratboy (listGetElem?_eq)
 open Ratboy.Ppu Ratboy.Ppu.PortLink Ratboy.Ppu.LinkCore
 open RatboyModel.Spec
 
@@ -32,11 +36,6 @@ theorem refresh_palettes_eq (p : PpuState.PpuCore) :
           1 (PpuPalette.at p.obj_pal 0)) 2 (PpuPalette.at p.obj_pal 1) := rfl
 
 /-! ## Arrays as lists -/
-
-theorem listGetElem?_eq : ∀ (l : List Nat) (i : Nat), RatboyModel.Prelude.listGetElem? l i = l[i]?
-  | [], i => by cases i <;> rfl
-  | _ :: _, 0 => rfl
-  | a :: l, i + 1 => by rw [List.getElem?_cons_succ]; exact listGetElem?_eq l i
 
 theorem at_map {α : Type} [Inhabited α] (f : α → Nat) (hf : f default = 0) (a : Array α) (i : Nat) :
     PpuPalette.at (a.toList.map f) i = f a[i]! := by
@@ -251,7 +250,7 @@ theorem cgb_sp_color_link (p : Core) (attrib : UInt8) (spdata : UInt32) :
   have h7 : (attrib &&& 7).toNat = Nat.land attrib.toNat 7 := by rw [UInt8.toNat_and]; rfl
   unfold Palette.cgb_sp_color PpuPalette.cgb_sp_color
   dsimp only
-  rw [h2, hs, at_u16, ← h7, bit_ne]
+  rw [h2, hs, at_u16, ← h7, Ratboy.some8]
   have h16 : (0x10 : UInt8).toNat = 16 := rfl
   rw [h16]
   cases p.cgb_dmg

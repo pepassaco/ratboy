@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.LinkStateIo
 import RatboyModel.Ppu.LinkStateRead
 /-! Walk by walk: the model's readers (`State.get_*`) are the specification's
@@ -1704,12 +1705,6 @@ theorem map_eq (a : ByteArray) (n : Nat) :
       rw [at_bytes, Bool.eq_iff_iff, Nat.ble_eq, decide_eq_true_eq]
     show (map_ok (PortLink.bytes a) n && _) = _
     rw [List.range_succ, List.all_append, ih, e, List.all_cons, List.all_nil, Bool.and_true]
-
-theorem blt_dec (x y : Nat) : Nat.blt x y = decide (x < y) := by
-  rw [Bool.eq_iff_iff, Nat.blt_eq, decide_eq_true_eq]
-
-theorem ble_dec (x y : Nat) : Nat.ble x y = decide (x ≤ y) := by
-  rw [Bool.eq_iff_iff, Nat.ble_eq, decide_eq_true_eq]
 
 theorem in_bounds_eq (q : Ppu) :
     in_bounds (absPpu q).core (absPpu q).fifo = Ppu.in_bounds q := by

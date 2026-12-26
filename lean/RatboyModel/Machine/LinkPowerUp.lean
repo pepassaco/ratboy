@@ -199,21 +199,12 @@ private theorem post_boot_chips (s : GbMachine.GbCore P A) (x : P) (y : A) (p : 
 private theorem post_boot_out (s : GbMachine.GbCore P A) (p r : P) (a : A) :
     GbBoot.post_boot s p a = { GbBoot.post_boot s r a with ppu := p } := rfl
 
-private theorem post_boot_apu (s : GbMachine.GbCore P A) (p : P) (a : A) :
-    (GbBoot.post_boot s p a).apu = a := rfl
-
 private theorem kept (s : GbMachine.GbCore P A) (q : P) (a : A) (t : Nat) (b : Bool)
     (h : s.apu = a) :
     ({ s with tick_phase := t, blank_lcd := b, ppu := q } : GbMachine.GbCore P A) =
       { ({ s with ppu := q } : GbMachine.GbCore P A) with
         tick_phase := t, blank_lcd := b, ppu := q, apu := a } := by
   subst h; rfl
-
-private theorem kept' (s : GbMachine.GbCore P A) (q : P) (a : A) (t : Nat) (b : Bool)
-    (h : s.apu = a) :
-    ({ s with tick_phase := t, blank_lcd := b, ppu := q } : GbMachine.GbCore P A) =
-      { ({ s with ppu := q } : GbMachine.GbCore P A) with
-        tick_phase := t, blank_lcd := b, ppu := q, apu := a } := kept s q a t b h
 
 /-- **`power_up` is the specification**, given `apply_io` and `post_boot`. -/
 theorem power_up_link_of

@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Apu.LinkUnits
 import RatboyModel.Spec.ApuIface
 /-! The channels and the whole unit: the model's functions are the specification's. -/
@@ -225,7 +226,7 @@ theorem square_pcm_eq (s : Square) : s.pcm.toNat = apu_square_pcm (absSquare s) 
     have := rise_table ⟨s.duty.toNat, s.duty.toNat_lt⟩
     simpa only [UInt8.ofNat_toNat] using this
   have c : (s.pos == RISE s.duty) = Nat.beq s.pos.toNat (apu_rise s.duty.toNat) := by
-    rw [u8_beq_toNat, r]
+    rw [Ratboy.beq8, r]
   have po : (absSquare s).pos = s.pos.toNat := rfl
   have du : (absSquare s).duty = s.duty.toNat := rfl
   unfold Square.pcm apu_square_pcm

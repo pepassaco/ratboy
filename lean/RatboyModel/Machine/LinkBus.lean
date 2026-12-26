@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Spec.GbBusMachine
 import RatboyModel.Machine.MachineLinkClock
 import RatboyModel.Machine.LinkDmaOps
@@ -16,15 +17,13 @@ theorem a16 (a : UInt16) : UInt16.ofNat a.toNat = a := by
   apply UInt16.toNat_inj.mp
   simp [UInt16.toNat_ofNat', Nat.mod_eq_of_lt a.toNat_lt]
 
-theorem a8 (v : UInt8) : UInt8.ofNat v.toNat = v := Dma.ofNat_toNat v
-
 theorem joypad_update_link (g : Gb P A) :
     absG (joypad_update g) = GbBusMachine.joypad_update (absG g) := by
   have k := joypad_update_eq g
   have n : (g.joypad.lines_now != 0x0F) =
       !Nat.beq (GbConsole.lines_now (absJoypad g.joypad)) 15 := by
     show (!(g.joypad.lines_now == 0x0F)) = _
-    rw [← Gb.Hdma.beq8_nat, lines_now_eq]; rfl
+    rw [← Ratboy.nbeq8, lines_now_eq]; rfl
   have c : Cpu.abs (joypad_update g).cpu =
       { Cpu.abs g.cpu with joypad_held := !Nat.beq (GbConsole.lines_now (absJoypad g.joypad)) 15 } := by
     rw [← n]; rfl
@@ -73,14 +72,6 @@ theorem byte_get (b : ByteArray) (i : Nat) :
 theorem cart_byte_link (g : Gb P A) (a : UInt16) :
     GbDmaMachine.cart_byte (absG g) a.toNat = (g.cart.read a).toNat :=
   (Cart.read_abs g.cart a).symm
-
-private theorem decide_lt16 (a b : UInt16) : decide (a < b) = Nat.blt a.toNat b.toNat := by
-  rw [Bool.eq_iff_iff, decide_eq_true_eq, Nat.blt_eq]
-  exact UInt16.lt_iff_toNat_lt
-
-private theorem decide_le16 (a b : UInt16) : decide (a ≤ b) = Nat.ble a.toNat b.toNat := by
-  rw [Bool.eq_iff_iff, decide_eq_true_eq, Nat.ble_eq]
-  exact UInt16.le_iff_toNat_le
 
 theorem beq16 (a b : UInt16) : Nat.beq a.toNat b.toNat = (a == b) := by
   by_cases h : a = b
@@ -198,11 +189,11 @@ theorem read_io_link (g : Gb P A) (a : UInt16) (lo : 65280 ≤ a.toNat) (hi : a.
 
 theorem read_high_link (g : Gb P A) (a : UInt16) (lo : 65280 ≤ a.toNat) :
     GbBusMachine.read_high (apuOf A) (absG g) a.toNat = (read_high g a).toNat := by
-  have h1 : Nat.ble 65408 a.toNat = decide (a ≥ 0xFF80) := (decide_le16 0xFF80 a).symm
-  have h2 : Nat.blt a.toNat 65535 = decide (a < 0xFFFF) := (decide_lt16 a 0xFFFF).symm
+  have h1 : Nat.ble 65408 a.toNat = decide (a ≥ 0xFF80) := (Ratboy.le16 0xFF80 a).symm
+  have h2 : Nat.blt a.toNat 65535 = decide (a < 0xFFFF) := (Ratboy.lt16 a 0xFFFF).symm
   have h3 : Nat.beq a.toNat 65535 = (a == 0xFFFF) := beq16 a 0xFFFF
-  have h4 : Nat.ble 65296 a.toNat = decide (a ≥ 0xFF10) := (decide_le16 0xFF10 a).symm
-  have h5 : Nat.blt a.toNat 65344 = decide (a < 0xFF40) := (decide_lt16 a 0xFF40).symm
+  have h4 : Nat.ble 65296 a.toNat = decide (a ≥ 0xFF10) := (Ratboy.le16 0xFF10 a).symm
+  have h5 : Nat.blt a.toNat 65344 = decide (a < 0xFF40) := (Ratboy.lt16 a 0xFF40).symm
   have e : GbBusMachine.read_high (apuOf A) (absG g) a.toNat =
       (match (Nat.ble 65408 a.toNat && Nat.blt a.toNat 65535) with
         | true => GbConsole.byte_at (absG g).hram (a.toNat - 65408)
@@ -268,10 +259,10 @@ theorem read_other_link (g : Gb P A) (a : UInt16) :
             | false => match Nat.blt a.toNat 65280 with
               | true => GbBusMachine.read_unusable (absG g) a.toNat
               | false => GbBusMachine.read_high (apuOf A) (absG g) a.toNat) := rfl
-  have h1 : Nat.blt a.toNat 32768 = decide (a < 0x8000) := (decide_lt16 a 0x8000).symm
-  have h2 : Nat.blt a.toNat 49152 = decide (a < 0xC000) := (decide_lt16 a 0xC000).symm
-  have h3 : Nat.blt a.toNat 65024 = decide (a < 0xFE00) := (decide_lt16 a 0xFE00).symm
-  have h4 : Nat.blt a.toNat 65280 = decide (a < 0xFF00) := (decide_lt16 a 0xFF00).symm
+  have h1 : Nat.blt a.toNat 32768 = decide (a < 0x8000) := (Ratboy.lt16 a 0x8000).symm
+  have h2 : Nat.blt a.toNat 49152 = decide (a < 0xC000) := (Ratboy.lt16 a 0xC000).symm
+  have h3 : Nat.blt a.toNat 65024 = decide (a < 0xFE00) := (Ratboy.lt16 a 0xFE00).symm
+  have h4 : Nat.blt a.toNat 65280 = decide (a < 0xFF00) := (Ratboy.lt16 a 0xFF00).symm
   rw [e, h1, h2, h3, h4]
   unfold read_other
   by_cases c1 : a < 0x8000
@@ -326,8 +317,8 @@ theorem hidden_link (g : Gb P A) (a : UInt16) :
 
 private theorem unusable_range_link (a : UInt16) :
     GbBusMachine.unusable_range a.toNat = (a ≥ 0xFEA0 && a < 0xFF00) := by
-  have h1 : Nat.ble 65184 a.toNat = decide (a ≥ 0xFEA0) := (decide_le16 0xFEA0 a).symm
-  have h2 : Nat.blt a.toNat 65280 = decide (a < 0xFF00) := (decide_lt16 a 0xFF00).symm
+  have h1 : Nat.ble 65184 a.toNat = decide (a ≥ 0xFEA0) := (Ratboy.le16 0xFEA0 a).symm
+  have h2 : Nat.blt a.toNat 65280 = decide (a < 0xFF00) := (Ratboy.lt16 a 0xFF00).symm
   show (Nat.ble 65184 a.toNat && Nat.blt a.toNat 65280) = _
   rw [h1, h2]
 
@@ -420,7 +411,7 @@ theorem toBytes_bytes (b : ByteArray) : toBytes (Cart.bytes b) = b := by
     congr 1
     rw [List.map_map]
     have : (Nat.toUInt8 ∘ UInt8.toNat) = id := by
-      funext x; exact Dma.ofNat_toNat x
+      funext x; exact Ratboy.u8_ofNat_toNat x
     rw [this, List.map_id, Array.toArray_toList]
 
 theorem set_oam_at_link (g : Gb P A) (i : Nat) (v : UInt8) :
@@ -446,7 +437,7 @@ theorem conflict_wram_link (g : Gb P A) (a : UInt16) :
       rw [UInt8.toNat_and, UInt8.toNat_shiftRight, Nat.shiftRight_eq_div_pow]; rfl
     rw [← e]
     show _ = !(!(((g.dma.reg >>> 4) &&& 1) == 0))
-    rw [Bool.not_not, ← Gb.Hdma.beq8_nat]; rfl
+    rw [Bool.not_not, ← Ratboy.nbeq8]; rfl
   unfold GbBusMachine.conflict_wram Dma.cgb_conflict_wram
   dsimp only
   show GbConsole.wram_index (Nat.lor (match Nat.beq (Nat.land (g.dma.reg.toNat / 16) 1) 0 with
@@ -460,7 +451,7 @@ theorem conflict_wram_link (g : Gb P A) (a : UInt16) :
   rw [q, ← wram_index_eq]
 
 private theorem ge_C000 (a : UInt16) : Nat.ble 49152 a.toNat = decide (a ≥ 0xC000) :=
-  (decide_le16 0xC000 a).symm
+  (Ratboy.le16 0xC000 a).symm
 
 theorem conflict_read_link (g : Gb P A) (a : UInt16) :
     absG (Dma.conflict_read g a).1 = GbBusMachine.conflict_read (portOf P) (absG g) a.toNat ∧
@@ -502,7 +493,7 @@ theorem conflict_read_link (g : Gb P A) (a : UInt16) :
 theorem conflict_write_link (g : Gb P A) (a : UInt16) (v : UInt8) :
     absG (Dma.conflict_write g a v) =
       GbBusMachine.conflict_write (portOf P) (absG g) a.toNat v.toNat := by
-  have low : Nat.blt a.toNat 49152 = decide (a < 0xC000) := (decide_lt16 a 0xC000).symm
+  have low : Nat.blt a.toNat 49152 = decide (a < 0xC000) := (Ratboy.lt16 a 0xC000).symm
   have e : GbBusMachine.conflict_write (portOf P) (absG g) a.toNat v.toNat =
       (match g.config.is_cgb with
       | true => match Nat.blt a.toNat 49152 with
@@ -554,7 +545,7 @@ private theorem write5_stop_link (g : Gb P A) (v : UInt8) :
     absG (Gb.Hdma.write5_stop g v) = GbBusMachine.write5_stop (portOf P) (absG g) v.toNat := by
   have h := Gb.Hdma.stopped_by_eq g v
   have c : Nat.beq (Nat.land v.toNat 128) 0 = (v &&& 0x80 == 0) := by
-    rw [← Gb.Hdma.beq8_nat]; rfl
+    rw [← Ratboy.nbeq8]; rfl
   have e : GbBusMachine.write5_stop (portOf P) (absG g) v.toNat =
       (match Nat.beq (Nat.land v.toNat 128) 0 with
         | true => match DmaPpu.hdma_enabled g.ppu with
@@ -575,7 +566,7 @@ private theorem write5_new_link (g : Gb P A) (v : UInt8) :
       GbBusMachine.write5_new (portOf P) (coreOf P) (absG g) v.toNat := by
   have c : Nat.beq (Nat.land v.toNat 128) 0 = !(v &&& 0x80 != 0) := by
     rw [← show (v &&& 0x80 == 0) = Nat.beq (Nat.land v.toNat 128) 0 from by
-      rw [← Gb.Hdma.beq8_nat]; rfl]
+      rw [← Ratboy.nbeq8]; rfl]
     show _ = !(!(v &&& 0x80 == 0))
     rw [Bool.not_not]
   have e : GbBusMachine.write5_new (portOf P) (coreOf P) (absG g) v.toNat =
@@ -698,10 +689,10 @@ theorem write_latch_link (g : Gb P A) (a : UInt16) (v : UInt8)
 theorem write_ff50_link (g : Gb P A) (v : UInt8) :
     absG (write_ff50 g v) = GbBusMachine.write_ff50 (portOf P) (absG g) v.toNat := by
   have bit : (v &&& 1 == 0) = Nat.beq (Nat.land v.toNat 1) 0 := by
-    rw [← Gb.Hdma.beq8_nat, UInt8.toNat_and]; rfl
+    rw [← Ratboy.nbeq8, UInt8.toNat_and]; rfl
   have key : (g.key0 &&& 0x04 != 0) = !Nat.beq (Nat.land g.key0.toNat 4) 0 := by
     show (!(g.key0 &&& 0x04 == 0)) = _
-    rw [← Gb.Hdma.beq8_nat, UInt8.toNat_and]; rfl
+    rw [← Ratboy.nbeq8, UInt8.toNat_and]; rfl
   have act : GbConsole.ff50_acts g.boot_mapped v.toNat = (g.boot_mapped && !(v &&& 1 == 0)) := by
     rw [bit]; rfl
   have e : GbBusMachine.write_ff50 (portOf P) (absG g) v.toNat =
@@ -942,13 +933,13 @@ theorem ppu_written_link (g : Gb P A) (a : UInt16) (v : UInt8) :
     absG { g with ppu := PpuPort.write g.ppu a v } =
       GbBusMachine.ppu_written (coreOf P) (absG g) a.toNat v.toNat := by
   show _ = { absG g with ppu := PpuPort.write g.ppu (UInt16.ofNat a.toNat) (UInt8.ofNat v.toNat) }
-  rw [a16, a8]; rfl
+  rw [a16, Ratboy.u8_ofNat_toNat]; rfl
 
 theorem apu_written_link (g : Gb P A) (a : UInt16) (v : UInt8) :
     absG { g with apu := ApuPort.write g.apu a v } =
       { absG g with apu := (apuOf A).write (absG g).apu a.toNat v.toNat } := by
   show _ = { absG g with apu := ApuPort.write g.apu (UInt16.ofNat a.toNat) (UInt8.ofNat v.toNat) }
-  rw [a16, a8]; rfl
+  rw [a16, Ratboy.u8_ofNat_toNat]; rfl
 
 
 /-! ## The I/O registers, `write_plain`, `cpu_read`, `cpu_write` -/
@@ -1152,22 +1143,22 @@ theorem write_plain_link (g : Gb P A) (a : UInt16) (v : UInt8) (out : Output) :
       | false => match GbConsole.is_ppu_register a.toNat with
       | true => GbBusMachine.ppu_register_written (portOf P) (coreOf P) (absG g) a.toNat v.toNat
       | false => GbBusMachine.write_io (portOf P) (coreOf P) (apuOf A) (absG g) a.toNat v.toNat) := rfl
-  have h1 : Nat.blt a.toNat 32768 = decide (a < 0x8000) := (decide_lt16 a 0x8000).symm
-  have h2 : Nat.blt a.toNat 40960 = decide (a < 0xA000) := (decide_lt16 a 0xA000).symm
-  have h3 : Nat.blt a.toNat 49152 = decide (a < 0xC000) := (decide_lt16 a 0xC000).symm
-  have h4 : Nat.blt a.toNat 65024 = decide (a < 0xFE00) := (decide_lt16 a 0xFE00).symm
-  have h5 : Nat.blt a.toNat 65184 = decide (a < 0xFEA0) := (decide_lt16 a 0xFEA0).symm
-  have h6 : Nat.blt a.toNat 65280 = decide (a < 0xFF00) := (decide_lt16 a 0xFF00).symm
+  have h1 : Nat.blt a.toNat 32768 = decide (a < 0x8000) := (Ratboy.lt16 a 0x8000).symm
+  have h2 : Nat.blt a.toNat 40960 = decide (a < 0xA000) := (Ratboy.lt16 a 0xA000).symm
+  have h3 : Nat.blt a.toNat 49152 = decide (a < 0xC000) := (Ratboy.lt16 a 0xC000).symm
+  have h4 : Nat.blt a.toNat 65024 = decide (a < 0xFE00) := (Ratboy.lt16 a 0xFE00).symm
+  have h5 : Nat.blt a.toNat 65184 = decide (a < 0xFEA0) := (Ratboy.lt16 a 0xFEA0).symm
+  have h6 : Nat.blt a.toNat 65280 = decide (a < 0xFF00) := (Ratboy.lt16 a 0xFF00).symm
   have h7 : (Nat.ble 65408 a.toNat && Nat.blt a.toNat 65535) =
       (decide (a ≥ 0xFF80) && decide (a < 0xFFFF)) := by
-    have x : Nat.ble 65408 a.toNat = decide (a ≥ 0xFF80) := (decide_le16 0xFF80 a).symm
-    have y : Nat.blt a.toNat 65535 = decide (a < 0xFFFF) := (decide_lt16 a 0xFFFF).symm
+    have x : Nat.ble 65408 a.toNat = decide (a ≥ 0xFF80) := (Ratboy.le16 0xFF80 a).symm
+    have y : Nat.blt a.toNat 65535 = decide (a < 0xFFFF) := (Ratboy.lt16 a 0xFFFF).symm
     rw [x, y]
   have h8 : Nat.beq a.toNat 65535 = (a == 0xFFFF) := beq16 a 0xFFFF
   have h9 : (Nat.ble 65296 a.toNat && Nat.blt a.toNat 65344) =
       (decide (a ≥ 0xFF10) && decide (a < 0xFF40)) := by
-    have x : Nat.ble 65296 a.toNat = decide (a ≥ 0xFF10) := (decide_le16 0xFF10 a).symm
-    have y : Nat.blt a.toNat 65344 = decide (a < 0xFF40) := (decide_lt16 a 0xFF40).symm
+    have x : Nat.ble 65296 a.toNat = decide (a ≥ 0xFF10) := (Ratboy.le16 0xFF10 a).symm
+    have y : Nat.blt a.toNat 65344 = decide (a < 0xFF40) := (Ratboy.lt16 a 0xFF40).symm
     rw [x, y]
   rw [e, h1, h2, h3, h4, h5, h6, h7, h8, h9, ← is_ppu_register_eq]
   unfold write_plain
@@ -1225,8 +1216,8 @@ theorem write_plain_link (g : Gb P A) (a : UInt16) (v : UInt8) (out : Output) :
 private theorem hides_link (g : Gb P A) (a : UInt16) :
     GbBusMachine.dma_hides (absG g) a.toNat =
       (g.dma.busy && decide (a ≥ 0xFE00) && decide (a < 0xFF00)) := by
-  have x : Nat.ble 65024 a.toNat = decide (a ≥ 0xFE00) := (decide_le16 0xFE00 a).symm
-  have y : Nat.blt a.toNat 65280 = decide (a < 0xFF00) := (decide_lt16 a 0xFF00).symm
+  have x : Nat.ble 65024 a.toNat = decide (a ≥ 0xFE00) := (Ratboy.le16 0xFE00 a).symm
+  have y : Nat.blt a.toNat 65280 = decide (a < 0xFF00) := (Ratboy.lt16 a 0xFF00).symm
   show (GbDma.busy (Dma.absDma g.dma) && Nat.ble 65024 a.toNat && Nat.blt a.toNat 65280) = _
   rw [← Dma.busy_eq, x, y]
 

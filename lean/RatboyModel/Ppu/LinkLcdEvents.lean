@@ -3,6 +3,7 @@ The memory events of lcd.rt that need the mode-0 prediction: the model (`Ppu/Lcd
 the functions of `Spec/PpuLcd.lean` (the contracts of `mem_event`, `mode3_cycles_change` and
 `schedule_all`). SPDX-License-Identifier: GPL-2.0-only.
 -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.Lcd
 import RatboyModel.Ppu.LinkPredict
 import RatboyModel.Spec.PpuLcd
@@ -12,8 +13,7 @@ namespace Ratboy.Ppu.LinkLcdEvents
 open Ratboy.Ppu Ratboy.Ppu.PortLink Ratboy.Ppu.Lcd
 open RatboyModel.Spec RatboyModel.Spec.PpuLcd
 open RatboyModel.Prelude
-open Ratboy.Ppu.LinkLcd (nblt nble nbeq ev_abs flag_irq_link flag_hdma_video_link
-  mode2_irq_event_link mode1_irq_schedule_link mode2_irq_schedule_link)
+open Ratboy.Ppu.LinkLcd (ev_abs flag_irq_link flag_hdma_video_link mode2_irq_event_link mode1_irq_schedule_link mode2_irq_schedule_link)
 open Ratboy.Ppu.LinkCore (w64_add shl_ds_link lyc_do_event_state_link lyc_do_event_flag_link
   lyc_reschedule_link ms_do_m0_flag_link ms_do_m1_flag_link)
 open Ratboy.Ppu.LinkSprites (do_event_link do_event_result_link schedule_link)
@@ -36,10 +36,10 @@ theorem disabled_link : DISABLED.toNat = PpuIrqs.disabled := rfl
 theorem bne_disabled (x : UInt64) :
     (x != DISABLED) = !(Nat.beq x.toNat PpuIrqs.disabled) := by
   unfold bne
-  rw [Ratboy.Ppu.LinkCore.u64_beq, disabled_link, nbeq]
+  rw [Ratboy.Ppu.LinkCore.u64_beq, disabled_link, Ratboy.beq_dec]
 
 theorem gt_link (a b : UInt64) : decide (a > b) = Nat.blt b.toNat a.toNat := by
-  rw [nblt]
+  rw [Ratboy.blt_dec]
   exact decide_eq_decide.mpr UInt64.lt_iff_toNat_lt
 
 theorem predict_ly (p : Core) (x : UInt32) :
@@ -250,7 +250,7 @@ theorem mem_m0_link (p : Core) (t : UInt64) (hl : p.ly.toNat ≤ 153) :
   have c : (s.stat_reg &&& 0x08 != 0) = !(Nat.beq (Nat.land (absCore s).stat_reg 8) 0) := by
     have e : (absCore s).stat_reg = s.stat_reg.toNat := rfl
     unfold bne
-    rw [Ratboy.Ppu.LinkCore.u8_beq, UInt8.toNat_and, e]
+    rw [Ratboy.beq8, UInt8.toNat_and, e]
     rfl
   rw [← c]
   cases (s.stat_reg &&& 0x08 != 0)
@@ -329,7 +329,7 @@ theorem schedule_m0_link (p : Core) (from_m0 : Bool) (hl : p.ly.toNat ≤ 153) :
   · have c : (p.stat_reg &&& 0x08 != 0) = !(Nat.beq (Nat.land (absCore p).stat_reg 8) 0) := by
       have e : (absCore p).stat_reg = p.stat_reg.toNat := rfl
       unfold bne
-      rw [Ratboy.Ppu.LinkCore.u8_beq, UInt8.toNat_and, e]
+      rw [Ratboy.beq8, UInt8.toNat_and, e]
       rfl
     unfold PpuLcd.schedule_m0
     dsimp only

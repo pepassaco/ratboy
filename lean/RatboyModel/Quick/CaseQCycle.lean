@@ -1,9 +1,12 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Quick.CaseBlockW
 import RatboyModel.Quick.CaseIoW
 import RatboyModel.Quick.CompleteEq
 import RatboyModel.Quick.CaseCart
 import RatboyModel.Quick.Final
+import RatboyModel.Quick.CpuStops
+import RatboyModel.Machine.ReachAck
 /-! # quick = cycle: one `quick_cycle` M-cycle
 
 `Loop.quick_cycle` is one reference M-cycle of the real state, for every access it takes (ROM and
@@ -18,369 +21,21 @@ open Ratboy.Quick.CaseIo Ratboy.Quick.CaseIoW Ratboy.Quick.CaseBlock
 
 variable {P A : Type} [LibPpu P] [QuickApu A]
 
-/-! ## The CPU: only STOP stops it, only a dispatch's end acknowledges -/
-
-section Stops
-open Ratboy.Cpu (Cpu Irq)
-
-/-- Not STOP mode. -/
-local notation "NS " c => Cpu.phase c ≠ Ratboy.Cpu.Phase.stopped
-
-theorem ns_set_rr (c : Cpu) (n : UInt8) (v : UInt16) : (Ratboy.Cpu.set_rr c n v).phase = c.phase := by
-  unfold Ratboy.Cpu.set_rr; split <;> rfl
-theorem ns_set_r (c : Cpu) (n v : UInt8) : (Ratboy.Cpu.set_r c n v).phase = c.phase := by
-  unfold Ratboy.Cpu.set_r; split <;> rfl
-theorem ns_arith (c : Cpu) (o v : UInt8) : (Ratboy.Cpu.arith c o v).phase = c.phase := by
-  unfold Ratboy.Cpu.arith; split <;> rfl
-theorem ns_shift (c : Cpu) (o v : UInt8) : (Ratboy.Cpu.shift c o v).1.phase = c.phase := rfl
-theorem ns_step_value (c : Cpu) (v : UInt8) (d : Bool) : (Ratboy.Cpu.step_value c v d).1.phase = c.phase := by
-  unfold Ratboy.Cpu.step_value; split <;> rfl
-theorem ns_apply_cb (c : Cpu) (v : UInt8) : (Ratboy.Cpu.apply_cb c v).1.phase = c.phase := by
-  unfold Ratboy.Cpu.apply_cb; dsimp only; split <;> rfl
-
-local macro "ns" h:ident : tactic =>
-  `(tactic| (repeat' (first | split | dsimp only))
-    <;> (try simp only [Ratboy.Cpu.finish, Ratboy.Cpu.idle, Ratboy.Cpu.read, Ratboy.Cpu.write,
-          Ratboy.Cpu.read_imm, Ratboy.Cpu.pop, Ratboy.Cpu.push, Ratboy.Cpu.lock, ns_set_r, ns_set_rr,
-          ns_arith, ns_shift, ns_step_value, ns_apply_cb])
-    <;> first | exact $h | (intro e; cases e; done) | skip)
-
-theorem ns_cb (c : Cpu) (d : UInt8) (h : NS c) : NS (Ratboy.Cpu.exec_cb c d) := by
-  unfold Ratboy.Cpu.exec_cb; ns h
-theorem ns_load_rr (c : Cpu) (d : UInt8) (h : NS c) : NS (Ratboy.Cpu.load_rr c d) := by
-  unfold Ratboy.Cpu.load_rr; ns h
-theorem ns_add_hl (c : Cpu) (h : NS c) : NS (Ratboy.Cpu.add_hl c) := by
-  unfold Ratboy.Cpu.add_hl Ratboy.Cpu.add_hl_alu; ns h
-theorem ns_load_indirect (c : Cpu) (d : UInt8) (h : NS c) : NS (Ratboy.Cpu.load_indirect c d) := by
-  unfold Ratboy.Cpu.load_indirect; ns h
-theorem ns_inc_rr (c : Cpu) (h : NS c) : NS (Ratboy.Cpu.inc_rr c) := by
-  unfold Ratboy.Cpu.inc_rr; ns h
-theorem ns_inc_dec (c : Cpu) (d : UInt8) (b : Bool) (h : NS c) : NS (Ratboy.Cpu.inc_dec c d b) := by
-  unfold Ratboy.Cpu.inc_dec; ns h
-theorem ns_load_imm (c : Cpu) (d : UInt8) (h : NS c) : NS (Ratboy.Cpu.load_imm c d) := by
-  unfold Ratboy.Cpu.load_imm; ns h
-theorem ns_accumulator (c : Cpu) (h : NS c) : NS (Ratboy.Cpu.accumulator c) := by
-  unfold Ratboy.Cpu.accumulator Ratboy.Cpu.daa; ns h
-theorem ns_store_sp (c : Cpu) (d : UInt8) (h : NS c) : NS (Ratboy.Cpu.store_sp c d) := by
-  unfold Ratboy.Cpu.store_sp; ns h
-theorem ns_jr (c : Cpu) (d : UInt8) (h : NS c) : NS (Ratboy.Cpu.jr c d) := by
-  unfold Ratboy.Cpu.jr; ns h
-
-theorem ns_low (c : Cpu) (d : UInt8) (irq : Irq) (hop : c.opcode ≠ 0x10) (h : NS c) :
-    NS (Ratboy.Cpu.exec_low c d irq) := by
-  have hop' : c.opcode.toNat ≠ 0x10 := fun e => hop (UInt8.toNat_inj.mp e)
-  unfold Ratboy.Cpu.exec_low
-  dsimp only
-  split
-  · unfold Ratboy.Cpu.row0_low
-    split
-    · intro e; cases e
-    · exact ns_store_sp c d h
-    · rename_i e; exact absurd e hop'
-    · exact ns_jr c d h
-  · split
-    · exact ns_load_rr c d h
-    · exact ns_add_hl c h
-  · exact ns_load_indirect c d h
-  · exact ns_inc_rr c h
-  · exact ns_inc_dec c d _ h
-  · exact ns_inc_dec c d _ h
-  · exact ns_load_imm c d h
-  · exact ns_accumulator c h
-
-theorem ns_ctl (c : Cpu) (d : UInt8) (h : NS c) : NS (Ratboy.Cpu.exec_ctl c d) := by
-  have ret_cond : NS (Ratboy.Cpu.ret_cond c d) := by unfold Ratboy.Cpu.ret_cond; ns h
-  have high_imm : ∀ b, NS (Ratboy.Cpu.high_imm c d b) := by
-    intro b; unfold Ratboy.Cpu.high_imm; ns h
-  have add_sp : NS (Ratboy.Cpu.add_sp c d) := by
-    unfold Ratboy.Cpu.add_sp Ratboy.Cpu.sp_offset; ns h
-  have load_hl_sp : NS (Ratboy.Cpu.load_hl_sp c d) := by
-    unfold Ratboy.Cpu.load_hl_sp Ratboy.Cpu.sp_offset; ns h
-  have ret : ∀ b, NS (Ratboy.Cpu.ret c d b) := by
-    intro b; unfold Ratboy.Cpu.ret; ns h
-  have pop_rr : NS (Ratboy.Cpu.pop_rr c d) := by unfold Ratboy.Cpu.pop_rr; ns h
-  have high_c : ∀ b, NS (Ratboy.Cpu.high_c c d b) := by
-    intro b; unfold Ratboy.Cpu.high_c; ns h
-  have absolute : ∀ b, NS (Ratboy.Cpu.absolute c d b) := by
-    intro b; unfold Ratboy.Cpu.absolute; ns h
-  have jump : ∀ b, NS (Ratboy.Cpu.jump c d b) := by
-    intro b; unfold Ratboy.Cpu.jump; ns h
-  have lock : NS (Ratboy.Cpu.lock c) := by intro e; cases e
-  have call : ∀ b, NS (Ratboy.Cpu.call c d b) := by
-    intro b; unfold Ratboy.Cpu.call; ns h
-  have push_rr : NS (Ratboy.Cpu.push_rr c) := by unfold Ratboy.Cpu.push_rr; ns h
-  have alu_imm : NS (Ratboy.Cpu.alu_imm c d) := by unfold Ratboy.Cpu.alu_imm; ns h
-  have rst : NS (Ratboy.Cpu.rst c) := by unfold Ratboy.Cpu.rst; ns h
-  unfold Ratboy.Cpu.exec_ctl
-  split
-  · unfold Ratboy.Cpu.row0; split
-    · exact high_imm _
-    · exact high_imm _
-    · exact add_sp
-    · exact load_hl_sp
-    · exact ret_cond
-  · unfold Ratboy.Cpu.row1; split
-    · exact ret _
-    · exact ret _
-    · intro e; cases e
-    · split
-      · exact h
-      · intro e; cases e
-    · exact pop_rr
-  · unfold Ratboy.Cpu.row2; split
-    · exact high_c _
-    · exact high_c _
-    · exact absolute _
-    · exact absolute _
-    · exact jump _
-  · unfold Ratboy.Cpu.row3; split
-    · exact jump _
-    · exact ns_cb c d h
-    · intro e; cases e
-    · intro e; cases e
-    · exact lock
-  · unfold Ratboy.Cpu.call_cond; split
-    · exact lock
-    · exact call _
-  · unfold Ratboy.Cpu.row5; split
-    · exact push_rr
-    · split
-      · exact call _
-      · exact lock
-  · exact alu_imm
-  · exact rst
-
-theorem ns_int_begin (c : Cpu) : NS (Ratboy.Cpu.int_begin c) := by intro e; cases e
-
-theorem ns_exec (again : Cpu → Cpu) (c : Cpu) (d : UInt8) (irq : Irq) (hop : c.opcode ≠ 0x10) (h : NS c)
-    (hagain : ∀ x : Cpu, (NS x) → NS (again x)) : NS (Ratboy.Cpu.exec_with again c d irq) := by
-  unfold Ratboy.Cpu.exec_with
-  split
-  · exact ns_low c d irq hop h
-  · unfold Ratboy.Cpu.exec_load
-    dsimp only
-    split
-    · unfold Ratboy.Cpu.halt Ratboy.Cpu.halt_hw
-      split
-      · ns h
-      split
-      · exact h
-      split
-      · intro e; cases e
-      split
-      · exact ns_int_begin _
-      · exact hagain _ h
-    · ns h
-  · unfold Ratboy.Cpu.exec_arith; ns h
-  · exact ns_ctl c d h
-
-/-- A fetch starts an instruction at step 0, where nothing stops the CPU. -/
-theorem ns_start (again : Cpu → Cpu) (c : Cpu) (d : UInt8) (irq : Irq) (h0 : c.step = 0) (h : NS c)
-    (hagain : ∀ x : Cpu, (NS x) → NS (again x)) : NS (Ratboy.Cpu.exec_with again c d irq) := by
-  by_cases hop : c.opcode = 0x10
-  · unfold Ratboy.Cpu.exec_with Ratboy.Cpu.exec_low Ratboy.Cpu.row0_low Ratboy.Cpu.stop
-    rw [hop]
-    show NS (if (c.step == 0) = true then Ratboy.Cpu.idle c else _)
-    rw [if_pos (by rw [h0]; rfl)]
-    exact h
-  · exact ns_exec again c d irq hop h hagain
-
-theorem ns_fetch (again : Cpu → Cpu) (c : Cpu) (d : UInt8) (irq : Irq)
-    (hagain : ∀ x : Cpu, (NS x) → NS (again x)) : NS (Ratboy.Cpu.fetch_with again c d irq) := by
-  unfold Ratboy.Cpu.fetch_with
-  split
-  · exact ns_int_begin _
-  · exact ns_start again _ d irq rfl (by intro e; cases e) hagain
-
-/-- Every CPU step but STOP keeps the CPU out of STOP mode; in a fetch whatever the old opcode. -/
-theorem clock_ns (c : Cpu) (d : UInt8) (irq : Irq) (hop : c.phase ≠ .fetch → c.phase ≠ .interrupt → c.opcode ≠ 0x10)
-    (h : NS c) : NS (Ratboy.Cpu.clock c d irq) := by
-  have inner : ∀ x : Cpu, (NS x) → NS (Ratboy.Cpu.fetch_inner x d irq) :=
-    fun x _ => ns_fetch _ x d irq (fun _ hx => hx)
-  unfold Ratboy.Cpu.clock
-  split
-  · exact ns_fetch _ c d irq inner
-  · rename_i e
-    exact ns_exec _ c d irq (hop (by rw [e]; intro x; cases x) (by rw [e]; intro x; cases x)) h inner
-  · unfold Ratboy.Cpu.int_step Ratboy.Cpu.acknowledge; ns h
-  · unfold Ratboy.Cpu.halted_done; ns h
-  · exact h
-  · exact h
-
-end Stops
+/-! ## The CPU: only STOP stops it (`CpuStops.lean`), only a dispatch's end acknowledges -/
 
 section Acks
 open Ratboy.Cpu (Cpu Irq)
-
-theorem ak_set_rr (c : Cpu) (n : UInt8) (v : UInt16) : (Ratboy.Cpu.set_rr c n v).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.set_rr; split <;> rfl
-theorem ak_set_r (c : Cpu) (n v : UInt8) : (Ratboy.Cpu.set_r c n v).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.set_r; split <;> rfl
-theorem ak_arith (c : Cpu) (o v : UInt8) : (Ratboy.Cpu.arith c o v).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.arith; split <;> rfl
-theorem ak_shift (c : Cpu) (o v : UInt8) : (Ratboy.Cpu.shift c o v).1.irq_ack = c.irq_ack := rfl
-theorem ak_step_value (c : Cpu) (v : UInt8) (d : Bool) : (Ratboy.Cpu.step_value c v d).1.irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.step_value; split <;> rfl
-theorem ak_apply_cb (c : Cpu) (v : UInt8) : (Ratboy.Cpu.apply_cb c v).1.irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.apply_cb; dsimp only; split <;> rfl
-
-local macro "ak" : tactic =>
-  `(tactic| (repeat' (first | split | dsimp only))
-    <;> (try simp only [Ratboy.Cpu.finish, Ratboy.Cpu.idle, Ratboy.Cpu.read, Ratboy.Cpu.write,
-          Ratboy.Cpu.read_imm, Ratboy.Cpu.pop, Ratboy.Cpu.push, Ratboy.Cpu.lock, ak_set_r, ak_set_rr,
-          ak_arith, ak_shift, ak_step_value, ak_apply_cb])
-    <;> first | rfl | skip)
-
-theorem ak_cb (c : Cpu) (d : UInt8) : (Ratboy.Cpu.exec_cb c d).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.exec_cb; ak
-theorem ak_load_rr (c : Cpu) (d : UInt8) : (Ratboy.Cpu.load_rr c d).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.load_rr; ak
-theorem ak_add_hl (c : Cpu) : (Ratboy.Cpu.add_hl c).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.add_hl Ratboy.Cpu.add_hl_alu; ak
-theorem ak_load_indirect (c : Cpu) (d : UInt8) : (Ratboy.Cpu.load_indirect c d).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.load_indirect; ak
-theorem ak_inc_rr (c : Cpu) : (Ratboy.Cpu.inc_rr c).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.inc_rr; ak
-theorem ak_inc_dec (c : Cpu) (d : UInt8) (b : Bool) : (Ratboy.Cpu.inc_dec c d b).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.inc_dec; ak
-theorem ak_load_imm (c : Cpu) (d : UInt8) : (Ratboy.Cpu.load_imm c d).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.load_imm; ak
-theorem ak_accumulator (c : Cpu) : (Ratboy.Cpu.accumulator c).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.accumulator Ratboy.Cpu.daa; ak
-theorem ak_store_sp (c : Cpu) (d : UInt8) : (Ratboy.Cpu.store_sp c d).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.store_sp; ak
-theorem ak_jr (c : Cpu) (d : UInt8) : (Ratboy.Cpu.jr c d).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.jr; ak
-theorem ak_stop (c : Cpu) (irq : Irq) : (Ratboy.Cpu.stop c irq).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.stop Ratboy.Cpu.wait; ak
-
-theorem ak_low (c : Cpu) (d : UInt8) (irq : Irq) : (Ratboy.Cpu.exec_low c d irq).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.exec_low
-  dsimp only
-  split
-  · unfold Ratboy.Cpu.row0_low
-    split
-    · rfl
-    · exact ak_store_sp c d
-    · exact ak_stop c irq
-    · exact ak_jr c d
-  · split
-    · exact ak_load_rr c d
-    · exact ak_add_hl c
-  · exact ak_load_indirect c d
-  · exact ak_inc_rr c
-  · exact ak_inc_dec c d _
-  · exact ak_inc_dec c d _
-  · exact ak_load_imm c d
-  · exact ak_accumulator c
-
-theorem ak_ctl (c : Cpu) (d : UInt8) : (Ratboy.Cpu.exec_ctl c d).irq_ack = c.irq_ack := by
-  have ret_cond : (Ratboy.Cpu.ret_cond c d).irq_ack = c.irq_ack := by unfold Ratboy.Cpu.ret_cond; ak
-  have high_imm : ∀ b, (Ratboy.Cpu.high_imm c d b).irq_ack = c.irq_ack := by
-    intro b; unfold Ratboy.Cpu.high_imm; ak
-  have add_sp : (Ratboy.Cpu.add_sp c d).irq_ack = c.irq_ack := by
-    unfold Ratboy.Cpu.add_sp Ratboy.Cpu.sp_offset; ak
-  have load_hl_sp : (Ratboy.Cpu.load_hl_sp c d).irq_ack = c.irq_ack := by
-    unfold Ratboy.Cpu.load_hl_sp Ratboy.Cpu.sp_offset; ak
-  have ret : ∀ b, (Ratboy.Cpu.ret c d b).irq_ack = c.irq_ack := by
-    intro b; unfold Ratboy.Cpu.ret; ak
-  have pop_rr : (Ratboy.Cpu.pop_rr c d).irq_ack = c.irq_ack := by unfold Ratboy.Cpu.pop_rr; ak
-  have high_c : ∀ b, (Ratboy.Cpu.high_c c d b).irq_ack = c.irq_ack := by
-    intro b; unfold Ratboy.Cpu.high_c; ak
-  have absolute : ∀ b, (Ratboy.Cpu.absolute c d b).irq_ack = c.irq_ack := by
-    intro b; unfold Ratboy.Cpu.absolute; ak
-  have jump : ∀ b, (Ratboy.Cpu.jump c d b).irq_ack = c.irq_ack := by
-    intro b; unfold Ratboy.Cpu.jump; ak
-  have lock : (Ratboy.Cpu.lock c).irq_ack = c.irq_ack := rfl
-  have call : ∀ b, (Ratboy.Cpu.call c d b).irq_ack = c.irq_ack := by
-    intro b; unfold Ratboy.Cpu.call; ak
-  have push_rr : (Ratboy.Cpu.push_rr c).irq_ack = c.irq_ack := by unfold Ratboy.Cpu.push_rr; ak
-  have alu_imm : (Ratboy.Cpu.alu_imm c d).irq_ack = c.irq_ack := by unfold Ratboy.Cpu.alu_imm; ak
-  have rst : (Ratboy.Cpu.rst c).irq_ack = c.irq_ack := by unfold Ratboy.Cpu.rst; ak
-  unfold Ratboy.Cpu.exec_ctl
-  split
-  · unfold Ratboy.Cpu.row0; split
-    · exact high_imm _
-    · exact high_imm _
-    · exact add_sp
-    · exact load_hl_sp
-    · exact ret_cond
-  · unfold Ratboy.Cpu.row1; split
-    · exact ret _
-    · exact ret _
-    · rfl
-    · split <;> rfl
-    · exact pop_rr
-  · unfold Ratboy.Cpu.row2; split
-    · exact high_c _
-    · exact high_c _
-    · exact absolute _
-    · exact absolute _
-    · exact jump _
-  · unfold Ratboy.Cpu.row3; split
-    · exact jump _
-    · exact ak_cb c d
-    · rfl
-    · rfl
-    · exact lock
-  · unfold Ratboy.Cpu.call_cond; split
-    · exact lock
-    · exact call _
-  · unfold Ratboy.Cpu.row5; split
-    · exact push_rr
-    · split
-      · exact call _
-      · exact lock
-  · exact alu_imm
-  · exact rst
-
-theorem ak_int_begin (c : Cpu) : (Ratboy.Cpu.int_begin c).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.int_begin; dsimp only; split <;> rfl
-
-theorem ak_exec (again : Cpu → Cpu) (c : Cpu) (d : UInt8) (irq : Irq)
-    (hagain : ∀ x : Cpu, (again x).irq_ack = x.irq_ack) :
-    (Ratboy.Cpu.exec_with again c d irq).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.exec_with
-  split
-  · exact ak_low c d irq
-  · unfold Ratboy.Cpu.exec_load
-    dsimp only
-    split
-    · unfold Ratboy.Cpu.halt Ratboy.Cpu.halt_hw
-      split
-      · ak
-      split
-      · rfl
-      split
-      · rfl
-      split
-      · exact ak_int_begin _
-      · exact hagain _
-    · ak
-  · unfold Ratboy.Cpu.exec_arith; ak
-  · exact ak_ctl c d
-
-theorem ak_start_instr (c : Cpu) (d : UInt8) : (Ratboy.Cpu.start_instr c d).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.start_instr; ak
-
-theorem ak_fetch (again : Cpu → Cpu) (c : Cpu) (d : UInt8) (irq : Irq)
-    (hagain : ∀ x : Cpu, (again x).irq_ack = x.irq_ack) :
-    (Ratboy.Cpu.fetch_with again c d irq).irq_ack = c.irq_ack := by
-  unfold Ratboy.Cpu.fetch_with
-  split
-  · exact ak_int_begin _
-  · rw [ak_exec again _ d irq hagain, ak_start_instr]
 
 /-- **Only the end of an interrupt dispatch acknowledges.** -/
 theorem clock_ak (c : Cpu) (d : UInt8) (irq : Irq)
     (hint : c.phase = .interrupt → c.step.toNat ≠ 0 ∧ c.step.toNat < 4) :
     (Ratboy.Cpu.clock c d irq).irq_ack = c.irq_ack := by
   have inner : ∀ x : Cpu, (Ratboy.Cpu.fetch_inner x d irq).irq_ack = x.irq_ack :=
-    fun x => ak_fetch _ x d irq (fun _ => rfl)
+    fun x => Ratboy.Cpu.fetch_with_ack _ (fun _ => rfl) x d irq
   unfold Ratboy.Cpu.clock
   split
-  · exact ak_fetch _ c d irq inner
-  · exact ak_exec _ c d irq inner
+  · exact Ratboy.Cpu.fetch_with_ack _ inner c d irq
+  · exact Ratboy.Cpu.exec_with_ack _ inner c d irq
   · rename_i e
     obtain ⟨h0, h4⟩ := hint e
     unfold Ratboy.Cpu.int_step
@@ -643,45 +298,36 @@ def acc (q : Loop.Quick) (gb : Gb P A) : Option (UInt8 × Loop.Quick × Gb P A) 
 
 /-- The counters and `complete` of `quick_cycle`, on the console after the access. -/
 def done (gb g1 : Gb P A) (d : UInt8) (m : UInt64) : Gb P A :=
-  let g := complete { g1 with counters := { g1.counters with
-    cycles := g1.counters.cycles + 1,
-    instructions := if gb.cpu.phase == .fetch then g1.counters.instructions + 1
-      else g1.counters.instructions } } d
-  { g with counters := { g.counters with ticks := g.counters.ticks + m } }
-
-/-- What `quick_cycle`'s refusal tests. -/
-def refuse (gb : Gb P A) : Bool :=
-  (if gb.cpu.phase == .interrupt then decide (gb.cpu.step ≥ 4)
-    else !(gb.cpu.phase == .fetch) && gb.cpu.opcode == 0x10) ||
-  (match gb.cpu.idu_addr with
-   | some a => !gb.config.is_cgb && decide (a ≥ 0xFE00) && decide (a ≤ 0xFEFF)
-   | none => false)
+  quick_done g1 (gb.cpu.phase == .fetch) d m
 
 theorem quick_cycle_eq (q : Loop.Quick) (gb : Gb P A) (m : UInt64) :
-    quick_cycle_opt q gb m = if refuse gb = true then none
+    quick_cycle_opt q gb m = if quick_refused gb = true then none
       else (acc q gb).map (fun r => (r.2.1, done gb r.2.2 r.1 m)) := by
-  unfold quick_cycle_opt acc refuse done
-  dsimp only
-  refine ite_congr rfl (fun _ => rfl) (fun _ => ?_)
-  cases gb.cpu.next with
-  | read a =>
-    dsimp only
-    cases quick_read q gb a with
-    | none => rfl
-    | some r =>
-      obtain ⟨d, q1, g1⟩ := r
+  unfold quick_cycle_opt quick_cycle acc done
+  cases quick_refused gb
+  · simp only [Bool.false_eq_true, if_false]
+    cases gb.cpu.next with
+    | idle => rfl
+    | read a =>
       dsimp only
-      cases (gb.cpu.phase == .fetch && d == 0x10) <;> rfl
-  | write a v =>
-    dsimp only
-    cases quick_write q gb a v <;> rfl
-  | idle => rfl
+      rw [quick_read_eq]
+      rcases quick_read_t q gb a with ⟨r, q', gb'⟩
+      cases r with
+      | none => rfl
+      | some d =>
+        dsimp only [as_read, Option.map]
+        cases (gb.cpu.phase == .fetch && d == 0x10) <;> rfl
+    | write a v =>
+      dsimp only
+      unfold quick_write_t
+      cases quick_write q gb a v <;> rfl
+  · rfl
 
 theorem quick_cycle_some {q q' : Loop.Quick} {gb g' : Gb P A} {m : UInt64}
     (h : quick_cycle_opt q gb m = some (q', g')) :
-    refuse gb = false ∧ ∃ d g1, acc q gb = some (d, q', g1) ∧ g' = done gb g1 d m := by
+    quick_refused gb = false ∧ ∃ d g1, acc q gb = some (d, q', g1) ∧ g' = done gb g1 d m := by
   rw [quick_cycle_eq] at h
-  cases hr : refuse gb
+  cases hr : quick_refused gb
   rotate_left
   · rw [hr, if_pos rfl] at h; cases h
   rw [hr, if_neg Bool.false_ne_true] at h
@@ -702,8 +348,8 @@ structure CpuOk (gb : Gb P A) : Prop where
   stp : gb.cpu.phase ≠ .fetch → gb.cpu.phase ≠ .interrupt → gb.cpu.opcode ≠ 0x10
   oam : gb.config.model = .Dmg → ∀ x, gb.cpu.idu_addr = some x → (x.toNat < 0xFE00 ∨ 0xFEFF < x.toNat)
 
-theorem cpu_ok {gb : Gb P A} (h : refuse gb = false) : CpuOk gb := by
-  unfold refuse at h
+theorem cpu_ok {gb : Gb P A} (h : quick_refused gb = false) : CpuOk gb := by
+  unfold quick_refused at h
   rw [Bool.or_eq_false_iff] at h
   obtain ⟨h1, h2⟩ := h
   refine ⟨?_, ?_, ?_⟩
@@ -751,7 +397,8 @@ theorem done_read {gb g1 : Gb P A} (d : UInt8) (k : Cart.Cart) (e : g1 = Sc k gb
     (hreq : gb.hdma.request = .None) (hoff : DmaPpu.hdma_enabled gb.ppu = false) :
     done gb g1 d (Lib.m_ticks gb) = ticked (after g1 d) := by
   subst e
-  unfold done
+  unfold done quick_done
+  dsimp only
   rw [complete_form _ d (by exact hreq) (by exact hoff), m_ticks_eq]
   rfl
 
@@ -766,7 +413,7 @@ theorem done_write {gb g1 : Gb P A} (d : UInt8) (hcpu : g1.cpu = gb.cpu) (hie : 
   have x : ∀ g : Gb P A, g.cpu = gb.cpu → (g.cpu.phase == .exec && g.cpu.opcode == 0x76 && g.cpu.step == 1) = false := by
     intro g e; rw [e]; exact hk
   have y := fun (G : Gb P A) (e : G.cpu = gb.cpu) => complete_nocheck G d (x G e)
-  dsimp only [done]
+  dsimp only [done, quick_done]
   rw [y, m_ticks_eq]
   rotate_left
   · exact hcpu
@@ -1147,7 +794,7 @@ theorem qcycle_m (chunk : Bool) {Good Idle : Gb P A → Prop} {Caught : P → Pr
         h.en h.rq gb.cart (h.idle _)
       rw [he, ← e1]
       refine ⟨u, w, ?_⟩
-      exact map_of h.map rfl (fun _ => rfl) rfl rfl (size_set _ _ _)
+      exact map_of h.map rfl (fun _ => rfl) rfl rfl (Ratboy.Mem.size_set! _ _ _)
     split at hqw
     · rename_i c3
       simp only [Bool.and_eq_true, decide_eq_true_eq, ge_iff_le, UInt16.le_iff_toNat_le,
@@ -1352,7 +999,8 @@ theorem qcycle_shape {Good Idle : Gb P A → Prop} {Caught : P → Prop} (io : I
   have k := acc_kept ha
   have off1 := k.off hoff io.hdma_put
   refine ⟨d, ?_⟩
-  unfold done at he
+  unfold done quick_done at he
+  dsimp only at he
   generalize hG : ({ g1 with counters := { g1.counters with
       cycles := g1.counters.cycles + 1,
       instructions := if gb.cpu.phase == .fetch then g1.counters.instructions + 1

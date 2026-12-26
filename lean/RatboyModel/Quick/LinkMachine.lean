@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Spec.QuickMachine
 import RatboyModel.Quick.LinkLib
 import RatboyModel.Machine.LinkDmaOps
@@ -79,7 +80,7 @@ theorem complete_link (gb : Gb P A) (data : UInt8) :
       = ((Ratboy.Cpu.clock g1.cpu data { pending := g1.ie &&& g1.iflag &&& 0x1F }).phase == .halted) :=
     (Ratboy.Cpu.halted_link _).symm
   have s : Nat.beq g1.hdma.halt_snapshot.toNat 2 = (g1.hdma.halt_snapshot == 2) :=
-    Ratboy.Gb.Hdma.beq8_nat _ 2
+    Ratboy.nbeq8 _ 2
   dsimp only [QuickMachine.kept_byte]
   show _ = (match (c && Step.is_halted (Ratboy.Cpu.abs (Ratboy.Cpu.clock g1.cpu data { pending := g1.ie &&& g1.iflag &&& 0x1F })).phase &&
       Nat.beq g1.hdma.halt_snapshot.toNat 2) with | true => _ | false => _)
@@ -158,7 +159,7 @@ theorem access_link (gb : Gb P A) (fetch : Bool) :
     · simp only [Bool.false_eq_true, if_false]
       rw [← off a c, byte_at_link]
       have v : Nat.beq (gb.hram.get! (a - 0xFF80).toNat).toNat 16
-          = (gb.hram.get! (a - 0xFF80).toNat == 0x10) := Ratboy.Gb.Hdma.beq8_nat _ 0x10
+          = (gb.hram.get! (a - 0xFF80).toNat == 0x10) := Ratboy.nbeq8 _ 0x10
       dsimp only [QuickMachine.read_byte]
       rw [v]
       cases (fetch && gb.hram.get! (a - 0xFF80).toNat == 0x10) <;> rfl
@@ -198,7 +199,7 @@ theorem dma_cycle_link (gb : Gb P A) :
           || gb.stall != 0 || Lib.LibPpu.render gb.ppu) := by
     have a : (gb.dma.start_pos != 0) = !(Nat.beq gb.dma.start_pos.toNat 0) := by
       show (!(gb.dma.start_pos == 0)) = _
-      rw [← Ratboy.Gb.Hdma.beq8_nat]; rfl
+      rw [← Ratboy.nbeq8]; rfl
     have b : decide (gb.dma.pos ≥ 159) = Nat.ble 159 gb.dma.pos.toNat := by
       rw [ble_dec]; exact decide_eq_decide.mpr UInt8.le_iff_toNat_le
     have c : (gb.dma.src == .Sram) = QuickMachine.is_sram (Dma.absSrc gb.dma.src) := by
@@ -217,9 +218,9 @@ theorem dma_cycle_link (gb : Gb P A) :
         = !(Nat.beq (QuickLibStep.pending gb.ie.toNat gb.iflag.toNat) 0) := by
       rw [← pending_link]
       show (!(_ == (0 : UInt8))) = _
-      rw [← Ratboy.Gb.Hdma.beq8_nat]; rfl
+      rw [← Ratboy.nbeq8]; rfl
     have o : (gb.cpu.opcode == 0x10) = Nat.beq gb.cpu.opcode.toNat 16 :=
-      (Ratboy.Gb.Hdma.beq8_nat _ 0x10).symm
+      (Ratboy.nbeq8 _ 0x10).symm
     show (QuickMachine.fetch_phase (absG gb) && gb.cpu.ime
           && !(Nat.beq (QuickLibStep.pending gb.ie.toNat gb.iflag.toNat) 0)
         || !(QuickMachine.fetch_phase (absG gb)) && Nat.beq gb.cpu.opcode.toNat 16) = _
@@ -313,252 +314,8 @@ theorem dma_cycle_link (gb : Gb P A) :
     · rfl
   · rfl
 
-/-! ## `quick_cycle`, with what lib.rt leaves behind when it refuses
-
-`Loop.quick_cycle` answers `none` on refusal and drops the IF cache it may have filled and the
-cartridge crystal it may have moved; lib.rt keeps both. `quickCycle` is lib.rt: it is
-`Loop.quick_cycle` when it runs (`quickCycle_loop`), and the specification always
-(`quick_cycle_link`). -/
-
-section Model
-
-variable {B : Type} [ApuPort B]
-
-/-- lib.rt `quick_read`. -/
-def quickRead (q : Loop.Quick) (gb : Gb P B) (a : UInt16) : Option UInt8 × Loop.Quick × Gb P B :=
-  if a < 0x8000 then
-    if q.boot then (some (read_other gb a), q, gb)
-    else
-      let base := if a < 0x4000 then q.rom_lo else q.rom_hi
-      (some (gb.cart.rom.get! (base + (a &&& 0x3FFF).toNat)), q, gb)
-  else if decide (a ≥ 0xC000) && decide (a < 0xFE00) then
-    (some (gb.wram.get! (Loop.wram_at q a)), q, gb)
-  else if decide (a ≥ 0xFF80) && decide (a < 0xFFFF) then
-    (some (gb.hram.get! (a - 0xFF80).toNat), q, gb)
-  else if a == 0xFFFF then (some gb.ie, q, gb)
-  else if decide (a ≥ 0xA000) && decide (a < 0xC000) then
-    let (lag, gb) := Behind.cart_sync q.lag gb
-    (some (gb.cart.read a), { q with lag := lag }, gb)
-  else if a == 0xFF0F then
-    let q' := if !q.if_valid then
-      { q with if_until := Behind.next_event_for gb q.lag 0x1F, if_valid := true } else q
-    (if decide (gb.counters.ticks < q'.if_until) then some (0xE0 ||| gb.iflag) else none, q', gb)
-  else if a == 0xFF44 then
-    let cc := DmaPpu.cc gb.ppu + (if Behind.QuickPpu.ds gb.ppu then 2 else 1) *
-      UInt64.ofNat (Behind.hits gb.tick_phase.toNat (gb.counters.ticks - q.lag.synced).toNat 2)
-    (if Behind.QuickPpu.lcdc gb.ppu &&& 0x80 == 0 then some 0
-      else if cc ≥ Lib.LibPpu.ly_time gb.ppu then none
-      else some (Lib.LibPpu.ly_value gb.ppu cc), q, gb)
-  else (none, q, gb)
-
-/-- `Loop.vram_until`, over the PPU alone. -/
-def vramUntil (q : Loop.Quick) (gb : Gb P B) : UInt64 :=
-  let p := gb.ppu
-  if Lib.LibPpu.render p then 0
-  else if Behind.QuickPpu.lcdc p &&& 0x80 == 0 then 0xFFFFFFFFFFFFFFFF
-  else
-    let h := if Lib.LibPpu.ly_time p ≤ Lib.LibPpu.wake p then Lib.LibPpu.ly_time p
-      else Lib.LibPpu.wake p
-    if (Lib.LibPpu.ly p).toUInt64 < Loop.VRES || h ≤ DmaPpu.cc p then 0
-    else
-      let step : UInt64 := if Behind.QuickPpu.ds p then 2 else 1
-      Behind.dot_tick q.lag.synced gb.tick_phase.toNat ((h - DmaPpu.cc p + step - 1) / step)
-
-/-- lib.rt `quick_write`. -/
-def quickWrite (q : Loop.Quick) (gb : Gb P B) (a : UInt16) (v : UInt8) :
-    Bool × Loop.Quick × Gb P B :=
-  if decide (a ≥ 0xC000) && decide (a < 0xFE00) then
-    (true, q, { gb with wram := gb.wram.set! (Loop.wram_at q a) v })
-  else if decide (a ≥ 0xFF80) && decide (a < 0xFFFF) then
-    (true, q, { gb with hram := gb.hram.set! (a - 0xFF80).toNat v })
-  else if decide (a ≥ 0x8000) && decide (a < 0xA000) &&
-      decide (gb.counters.ticks < vramUntil q gb) then
-    (true, q, { gb with ppu := PpuPort.set_vram gb.ppu ((PpuPort.vram gb.ppu).set! (Lib.LibPpu.vram_index gb.ppu a) v) })
-  else if a < 0x8000 || (decide (a ≥ 0xA000) && decide (a < 0xC000)) then
-    let (lag, gb) := Behind.cart_sync q.lag gb
-    let gb := { gb with cart := gb.cart.write a v }
-    let q := { q with lag := lag }
-    (true, if a < 0x8000 then
-      { q with boot := gb.boot_mapped, rom_lo := gb.cart.rom_offset 0x0000,
-               rom_hi := gb.cart.rom_offset 0x4000, wram_hi := wram_index gb 0xD000 }
-      else q, gb)
-  else (false, q, gb)
-
-/-- The refusals before the access. -/
-def quickRefused (gb : Gb P B) : Bool :=
-  (if gb.cpu.phase == .interrupt then decide (gb.cpu.step ≥ 4)
-    else !(gb.cpu.phase == .fetch) && gb.cpu.opcode == 0x10) ||
-  (match gb.cpu.idu_addr with
-   | some a => !gb.config.is_cgb && decide (a ≥ 0xFE00) && decide (a ≤ 0xFEFF)
-   | none => false)
-
-/-- The M-cycle once the access gave `d`. -/
-def quickDone (gb : Gb P B) (fetch : Bool) (d : UInt8) (m : UInt64) : Gb P B :=
-  let c := gb.counters
-  let ins := if fetch then c.instructions + 1 else c.instructions
-  let g := Lib.complete { gb with counters := { c with cycles := c.cycles + 1, instructions := ins } } d
-  { g with counters := { g.counters with ticks := g.counters.ticks + m } }
-
-/-- lib.rt `quick_cycle`. -/
-def quickCycle (q : Loop.Quick) (gb : Gb P B) (m : UInt64) : Bool × Loop.Quick × Gb P B :=
-  if quickRefused gb then (false, q, gb)
-  else
-    match gb.cpu.next with
-    | .read a =>
-      match quickRead q gb a with
-      | (some d, q', gb') =>
-        if gb.cpu.phase == .fetch && d == 0x10 then (false, q', gb')
-        else (true, q', quickDone gb' (gb.cpu.phase == .fetch) d m)
-      | (none, q', gb') => (false, q', gb')
-    | .write a v =>
-      match quickWrite q gb a v with
-      | (true, q', gb') => (true, q', quickDone gb' (gb.cpu.phase == .fetch) 0xFF m)
-      | (false, q', gb') => (false, q', gb')
-    | .idle => (true, q, quickDone gb (gb.cpu.phase == .fetch) 0xFF m)
-
-end Model
-
-section Agree
-
-variable {B : Type} [Behind.QuickApu B]
-
-def asRead (r : Option UInt8 × Loop.Quick × Gb P B) : Option (UInt8 × Loop.Quick × Gb P B) :=
-  r.1.map (fun d => (d, r.2))
-
-theorem quickRead_loop (q : Loop.Quick) (gb : Gb P B) (a : UInt16) :
-    Loop.quick_read q gb a = asRead (quickRead q gb a) := by
-  unfold Loop.quick_read quickRead
-  by_cases h1 : a < 0x8000
-  · rw [if_pos h1, if_pos h1]
-    cases q.boot <;> rfl
-  rw [if_neg h1, if_neg h1]
-  by_cases h2 : (decide (a ≥ 0xC000) && decide (a < 0xFE00)) = true
-  · rw [if_pos h2, if_pos h2]; rfl
-  rw [if_neg h2, if_neg h2]
-  by_cases h3 : (decide (a ≥ 0xFF80) && decide (a < 0xFFFF)) = true
-  · rw [if_pos h3, if_pos h3]; rfl
-  rw [if_neg h3, if_neg h3]
-  by_cases h4 : (a == 0xFFFF) = true
-  · rw [if_pos h4, if_pos h4]; rfl
-  rw [if_neg h4, if_neg h4]
-  by_cases h5 : (decide (a ≥ 0xA000) && decide (a < 0xC000)) = true
-  · rw [if_pos h5, if_pos h5]; rfl
-  rw [if_neg h5, if_neg h5]
-  by_cases h6 : (a == 0xFF0F) = true
-  · rw [if_pos h6, if_pos h6]
-    show (match Loop.if_exact q gb with
-        | (ok, q) => if ok = true then some (0xE0 ||| gb.iflag, q, gb) else none) = _
-    unfold Loop.if_exact
-    generalize (if (!q.if_valid) = true then
-      { q with if_until := Behind.next_event_for gb q.lag 0x1F, if_valid := true } else q) = q'
-    show (if decide (gb.counters.ticks < q'.if_until) = true then some (0xE0 ||| gb.iflag, q', gb)
-        else none)
-      = asRead (if decide (gb.counters.ticks < q'.if_until) = true then some (0xE0 ||| gb.iflag)
-          else none, q', gb)
-    cases decide (gb.counters.ticks < q'.if_until) <;> rfl
-  rw [if_neg h6, if_neg h6]
-  by_cases h7 : (a == 0xFF44) = true
-  · rw [if_pos h7, if_pos h7]
-    show (match Loop.ly_now q gb with
-        | some v => some (v, q, gb)
-        | none => none) = asRead (Loop.ly_now q gb, q, gb)
-    cases Loop.ly_now q gb <;> rfl
-  rw [if_neg h7, if_neg h7]; rfl
-
-theorem quickWrite_loop (q : Loop.Quick) (gb : Gb P B) (a : UInt16) (v : UInt8) :
-    Loop.quick_write q gb a v
-      = if (quickWrite q gb a v).1 then some (quickWrite q gb a v).2 else none := by
-  have vu : vramUntil q gb = Loop.vram_until q gb := rfl
-  unfold Loop.quick_write quickWrite
-  rw [vu]
-  split
-  · rfl
-  split
-  · rfl
-  split
-  · rfl
-  split <;> rfl
-
-theorem quickRead_t (q : Loop.Quick) (gb : Gb P B) (a : UInt16) :
-    quickRead q gb a = Loop.quick_read_t q gb a := by
-  unfold quickRead Loop.quick_read_t
-  rfl
-
-theorem quickWrite_t (q : Loop.Quick) (gb : Gb P B) (a : UInt16) (v : UInt8) :
-    quickWrite q gb a v = Loop.quick_write_t q gb a v := by
-  have vu : vramUntil q gb = Loop.vram_until q gb := rfl
-  unfold Loop.quick_write_t Loop.quick_write quickWrite
-  rw [vu]
-  by_cases h1 : (decide (a ≥ 0xC000) && decide (a < 0xFE00)) = true
-  · rw [if_pos h1, if_pos h1]
-  rw [if_neg h1, if_neg h1]
-  by_cases h2 : (decide (a ≥ 0xFF80) && decide (a < 0xFFFF)) = true
-  · rw [if_pos h2, if_pos h2]
-  rw [if_neg h2, if_neg h2]
-  by_cases h3 : (decide (a ≥ 0x8000) && decide (a < 0xA000) &&
-      decide (gb.counters.ticks < Loop.vram_until q gb)) = true
-  · rw [if_pos h3, if_pos h3]
-  rw [if_neg h3, if_neg h3]
-  by_cases h4 : (a < 0x8000 || (decide (a ≥ 0xA000) && decide (a < 0xC000))) = true
-  · rw [if_pos h4, if_pos h4]
-    generalize Behind.cart_sync q.lag gb = r
-    obtain ⟨l, g⟩ := r
-    rfl
-  rw [if_neg h4, if_neg h4]
-
-/-- `quickCycle` is the loop's `quick_cycle` (`Quick/Loop.lean`). -/
-theorem quickCycle_eq (q : Loop.Quick) (gb : Gb P B) (m : UInt64) :
-    quickCycle q gb m = Loop.quick_cycle q gb m := by
-  unfold quickCycle Loop.quick_cycle
-  have r : quickRefused gb = Loop.quick_refused gb := rfl
-  have d : ∀ (g : Gb P B) (f : Bool) (x : UInt8), quickDone g f x m = Loop.quick_done g f x m :=
-    fun _ _ _ => rfl
-  simp only [r, d, quickRead_t, quickWrite_t]
-  cases Loop.quick_refused gb
-  · simp only [Bool.false_eq_true, if_false]
-    cases gb.cpu.next with
-    | idle => rfl
-    | read a =>
-      dsimp only
-      rcases Loop.quick_read_t q gb a with ⟨r, q', g'⟩
-      cases r with
-      | none => rfl
-      | some x => rfl
-    | write a v =>
-      dsimp only
-      rcases Loop.quick_write_t q gb a v with ⟨ok, q', g'⟩
-      cases ok <;> rfl
-  · rfl
-
-theorem quickCycle_loop (q : Loop.Quick) (gb : Gb P B) (m : UInt64) :
-    Loop.quick_cycle_opt q gb m
-      = if (quickCycle q gb m).1 then some (quickCycle q gb m).2 else none := by
-  unfold Loop.quick_cycle_opt quickCycle
-  show (if quickRefused gb then none else _) = _
-  cases quickRefused gb
-  · simp only [Bool.false_eq_true, if_false]
-    cases hn : gb.cpu.next with
-    | idle => rfl
-    | read a =>
-      dsimp only
-      rw [quickRead_loop]
-      rcases quickRead q gb a with ⟨r, q', gb'⟩
-      cases r with
-      | none => rfl
-      | some d =>
-        dsimp only [asRead, Option.map]
-        cases (gb.cpu.phase == .fetch && d == 0x10) <;>
-          simp only [Bool.false_eq_true, if_true, if_false] <;> rfl
-    | write a v =>
-      dsimp only
-      rw [quickWrite_loop]
-      rcases quickWrite q gb a v with ⟨ok, q', gb'⟩
-      cases ok <;> simp only [Option.map, Bool.false_eq_true, if_true, if_false] <;> rfl
-  · rfl
-
-end Agree
-
-/-! ### The specification is `quickCycle` -/
+/-! ## `quick_cycle`: the specification is `Loop.quick_cycle`, with what lib.rt leaves behind when
+it refuses (the IF cache it may have filled, the cartridge crystal it may have moved) -/
 
 section Spec
 
@@ -603,32 +360,22 @@ theorem cart_synced (q : Loop.Quick) (gb : Gb P A) :
   · rw [h.2]
     rfl
 
-theorem lt16 (a b : UInt16) : decide (a < b) = Nat.blt a.toNat b.toNat := by
-  rw [blt_dec]; exact decide_eq_decide.mpr UInt16.lt_iff_toNat_lt
-
 theorem le16 (a b : UInt16) : decide (a ≥ b) = Nat.ble b.toNat a.toNat := by
   rw [ble_dec]; exact decide_eq_decide.mpr UInt16.le_iff_toNat_le
 
-theorem eq16 (a b : UInt16) : (a == b) = Nat.beq a.toNat b.toNat := by
-  rw [beq_dec]
-  by_cases h : a = b
-  · subst h; rw [decide_eq_true rfl]; exact beq_iff_eq.mpr rfl
-  · have n : a.toNat ≠ b.toNat := fun c => h (UInt16.toNat_inj.mp c)
-    rw [beq_false_of_ne h, decide_eq_false n]
-
 theorem read_link (q : Loop.Quick) (gb : Gb P A) (a : UInt16) (fits : Fits q gb) :
     QuickMachine.quick_read view (apuOf A) (absQ q) (absG gb) a.toNat
-      = gotOf (quickRead q gb a) := by
+      = gotOf (Loop.quick_read_t q gb a) := by
   have c0 : Nat.blt a.toNat 32768 = decide (a < 0x8000) := (lt16 a 0x8000).symm
   have c1 : (Nat.ble 49152 a.toNat && Nat.blt a.toNat 65024)
       = (decide (a ≥ 0xC000) && decide (a < 0xFE00)) := by rw [lt16, le16]; rfl
   have c2 : (Nat.ble 65408 a.toNat && Nat.blt a.toNat 65535)
       = (decide (a ≥ 0xFF80) && decide (a < 0xFFFF)) := by rw [lt16, le16]; rfl
-  have c3 : Nat.beq a.toNat 65535 = (a == 0xFFFF) := (eq16 a 0xFFFF).symm
+  have c3 : Nat.beq a.toNat 65535 = (a == 0xFFFF) := (Ratboy.beq16 a 0xFFFF).symm
   have c4 : (Nat.ble 40960 a.toNat && Nat.blt a.toNat 49152)
       = (decide (a ≥ 0xA000) && decide (a < 0xC000)) := by rw [lt16, le16]; rfl
-  have c5 : Nat.beq a.toNat 65295 = (a == 0xFF0F) := (eq16 a 0xFF0F).symm
-  have c6 : Nat.beq a.toNat 65348 = (a == 0xFF44) := (eq16 a 0xFF44).symm
+  have c5 : Nat.beq a.toNat 65295 = (a == 0xFF0F) := (Ratboy.beq16 a 0xFF0F).symm
+  have c6 : Nat.beq a.toNat 65348 = (a == 0xFF44) := (Ratboy.beq16 a 0xFF44).symm
   have top : QuickMachine.quick_read view (apuOf A) (absQ q) (absG gb) a.toNat
       = (match Nat.blt a.toNat 32768 with
         | true => (match q.boot with
@@ -657,7 +404,7 @@ theorem read_link (q : Loop.Quick) (gb : Gb P A) (a : UInt16) (fits : Fits q gb)
   have missed : ∀ (q' : Loop.Quick) (g : Gb P A),
       QuickMachine.missed (absQ q') (absG g) = gotOf (none, q', g) := fun _ _ => rfl
   rw [top, c0]
-  unfold quickRead
+  unfold Loop.quick_read_t
   by_cases h0 : a < 0x8000
   · rw [decide_eq_true h0, if_pos h0]
     cases hb : q.boot
@@ -808,8 +555,9 @@ theorem read_link (q : Loop.Quick) (gb : Gb P A) (a : UInt16) (fits : Fits q gb)
 
 theorem write_link (q : Loop.Quick) (gb : Gb P A) (a : UInt16) (v : UInt8) (fits : Fits q gb) :
     QuickMachine.quick_write portR view (absQ q) (absG gb) a.toNat v.toNat
-      = QuickMachine.answered (absQ (quickWrite q gb a v).2.1) (absG (quickWrite q gb a v).2.2)
-          (QuickMachine.wrote (quickWrite q gb a v).1) := by
+      = QuickMachine.answered (absQ (Loop.quick_write_t q gb a v).2.1)
+          (absG (Loop.quick_write_t q gb a v).2.2)
+          (QuickMachine.wrote (Loop.quick_write_t q gb a v).1) := by
   have c1 : (Nat.ble 49152 a.toNat && Nat.blt a.toNat 65024)
       = (decide (a ≥ 0xC000) && decide (a < 0xFE00)) := by rw [lt16, le16]; rfl
   have c2 : (Nat.ble 65408 a.toNat && Nat.blt a.toNat 65535)
@@ -820,8 +568,7 @@ theorem write_link (q : Loop.Quick) (gb : Gb P A) (a : UInt16) (v : UInt8) (fits
   have c5 : (Nat.ble 40960 a.toNat && Nat.blt a.toNat 49152)
       = (decide (a ≥ 0xA000) && decide (a < 0xC000)) := by rw [lt16, le16]; rfl
   have writable : QuickMachine.writable_now portR view (absQ q) (absG gb)
-      = decide (gb.counters.ticks < vramUntil q gb) := by
-    have vu : vramUntil q gb = Loop.vram_until q gb := rfl
+      = decide (gb.counters.ticks < Loop.vram_until q gb) := by
     have w := wake_link gb.ppu.ppu.toCore
     have u := vram_until_link q gb fits.ly_time
     have w' : QuickLib.wake (view gb.ppu).now (view gb.ppu).cycles (view gb.ppu).ds
@@ -830,7 +577,7 @@ theorem write_link (q : Loop.Quick) (gb : Gb P A) (a : UInt16) (v : UInt8) (fits
       gb.tick_phase.toNat (Lib.LibPpu.render gb.ppu) (view gb.ppu).lcdc (view gb.ppu).ly
       (view gb.ppu).ly_time (view gb.ppu).cc (view gb.ppu).ds
       (QuickLib.wake (view gb.ppu).now (view gb.ppu).cycles (view gb.ppu).ds)) = _
-    rw [w', vu, blt_dec]
+    rw [w', blt_dec]
     have e : QuickLib.vram_until q.lag.synced.toNat
         gb.tick_phase.toNat (Lib.LibPpu.render gb.ppu) (view gb.ppu).lcdc (view gb.ppu).ly
         (view gb.ppu).ly_time (view gb.ppu).cc (view gb.ppu).ds (Lib.LibPpu.wake gb.ppu).toNat
@@ -850,10 +597,9 @@ theorem write_link (q : Loop.Quick) (gb : Gb P A) (a : UInt16) (v : UInt8) (fits
       QuickMachine.got (absQ q') (absG g) 255
         = QuickMachine.answered (absQ q') (absG g) (QuickMachine.wrote true) := fun _ _ => rfl
   rw [top, c1]
-  unfold quickWrite
+  unfold Loop.quick_write_t Loop.quick_write
   by_cases h1 : (decide (a ≥ 0xC000) && decide (a < 0xFE00)) = true
-  · rw [h1, if_pos rfl]
-    dsimp only
+  · simp only [h1, ↓reduceIte]
     have e : QuickMachine.put_wram (absQ q) (absG gb) a.toNat v.toNat
         = QuickMachine.got (absQ q)
             (absG { gb with wram := gb.wram.set! (Loop.wram_at q a) v }) 255 := by
@@ -864,12 +610,10 @@ theorem write_link (q : Loop.Quick) (gb : Gb P A) (a : UInt16) (v : UInt8) (fits
       rfl
     rw [e]
     exact ok _ _
-  rw [Bool.eq_false_iff.mpr h1, if_neg (by decide : ¬false = true)]
-  dsimp only
+  simp only [Bool.eq_false_iff.mpr h1, Bool.false_eq_true, ↓reduceIte]
   rw [c2]
   by_cases h2 : (decide (a ≥ 0xFF80) && decide (a < 0xFFFF)) = true
-  · rw [h2, if_pos rfl]
-    dsimp only
+  · simp only [h2, ↓reduceIte]
     have n : 65408 ≤ a.toNat := by
       rw [← c2] at h2
       rw [Bool.and_eq_true, ble_dec] at h2
@@ -884,12 +628,11 @@ theorem write_link (q : Loop.Quick) (gb : Gb P A) (a : UInt16) (v : UInt8) (fits
       rfl
     rw [e]
     exact ok _ _
-  rw [Bool.eq_false_iff.mpr h2, if_neg (by decide : ¬false = true)]
-  dsimp only
+  simp only [Bool.eq_false_iff.mpr h2, Bool.false_eq_true, ↓reduceIte]
   rw [c3, writable]
   by_cases h3 : (decide (a ≥ 0x8000) && decide (a < 0xA000)
-      && decide (gb.counters.ticks < vramUntil q gb)) = true
-  · rw [h3, if_pos rfl]
+      && decide (gb.counters.ticks < Loop.vram_until q gb)) = true
+  · simp only [h3, ↓reduceIte]
     have e : QuickMachine.put_vram portR view (absQ q) (absG gb) a.toNat v.toNat
         = QuickMachine.got (absQ q) (absG { gb with ppu := PpuPort.set_vram gb.ppu ((PpuPort.vram gb.ppu).set! (Lib.LibPpu.vram_index gb.ppu a) v) }) 255 := by
       have i : PpuLcd.vram_index (view gb.ppu) a.toNat = Lib.LibPpu.vram_index gb.ppu a :=
@@ -908,7 +651,7 @@ theorem write_link (q : Loop.Quick) (gb : Gb P A) (a : UInt16) (v : UInt8) (fits
     show QuickMachine.put_vram portR view (absQ q) (absG gb) a.toNat v.toNat = _
     rw [e]
     exact ok _ _
-  rw [Bool.eq_false_iff.mpr h3, if_neg (by decide : ¬false = true)]
+  simp only [Bool.eq_false_iff.mpr h3, Bool.false_eq_true, ↓reduceIte]
   show QuickMachine.write_other (absQ q) (absG gb) a.toNat v.toNat = _
   have other : QuickMachine.write_other (absQ q) (absG gb) a.toNat v.toNat
       = (match (Nat.blt a.toNat 32768 || (Nat.ble 40960 a.toNat && Nat.blt a.toNat 49152)) with
@@ -917,7 +660,7 @@ theorem write_link (q : Loop.Quick) (gb : Gb P A) (a : UInt16) (v : UInt8) (fits
   rw [other, c4, c5]
   by_cases h4 : (decide (a < 0x8000) || (decide (a ≥ 0xA000) && decide (a < 0xC000))) = true
   · have h4' : a < 0x8000 || (decide (a ≥ 0xA000) && decide (a < 0xC000)) := h4
-    rw [h4, if_pos rfl]
+    simp only [h4, ↓reduceIte]
     have s := cart_synced q gb
     have written : QuickMachine.written_cart (absQ q) (absG gb) a.toNat v.toNat
         = absG { (Behind.cart_sync q.lag gb).2 with
@@ -936,7 +679,6 @@ theorem write_link (q : Loop.Quick) (gb : Gb P A) (a : UInt16) (v : UInt8) (fits
                 (QuickMachine.written_cart (absQ q) (absG gb) a.toNat v.toNat)
             | false => QuickMachine.cart_synced_q (absQ q) (absG gb))
           (QuickMachine.written_cart (absQ q) (absG gb) a.toNat v.toNat) 255 := rfl
-    dsimp only
     rw [split, written, c4, ← s.2]
     by_cases h5 : a < 0x8000
     · rw [decide_eq_true h5, if_pos h5]
@@ -965,18 +707,18 @@ theorem write_link (q : Loop.Quick) (gb : Gb P A) (a : UInt16) (v : UInt8) (fits
     · rw [decide_eq_false h5, if_neg h5]
       exact ok _ _
   · have h4' : ¬(a < 0x8000 || (decide (a ≥ 0xA000) && decide (a < 0xC000))) := h4
-    rw [Bool.eq_false_iff.mpr h4, if_neg (by decide : ¬false = true)]
+    simp only [Bool.eq_false_iff.mpr h4, Bool.false_eq_true, ↓reduceIte]
     rfl
 
 theorem refused_quick (gb : Gb P A) :
-    QuickMachine.quick_refused (absG gb) = quickRefused gb := by
+    QuickMachine.quick_refused (absG gb) = Loop.quick_refused gb := by
   have s : Nat.ble 4 gb.cpu.step.toNat = decide (gb.cpu.step ≥ 4) := by
     rw [ble_dec]
     exact decide_eq_decide.mpr (UInt8.le_iff_toNat_le (a := 4) (b := gb.cpu.step)).symm
   have f : QuickMachine.fetch_phase (absG gb) = (gb.cpu.phase == .fetch) :=
     (Ratboy.Cpu.at_fetch_link gb.cpu).symm
   have o : Nat.beq gb.cpu.opcode.toNat 16 = (gb.cpu.opcode == 0x10) :=
-    Ratboy.Gb.Hdma.beq8_nat _ 0x10
+    Ratboy.nbeq8 _ 0x10
   have idu : QuickMachine.oam_idu (gb.cpu.idu_addr.map UInt16.toNat) gb.config.is_cgb
       = (match gb.cpu.idu_addr with
          | some a => !gb.config.is_cgb && decide (a ≥ 0xFE00) && decide (a ≤ 0xFEFF)
@@ -997,13 +739,13 @@ theorem refused_quick (gb : Gb P A) :
       | false => !(QuickMachine.fetch_phase (absG gb)) && Nat.beq gb.cpu.opcode.toNat 16)
     || QuickMachine.oam_idu (gb.cpu.idu_addr.map UInt16.toNat) gb.config.is_cgb) = _
   rw [d, s, f, o, idu]
-  unfold quickRefused
+  unfold Loop.quick_refused
   cases (gb.cpu.phase == .interrupt) <;> rfl
 
 theorem done_link (gb : Gb P A) (fetch : Bool) (d : UInt8) (m : UInt64) :
     QuickMachine.moved_on (QuickMachine.complete portR (coreOf P)
         (QuickMachine.counted (absG gb) fetch) d.toNat) m.toNat
-      = absG (quickDone gb fetch d m) := by
+      = absG (Loop.quick_done gb fetch d m) := by
   have add : ∀ x : UInt64, (x + 1).toNat = QuickLibStep.wrap64 (x.toNat + 1) := by
     intro x; rw [UInt64.toNat_add]; rfl
   have counted : QuickMachine.counted (absG gb) fetch = absG (countedG gb fetch) := by
@@ -1031,8 +773,8 @@ theorem done_link (gb : Gb P A) (fetch : Bool) (d : UInt8) (m : UInt64) :
 
 theorem quick_cycle_link (q : Loop.Quick) (gb : Gb P A) (m : UInt64) (fits : Fits q gb) :
     QuickMachine.quick_cycle portR (coreOf P) view (apuOf A) (absQ q) (absG gb) m.toNat
-      = { ok := (quickCycle q gb m).1, q := absQ (quickCycle q gb m).2.1,
-          gb := absG (quickCycle q gb m).2.2 } := by
+      = { ok := (Loop.quick_cycle q gb m).1, q := absQ (Loop.quick_cycle q gb m).2.1,
+          gb := absG (Loop.quick_cycle q gb m).2.2 } := by
   have f : QuickMachine.fetch_phase (absG gb) = (gb.cpu.phase == .fetch) :=
     (Ratboy.Cpu.at_fetch_link gb.cpu).symm
   show (match QuickMachine.quick_refused (absG gb) with
@@ -1042,13 +784,13 @@ theorem quick_cycle_link (q : Loop.Quick) (gb : Gb P A) (m : UInt64) (fits : Fit
           (QuickMachine.fetch_phase (absG gb)) (absAccess gb.cpu.next))
         (QuickMachine.fetch_phase (absG gb)) m.toNat) = _
   rw [refused_quick, f]
-  unfold quickCycle
-  cases quickRefused gb
+  unfold Loop.quick_cycle
+  cases Loop.quick_refused gb
   · have done : ∀ (q' : Loop.Quick) (g : Gb P A) (d : UInt8),
         QuickMachine.quick_finish portR (coreOf P) (QuickMachine.got (absQ q') (absG g) d.toNat)
             (gb.cpu.phase == .fetch) m.toNat
           = { ok := true, q := absQ q',
-              gb := absG (quickDone g (gb.cpu.phase == .fetch) d m) } := by
+              gb := absG (Loop.quick_done g (gb.cpu.phase == .fetch) d m) } := by
       intro q' g d
       show ({ ok := true, q := absQ q', gb := _ } : QuickMachine.Step P A) = _
       rw [← done_link]
@@ -1062,12 +804,12 @@ theorem quick_cycle_link (q : Loop.Quick) (gb : Gb P A) (m : UInt64) (fits : Fit
           (gb.cpu.phase == .fetch)) (gb.cpu.phase == .fetch) m.toNat = _
       rw [read_link q gb a fits]
       dsimp only
-      generalize quickRead q gb a = res
+      generalize Loop.quick_read_t q gb a = res
       obtain ⟨r, q', g'⟩ := res
       cases r with
       | none => rfl
       | some d =>
-        have s : Nat.beq d.toNat 16 = (d == 0x10) := Ratboy.Gb.Hdma.beq8_nat d 0x10
+        have s : Nat.beq d.toNat 16 = (d == 0x10) := Ratboy.nbeq8 d 0x10
         show QuickMachine.quick_finish portR (coreOf P)
           (match (true && (gb.cpu.phase == .fetch) && Nat.beq d.toNat 16) with
             | true => QuickMachine.missed (absQ q') (absG g')
@@ -1084,21 +826,19 @@ theorem quick_cycle_link (q : Loop.Quick) (gb : Gb P A) (m : UInt64) (fits : Fit
         (gb.cpu.phase == .fetch) m.toNat = _
       rw [write_link q gb a v fits]
       dsimp only
-      generalize quickWrite q gb a v = res
+      generalize Loop.quick_write_t q gb a v = res
       obtain ⟨ok, q', g'⟩ := res
       cases ok
       · rfl
       · exact done q' g' 0xFF
   · rfl
 
-/-- **lib.rt `quick_cycle`** is the loop's `quick_cycle`. -/
-theorem quick_cycle_link_loop (q : Loop.Quick) (gb : Gb P A) (m : UInt64) (fits : Fits q gb) :
-    QuickMachine.quick_cycle portR (coreOf P) view (apuOf A) (absQ q) (absG gb) m.toNat
-      = { ok := (Loop.quick_cycle q gb m).1, q := absQ (Loop.quick_cycle q gb m).2.1,
-          gb := absG (Loop.quick_cycle q gb m).2.2 } := by
-  rw [← quickCycle_eq]
-  exact quick_cycle_link q gb m fits
-
 end Spec
+
+/-- `Loop.quick_cycle_opt_eq` under its older name here. -/
+theorem quickCycle_loop {B : Type} [Behind.QuickApu B] (q : Loop.Quick) (gb : Gb P B) (m : UInt64) :
+    Loop.quick_cycle_opt q gb m
+      = if (Loop.quick_cycle q gb m).1 then some (Loop.quick_cycle q gb m).2 else none :=
+  Loop.quick_cycle_opt_eq q gb m
 
 end Ratboy.Quick.LinkMachine

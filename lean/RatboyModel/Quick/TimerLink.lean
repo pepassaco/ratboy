@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Quick.Timer
 import RatboyModel.Timer.Link
 import RatboyModel.Spec.QuickTimer
@@ -12,11 +13,6 @@ open Ratboy.Timer
 open RatboyModel.Spec
 
 abbrev Run := RatboyModel.Spec.QuickTimer.Run
-
-private theorem and8 (x y : UInt8) : (x &&& y).toNat = Nat.land x.toNat y.toNat := by
-  rw [UInt8.toNat_and]; rfl
-private theorem beq8 (x y : UInt8) : (x == y) = Nat.beq x.toNat y.toNat := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt8.toNat_inj]
 
 theorem idle_abs (t : Timer) : QuickTimer.idle (absTimer t) = (t.reload == .Idle) := by
   show (!GbTimer.overflowed (absReload t.reload) && !GbTimer.reloaded (absReload t.reload)) = _

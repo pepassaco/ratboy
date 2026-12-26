@@ -1,3 +1,4 @@
+import RatboyModel.LinkLemmas
 import RatboyModel.Cpu.Core
 import RatboyModel.Cpu.Theorems
 import RatboyModel.Cpu.Table
@@ -177,6 +178,8 @@ import RatboyModel.Machine.LinkRun
 import RatboyModel.Machine.LinkPowerUp
 import RatboyModel.Machine.LinkApu
 import RatboyModel.Machine.LinkRealApu
+import RatboyModel.Machine.LinkPpuBase
+import RatboyModel.Machine.LinkWalk
 import RatboyModel.Machine.LinkPpuReal
 import RatboyModel.Machine.LinkLaws
 import RatboyModel.Machine.ChipNat
@@ -257,7 +260,6 @@ import RatboyModel.Quick.QuickThm
 import RatboyModel.Quick.QuickUnit
 import RatboyModel.Quick.LinkQCycle
 import RatboyModel.Quick.LinkStop
-import RatboyModel.Quick.LinkSent
 import RatboyModel.Quick.LinkStepAny
 import RatboyModel.Quick.LinkSentAny
 import RatboyModel.Quick.LinkFrame

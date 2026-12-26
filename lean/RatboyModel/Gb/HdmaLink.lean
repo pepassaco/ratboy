@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Gb.Clock
 import RatboyModel.Gb.DmaLink
 import RatboyModel.Timer.Link
@@ -28,16 +29,6 @@ def absHdma (h : Ratboy.Gb.Hdma) : GbHdma.GbHdmaCore :=
 
 theorem waits (r : Request) : GbHdma.waits_hblank (absReq r) = (r == .Hblank) := by
   cases r <;> rfl
-
-theorem beq8_nat (a b : UInt8) : Nat.beq a.toNat b.toNat = (a == b) := by
-  by_cases h : a = b
-  · subst h; rw [Nat.beq_refl]; exact (decide_eq_true rfl).symm
-  · have n : a.toNat ≠ b.toNat := fun c => h (UInt8.toNat_inj.mp c)
-    have l : Nat.beq a.toNat b.toNat = false := by
-      cases e : Nat.beq a.toNat b.toNat
-      · rfl
-      · exact absurd (Nat.eq_of_beq_eq_true e) n
-    rw [l, beq_false_of_ne h]
 
 /-! ## $FF51-$FF54 -/
 
@@ -89,7 +80,7 @@ theorem leave_halt_eq (g : Gb P A) :
   have k : (if ask = true then (hdma_period g).1 else g).hdma = g.hdma := by
     split <;> rfl
   have b : Nat.beq (absHdma g.hdma).halt_state 2 = (g.hdma.halt_state == 2) :=
-    beq8_nat g.hdma.halt_state 2
+    Ratboy.nbeq8 g.hdma.halt_state 2
   have r : GbHdma.leave_halt (absHdma g.hdma) period
       = (match period || (g.hdma.halt_state == 2) with
         | true => { absHdma g.hdma with
@@ -135,7 +126,7 @@ theorem checked_eq (g : Gb P A) :
 theorem stopped_by_eq (g : Gb P A) (v : UInt8) :
     absHdma (write5_stop g v).hdma = GbHdma.stopped_by (absHdma g.hdma) v.toNat := by
   have c : Nat.beq (Nat.land v.toNat 128) 0 = (v &&& 0x80 == 0) := by
-    rw [← beq8_nat]; rfl
+    rw [← Ratboy.nbeq8]; rfl
   unfold write5_stop GbHdma.stopped_by
   cases h : (v &&& 0x80 == 0)
   · rw [h] at c
@@ -299,7 +290,7 @@ theorem ended_eq (h : Ratboy.Gb.Hdma) :
 theorem advanced_dma_eq (g : Gb P A) :
     Dma.absDma (Dma.advance g).dma = GbHdma.advanced_dma (Dma.absDma g.dma) := by
   have s : GbHdma.starts_now (Dma.absDma g.dma) = (g.dma.pos + 1 == g.dma.start_pos) := by
-    rw [← beq8_nat]
+    rw [← Ratboy.nbeq8]
     unfold GbHdma.starts_now Dma.absDma
     simp [UInt8.toNat_add]
   simp only [Dma.advance, GbHdma.advanced_dma, s]
@@ -310,7 +301,7 @@ theorem advanced_dma_eq (g : Gb P A) :
 theorem ended_dma_eq (g : Gb P A) :
     Dma.absDma (Dma.finish_dma g).dma = GbHdma.ended_dma (Dma.absDma g.dma) := by
   have s : Nat.beq (Dma.absDma g.dma).start_pos 0 = (g.dma.start_pos == 0) :=
-    beq8_nat g.dma.start_pos 0
+    Ratboy.nbeq8 g.dma.start_pos 0
   simp only [Dma.finish_dma, GbHdma.ended_dma, s]
   cases g.dma.start_pos == 0
   · rfl

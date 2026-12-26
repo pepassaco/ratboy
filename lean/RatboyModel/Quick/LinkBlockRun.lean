@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Quick.CaseBlock
 import RatboyModel.Quick.LinkLib
 import RatboyModel.Quick.LinkBlockHigh
@@ -115,18 +116,10 @@ structure Small (q : Loop.Quick) (vbase : Nat) : Prop where
   wram : q.wram_hi + 8192 < 18446744073709551616
   vram : vbase + 8192 < 18446744073709551616
 
-theorem listGet_eq {α : Type} (l : List α) (i : Nat) : RatboyModel.Prelude.listGetElem? l i = l[i]? := by
-  induction l generalizing i with
-  | nil => rfl
-  | cons a l ih =>
-    cases i with
-    | zero => rfl
-    | succ i => simpa [RatboyModel.Prelude.listGetElem?] using ih i
-
 theorem byte_at_bytes (b : ByteArray) (i : Nat) :
     QuickBlock.byte_at (bytes b) i = (b.get! i).toNat := by
   show QuickBlock.byte_of (RatboyModel.Prelude.listGetElem? (b.data.toList.map UInt8.toNat) i) = _
-  rw [listGet_eq, List.getElem?_map]
+  rw [Ratboy.listGetElem?_eq, List.getElem?_map]
   show _ = (b.data[i]!).toNat
   rw [getElem!_def, Array.getElem?_toList]
   cases b.data[i]? <;> rfl
@@ -142,13 +135,10 @@ theorem set_bytes (b : ByteArray) (i : Nat) (v : UInt8) :
   show _ = (b.data.set! i v).toList
   simp [Array.set!_eq_setIfInBounds]
 
-theorem and_nat (a m : UInt16) : (a &&& m).toNat = Nat.land a.toNat m.toNat := by
-  rw [UInt16.toNat_and]; rfl
-
 theorem wram_index_abs (q : Loop.Quick) (vbase : Nat) (g : Gb P A) (s : Small q vbase) (a : UInt16) :
     QuickBlock.wram_index (absMem q vbase g) a.toNat = wram_at q a := by
   unfold QuickBlock.wram_index wram_at
-  have h13 : (a &&& 0x1FFF).toNat = Nat.land a.toNat 8191 := and_nat _ _
+  have h13 : (a &&& 0x1FFF).toNat = Nat.land a.toNat 8191 := Ratboy.and16 _ _
   have hb : Nat.land a.toNat 8191 ≤ 8191 := Nat.and_le_right
   dsimp only
   rw [h13]
@@ -190,8 +180,8 @@ theorem reads (q : Loop.Quick) (vbase : Nat) (g : Gb P A) (s : Small q vbase) :
       show some (QuickBlock.rom_read (absMem q vbase g) a.toNat) = _
       unfold QuickBlock.rom_read absMem
       dsimp only
-      rw [byte_at_bytes, show Nat.land a.toNat 16383 = (a &&& 0x3FFF).toNat from (and_nat a 0x3FFF).symm]
-      have h3 : (a &&& 0x3FFF).toNat ≤ 16383 := by rw [and_nat]; exact Nat.and_le_right
+      rw [byte_at_bytes, show Nat.land a.toNat 16383 = (a &&& 0x3FFF).toNat from (Ratboy.and16 a 0x3FFF).symm]
+      have h3 : (a &&& 0x3FFF).toNat ≤ 16383 := by rw [Ratboy.and16]; exact Nat.and_le_right
       have e : ∀ base, base + 16384 < 18446744073709551616 →
           QuickBlock.wadd base (a &&& 0x3FFF).toNat = base + (a &&& 0x3FFF).toNat := by
         intro base hbase; exact Nat.mod_eq_of_lt (by omega)
@@ -236,7 +226,7 @@ theorem write_abs (law : VramPut P) (q : Loop.Quick) (vbase : Nat) (g : Gb P A) 
   by_cases h1 : a.toNat < 40960
   · rw [if_pos h1, decide_eq_true h1]
     have e : QuickBlock.wadd vbase (Nat.land a.toNat 8191) = vbase + (a &&& 0x1FFF).toNat := by
-      rw [and_nat]
+      rw [Ratboy.and16]
       have : Nat.land a.toNat 8191 ≤ 8191 := Nat.and_le_right
       have := s.vram
       exact Nat.mod_eq_of_lt (show _ from (by show vbase + Nat.land a.toNat 8191 < _; omega))

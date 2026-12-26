@@ -171,34 +171,6 @@ def quick_write (q : Quick) (gb : Gb P A) (a : UInt16) (v : UInt8) : Option (Qui
     some (if a < 0x8000 then remap q gb else q, gb)
   else none
 
-/-- The M-cycle `quick_cycle` ran before the refusal fixes (lib.rt drops nothing on refusal; see
-`quick_cycle`): `none` on refusal. Kept as the form the case proofs take apart (`quick_cycle_opt_eq`). -/
-def quick_cycle_opt (q : Quick) (gb : Gb P A) (m : UInt64) : Option (Quick × Gb P A) :=
-  let phase := gb.cpu.phase
-  let fetch := phase == .fetch
-  let refuse :=
-    (if phase == .interrupt then decide (gb.cpu.step ≥ 4) else !fetch && gb.cpu.opcode == 0x10) ||
-    (match gb.cpu.idu_addr with
-     | some a => !gb.config.is_cgb && decide (a ≥ 0xFE00) && decide (a ≤ 0xFEFF)
-     | none => false)
-  if refuse then none
-  else
-    let access : Option (UInt8 × Quick × Gb P A) :=
-      match gb.cpu.next with
-      | .read a => match quick_read q gb a with
-        | some (d, q, gb) => if fetch && d == 0x10 then none else some (d, q, gb)
-        | none => none
-      | .write a v => (quick_write q gb a v).map (fun r => (0xFF, r.1, r.2))
-      | .idle => some (0xFF, q, gb)
-    match access with
-    | none => none
-    | some (d, q, gb) =>
-      let c := gb.counters
-      let ins := if fetch then c.instructions + 1 else c.instructions
-      let gb := { gb with counters := { c with cycles := c.cycles + 1, instructions := ins } }
-      let gb := complete gb d
-      some (q, { gb with counters := { gb.counters with ticks := gb.counters.ticks + m } })
-
 /-- lib.rt `quick_read`, with what it leaves behind when it refuses (the IF cache it filled, the
 cartridge crystal it moved). -/
 def quick_read_t (q : Quick) (gb : Gb P A) (a : UInt16) : Option UInt8 × Quick × Gb P A :=
@@ -262,7 +234,7 @@ def quick_cycle (q : Quick) (gb : Gb P A) (m : UInt64) : Bool × Quick × Gb P A
       | (false, q', gb') => (false, q', gb')
     | .idle => (true, q, quick_done gb (gb.cpu.phase == .fetch) 0xFF m)
 
-/-- The read as `quick_cycle_opt` takes it: the byte with the state, or `none`. -/
+/-- `quick_read_t` as `quick_read` answers: the byte with the state, or `none`. -/
 def as_read (r : Option UInt8 × Quick × Gb P A) : Option (UInt8 × Quick × Gb P A) :=
   r.1.map (fun d => (d, r.2))
 
@@ -306,31 +278,14 @@ theorem quick_read_eq (q : Quick) (gb : Gb P A) (a : UInt16) :
     cases ly_now q gb <;> rfl
   rw [if_neg h7, if_neg h7]; rfl
 
-/-- **`quick_cycle` is `quick_cycle_opt` when it runs.** -/
+/-- `quick_cycle` answering `none` on refusal: the form the case proofs take apart
+(`CaseQCycle.quick_cycle_eq`). -/
+def quick_cycle_opt (q : Quick) (gb : Gb P A) (m : UInt64) : Option (Quick × Gb P A) :=
+  if (quick_cycle q gb m).1 then some (quick_cycle q gb m).2 else none
+
 theorem quick_cycle_opt_eq (q : Quick) (gb : Gb P A) (m : UInt64) :
     quick_cycle_opt q gb m
-      = if (quick_cycle q gb m).1 then some (quick_cycle q gb m).2 else none := by
-  unfold quick_cycle_opt quick_cycle
-  show (if quick_refused gb then none else _) = _
-  cases quick_refused gb
-  · simp only [Bool.false_eq_true, if_false]
-    cases hn : gb.cpu.next with
-    | idle => rfl
-    | read a =>
-      dsimp only
-      rw [quick_read_eq]
-      rcases quick_read_t q gb a with ⟨r, q', gb'⟩
-      cases r with
-      | none => rfl
-      | some d =>
-        dsimp only [as_read, Option.map]
-        cases (gb.cpu.phase == .fetch && d == 0x10) <;>
-          simp only [Bool.false_eq_true, if_true, if_false] <;> rfl
-    | write a v =>
-      dsimp only
-      unfold quick_write_t
-      cases quick_write q gb a v <;> rfl
-  · rfl
+      = if (quick_cycle q gb m).1 then some (quick_cycle q gb m).2 else none := rfl
 
 /-- A `quick_cycle` that ran, as `quick_cycle_opt`. -/
 theorem quick_cycle_opt_of (q q' : Quick) (gb g' : Gb P A) (m : UInt64)

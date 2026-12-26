@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Apu.LinkWrite
 import RatboyModel.Apu.RunTheorems
 import RatboyModel.Spec.ApuRun
@@ -114,13 +115,6 @@ theorem ofNat_wrap (n : Nat) : apu_wrap32 (Int.ofNat n) = (Int32.ofNat n).toInt 
   show (n : Int).bmod 4294967296 = (BitVec.ofNat 32 n).toInt
   rw [BitVec.toInt_eq_toNat_bmod, BitVec.toNat_ofNat, Int.natCast_emod]
   exact (Int.emod_bmod _ _).symm
-
-theorem blt_false {a b : Nat} (h : ¬ a < b) : Nat.blt a b = false := by
-  cases e : Nat.blt a b
-  · rfl
-  · exact absurd (Nat.ble_eq.mp e) h
-
-theorem blt_true {a b : Nat} (h : a < b) : Nat.blt a b = true := Nat.ble_eq.mpr h
 
 theorem divisor_eq (p : Int32) (h : 0 ≤ p.toInt) :
     apu_divisor p.toInt = (if p == 0 then 1 else p.toInt.toNat) ∧ 0 < apu_divisor p.toInt

@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Quick.LinkGbStep
 import RatboyModel.Ppu.GoodLink
 /-! lib.rt's stop tests (`Quick/Lib.lean` `at_stop_pc`, `should_stop`) are the specification
@@ -79,9 +80,6 @@ private theorem ble_le32 (y : UInt32) (n : Nat) (m : UInt32) (hm : m.toNat = n) 
     Nat.ble y.toNat n = decide (y ≤ m) := by
   rw [Bool.eq_iff_iff, Nat.ble_eq, decide_eq_true_iff, UInt32.le_iff_toNat_le, hm]
 
-private theorem ble_le64 (x y : UInt64) : Nat.ble x.toNat y.toNat = decide (y ≥ x) := by
-  rw [Bool.eq_iff_iff, Nat.ble_eq, decide_eq_true_iff, ge_iff_le, UInt64.le_iff_toNat_le]
-
 /-- **lib.rt `at_stop_pc`.** The display unit's registers need only be in range when the stop asks
 for an opcode and the PC is in the display unit's memory. -/
 theorem at_stop_pc_gs (gb : U) (stop : Lib.Stop)
@@ -133,7 +131,7 @@ theorem should_stop_gs (gb : U) (out : Gb.Output) (stop : Lib.Stop) (f0 : UInt64
     congr 1
     rw [Bool.eq_iff_iff]
     simp only [Nat.beq_eq, beq_iff_eq]
-  rw [e, at_stop_pc_gs gb stop h, fr, se, ble_le64, ble_le64,
+  rw [e, at_stop_pc_gs gb stop h, fr, se, Ratboy.ble64, Ratboy.ble64,
     ble_le32 stop.pc 65535 0xFFFF rfl, ble_le32 stop.opcode 255 0xFF rfl]
   unfold Lib.should_stop
   cases (decide (gb.counters.ticks ≥ stop.ticks) || decide (gb.counters.cycles ≥ stop.cycles))

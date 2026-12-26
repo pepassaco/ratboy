@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.Sprites
 import RatboyModel.Ppu.LinkPalette
 import RatboyModel.Spec.PpuSprites
@@ -6,6 +7,8 @@ import RatboyModel.Spec.PpuSprites
 scan's model is the specification of `specs/PpuSprites.antt`. No hypotheses on the state. -/
 
 namespace Ratboy.Ppu.LinkSprites
+
+export Ratboy.Ppu.LinkCore (bool_set!)
 
 open Ratboy.Ppu Ratboy.Ppu.PortLink Ratboy.Ppu.LinkCore Ratboy.Ppu.LinkPalette
 open RatboyModel.Spec
@@ -44,20 +47,6 @@ theorem u64_ble (a b : UInt64) : decide (a ≤ b) = Nat.ble a.toNat b.toNat := b
     rw [h] at this; exact Bool.noConfusion this
   · exact decide_eq_true (UInt64.le_iff_toNat_le.mpr (Nat.ble_eq.mp h))
 
-theorem u8_beq (a b : UInt8) : (a == b) = Nat.beq a.toNat b.toNat := by
-  cases h : Nat.beq a.toNat b.toNat
-  · apply beq_eq_false_iff_ne.mpr
-    intro hc
-    exact Nat.ne_of_beq_eq_false h (congrArg UInt8.toNat hc)
-  · exact beq_iff_eq.mpr (UInt8.toNat_inj.mp (Nat.eq_of_beq_eq_true h))
-
-theorem u32_beq (a b : UInt32) : (a == b) = Nat.beq a.toNat b.toNat := by
-  cases h : Nat.beq a.toNat b.toNat
-  · apply beq_eq_false_iff_ne.mpr
-    intro hc
-    exact Nat.ne_of_beq_eq_false h (congrArg UInt32.toNat hc)
-  · exact beq_iff_eq.mpr (UInt32.toNat_inj.mp (Nat.eq_of_beq_eq_true h))
-
 theorem bytes_replicate (n : Nat) (v : UInt8) :
     PortLink.bytes (Ratboy.Ppu.bytes n v) = List.replicate n v.toNat := by
   simp [PortLink.bytes, Ratboy.Ppu.bytes]
@@ -72,10 +61,6 @@ theorem at_bool (a : Array Bool) (i : Nat) : PpuSprites.at_b a.toList i = a[i]! 
   dsimp only
   rw [listGetElem?_bool, Array.getElem?_toList, getElem!_def]
   cases a[i]? <;> rfl
-
-theorem bool_set! (a : Array Bool) (i : Nat) (v : Bool) :
-    (a.set! i v).toList = a.toList.set i v := by
-  rw [Array.set!_eq_setIfInBounds, Array.toList_setIfInBounds]
 
 /-! ## Specification equations
 
@@ -269,7 +254,7 @@ theorem copy_loop_link : ∀ (left : Nat) (pos : UInt32) (p : Core),
   | 0, _, _ => rfl
   | left + 1, pos, p => by
     have hb : (pos &&& 1 == 0) = Nat.beq (Nat.land pos.toNat 1) 0 := by
-      rw [u32_beq, UInt32.toNat_and]; rfl
+      rw [Ratboy.beq32, UInt32.toNat_and]; rfl
     show _ = PpuSprites.copy_run left (PpuSprites.copy_pos pos.toNat)
       (PpuSprites.copy_one (absCore p) pos.toNat)
     unfold Sprites.copy_scanned_loop PpuSprites.copy_pos PpuSprites.copy_one
@@ -289,7 +274,7 @@ theorem copy_loop_link : ∀ (left : Nat) (pos : UInt32) (p : Core),
       rw [copy_loop_link left, u32_add]
       have hk : (if (pos == 80) = true then (0 : UInt32) else pos).toNat
           = (match Nat.beq pos.toNat 80 with | true => 0 | false => pos.toNat) := by
-        rw [u32_beq]
+        rw [Ratboy.beq32]
         show (if Nat.beq pos.toNat 80 = true then (0 : UInt32) else pos).toNat = _
         cases Nat.beq pos.toNat 80 <;> rfl
       show _ = PpuSprites.copy_run left
@@ -446,7 +431,7 @@ theorem reader_update_link (p : Core) (cc : UInt64) :
     · rw [if_pos h, decide_eq_true h, cond_true]
     · rw [if_neg h, decide_eq_false h, cond_false]
       have hb : (p.oam_last_change != 0xFF) = !Nat.beq p.oam_last_change.toNat 255 := by
-        unfold bne; rw [u8_beq]; rfl
+        unfold bne; rw [Ratboy.beq8]; rfl
       rw [hb]
       cases Nat.beq p.oam_last_change.toNat 255
       · simp only [Bool.not_false, if_true, cond_false]
@@ -740,9 +725,6 @@ theorem sort_loop_link (ly n : Nat) : ∀ (fuel a : Nat) (p : Core), n - a ≤ f
     · have z : n - a = 0 := by omega
       rw [if_neg ha, z]; rfl
 
-theorem u8_and_eq_zero (a b : UInt8) : (a &&& b == 0) = Nat.beq (Nat.land a.toNat b.toNat) 0 := by
-  rw [u8_beq, UInt8.toNat_and]; rfl
-
 theorem ensure_sorted_link (p : Core) (ly : Nat) :
     absCore (Sprites.ensure_sorted p ly) = PpuSprites.ensure_sorted (absCore p) ly := by
   have hv : PpuPalette.at (absCore p).sprite_num ly = (p.sprite_num.get! ly).toNat :=
@@ -754,7 +736,7 @@ theorem ensure_sorted_link (p : Core) (ly : Nat) :
   unfold Sprites.ensure_sorted
   rw [PpuSprites.ensure_sorted]
   dsimp only
-  rw [hv, u8_and_eq_zero, h144]
+  rw [hv, Ratboy.zero8, h144]
   show absCore (if (Nat.ble 144 ly || Nat.beq (Nat.land (p.sprite_num.get! ly).toNat 128) 0) = true
     then p else _) = _
   cases (Nat.ble 144 ly || Nat.beq (Nat.land (p.sprite_num.get! ly).toNat 128) 0)
@@ -820,7 +802,7 @@ theorem do_event_result_link (p : Core) (t : UInt64) :
     rw [w64_add, line_time_link]
   generalize PpuLycnt.w64 (t.toNat + PpuLycnt.line_time (absCore q)) = W at hw ⊢
   have hb : (q.oam_last_change != 0xFF) = !Nat.beq (absCore q).oam_last_change 255 := by
-    unfold bne; rw [u8_beq]; rfl
+    unfold bne; rw [Ratboy.beq8]; rfl
   rw [hb]
   cases Nat.beq (absCore q).oam_last_change 255
   · simp only [Bool.not_false, if_true]

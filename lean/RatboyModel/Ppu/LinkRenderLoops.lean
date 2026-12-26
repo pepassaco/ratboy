@@ -1,11 +1,11 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
+import RatboyModel.Ppu.LinkRender
 import RatboyModel.Ppu.Render
 import RatboyModel.Ppu.Link
 import RatboyModel.Ppu.LinkCore
 import RatboyModel.Ppu.LinkPalette
 import RatboyModel.Spec.PpuRender
--- STATUS: NOT YET COMPILED SUCCESSFULLY (stopped for a reboot). No theorem here counts as proved.
--- See ../../../STATUS.md.
 /-! The formal link of the loops of `crates/ppu/src/render.rt`: the model of `Ppu/Render.lean` and
 `Ppu/RenderBase.lean` is equal to the exported `specs/PpuRender.antt`. -/
 
@@ -34,59 +34,8 @@ theorem loops_i32_lt (x : Int32) : x.toInt < 2147483648 := by
   rw [t, BitVec.toInt_eq_toNat_cond]
   split <;> omega
 
-theorem loops_intAdd (a b : Int) : intAdd a b = a + b := by
-  cases a <;> cases b <;> simp only [intAdd, intDifference, Int.ofNat_eq_natCast] <;>
-    (try split) <;> (try rename_i h; first
-      | have := Nat.le_of_ble_eq_true h
-      | have : ¬ _ := fun c => by rw [Nat.ble_eq_true_of_le c] at h; exact Bool.noConfusion h) <;>
-    omega
-
-theorem loops_intSub (a b : Int) : intSub a b = a - b := by
-  have : intNeg b = -b := by
-    cases b with
-    | ofNat n => cases n <;> simp only [intNeg, intNegative] <;> rfl
-    | negSucc n => rfl
-  unfold intSub
-  rw [this, loops_intAdd, Int.sub_eq_add_neg]
-
-theorem loops_intLtb (a b : Int) : intLtb a b = decide (a < b) := by
-  unfold intLtb
-  rw [Bool.eq_iff_iff, Nat.blt_eq, decide_eq_true_iff]
-  cases a <;> cases b <;>
-    simp only [intPositivePart, intNegativePart, Int.ofNat_eq_natCast, Int.negSucc_eq] <;>
-    constructor <;> intro _ <;> omega
-
-theorem loops_intLeb (a b : Int) : intLeb a b = decide (a ≤ b) := by
-  unfold intLeb
-  rw [Bool.eq_iff_iff, Nat.ble_eq, decide_eq_true_iff]
-  cases a <;> cases b <;>
-    simp only [intPositivePart, intNegativePart, Int.ofNat_eq_natCast, Int.negSucc_eq] <;>
-    constructor <;> intro _ <;> omega
-
-theorem loops_intEqb (a b : Int) : intEqb a b = decide (a = b) := by
-  unfold intEqb
-  rw [Bool.eq_iff_iff, Nat.beq_eq, decide_eq_true_iff]
-  cases a <;> cases b <;>
-    simp only [intPositivePart, intNegativePart, Int.ofNat_eq_natCast, Int.negSucc_eq] <;>
-    constructor <;> intro _ <;> omega
-
-theorem loops_blt (a b : Nat) : Nat.blt a b = decide (a < b) := by
-  rw [Bool.eq_iff_iff, Nat.blt_eq, decide_eq_true_iff]
-
-theorem loops_ble (a b : Nat) : Nat.ble a b = decide (a ≤ b) := by
-  rw [Bool.eq_iff_iff, Nat.ble_eq, decide_eq_true_iff]
-
-theorem loops_nbeq (a b : Nat) : Nat.beq a b = decide (a = b) := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, decide_eq_true_iff]
-
-theorem loops_u8_beq (a b : UInt8) : (a == b) = Nat.beq a.toNat b.toNat := by
-  rw [Bool.eq_iff_iff, beq_iff_eq, Nat.beq_eq, UInt8.toNat_inj]
-
-theorem loops_u32_beq (a b : UInt32) : (a == b) = Nat.beq a.toNat b.toNat := by
-  rw [Bool.eq_iff_iff, beq_iff_eq, Nat.beq_eq, UInt32.toNat_inj]
-
 theorem loops_bit_ne32 (x m : UInt32) : (x &&& m != 0) = !(Nat.beq (Nat.land x.toNat m.toNat) 0) := by
-  unfold bne; rw [loops_u32_beq, UInt32.toNat_and]; rfl
+  unfold bne; rw [Ratboy.beq32, UInt32.toNat_and]; rfl
 
 theorem loops_i32_sub (a b : Int32) (h1 : -2147483648 ≤ a.toInt - b.toInt)
     (h2 : a.toInt - b.toInt < 2147483648) : (a - b).toInt = a.toInt - b.toInt := by
@@ -107,32 +56,13 @@ theorem loops_i32_byte (x : UInt8) : x.toNat.toInt32.toInt = (x.toNat : Int) :=
 
 /-! ## Leaves used by the loops -/
 
-theorem loops_win_en (p : Core) : Render.win_en p = PpuRender.win_en (absCore p) :=
-  bit_ne p.lcdc 0x20
-
-theorem loops_obj_en (p : Core) : Render.obj_en p = PpuRender.obj_en (absCore p) :=
-  bit_ne p.lcdc 0x02
-
-theorem loops_vram_at (p : Core) (i : Nat) :
-    (Render.vram_at p i).toNat = PpuRender.vram_at (absCore p) i := by
-  have len : (absCore p).vram.length = p.vram.size := by
-    show (PortLink.bytes p.vram).length = _
-    simp [PortLink.bytes, ByteArray.size]
-  have v : PpuPalette.at (absCore p).vram i = (p.vram.get! i).toNat := at_bytes p.vram i
-  unfold Render.vram_at
-  simp only [PpuRender.vram_at]
-  rw [len, v, loops_blt]
-  by_cases h : i < p.vram.size
-  · simp only [h, if_true, decide_true]
-  · simp only [h, if_false, decide_false]; rfl
-
 /-! ## `shift_sprites` -/
 
 theorem loops_shift_step (xpos : Int32) (hx : -2147483640 ≤ xpos.toInt) (s : UInt8) :
     decide (s.toNat.toInt32 > xpos - 8) = intLtb (intSub xpos.toInt (Int.ofNat 8)) (Int.ofNat s.toNat) := by
   have h8 : (8 : Int32).toInt = 8 := rfl
   have := loops_i32_lt xpos
-  rw [loops_intLtb, loops_intSub]
+  rw [Ratboy.intLtb_eq, Ratboy.intSub_eq]
   apply decide_eq_decide.mpr
   show xpos - 8 < s.toNat.toInt32 ↔ xpos.toInt - 8 < (s.toNat : Int)
   rw [Int32.lt_iff_toInt_lt, loops_i32_byte, loops_i32_sub _ _ (by omega) (by omega), h8]
@@ -183,7 +113,7 @@ theorem loops_shift_loop (xpos : Int32) (hx : -2147483640 ≤ xpos.toInt) :
     · simp only [c, decide_false, Bool.false_eq_true, if_false]
 
 theorem loops_nat_of_succ (i : Int) : PpuRender.nat_of (intAdd i (Int.ofNat 1)) = (i + 1).toNat := by
-  rw [loops_intAdd]
+  rw [Ratboy.intAdd_eq]
   show PpuRender.nat_of (i + 1) = _
   cases i + 1 <;> rfl
 
@@ -258,7 +188,7 @@ theorem loops_mix_loop (xpos : Int32) (hx : -2147483640 ≤ xpos.toInt) :
         loops_bit_ne32 _ 3
       have elt : decide ((p.sp_oampos.get! k).toUInt32 < mi)
           = Nat.blt (p.sp_oampos.get! k).toNat mi.toNat := by
-        rw [loops_blt]
+        rw [Ratboy.blt_dec]
         apply decide_eq_decide.mpr
         rw [UInt32.lt_iff_toNat_lt, UInt8.toNat_toUInt32]
       have ecgb : (absCore p).cgb = p.cgb := rfl
@@ -330,19 +260,19 @@ theorem mix_sprites_link (p : Core) (first xpos : Int32) (twdata : UInt32) (bg :
   generalize Render.mix_loop xpos (first.toInt.toNat + 1) first p 0 0 0xFF = r
   obtain ⟨q, sd, a, mi⟩ := r
   dsimp only [loops_mixAbs]
-  have esd : (sd == 0) = Nat.beq sd.toNat 0 := loops_u32_beq sd 0
-  have etw : (twdata == 0) = Nat.beq twdata.toNat 0 := loops_u32_beq twdata 0
-  have elc : (q.lcdc &&& 1 == 0) = Nat.beq (Nat.land (absCore q).lcdc 1) 0 := bit_eq q.lcdc 1
+  have esd : (sd == 0) = Nat.beq sd.toNat 0 := Ratboy.beq32 sd 0
+  have etw : (twdata == 0) = Nat.beq twdata.toNat 0 := Ratboy.beq32 twdata 0
+  have elc : (q.lcdc &&& 1 == 0) = Nat.beq (Nat.land (absCore q).lcdc 1) 0 := Ratboy.zero8 q.lcdc 1
   have eor : ((a ||| q.attrib) &&& 0x80 != 0)
       = !(Nat.beq (Nat.land (Nat.lor a.toNat (absCore q).attrib) 128) 0) := bit_or_ne a q.attrib 0x80
-  have e80 : (a &&& 0x80 == 0) = Nat.beq (Nat.land a.toNat 128) 0 := bit_eq a 0x80
-  have e10 : (a &&& 0x10 != 0) = !(Nat.beq (Nat.land a.toNat 16) 0) := bit_ne a 0x10
+  have e80 : (a &&& 0x80 == 0) = Nat.beq (Nat.land a.toNat 128) 0 := Ratboy.zero8 a 0x80
+  have e10 : (a &&& 0x10 != 0) = !(Nat.beq (Nat.land a.toNat 16) 0) := Ratboy.some8 a 0x10
   have ecgb : (absCore q).cgb = q.cgb := rfl
   have esp : ∀ n, PpuPalette.at (absCore q).sp_palette n = q.sp_palette[n]!.toNat :=
     fun n => at_u16 q.sp_palette n
   have ecol : PpuPalette.cgb_sp_color (absCore q) a.toNat sd.toNat
       = (Palette.cgb_sp_color q a sd).toNat := (cgb_sp_color_link q a sd).symm
-  rw [loops_obj_en, esd, etw, elc, eor, e80, e10, ecgb, ecol]
+  rw [Ratboy.Ppu.LinkRender.obj_en_link, esd, etw, elc, eor, e80, e10, ecgb, ecol]
   cases (Nat.beq sd.toNat 0 || !PpuRender.obj_en (absCore q))
   · simp only [Bool.false_eq_true, if_false]
     cases q.cgb
@@ -399,7 +329,7 @@ theorem loops_skip_loop (x0 : Int32) (n : UInt32) (hx0 : 0 ≤ x0.toInt) (hx1 : 
     have hsxi : (p.sp_x.get! k).toNat.toInt32.toInt = ((p.sp_x.get! k).toNat : Int) :=
       loops_i32_byte _
     rw [Render.skip_loop, if_pos h0, PpuRender.skip_down]
-    simp only [hk, hat, loops_intLtb, loops_intAdd, loops_intSub, loops_intLeb]
+    simp only [hk, hat, Ratboy.intLtb_eq, Ratboy.intAdd_eq, Ratboy.intSub_eq, Ratboy.intLeb_eq]
     -- the running minimum
     generalize hm : (if (p.sp_x.get! k).toNat.toInt32 < mx then (p.sp_x.get! k).toNat.toInt32
       else mx) = mn
@@ -455,7 +385,7 @@ theorem loops_skip_loop (x0 : Int32) (n : UInt32) (hx0 : 0 ≤ x0.toInt) (hx1 : 
         generalize hc : (if count.toUInt32 > n then n else count.toUInt32) = cc
         have hcc : (match Nat.blt n.toNat count.toUInt32.toNat with
             | true => n.toNat | false => count.toUInt32.toNat) = cc.toNat := by
-          rw [← hc, loops_blt]
+          rw [← hc, Ratboy.blt_dec]
           by_cases d : count.toUInt32 > n
           · have d' : n.toNat < count.toUInt32.toNat := UInt32.lt_iff_toNat_lt.mp d
             rw [if_pos d, decide_eq_true d']
@@ -479,7 +409,7 @@ theorem loops_skip_loop (x0 : Int32) (n : UInt32) (hx0 : 0 ≤ x0.toInt) (hx1 : 
               = (match Nat.ble 32 (2 * cc.toNat) with
                  | true => 0
                  | false => PpuPalette.at (absCore p).sp_word k / 2 ^ (2 * cc.toNat)) := by
-            rw [loops_ble, hw]
+            rw [Ratboy.ble_dec, hw]
             have g : (2 * cc ≥ 32) ↔ 32 ≤ 2 * cc.toNat := by
               show (32 : UInt32) ≤ 2 * cc ↔ _
               rw [UInt32.le_iff_toNat_le, h2c]; rfl
@@ -555,7 +485,7 @@ theorem skip_pixels_link (p : Core) (n : UInt32) (hn : n.toNat < 2147483648)
   have et : (if 2 * n ≥ 32 then 0 else q.tileword >>> (2 * n) : UInt32).toNat
       = (match Nat.ble 32 (2 * n.toNat) with
          | true => 0 | false => q.tileword.toNat / 2 ^ (2 * n.toNat)) := by
-    rw [loops_ble]
+    rw [Ratboy.ble_dec]
     have g : (2 * n ≥ 32) ↔ 32 ≤ 2 * n.toNat := by
       show (32 : UInt32) ≤ 2 * n ↔ _
       rw [UInt32.le_iff_toNat_le, h2n]; rfl
@@ -584,7 +514,7 @@ theorem skip_sprites_at_x_link : ∀ (k : Nat) (p : Core), p.next_sprite.toNat +
     have hat : PpuPalette.at (absCore p).sp_x (absCore p).next_sprite
         = (p.sp_x.get! p.next_sprite.toNat).toNat := at_bytes p.sp_x _
     have ex : (absCore p).xpos = p.xpos.toNat := rfl
-    rw [Render.skip_sprites_at_x, PpuRender.skip_at_x, hat, ex, ← loops_u8_beq]
+    rw [Render.skip_sprites_at_x, PpuRender.skip_at_x, hat, ex, ← Ratboy.beq8]
     cases (p.sp_x.get! p.next_sprite.toNat == p.xpos)
     · rfl
     · simp only [if_true]
@@ -606,100 +536,6 @@ theorem loops_skip_at_xpos : ∀ (k : Nat) (p : Core), (Render.skip_sprites_at_x
 
 /-! ## The first tile of `M3Start::f1` -/
 
-theorem loops_expand : Fast.EXPAND.toList.map UInt16.toNat = PpuRender.expand_table := by
-  decide +kernel
-
-theorem loops_expand_flip :
-    Fast.EXPAND_FLIP.toList.map UInt16.toNat = PpuRender.expand_flip_table := by
-  decide +kernel
-
-theorem loops_tile_word (lo hi attrib : UInt8) :
-    (Render.tile_word lo hi attrib).toNat
-      = PpuRender.tile_word lo.toNat hi.toNat attrib.toNat := by
-  have e1 : ∀ i, PpuPalette.at PpuRender.expand_table i = (Fast.EXPAND[i]!).toNat := fun i => by
-    rw [← loops_expand]; exact at_u16 _ _
-  have e2 : ∀ i, PpuPalette.at PpuRender.expand_flip_table i = (Fast.EXPAND_FLIP[i]!).toNat :=
-    fun i => by rw [← loops_expand_flip]; exact at_u16 _ _
-  have ea : (attrib &&& 0x20 != 0) = !(Nat.beq (Nat.land attrib.toNat 32) 0) := bit_ne attrib 0x20
-  have sum : ∀ a b : UInt16, (a.toUInt32 + b.toUInt32 * 2).toNat = a.toNat + b.toNat * 2 := by
-    intro a b
-    have := a.toNat_lt
-    have := b.toNat_lt
-    rw [UInt32.toNat_add, UInt32.toNat_mul, UInt16.toNat_toUInt32, UInt16.toNat_toUInt32]
-    show (a.toNat + b.toNat * 2 % 4294967296) % 4294967296 = _
-    omega
-  unfold Render.tile_word Fast.tile_word PpuRender.tile_word
-  dsimp only
-  rw [ea, e1, e1, e2, e2]
-  cases !(Nat.beq (Nat.land attrib.toNat 32) 0)
-  · simp only [Bool.false_eq_true, if_false, sum]
-  · simp only [if_true, sum]
-
-theorem loops_tile_addr (p : Core) : Render.tile_addr p = PpuRender.tile_addr (absCore p) := by
-  have e2 : (p.win_draw_state &&& WIN_DRAW_STARTED != 0)
-      = !(Nat.beq (Nat.land p.win_draw_state.toNat 2) 0) := bit_ne _ _
-  have e40 : (p.nattrib &&& 0x40 != 0) = !(Nat.beq (Nat.land p.nattrib.toNat 64) 0) := bit_ne _ _
-  have e08 : (p.nattrib &&& 0x08 != 0) = !(Nat.beq (Nat.land p.nattrib.toNat 8) 0) := bit_ne _ _
-  have e80 : (p.reg1 &&& 0x80 != 0) = !(Nat.beq (Nat.land p.reg1.toNat 128) 0) := bit_ne _ _
-  have e10 : (p.lcdc &&& 0x10 != 0) = !(Nat.beq (Nat.land p.lcdc.toNat 16) 0) := bit_ne _ _
-  have row : ∀ (y f : UInt32), ((y &&& 7) ^^^ f).toNat = Nat.xor (Nat.land y.toNat 7) f.toNat := by
-    intro y f
-    rw [UInt32.toNat_xor, UInt32.toNat_and]; rfl
-  have yo : (if (!(Nat.beq (Nat.land p.win_draw_state.toNat 2) 0)) = true then p.win_ypos.toUInt32
-        else p.scy.toUInt32 + p.ly.toUInt32).toNat
-      = (match !(Nat.beq (Nat.land p.win_draw_state.toNat 2) 0) with
-         | true => p.win_ypos.toNat | false => p.scy.toNat + p.ly.toNat) := by
-    have := p.scy.toNat_lt
-    have := p.ly.toNat_lt
-    cases !(Nat.beq (Nat.land p.win_draw_state.toNat 2) 0)
-    · simp only [Bool.false_eq_true, if_false, UInt32.toNat_add, UInt8.toNat_toUInt32]
-      exact Nat.mod_eq_of_lt (by omega)
-    · simp only [if_true, UInt8.toNat_toUInt32]
-  have fl : (if (!(Nat.beq (Nat.land p.nattrib.toNat 64) 0)) = true then (7 : UInt32) else 0).toNat
-      = (match !(Nat.beq (Nat.land p.nattrib.toNat 64) 0) with | true => 7 | false => 0) := by
-    cases !(Nat.beq (Nat.land p.nattrib.toNat 64) 0) <;> rfl
-  unfold Render.tile_addr
-  simp only [PpuRender.tile_addr]
-  rw [e2, e40, e08, e80, e10, row, yo, fl]
-  show _ = (((match !(Nat.beq (Nat.land p.nattrib.toNat 8) 0) with | true => 8192 | false => 0)
-    + (match (!(Nat.beq (Nat.land p.reg1.toNat 128) 0) || !(Nat.beq (Nat.land p.lcdc.toNat 16) 0)) with
-        | true => 0 | false => 4096)) + p.reg1.toNat * 16)
-    + Nat.xor (Nat.land (match !(Nat.beq (Nat.land p.win_draw_state.toNat 2) 0) with
-         | true => p.win_ypos.toNat | false => p.scy.toNat + p.ly.toNat) 7)
-        (match !(Nat.beq (Nat.land p.nattrib.toNat 64) 0) with | true => 7 | false => 0) * 2
-  cases !(Nat.beq (Nat.land p.nattrib.toNat 8) 0) <;>
-    cases (!(Nat.beq (Nat.land p.reg1.toNat 128) 0) || !(Nat.beq (Nat.land p.lcdc.toNat 16) 0)) <;>
-    rfl
-
-theorem loops_tile_byte (p : Core) (high : Bool) :
-    (Render.tile_byte p high).toNat = PpuRender.tile_byte (absCore p) high := by
-  unfold Render.tile_byte
-  simp only [PpuRender.tile_byte]
-  rw [loops_vram_at, loops_tile_addr]
-  cases high <;> rfl
-
-theorem loops_bg_map_row (p : Core) : Render.bg_map_row p = PpuRender.bg_map_row (absCore p) := by
-  have e : (p.lcdc &&& 0x08 != 0) = !(Nat.beq (Nat.land p.lcdc.toNat 8) 0) := bit_ne _ _
-  unfold Render.bg_map_row
-  rw [e]
-  show _ = (6144 + (match !(Nat.beq (Nat.land p.lcdc.toNat 8) 0) with | true => 1024 | false => 0))
-    + Nat.land (p.scy.toNat + p.ly.toNat) 248 * 4
-  cases !(Nat.beq (Nat.land p.lcdc.toNat 8) 0) <;> rfl
-
-theorem loops_win_map_row (p : Core) : Render.win_map_row p = PpuRender.win_map_row (absCore p) := by
-  have e : (p.lcdc &&& 0x40 != 0) = !(Nat.beq (Nat.land p.lcdc.toNat 64) 0) := bit_ne _ _
-  unfold Render.win_map_row
-  rw [e]
-  show _ = (6144 + (match !(Nat.beq (Nat.land p.lcdc.toNat 64) 0) with | true => 1024 | false => 0))
-    + Nat.land p.win_ypos.toNat 248 * 4
-  cases !(Nat.beq (Nat.land p.lcdc.toNat 64) 0) <;> rfl
-
-theorem loops_fetch_map (p : Core) (a : Nat) :
-    absCore (Render.fetch_map p a) = PpuRender.fetch_map (absCore p) a := by
-  simp only [PpuRender.fetch_map]
-  rw [← loops_vram_at, ← loops_vram_at]
-  rfl
-
 /-- The model's fetch of one cycle of `M3Start::f1` (the `let` inside its loop). -/
 def loops_m3_fetch (p : Core) : Core :=
   let phase := p.xpos &&& 7
@@ -718,9 +554,9 @@ theorem loops_m3_fetch_link (p : Core) :
     absCore (loops_m3_fetch p) = PpuRender.m3_start_fetch (absCore p) := by
   have ph : ∀ m : UInt8, (p.xpos &&& 7 == m) = Nat.beq (Nat.land p.xpos.toNat 7) m.toNat := by
     intro m
-    rw [loops_u8_beq, UInt8.toNat_and]; rfl
+    rw [Ratboy.beq8, UInt8.toNat_and]; rfl
   have e2 : (p.win_draw_state &&& WIN_DRAW_STARTED != 0)
-      = !(Nat.beq (Nat.land p.win_draw_state.toNat 2) 0) := bit_ne _ _
+      = !(Nat.beq (Nat.land p.win_draw_state.toNat 2) 0) := Ratboy.some8 _ _
   have e : PpuRender.m3_start_fetch (absCore p) =
       (match Nat.beq (Nat.land p.xpos.toNat 7) 0 with
        | true => (match !(Nat.beq (Nat.land p.win_draw_state.toNat 2) 0) with
@@ -738,8 +574,8 @@ theorem loops_m3_fetch_link (p : Core) :
   rw [e]
   unfold loops_m3_fetch
   dsimp only
-  rw [ph 0, ph 2, ph 4, e2, ← loops_win_map_row, ← loops_bg_map_row, ← loops_tile_byte,
-    ← loops_tile_byte]
+  rw [ph 0, ph 2, ph 4, e2, ← Ratboy.Ppu.LinkRender.win_map_row_link, ← Ratboy.Ppu.LinkRender.bg_map_row_link, ← Ratboy.Ppu.LinkRender.tile_byte_link,
+    ← Ratboy.Ppu.LinkRender.tile_byte_link]
   have z : (0 : UInt8).toNat = 0 := rfl
   have t : (2 : UInt8).toNat = 2 := rfl
   have f : (4 : UInt8).toNat = 4 := rfl
@@ -754,13 +590,13 @@ theorem loops_m3_fetch_link (p : Core) :
         have r : absCore { p with ntileword := Render.tile_word p.reg0 (Render.tile_byte p true) p.nattrib }
             = { absCore p with ntileword :=
                 (Render.tile_word p.reg0 (Render.tile_byte p true) p.nattrib).toNat } := rfl
-        rw [r, loops_tile_word]
+        rw [r, Ratboy.Ppu.LinkRender.tile_word_link]
         rfl
     · rfl
   · simp only [if_true]
     cases !(Nat.beq (Nat.land p.win_draw_state.toNat 2) 0)
-    · simp only [Bool.false_eq_true, if_false, loops_fetch_map]
-    · simp only [if_true, loops_fetch_map]
+    · simp only [Bool.false_eq_true, if_false, Ratboy.Ppu.LinkRender.fetch_map_link]
+    · simp only [if_true, Ratboy.Ppu.LinkRender.fetch_map_link]
 
 theorem loops_m3_fetch_keeps (p : Core) :
     (loops_m3_fetch p).xpos = p.xpos ∧ (loops_m3_fetch p).cycles = p.cycles := by
@@ -783,7 +619,7 @@ theorem loops_m3_start_left (p : Core) :
     PpuRender.m3_start_left (absCore p) = 80 - p.xpos.toNat := by
   have e : PpuRender.m3_start_left (absCore p)
       = (match Nat.blt p.xpos.toNat 80 with | true => 80 - p.xpos.toNat | false => 0) := rfl
-  rw [e, loops_blt]
+  rw [e, Ratboy.blt_dec]
   by_cases h : p.xpos.toNat < 80
   · rw [decide_eq_true h]
   · rw [decide_eq_false h]
@@ -809,7 +645,7 @@ theorem loops_m3_start : ∀ (fuel : Nat) (p : Core),
         clear hcond; omega
       have eq : ((p.xpos &&& 7) == (p.scx &&& 7))
           = Nat.beq (Nat.land (absCore p).xpos 7) (Nat.land (absCore p).scx 7) := by
-        rw [loops_u8_beq, UInt8.toNat_and, UInt8.toNat_and]; rfl
+        rw [Ratboy.beq8, UInt8.toNat_and, UInt8.toNat_and]; rfl
       rw [if_pos (hcond.mpr h), ek, PpuRender.m3_start_loop, eq]
       cases Nat.beq (Nat.land (absCore p).xpos 7) (Nat.land (absCore p).scx 7)
       · simp only [Bool.false_eq_true, if_false]
@@ -838,13 +674,13 @@ theorem loops_m3_start : ∀ (fuel : Nat) (p : Core),
             rw [keep.2]
           rw [r, s, ← fl, hxp, hcy]
           dsimp only
-          rw [ex, ec, loops_intSub]
+          rw [ex, ec, Ratboy.intSub_eq]
           rfl
         rw [← step]
         have neg : (q.cycles - 1 < 0) ↔ (q.cycles - 1).toInt < 0 := Int64.lt_iff_toInt_lt
         have ec : (absCore { q with xpos := q.xpos + 1, cycles := q.cycles - 1 }).cycles
             = (q.cycles - 1).toInt := rfl
-        rw [ec, loops_intLtb]
+        rw [ec, Ratboy.intLtb_eq]
         by_cases n : q.cycles - 1 < 0
         · have n' : (q.cycles - 1).toInt < Int.ofNat 0 := neg.mp n
           rw [if_pos n, decide_eq_true n']
@@ -913,22 +749,22 @@ theorem plot_window_link (p : Core) :
   have hw := loops_i32_byte p.wx
   have ewx : (p.wx.toNat.toInt32 == p.xpos.toNat.toInt32)
       = intEqb (Int.ofNat p.wx.toNat) (Int.ofNat p.xpos.toNat) := by
-    rw [loops_intEqb, Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff, ← Int32.toInt_inj, hx, hw]
+    rw [Ratboy.intEqb_eq, Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff, ← Int32.toInt_inj, hx, hw]
     rfl
   have e167 : decide (p.xpos.toNat.toInt32 < 167)
       = intLtb (Int.ofNat p.xpos.toNat) (Int.ofNat 167) := by
     have h : (167 : Int32).toInt = 167 := rfl
-    rw [loops_intLtb]
+    rw [Ratboy.intLtb_eq]
     apply decide_eq_decide.mpr
     rw [Int32.lt_iff_toInt_lt, hx, h]
     rfl
   have e166 : (p.xpos.toNat.toInt32 == 166)
       = intEqb (Int.ofNat p.xpos.toNat) (Int.ofNat 166) := by
     have h : (166 : Int32).toInt = 166 := rfl
-    rw [loops_intEqb, Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff, ← Int32.toInt_inj, hx, h]
+    rw [Ratboy.intEqb_eq, Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff, ← Int32.toInt_inj, hx, h]
     rfl
-  have ewy : (p.wy2 == p.ly) = Nat.beq p.wy2.toNat p.ly.toNat := loops_u8_beq _ _
-  have ewds : (p.win_draw_state == 0) = Nat.beq p.win_draw_state.toNat 0 := loops_u8_beq _ _
+  have ewy : (p.wy2 == p.ly) = Nat.beq p.wy2.toNat p.ly.toNat := Ratboy.beq8 _ _
+  have ewds : (p.win_draw_state == 0) = Nat.beq p.win_draw_state.toNat 0 := Ratboy.beq8 _ _
   have e : PpuRender.plot_window (absCore p) (Int.ofNat p.xpos.toNat) =
       (let wy_hit := (p.we_master || (Nat.beq p.wy2.toNat p.ly.toNat && PpuRender.win_en (absCore p)))
        match (intEqb (Int.ofNat p.wx.toNat) (Int.ofNat p.xpos.toNat) && wy_hit
@@ -945,7 +781,7 @@ theorem plot_window_link (p : Core) :
   rw [e]
   unfold loops_plot_window
   dsimp only
-  rw [ewx, e167, e166, ewy, ewds, loops_win_en]
+  rw [ewx, e167, e166, ewy, ewds, Ratboy.Ppu.LinkRender.win_en_link]
   cases (intEqb (Int.ofNat p.wx.toNat) (Int.ofNat p.xpos.toNat)
       && (p.we_master || (Nat.beq p.wy2.toNat p.ly.toNat && PpuRender.win_en (absCore p)))
       && intLtb (Int.ofNat p.xpos.toNat) (Int.ofNat 167))
@@ -1073,12 +909,12 @@ theorem loops_plot_rest_link (q : Core) (x : UInt8) (tw : UInt32) :
     rw [loops_i32_sub _ _ (by omega) (by omega), e, h1]
   have hisp : intSub (Int.ofNat (absCore q).next_sprite) (Int.ofNat 1)
       = (q.next_sprite.toNat.toInt32 - 1).toInt := by
-    rw [loops_intSub, hi]; rfl
+    rw [Ratboy.intSub_eq, hi]; rfl
   have hxm : -2147483640 ≤ x.toNat.toInt32.toInt := by omega
   have etw : (tw &&& (if (q.lcdc &&& 1 != 0 || q.cgb) = true then 3 else 0 : UInt32)).toNat
       = Nat.land tw.toNat (match (!(Nat.beq (Nat.land (absCore q).lcdc 1) 0) || (absCore q).cgb) with
           | true => 3 | false => 0) := by
-    have e : (q.lcdc &&& 1 != 0) = !(Nat.beq (Nat.land (absCore q).lcdc 1) 0) := bit_ne q.lcdc 1
+    have e : (q.lcdc &&& 1 != 0) = !(Nat.beq (Nat.land (absCore q).lcdc 1) 0) := Ratboy.some8 q.lcdc 1
     have ec : (absCore q).cgb = q.cgb := rfl
     rw [e, ec, UInt32.toNat_and]
     cases (!(Nat.beq (Nat.land (absCore q).lcdc 1) 0) || q.cgb) <;> rfl
@@ -1107,7 +943,7 @@ theorem loops_plot_rest_link (q : Core) (x : UInt8) (tw : UInt32) :
         = (intLeb (Int.ofNat 0) i.toInt && intLtb (intSub (Int.ofNat x.toNat) (Int.ofNat 8))
             (Int.ofNat (PpuPalette.at (absCore q).sp_x (intModulo i.toInt 18446744073709551616)))) := by
       have e0 : decide (i ≥ 0) = intLeb (Int.ofNat 0) i.toInt := by
-        rw [loops_intLeb]
+        rw [Ratboy.intLeb_eq]
         apply decide_eq_decide.mpr
         exact Int32.le_iff_toInt_le
       rw [← e0]
@@ -1160,7 +996,7 @@ theorem loops_plot_rest_link (q : Core) (x : UInt8) (tw : UInt32) :
       show (8 : Int32) ≤ x.toNat.toInt32 ↔ _
       rw [Int32.le_iff_toInt_le, hx, h8]
       rfl
-    rw [loops_intLeb]
+    rw [Ratboy.intLeb_eq]
     by_cases g : x.toNat.toInt32 ≥ 8
     · have g' := ege.mp g
       rw [if_pos g, decide_eq_true g']
@@ -1180,7 +1016,7 @@ theorem loops_plot_rest_link (q : Core) (x : UInt8) (tw : UInt32) :
         split at hsub <;> omega
       have hmd : intModulo (intSub (Int.ofNat x.toNat) (Int.ofNat 8)) 4294967296 = x.toNat - 8 := by
         have e : intSub (Int.ofNat x.toNat) (Int.ofNat 8) = Int.ofNat (x.toNat - 8) := by
-          rw [loops_intSub]
+          rw [Ratboy.intSub_eq]
           show (x.toNat : Int) - 8 = ((x.toNat - 8 : Nat) : Int)
           omega
         rw [e]
@@ -1221,7 +1057,7 @@ theorem plot_pixel_if_no_sprite_link (p : Core) (hs : p.next_sprite.toNat < 245)
   have ec : (absCore p).cgb = p.cgb := rfl
   unfold Render.plot_pixel_if_no_sprite
   simp only [PpuRender.plot_pixel_if_no_sprite]
-  rw [hat, ex, ← loops_u8_beq, loops_obj_en, ec]
+  rw [hat, ex, ← Ratboy.beq8, Ratboy.Ppu.LinkRender.obj_en_link, ec]
   cases (p.sp_x.get! p.next_sprite.toNat == p.xpos)
   · simp only [Bool.false_eq_true, if_false]
     exact plot_pixel_link p hx

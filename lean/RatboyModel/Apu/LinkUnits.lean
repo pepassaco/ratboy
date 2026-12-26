@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Apu.LinkBase
 import RatboyModel.Timer.Link
 /-! The envelope, length and channel functions of the model are the specification's. -/
@@ -402,7 +403,7 @@ theorem len_write_nr4_eq (l : Length) (old new : UInt8) (mask clk : UInt16)
     rw [← run, bit_of new 0x40 64 rfl,
       show (old &&& 0x40 == 0) = Nat.beq (Nat.land old.toNat 64) 0 from zero8 old 0x40]
     unfold bne
-    rw [u16_beq_toNat (y := 0)]
+    rw [Ratboy.beq16 (y := 0)]
     rfl
   have set : ∀ m2 : UInt16,
       absLength
@@ -410,7 +411,7 @@ theorem len_write_nr4_eq (l : Length) (old new : UInt8) (mask clk : UInt16)
           count := m2 } = apu_len_set m2.toNat new.toNat clk.toNat := by
     intro m2
     have nz : (m2 != 0) = !Nat.beq m2.toNat 0 := by
-      unfold bne; rw [u16_beq_toNat (y := 0)]; rfl
+      unfold bne; rw [Ratboy.beq16 (y := 0)]; rfl
     unfold apu_len_set
     dsimp only
     rw [bit_of new 0x40 64 rfl, nz]
@@ -454,7 +455,7 @@ theorem len_write_nr4_eq (l : Length) (old new : UInt8) (mask clk : UInt16)
     at c d1 dec ⊢
   generalize ((new &&& 0x40 != 0) && (old &&& 0x40 == 0) && (n0 != 0)) = f at c ⊢
   generalize (if f = true then n0 - d else n0) = m1 at c ⊢
-  have z : (m1 == 0) = Nat.beq m1.toNat 0 := u16_beq_toNat m1 0
+  have z : (m1 == 0) = Nat.beq m1.toNat 0 := Ratboy.beq16 m1 0
   refine ⟨?_, by rw [← c, z]⟩
   have reload : (if ((new &&& 0x80 != 0) && (m1 == 0)) = true then mask + 1 - d else m1).toNat
       = apu_len_reload m1.toNat new.toNat mask.toNat clk.toNat := by

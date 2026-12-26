@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Spec.GbCycle
 import RatboyModel.Machine.LinkBus
 /-! `clock::m_cycle`: the model's M-cycle is the specification over the whole console
@@ -27,8 +28,8 @@ theorem checking_g (g : Gb P A) : GbClock.halt_checking (absG g) = Clock.halt_ch
         Nat.beq g.cpu.step.toNat 1) := rfl
   have p : GbClock.is_exec (Cpu.absPhase g.cpu.phase) = (g.cpu.phase == .exec) := by
     cases g.cpu.phase <;> rfl
-  have o : Nat.beq g.cpu.opcode.toNat 118 = (g.cpu.opcode == 0x76) := Gb.Hdma.beq8_nat _ 0x76
-  have s : Nat.beq g.cpu.step.toNat 1 = (g.cpu.step == 1) := Gb.Hdma.beq8_nat _ 1
+  have o : Nat.beq g.cpu.opcode.toNat 118 = (g.cpu.opcode == 0x76) := Ratboy.nbeq8 _ 0x76
+  have s : Nat.beq g.cpu.step.toNat 1 = (g.cpu.step == 1) := Ratboy.nbeq8 _ 1
   rw [e, p, o, s]
   rfl
 
@@ -90,7 +91,7 @@ theorem halt_prefetched_link (g : Gb P A) (check : Bool) (data : UInt8) :
     absG (Clock.halt_prefetched g check data) =
       GbCycle.halt_prefetched (absG g) check data.toNat := by
   have s : Nat.beq (absG g).hdma.halt_snapshot 2 = (g.hdma.halt_snapshot == 2) :=
-    Gb.Hdma.beq8_nat _ 2
+    Ratboy.nbeq8 _ 2
   have e : GbCycle.halt_prefetched (absG g) check data.toNat =
       (match (check && Step.is_halted (absG g).cpu.phase && Nat.beq (absG g).hdma.halt_snapshot 2) with
         | true => GbCycle.prefetched_at_halt (absG g) data.toNat
@@ -195,7 +196,7 @@ theorem bugged_link (g : Gb P A) (a : UInt16) (k : UInt8) :
   · simp only [Bool.false_eq_true, if_false]
   · simp only [if_true]
     show _ = { absG g with ppu := DmaPpu.oam_bug g.ppu (UInt16.ofNat a.toNat) (UInt8.ofNat k.toNat) }
-    rw [a16, a8]; rfl
+    rw [a16, Ratboy.u8_ofNat_toNat]; rfl
 
 private theorem idu_link (h : Gb P A) :
     absG (match h.cpu.idu_addr with
@@ -341,7 +342,7 @@ private theorem track_halt_serial (g : Gb P A) : (Gb.Hdma.track_halt g).serial =
     · exact (halt_exit_serial q).trans p
     · exact p
 
-private theorem begin_serial (g : Gb P A) : (Dma.«begin» g).serial = g.serial := by
+theorem begin_serial (g : Gb P A) : (Dma.«begin» g).serial = g.serial := by
   unfold Dma.«begin» Dma.step Dma.advance Dma.finish_dma
   dsimp only
   repeat' split
@@ -353,17 +354,17 @@ private theorem early_wake_serial (g : Gb P A) : (Clock.dmg_early_wake g).serial
   repeat' split
   all_goals rfl
 
-private theorem count_fetch_serial (g : Gb P A) : (Clock.count_fetch g).serial = g.serial := by
+theorem count_fetch_serial (g : Gb P A) : (Clock.count_fetch g).serial = g.serial := by
   unfold Clock.count_fetch; split <;> rfl
 
-private theorem read_plain_serial (g : Gb P A) (a : UInt16) :
+theorem read_plain_serial (g : Gb P A) (a : UInt16) :
     (read_plain g a).1.serial = g.serial := by
   unfold read_plain
   dsimp only
   repeat' split
   all_goals rfl
 
-private theorem cpu_read_serial (g : Gb P A) (a : UInt16) :
+theorem cpu_read_serial (g : Gb P A) (a : UInt16) :
     (cpu_read (Gb.Hdma.hooks) g a).1.serial = g.serial := by
   have c : (Dma.conflict_read g a).1.serial = g.serial := by
     unfold Dma.conflict_read Dma.set_oam_at
@@ -798,15 +799,13 @@ theorem body_bounded (g : Gb P A) (out : Output) : Bounded g (Clock.m_cycle_body
 
 /-! ## An HDMA/GDMA service -/
 
-private theorem take_req_serial (g : Gb P A) : (Gb.Hdma.take_request g).1.serial = g.serial := rfl
-
-private theorem finish_serial (g : Gb P A) : (Gb.Hdma.finish g).serial = g.serial := by
+theorem finish_serial (g : Gb P A) : (Gb.Hdma.finish g).serial = g.serial := by
   unfold Gb.Hdma.finish Gb.Hdma.switch_off Gb.Hdma.take_request
   dsimp only
   repeat' split
   all_goals rfl
 
-private theorem shorten_serial (g : Gb P A) : (Clock.shorten_pause g).serial = g.serial := by
+theorem shorten_serial (g : Gb P A) : (Clock.shorten_pause g).serial = g.serial := by
   unfold Clock.shorten_pause; split <;> rfl
 
 theorem bytes_done_link (g : Gb P A) :
@@ -934,7 +933,7 @@ theorem service_link (g : Gb P A) :
     | idle => exact ⟨rfl, rfl⟩
   · simp only [if_true]; exact ⟨rfl, trivial⟩
 
-private theorem service_bounded (g : Gb P A) : Bounded g (Clock.service_fetch g).1 := by
+theorem service_bounded (g : Gb P A) : Bounded g (Clock.service_fetch g).1 := by
   unfold Clock.service_fetch
   split
   · exact bounded_of_eq rfl
@@ -997,7 +996,7 @@ theorem m_cycle_link (g : Gb P A) (out : Output) (b : SerialBound g.serial) :
 
 /-! ## The bound holds after the M-cycle -/
 
-private theorem copy_byte_keeps (g : Gb P A) (b : Bool) :
+theorem copy_byte_keeps (g : Gb P A) (b : Bool) :
     (Gb.Hdma.copy_byte g b).serial = g.serial := by
   unfold Gb.Hdma.copy_byte
   dsimp only
@@ -1005,16 +1004,16 @@ private theorem copy_byte_keeps (g : Gb P A) (b : Bool) :
   · exact (step_during_hdma_keeps _ _ _).2
   · rfl
 
-private theorem copy_if_keeps (g : Gb P A) (b : Bool) : (Gb.Hdma.copy_if g b).serial = g.serial := by
+theorem copy_if_keeps (g : Gb P A) (b : Bool) : (Gb.Hdma.copy_if g b).serial = g.serial := by
   unfold Gb.Hdma.copy_if
   split
   · exact copy_byte_keeps g b
   · rfl
 
-private theorem run_bounded (n : Nat) (g : Gb P A) : Bounded g (Clock.run_t n g) :=
+theorem run_bounded (n : Nat) (g : Gb P A) : Bounded g (Clock.run_t n g) :=
   run_t_serial_bound n g
 
-private theorem copy_bounded (g : Gb P A) : Bounded g (Gb.Hdma.copy_cycle g).1 := by
+theorem copy_bounded (g : Gb P A) : Bounded g (Gb.Hdma.copy_cycle g).1 := by
   show Bounded g (Gb.Hdma.copy_window g)
   unfold Gb.Hdma.copy_window
   split
@@ -1023,7 +1022,7 @@ private theorem copy_bounded (g : Gb P A) : Bounded g (Gb.Hdma.copy_cycle g).1 :
     exact Bounded.trans (run_bounded _ g) (Bounded.trans (bounded_of_eq (copy_if_keeps _ _))
       (Bounded.trans (run_bounded _ _) (bounded_of_eq (copy_if_keeps _ _))))
 
-private theorem bytes_done_keeps (g : Gb P A) : (Clock.bytes_done g).serial = g.serial := by
+theorem bytes_done_keeps (g : Gb P A) : (Clock.bytes_done g).serial = g.serial := by
   unfold Clock.bytes_done
   dsimp only
   split
@@ -1031,7 +1030,7 @@ private theorem bytes_done_keeps (g : Gb P A) : (Clock.bytes_done g).serial = g.
     rw [finish_serial, shorten_serial]
   · exact shorten_serial g
 
-private theorem window_bounded (g : Gb P A) : Bounded g (Clock.window g) := by
+theorem window_bounded (g : Gb P A) : Bounded g (Clock.window g) := by
   have c := copy_bounded g
   unfold Clock.window
   generalize Gb.Hdma.copy_cycle g = q at c ⊢
@@ -1041,7 +1040,7 @@ private theorem window_bounded (g : Gb P A) : Bounded g (Clock.window g) := by
   · exact Bounded.trans c (bounded_of_eq (bytes_done_keeps h))
   · exact c
 
-private theorem hdma_cycle_bounded (g : Gb P A) : Bounded g (Clock.hdma_cycle g) := by
+theorem hdma_cycle_bounded (g : Gb P A) : Bounded g (Clock.hdma_cycle g) := by
   unfold Clock.hdma_cycle
   split
   · unfold Clock.resume_cycle
@@ -1062,7 +1061,7 @@ private theorem hdma_cycle_bounded (g : Gb P A) : Bounded g (Clock.hdma_cycle g)
   · exact Bounded.trans (run_bounded _ g) (bounded_of_eq (finish_serial _))
   · exact window_bounded g
 
-private theorem m_cycle_hdma_bounded (g : Gb P A) : Bounded g (Clock.m_cycle_hdma g) := by
+theorem m_cycle_hdma_bounded (g : Gb P A) : Bounded g (Clock.m_cycle_hdma g) := by
   unfold Clock.m_cycle_hdma
   split
   · exact hdma_cycle_bounded g

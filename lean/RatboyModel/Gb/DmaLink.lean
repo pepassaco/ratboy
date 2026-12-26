@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Gb.Clock
 import RatboyModel.Cpu.KernelRfl
 import RatboyModel.Spec.GbDma
@@ -39,10 +40,6 @@ theorem busy_eq (d : OamDma) : d.busy = GbDma.busy (absDma d) := by
   · have l : ¬ d.pos < 160 := by rw [UInt8.lt_iff_toNat_lt]; exact h
     rw [ble_true _ _ (by omega)]; simp [l]
 
-theorem ofNat_toNat (v : UInt8) : UInt8.ofNat v.toNat = v := by
-  apply UInt8.toNat_inj.mp
-  simp [UInt8.toNat_ofNat', Nat.mod_eq_of_lt v.toNat_lt]
-
 /-- Every value of `$FF46` on either console, checked one by one. -/
 theorem source_of_all :
     (List.range 256).all (fun n => decide (∀ c : Bool,
@@ -56,7 +53,7 @@ theorem source_of_eq (v : UInt8) (cgb : Bool) :
     absSrc (source_of v cgb) = GbDma.source_of v.toNat cgb := by
   have h := List.all_eq_true.mp source_of_all v.toNat (List.mem_range.mpr v.toNat_lt)
   have := of_decide_eq_true h cgb
-  rw [ofNat_toNat] at this
+  rw [Ratboy.u8_ofNat_toNat] at this
   exact ctorIdx_inj _ _ this
 
 /-- The conflict map has the same page bit in the model and the specification. -/

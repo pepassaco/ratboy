@@ -1,10 +1,10 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Spec.QuickRun
 import RatboyModel.Quick.LinkGbStep
 import RatboyModel.Quick.CaseBlock
 import RatboyModel.Quick.LinkQCycle
 import RatboyModel.Quick.LinkStop
-import RatboyModel.Quick.LinkSent
 import RatboyModel.Quick.LinkSentAny
 /-! # The top of crates/quick: lib.rt `quick_run`, `step`, `run`, `slow_run` are the loop model
 
@@ -53,12 +53,8 @@ structure PassLinks (stop : Stop) (limit : UInt64) (look : Bool) (m : UInt64) (p
       absQA (Loop.quick_cycle q g m).2.1
   cyc_keep : ∀ q g, B q g → B (Loop.quick_cycle q g m).2.1 (Loop.quick_cycle q g m).2.2
 
-theorem not_lt64 (a b : UInt64) : Nat.blt a.toNat b.toNat = decide (a < b) := by
-  rw [LinkLib.blt_dec]
-  exact decide_eq_decide.mpr UInt64.lt_iff_toNat_lt.symm
-
 theorem le_ff (x : UInt32) : Nat.ble x.toNat 255 = decide (x ≤ 0xFF) := by
-  rw [LinkLib.ble_dec]
+  rw [Ratboy.ble_dec]
   exact decide_eq_decide.mpr (UInt32.le_iff_toNat_le (a := x) (b := 255)).symm
 
 theorem fetch_abs (g : U) : Step.is_fetch (absGS g).cpu.phase = (g.cpu.phase == .fetch) :=
@@ -71,7 +67,7 @@ theorem keeps_abs (p : Cpu.Phase) :
 theorem watched_abs (look : Bool) (stop : Stop) (limit m : UInt64) (pending : UInt8) (passes : Nat) :
     QuickRun.watched_stop (absCx stop limit look m pending) passes = (look && decide (passes + 1 > 1)) := by
   show (look && Nat.blt 0 passes) = _
-  rw [LinkLib.blt_dec]
+  rw [Ratboy.blt_dec]
   congr 1
   exact decide_eq_decide.mpr ⟨fun h => Nat.succ_lt_succ h, fun h => Nat.lt_of_succ_lt_succ h⟩
 
@@ -93,7 +89,7 @@ theorem qloop_link (L : PassLinks stop limit look m pending B) :
         Nat.blt (absGS g).counters.cycles (absCx stop limit look m pending).stop.cycles) =
         (decide (g.counters.ticks < limit) && decide (g.counters.cycles < stop.cycles)) := by
       show (Nat.blt g.counters.ticks.toNat limit.toNat && Nat.blt g.counters.cycles.toNat stop.cycles.toNat) = _
-      rw [not_lt64, not_lt64]
+      rw [Ratboy.blt64, Ratboy.blt64]
     have hpc : QuickLibStep.plain_pc (absGS g).cpu.pc = plain_pc g.cpu.pc := (LinkLib.plain_pc_link _).symm
     have hop : Nat.ble (absCx stop limit look m pending).stop.opcode 255 = decide (stop.opcode ≤ 0xFF) :=
       le_ff stop.opcode
@@ -165,7 +161,7 @@ theorem qloop_link (L : PassLinks stop limit look m pending B) :
         rw [L.blk q g hb hph]
         show (match Nat.blt 0 (CaseBlock.blk q g m limit (stop.cycles - g.counters.cycles) pending look).1 with
           | true => _ | false => _) = _
-        rw [LinkLib.blt_dec]
+        rw [Ratboy.blt_dec]
         obtain ⟨⟨n, gb'⟩, hbk⟩ : ∃ p, CaseBlock.blk q g m limit (stop.cycles - g.counters.cycles) pending look = p :=
           ⟨_, rfl⟩
         have hbk' : B q gb' := by have := L.blk_keep q g hb hph; rw [hbk] at this; exact this
@@ -197,7 +193,7 @@ theorem run_limit_abs (q : Loop.Quick) (stop : Stop) :
     QuickRun.run_limit (absQA q) (absStop stop) = (limitOf q stop).toNat := by
   show (match Nat.blt stop.ticks.toNat q.next_event.toNat with
     | true => stop.ticks.toNat | false => q.next_event.toNat) = _
-  rw [not_lt64]
+  rw [Ratboy.blt64]
   unfold limitOf
   cases h : decide (stop.ticks < q.next_event)
   · rw [if_neg (of_decide_eq_false h)]
@@ -208,7 +204,7 @@ theorem run_cx_abs (q : Loop.Quick) (g : U) (stop : Stop) :
       absCx stop (limitOf q stop) (lookOf stop) (m_ticks g) (pendingOf g) := by
   have hl : (Nat.ble stop.pc.toNat 65535 || Nat.ble stop.opcode.toNat 255) = lookOf stop := by
     unfold lookOf
-    rw [le_ff, LinkLib.ble_dec]
+    rw [le_ff, Ratboy.ble_dec]
     congr 1
     all_goals exact decide_eq_decide.mpr (UInt32.le_iff_toNat_le (a := stop.pc) (b := 0xFFFF)).symm
   show ({ limit := QuickRun.run_limit (absQA q) (absStop stop),
@@ -256,13 +252,6 @@ theorem plain_abs (g : U) (input : Input) :
 theorem runnable_abs (g : U) : QuickRun.runnable_g (absGS g) = runnable g :=
   (LinkLib.runnable_link g).symm
 
-theorem beq64_nat (x y : UInt64) : Nat.beq x.toNat y.toNat = (x == y) := by
-  rw [LinkLib.beq_dec]
-  by_cases h : x = y
-  · rw [h, decide_eq_true rfl]; exact (beq_iff_eq.mpr rfl).symm
-  · have m : x.toNat ≠ y.toNat := fun c => h (UInt64.toNat_inj.mp c)
-    rw [beq_false_of_ne h, decide_eq_false m]
-
 /-- The hypothesis `fast_link` takes for `quick_run`: its link from wherever `step` calls it. -/
 def QuickRunLink (q : Loop.Quick) (g : U) (input : Input) (stop : Stop) : Prop :=
   ∀ g0, (if runnable g then some g else leave_halt g) = some g0 → plain g input = true →
@@ -306,7 +295,7 @@ theorem fast_link (q : Loop.Quick) (g : U) (input : Input) (stop : Stop)
     dsimp only
     have hst : Nat.blt 0 (absGS g).stall = decide (g.stall > 0) := by
       show Nat.blt 0 g.stall.toNat = _
-      rw [LinkLib.blt_dec]
+      rw [Ratboy.blt_dec]
       exact decide_eq_decide.mpr (UInt32.lt_iff_toNat_lt (a := 0) (b := g.stall)).symm
     rw [hst]
     cases hs : decide (g.stall > 0)
@@ -329,14 +318,14 @@ theorem fast_link (q : Loop.Quick) (g : U) (input : Input) (stop : Stop)
             have e := hqr g0 (by rw [hr]; exact hl) hpl hpw hgp
             rw [e]
             show ({ go := !(Nat.beq (Loop.quick_run CaseBlock.blk q g0 stop).2.counters.cycles.toNat g.counters.cycles.toNat), .. } : QuickRun.Fast) = _
-            rw [beq64_nat]
+            rw [Ratboy.nbeq64]
             rfl
         · simp only [if_true]
           show QuickRun.ran_quick (absGS g) (QuickRun.quick_run portS coreS oA (absQA q) (absGS g) (absStop stop)) = _
           have e := hqr g (by rw [hr]; rfl) hpl hpw hgp
           rw [e]
           show ({ go := !(Nat.beq (Loop.quick_run CaseBlock.blk q g stop).2.counters.cycles.toNat g.counters.cycles.toNat), .. } : QuickRun.Fast) = _
-          rw [beq64_nat]
+          rw [Ratboy.nbeq64]
           rfl
       · simp only [if_true]
         have hph : g.cpu.phase = .halted := by
@@ -445,7 +434,7 @@ theorem behind_ok_abs (g : U) (input : Input) :
   unfold QuickRun.behind_ok
   dsimp only
   rw [hdma_on_abs, show Nat.beq (absGS g).joypad.buttons input.buttons.toNat = (g.joypad.buttons == input.buttons) from
-    Ratboy.Gb.Hdma.beq8_nat _ _]
+    Ratboy.nbeq8 _ _]
   rfl
 
 open Ratboy.Machine.Link.Real (Inv Ready upS) in

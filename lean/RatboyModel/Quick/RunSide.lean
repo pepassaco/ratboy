@@ -261,7 +261,7 @@ theorem qcycle_side {Good : Gb P A → Prop} (vl : Stop.VramLaws Good) {q q' : Q
       (if gb.cpu.phase == .fetch then gb.counters.instructions + 1 else gb.counters.instructions),
       gb.counters.ticks + m, ?_, hns, hph⟩
     have hc := CaseQCycle.complete_form ({ ({ gb with wram := w, hram := hh, cart := k } : Gb P A) with counters := { gb.counters with cycles := gb.counters.cycles + 1, instructions := if gb.cpu.phase == .fetch then gb.counters.instructions + 1 else gb.counters.instructions } } : Gb P A) d hreq hen
-    unfold CaseQCycle.done
+    unfold CaseQCycle.done quick_done
     dsimp only at hc ⊢
     rw [hc]
     rfl
@@ -273,7 +273,7 @@ theorem qcycle_side {Good : Gb P A → Prop} (vl : Stop.VramLaws Good) {q q' : Q
       gb.counters.ticks + m, ?_, hns, hph⟩
     have hc := CaseQCycle.complete_form ({ ({ gb with ppu := PpuPort.set_vram gb.ppu b, wram := w, hram := hh, cart := k } : Gb P A) with counters := { gb.counters with cycles := gb.counters.cycles + 1, instructions := if gb.cpu.phase == .fetch then gb.counters.instructions + 1 else gb.counters.instructions } } : Gb P A) d hreq
       (show DmaPpu.hdma_enabled (PpuPort.set_vram gb.ppu b) = false by rw [vl.en]; exact hen)
-    unfold CaseQCycle.done
+    unfold CaseQCycle.done quick_done
     dsimp only at hc ⊢
     rw [hc]
     rfl

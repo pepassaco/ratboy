@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Cart.Cart
 import RatboyModel.Cpu.KernelRfl
 import RatboyModel.Spec.CartBoard
@@ -54,22 +55,14 @@ def absMmm01 (m : Mmm01) : CartState.Mmm01 :=
 
 /-! ## Numbers -/
 
-theorem and8 (x y : UInt8) : (x &&& y).toNat = Nat.land x.toNat y.toNat := by
-  rw [UInt8.toNat_and]; rfl
-theorem or8 (x y : UInt8) : (x ||| y).toNat = Nat.lor x.toNat y.toNat := by
-  rw [UInt8.toNat_or]; rfl
-theorem and16 (x y : UInt16) : (x &&& y).toNat = Nat.land x.toNat y.toNat := by
-  rw [UInt16.toNat_and]; rfl
-theorem beq8 (x y : UInt8) : (x == y) = Nat.beq x.toNat y.toNat := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt8.toNat_inj]
-theorem beq16 (x y : UInt16) : (x == y) = Nat.beq x.toNat y.toNat := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt16.toNat_inj]
-theorem bne8 (x y : UInt8) : (x != y) = !Nat.beq x.toNat y.toNat := by
-  show (!(x == y)) = _; rw [beq8]
-theorem le16 (x y : UInt16) : decide (x ≤ y) = Nat.ble x.toNat y.toNat := by
-  rw [Bool.eq_iff_iff, decide_eq_true_eq, Nat.ble_eq, UInt16.le_iff_toNat_le]
-theorem le8 (x y : UInt8) : decide (x ≤ y) = Nat.ble x.toNat y.toNat := by
-  rw [Bool.eq_iff_iff, decide_eq_true_eq, Nat.ble_eq, UInt8.le_iff_toNat_le]
+export Ratboy (and8)
+export Ratboy (or8)
+export Ratboy (and16)
+export Ratboy (beq8)
+export Ratboy (beq16)
+export Ratboy (bne8)
+export Ratboy (le16)
+export Ratboy (le8)
 theorem shr13 (a : UInt16) : (a >>> 13).toNat = a.toNat / 8192 := by
   simp [UInt16.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
 theorem shr12 (a : UInt16) : (a >>> 12).toNat = a.toNat / 4096 := by
@@ -257,11 +250,13 @@ theorem huc1_window_abs (m : Huc1) (len : Nat) (addr : UInt16) :
 
 /-! ## rtc.rt and mbc3.rt -/
 
-theorem add_succ8 (x : UInt8) : (x + 1).toNat = (x.toNat + 1) % 256 := by simp [UInt8.toNat_add]
+theorem add_succ8 (x : UInt8) : (x + 1).toNat = (x.toNat + 1) % 256 :=
+  Ratboy.succ8 x
 
 theorem and255 (n : Nat) : Nat.land n 255 = n % 256 := and255n n
 
-theorem and1 (n : Nat) : Nat.land n 1 = n % 2 := Nat.and_one_is_mod n
+theorem and1 (n : Nat) : Nat.land n 1 = n % 2 :=
+  Ratboy.land_one n
 
 theorem days_abs (r : Rtc) : r.days = CartRtc.days (absRtc r) := by
   have e : (r.days_high &&& 0x01).toNat = Nat.land r.days_high.toNat 1 := by rw [and8]; rfl
@@ -582,11 +577,7 @@ theorem mmm01_ram_mask_abs (m : Mmm01) :
   show ((m.r0 >>> 4) &&& 0x03).toNat = Nat.land (m.r0.toNat / 16) 3
   rw [and8, s]; rfl
 
-set_option maxRecDepth 4000 in
-theorem not8 (x : UInt8) : (~~~x).toNat = 255 - x.toNat := by
-  have all : ∀ n < 256, (~~~(UInt8.ofNat n)).toNat = 255 - n := by decide
-  have h := all x.toNat x.toNat_lt
-  rwa [UInt8.ofNat_toNat] at h
+export Ratboy (not8)
 
 theorem mmm01_write_abs (m : Mmm01) (addr : UInt16) (v : UInt8) :
     absMmm01 (m.write addr v) = CartMbc.mmm01_write (absMmm01 m) addr.toNat v.toNat := by
@@ -736,13 +727,8 @@ theorem mmm01_window_abs (m : Mmm01) (len : Nat) (addr : UInt16) :
 
 /-! ## huc3.rt -/
 
-theorem listGet_eq (l : List Nat) (i : Nat) : listGetElem? l i = l[i]? := by
-  induction l generalizing i with
-  | nil => rfl
-  | cons a t ih =>
-    cases i with
-    | zero => rfl
-    | succ i => simp [listGetElem?, ih]
+theorem listGet_eq (l : List Nat) (i : Nat) : listGetElem? l i = l[i]? :=
+  Ratboy.listGetElem?_eq l i
 
 theorem byte_at_eq (l : List Nat) (i : Nat) : CartHuc3.byte_at l i = (l[i]?).getD 0 := by
   unfold CartHuc3.byte_at

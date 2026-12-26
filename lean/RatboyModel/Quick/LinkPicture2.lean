@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Quick.LinkPicture
 import RatboyModel.Quick.LinkRun
 import RatboyModel.Quick.LinkFrame2
@@ -131,7 +132,7 @@ theorem cart_of_sync (chunk : Bool) (q : Loop.Quick) (gb : U) :
             cart := QuickBehind.cart_ticks
               (QuickBehind.cart_periods gb.tick_phase.toNat q.lag.synced.toNat q.lag.cart_at.toNat
                 gb.counters.ticks.toNat) (Cart.absCart gb.cart) }) := rfl
-  rw [e, beq_toNat]
+  rw [e, Ratboy.nbeq64]
   cases h : gb.counters.ticks == q.lag.synced
   · have ne : gb.counters.ticks ≠ q.lag.synced := fun c => by rw [beq_iff_eq.mpr c] at h; exact Bool.noConfusion h
     rw [sync_cart_ne chunk q.lag gb ne, (cart_sync_abs gb q.lag).1]
@@ -237,7 +238,7 @@ theorem bodied_pic (q : Loop.Quick) (gb : U) (out : Output) (c : Nat)
   have told : (QuickStep.told_held portS (QuickStep.both (absQA q) (absGS gb))).gb = absGS (pre_of gb) :=
     (set_halted_link gb).symm
   have rnd : rendered portS coreS (absGS (pre_of gb)) true = absGS (pre_of gb) :=
-    rendered_true _ h.2.2.1
+    rendered_same _ true h.2.2.1
   have hl : GbClock.held_g (absGS gb) = held gb := (held_link gb).symm
   -- the body's picture
   have bp : GbCycle.body_picture portS coreS oA picS (absGS (pre_of gb)) (vid gb) = vid g5 := by

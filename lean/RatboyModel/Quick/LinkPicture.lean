@@ -30,6 +30,7 @@ theorem take_irqs_video (gb : Gb Ppu.Unit A) : vid (take_ppu_irqs gb) = vid gb :
   rw [take_irqs_ppu]
   rfl
 
+set_option linter.unusedSectionVars false in -- the linter walks the proof term for over a minute
 /-- A frame boundary draws `blit_picture` (the model always draws: `want_video` is `true`). -/
 theorem count_frame_pic (gb : Gb Ppu.Unit A) :
     vid (count_frame gb) = GbClock.blit_picture portS picS (absU gb) true (vid gb) := by
@@ -53,7 +54,10 @@ theorem count_frame_pic (gb : Gb Ppu.Unit A) :
     GbClock.vblank_counted, GbClock.blit, GbClock.paint_blank, GbClock.blit_picture, pp, gp, bl, bl',
     bh, bc, h1, h2, h3, l, l', lq, cond_true, cond_false, Bool.or_false, Bool.or_true, Bool.false_or,
     Bool.true_or, Bool.and_true, Bool.and_false, Bool.true_and, Bool.false_and]
-  all_goals first | rfl | exact pv _ | (split <;> first | rfl | exact pv _)
+  all_goals first
+    | exact (rfl : absVideo gb.ppu.video = vid gb)
+    | exact pv _
+    | (split <;> first | exact (rfl : absVideo gb.ppu.video = vid gb) | exact pv _)
 
 /-- **`after_dot`'s picture** is `after_dot_picture`. -/
 theorem after_dot_pic (gb : Gb Ppu.Unit A) :
@@ -81,6 +85,15 @@ def DotsP (chunk : Bool) : Nat → Nat → Gb Ppu.Unit A → Prop
       let k := if chunk && QuickPpu.lcdc gb.ppu &&& 0x80 != 0 && decide (k > CHUNK) then CHUNK else k
       let w := QuickPpu.skip gb.ppu (UInt64.ofNat (ds_step gb * (k - 1)))
       DotOk w ∧ DotPic w ∧ DotsP chunk fuel (left - k) (ppu_dot { gb with ppu := w })
+
+/-- One step of `DotsP`, by `rfl`: the equation lemma `unfold` would generate takes minutes. -/
+theorem dotsP_succ (chunk : Bool) (fuel left : Nat) (gb : Gb Ppu.Unit A) :
+    DotsP chunk (fuel + 1) left gb = (if left = 0 then True
+      else
+        let k := min (dots_to_event gb) left
+        let k := if chunk && QuickPpu.lcdc gb.ppu &&& 0x80 != 0 && decide (k > CHUNK) then CHUNK else k
+        let w := QuickPpu.skip gb.ppu (UInt64.ofNat (ds_step gb * (k - 1)))
+        DotOk w ∧ DotPic w ∧ DotsP chunk fuel (left - k) (ppu_dot { gb with ppu := w })) := rfl
 
 theorem skip_video (u : Ppu.Unit) (s : UInt64) : (QuickPpu.skip u s).video = u.video := by
   show (u.map _).video = _
@@ -133,7 +146,7 @@ theorem ppu_dots_pic (fuel : Nat) :
   | succ fuel ih =>
     intro left gb h
     unfold ppu_dots_loop QuickSync.ppu_dots_picture
-    unfold DotsP at h
+    rw [dotsP_succ] at h
     by_cases z : left = 0
     · subst z; rfl
     · have b : Nat.beq left 0 = false := by
@@ -172,7 +185,7 @@ theorem dotsP_of_good :
   | zero => intros; trivial
   | succ fuel ih =>
     intro left gb g room
-    unfold DotsP
+    rw [dotsP_succ]
     by_cases h0 : left = 0
     · rw [if_pos h0]; trivial
     rw [if_neg h0]

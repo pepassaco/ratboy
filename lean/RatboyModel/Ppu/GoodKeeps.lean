@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.GoodCall
 import RatboyModel.Ppu.BulkKeeps
 namespace Ratboy.Ppu.GoodKeeps
@@ -131,12 +132,12 @@ theorem jb_set_inc (a : ByteArray) (h : JB a) (ly : Nat) (hl : a.get! ly < 0x80 
     JB (a.set! ly (a.get! ly + 1)) := by
   by_cases l : ly < a.size
   · intro i hi
-    have hi' : i < a.size := by rw [size_set] at hi; exact hi
+    have hi' : i < a.size := by rw [Ratboy.Mem.size_set!] at hi; exact hi
     by_cases e : ly = i
     · subst e
-      rw [get_set_eq _ _ _ l]
+      rw [Ratboy.Mem.get!_set!_eq _ _ _ l]
       exact u8_inc _ (h ly l).1 hl
-    · rw [get_set_ne _ _ _ _ e]
+    · rw [Ratboy.Mem.get!_set!_ne _ _ _ _ e]
       exact h i hi'
   · have : a.set! ly (a.get! ly + 1) = a := by
       cases hb : a with

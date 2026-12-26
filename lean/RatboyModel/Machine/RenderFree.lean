@@ -1,6 +1,7 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
 import RatboyModel.Machine.Frame
 import RatboyModel.Ppu.Port
+import RatboyModel.Ppu.RenderTheorems
 /-! # The machine never reads its picture
 
 The concrete display unit `Ppu.Unit` is the PPU's timing core (`Ppu.Core`), the render switch
@@ -50,47 +51,11 @@ picture -/
 
 section Ppu
 
-theorem flush_go_fst (n i : Nat) (p : Core) (w w' : Video) :
-    (Ppu.flush_go n i p w).1 = (Ppu.flush_go n i p w').1 := by
-  induction n generalizing i p w w' with
-  | zero => rfl
-  | succ n ih =>
-    unfold Ppu.flush_go
-    split
-    · exact ih _ _ _ _
-    · rfl
-
-theorem flush_fst (p : Core) (w w' : Video) : (Ppu.flush p w).1 = (Ppu.flush p w').1 := by
-  unfold Ppu.flush
-  dsimp only
-  rw [flush_go_fst 256 0 p w w']
+open Ratboy.Ppu (flush_fst dot_core_fst dot_toCore set_render_toCore write_toCore load_extra_oam_go_toCore load_palettes_go_toCore)
 
 theorem ite_fst {α β : Type} {c : Prop} [inst : Decidable c] (a b : α) (w w' : β) :
     (if c then (a, w) else (b, w)).1 = (if c then (a, w') else (b, w')).1 := by
   cases inst <;> rfl
-
-theorem dot_core_fst (p : Core) (w w' : Video) : (Ppu.dot_core p w).1 = (Ppu.dot_core p w').1 := by
-  unfold Ppu.dot_core
-  dsimp only
-  split
-  · exact ite_fst _ _ _ _
-  · exact flush_fst _ _ _
-
-theorem dot_toCore (p : Ppu) (w : Video) : (Ppu.dot p w).1.toCore = (Ppu.dot_core p.toCore w).1 := by
-  unfold Ppu.dot
-  dsimp only
-  split <;> rfl
-
-theorem set_render_toCore (p : Ppu) (on : Bool) : (Ppu.set_render p on).toCore = p.toCore := by
-  unfold Ppu.set_render
-  dsimp only
-  split <;> rfl
-
-theorem write_toCore (p : Ppu) (a : UInt16) (x : UInt8) :
-    (Ppu.write p a x).toCore = Ppu.refresh_ev_next (Lcd.cpu_write p.toCore a x) := by
-  unfold Ppu.write
-  dsimp only
-  split <;> rfl
 
 theorem dots_toCore (n : Nat) (p q : Ppu) (w w' : Video) (h : p.toCore = q.toCore) :
     (Unit.dots n p w).toCore = (Unit.dots n q w').toCore := by
@@ -109,37 +74,6 @@ theorem irq_take_toCore (p q : Ppu) (h : p.toCore = q.toCore) :
   have e : c = c' := h
   subst e
   rfl
-
-theorem load_extra_go_toCore (b : ByteArray) (n i : Nat) (p q : Ppu) (h : p.toCore = q.toCore) :
-    (Ppu.load_extra_oam_go b n i p).toCore = (Ppu.load_extra_oam_go b n i q).toCore := by
-  induction n generalizing i p q with
-  | zero => exact h
-  | succ n ih =>
-    obtain ⟨c, r, f⟩ := p
-    obtain ⟨c', r', f'⟩ := q
-    have e : c = c' := h
-    subst e
-    unfold Ppu.load_extra_oam_go
-    split
-    · exact ih _ _ _ rfl
-    · rfl
-
-theorem load_palettes_go_toCore (bg obj : ByteArray) (n i : Nat) (p q : Ppu)
-    (h : p.toCore = q.toCore) :
-    (Ppu.load_palettes_go bg obj n i p).toCore = (Ppu.load_palettes_go bg obj n i q).toCore := by
-  induction n generalizing i p q with
-  | zero => exact h
-  | succ n ih =>
-    obtain ⟨c, r, f⟩ := p
-    obtain ⟨c', r', f'⟩ := q
-    have e : c = c' := h
-    subst e
-    unfold Ppu.load_palettes_go
-    dsimp only
-    apply ih
-    split
-    · split <;> rfl
-    · split <;> rfl
 
 open Ratboy.Machine
 
@@ -191,7 +125,7 @@ theorem set_oam_pic (h : PicRel u v) (b : ByteArray) :
 
 theorem load_extra_oam_pic (h : PicRel u v) (b : ByteArray) :
     PicRel (PpuPort.load_extra_oam u b) (PpuPort.load_extra_oam v b) :=
-  load_extra_go_toCore b 96 0 u.ppu v.ppu h
+  load_extra_oam_go_toCore b 96 0 u.ppu v.ppu h
 
 theorem load_palettes_pic (h : PicRel u v) (bg obj : ByteArray) :
     PicRel (PpuPort.load_palettes u bg obj) (PpuPort.load_palettes v bg obj) := by

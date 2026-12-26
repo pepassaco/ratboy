@@ -1,5 +1,7 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
 -- The pipeline is ported from SameBoy Core/display.c (MIT, Copyright (c) 2015-2024 Lior Halphon).
+import RatboyModel.LinkLemmas
+import RatboyModel.Ppu.LinkCore
 import RatboyModel.Ppu.Fifo
 import RatboyModel.Ppu.AbsCore
 import RatboyModel.Ppu.AbsFifo
@@ -10,34 +12,19 @@ Functions that call the queue, pixel and fetcher functions are not linked yet. -
 
 namespace Ratboy.Ppu.LinkFifoB
 
+
+/- Older names, used by files this pass left alone. -/
+theorem bit8 (a b : UInt8) : ((a &&& b) != 0) = !(Nat.beq (Nat.land a.toNat b.toNat) 0) := Ratboy.some8 a b
+theorem ble8 (a b : UInt8) : decide (a ≤ b) = Nat.ble a.toNat b.toNat := Ratboy.le8 a b
+theorem blt16 (a b : UInt16) : decide (a < b) = Nat.blt a.toNat b.toNat := Ratboy.lt16 a b
+theorem ble16 (a b : UInt16) : decide (a ≤ b) = Nat.ble a.toNat b.toNat := Ratboy.le16 a b
 open Ratboy.Ppu Ratboy.Ppu.PortLink Ratboy.Ppu.Fifo
 open RatboyModel RatboyModel.Prelude RatboyModel.Spec
 
 /-! ## Comparisons, bits and arrays -/
 
-theorem beq8 (a b : UInt8) : (a == b) = Nat.beq a.toNat b.toNat := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt8.toNat_inj]
-
-theorem beq16 (a b : UInt16) : (a == b) = Nat.beq a.toNat b.toNat := by
-  rw [Bool.eq_iff_iff, Nat.beq_eq, beq_iff_eq, UInt16.toNat_inj]
-
 theorem blt8 (a b : UInt8) : decide (a < b) = Nat.blt a.toNat b.toNat := by
   rw [Bool.eq_iff_iff, decide_eq_true_iff, Nat.blt_eq, UInt8.lt_iff_toNat_lt]
-
-theorem ble8 (a b : UInt8) : decide (a ≤ b) = Nat.ble a.toNat b.toNat := by
-  rw [Bool.eq_iff_iff, decide_eq_true_iff, Nat.ble_eq, UInt8.le_iff_toNat_le]
-
-theorem blt16 (a b : UInt16) : decide (a < b) = Nat.blt a.toNat b.toNat := by
-  rw [Bool.eq_iff_iff, decide_eq_true_iff, Nat.blt_eq, UInt16.lt_iff_toNat_lt]
-
-theorem ble16 (a b : UInt16) : decide (a ≤ b) = Nat.ble a.toNat b.toNat := by
-  rw [Bool.eq_iff_iff, decide_eq_true_iff, Nat.ble_eq, UInt16.le_iff_toNat_le]
-
-theorem and8 (a b : UInt8) : (a &&& b).toNat = Nat.land a.toNat b.toNat := by
-  rw [UInt8.toNat_and]; rfl
-
-theorem bit8 (a b : UInt8) : ((a &&& b) != 0) = !(Nat.beq (Nat.land a.toNat b.toNat) 0) := by
-  rw [bne, beq8, and8]; rfl
 
 theorem at_bytes (b : ByteArray) (i : Nat) : PpuPalette.«at» (PortLink.bytes b) i = (b.get! i).toNat := by
   have g : ∀ (l : List Nat) (i : Nat), listGetElem? l i = l[i]? := by
@@ -76,7 +63,7 @@ theorem load_registers_link (p : Ppu) (f : Fifo) :
 
 theorem next_line_link (l : UInt8) :
     (Line.next_line l).toNat = PpuFifoB.next_line l.toNat := by
-  have h : decide (l ≥ 153) = Nat.ble 153 l.toNat := ble8 153 l
+  have h : decide (l ≥ 153) = Nat.ble 153 l.toNat := Ratboy.le8 153 l
   show _ = (match Nat.ble 153 l.toNat with | true => 0 | false => l.toNat + 1)
   unfold Line.next_line
   rw [← h]
@@ -100,8 +87,8 @@ theorem mode3_start_dot_link (p : Ppu) (f : Fifo) :
 theorem wy_compare_line_link (p : Ppu) (f : Fifo) :
     (Line.wy_compare_line p f).toNat
       = PpuFifoB.wy_compare_line (absCore p.toCore) (absFifo f) := by
-  have h3 : decide (f.dot ≥ 3) = Nat.ble 3 f.dot.toNat := ble16 3 f.dot
-  have h0 : (f.line == 0) = Nat.beq f.line.toNat 0 := beq8 f.line 0
+  have h3 : decide (f.dot ≥ 3) = Nat.ble 3 f.dot.toNat := Ratboy.le16 3 f.dot
+  have h0 : (f.line == 0) = Nat.beq f.line.toNat 0 := Ratboy.beq8 f.line 0
   unfold Line.wy_compare_line PpuFifoB.wy_compare_line
   show _ = (match (p.cgb && !p.ds) || Nat.ble 3 f.dot.toNat with
     | true => f.line.toNat
@@ -123,7 +110,7 @@ theorem wy_check_link (p : Ppu) (f : Fifo) (l : UInt8) :
   unfold Line.wy_check PpuFifoB.wy_check
   show _ = (match (!(Nat.beq (Nat.land f.lcdc.toNat 32) 0)) && Nat.beq f.wy.toNat l.toNat with
     | true => _ | false => _)
-  rw [show (32 : Nat) = (32 : UInt8).toNat from rfl, ← bit8, ← beq8]
+  rw [show (32 : Nat) = (32 : UInt8).toNat from rfl, ← Ratboy.some8, ← Ratboy.beq8]
   cases ((f.lcdc &&& 32) != 0 && f.wy == l) <;> rfl
 
 theorem scheduled_wy_check_link (p : Ppu) (f : Fifo) :
@@ -140,7 +127,7 @@ theorem scheduled_wy_check_link (p : Ppu) (f : Fifo) :
         | false => PpuFifoB.scheduled_wy_check_run (absCore p.toCore) (absFifo g)) := by
     subst hg; rfl
   rw [es]
-  have h144 : decide (g.line ≥ 144) = Nat.ble 144 g.line.toNat := ble8 144 g.line
+  have h144 : decide (g.line ≥ 144) = Nat.ble 144 g.line.toNat := Ratboy.le8 144 g.line
   have e1 : f.wy_triggered = g.wy_triggered := by subst hg; rfl
   have e2 : f.line = g.line := by subst hg; rfl
   rw [← h144, e1, e2]
@@ -163,7 +150,7 @@ theorem scheduled_wy_check_link (p : Ppu) (f : Fifo) :
 theorem idle_dots_link (p : Ppu) (f : Fifo) :
     (Line.idle_dots p f).toNat = PpuFifoB.idle_dots (absCore p.toCore) (absFifo f) := by
   have hm := mode3_start_dot_link p f
-  have h455 : decide (f.dot ≥ 455) = Nat.ble 455 f.dot.toNat := ble16 455 f.dot
+  have h455 : decide (f.dot ≥ 455) = Nat.ble 455 f.dot.toNat := Ratboy.le16 455 f.dot
   unfold Line.idle_dots
   dsimp only
   show _ = (match (!f.synced || f.m3 || f.wy_check_pending || Nat.ble 455 f.dot.toNat) with
@@ -190,17 +177,17 @@ theorem idle_dots_link (p : Ppu) (f : Fifo) :
     have hnd : (f.dot + 1).toNat = f.dot.toNat + 1 := by
       rw [UInt16.toNat_add]
       exact Nat.mod_eq_of_lt (Nat.lt_trans (Nat.add_lt_add_right hd 1) (by decide))
-    have h144 : decide (f.line ≥ 144) = Nat.ble 144 f.line.toNat := ble8 144 f.line
-    have h4 : decide (f.dot + 1 < 4) = Nat.blt (f.dot.toNat + 1) 4 := by rw [blt16, hnd]; rfl
+    have h144 : decide (f.line ≥ 144) = Nat.ble 144 f.line.toNat := Ratboy.le8 144 f.line
+    have h4 : decide (f.dot + 1 < 4) = Nat.blt (f.dot.toNat + 1) 4 := by rw [Ratboy.lt16, hnd]; rfl
     have h84 : decide (f.dot + 1 > 84) = Nat.blt 84 (f.dot.toNat + 1) := by
       show decide (84 < f.dot + 1) = _
-      rw [blt16, hnd]; rfl
+      rw [Ratboy.lt16, hnd]; rfl
     have hlt : decide (f.dot + 1 < Line.mode3_start_dot p f)
-        = Nat.blt (f.dot.toNat + 1) (Line.mode3_start_dot p f).toNat := by rw [blt16, hnd]
+        = Nat.blt (f.dot.toNat + 1) (Line.mode3_start_dot p f).toNat := by rw [Ratboy.lt16, hnd]
     have hgt : decide (f.dot + 1 > Line.mode3_start_dot p f)
         = Nat.blt (Line.mode3_start_dot p f).toNat (f.dot.toNat + 1) := by
       show decide (Line.mode3_start_dot p f < f.dot + 1) = _
-      rw [blt16, hnd]
+      rw [Ratboy.lt16, hnd]
     have sub : ∀ (a b : UInt16), b.toNat ≤ a.toNat → (a - b).toNat = a.toNat - b.toNat :=
       fun a b h => UInt16.toNat_sub_of_le a b (UInt16.le_iff_toNat_le.mpr h)
     rw [← h144, ← h4, ← h84, ← hlt, ← hgt]
@@ -428,7 +415,7 @@ theorem find_slot_link (f : Fifo) (x : UInt8) (n : Nat) :
       intro j hj
       have hlt : j < n := by omega
       unfold Line.find_slot PpuFifoB.slot_from
-      rw [if_pos hlt, at_bytes, ← ble8]
+      rw [if_pos hlt, at_bytes, ← Ratboy.le8]
       by_cases c : f.vis_x.get! j ≤ x
       · rw [if_pos c, decide_eq_true c]
       · rw [if_neg c, decide_eq_false c]
@@ -496,8 +483,8 @@ private theorem entry_link (f : Fifo) (index : Nat) (x y : UInt8) :
       | true => PpuFifoB.insert_at (absFifo f)
           (PpuFifoB.find_slot (absFifo f) x.toNat f.n_vis.toNat) index x.toNat y.toNat
       | false => absFifo f))
-  have h10 : (f.n_vis == 10) = Nat.beq f.n_vis.toNat 10 := beq8 f.n_vis 10
-  have h4 : ((f.lcdc &&& 0x04) != 0) = !(Nat.beq (Nat.land f.lcdc.toNat 4) 0) := bit8 f.lcdc 4
+  have h10 : (f.n_vis == 10) = Nat.beq f.n_vis.toNat 10 := Ratboy.beq8 f.n_vis 10
+  have h4 : ((f.lcdc &&& 0x04) != 0) = !(Nat.beq (Nat.land f.lcdc.toNat 4) 0) := Ratboy.some8 f.lcdc 4
   rw [← h10, ← h4, ← find_slot_link]
   cases f.n_vis == 10
   · simp only [Bool.false_eq_true, if_false]
@@ -578,7 +565,7 @@ theorem scan_dot_link (p : Ppu) (f : Fifo) (d : UInt16) (hd : 4 ≤ d.toNat) :
   unfold Line.scan_dot PpuFifoB.scan_dot
   have start : absFifo (if d == 4 then { Line.wy_check p f f.line with n_vis := 0 } else f)
       = PpuFifoB.scan_start (absFifo f) d.toNat := by
-    have h4 : (d == 4) = Nat.beq d.toNat 4 := beq16 d 4
+    have h4 : (d == 4) = Nat.beq d.toNat 4 := Ratboy.beq16 d 4
     have es : PpuFifoB.scan_start (absFifo f) d.toNat
         = (match Nat.beq d.toNat 4 with
           | true => { PpuFifoB.wy_check (absFifo f) f.line.toNat with n_vis := 0 }
@@ -606,7 +593,7 @@ theorem scan_dot_link (p : Ppu) (f : Fifo) (d : UInt16) (hd : 4 ≤ d.toNat) :
   · simp only [Bool.false_eq_true, if_false]
     cases p.cgb
     · simp only [Bool.false_eq_true, if_false]
-      have h6 : decide (d ≥ 6) = Nat.ble 6 d.toNat := ble16 6 d
+      have h6 : decide (d ≥ 6) = Nat.ble 6 d.toNat := Ratboy.le16 6 d
       rw [← h6]
       by_cases c : d ≥ 6
       · rw [if_pos c, decide_eq_true c]
@@ -618,7 +605,7 @@ theorem scan_dot_link (p : Ppu) (f : Fifo) (d : UInt16) (hd : 4 ≤ d.toNat) :
       · rw [if_neg c, decide_eq_false c]
     · simp only [if_true]
       have h40 : decide ((d - 4) / 2 < 40) = Nat.blt ((d.toNat - 4) / 2) 40 := by
-        rw [blt16, e4]; rfl
+        rw [Ratboy.lt16, e4]; rfl
       rw [← h40]
       by_cases c : (d - 4) / 2 < 40
       · rw [if_pos c, decide_eq_true c, e4]
@@ -638,7 +625,7 @@ theorem priority_by_x_link (p : Ppu) :
     Mode3.priority_by_x p = PpuFifoB.priority_by_x (absCore p.toCore) := by
   show _ = (!p.cgb || p.cgb_dmg || !(Nat.beq (Nat.land p.io_opri.toNat 1) 0))
   unfold Mode3.priority_by_x
-  rw [bit8]; rfl
+  rw [Ratboy.some8]; rfl
 
 theorem x_match_link (p : Ppu) (f : Fifo) :
     (Mode3.x_match p f).toNat = PpuFifoB.x_match (absFifo f) := by
@@ -665,9 +652,9 @@ theorem object_due_link (p : Ppu) (f : Fifo) :
       | true => false
       | false => Nat.beq (PpuPalette.«at» (PortLink.bytes f.vis_x) (f.n_vis.toNat - 1))
           (PpuFifoB.x_match (absFifo f))))
-  have h0 : (f.n_vis == 0) = Nat.beq f.n_vis.toNat 0 := beq8 f.n_vis 0
+  have h0 : (f.n_vis == 0) = Nat.beq f.n_vis.toNat 0 := Ratboy.beq8 f.n_vis 0
   have h2 : ((f.lcdc &&& 0x02) == 0) = Nat.beq (Nat.land f.lcdc.toNat 2) 0 := by
-    rw [beq8, and8]; rfl
+    rw [Ratboy.beq8, Ratboy.and8]; rfl
   rw [← h0, ← h2, at_bytes, ← x_match_link p]
   dsimp only
   cases hn : f.n_vis == 0
@@ -679,7 +666,7 @@ theorem object_due_link (p : Ppu) (f : Fifo) :
       rw [UInt8.le_iff_toNat_le]; exact Nat.one_le_iff_ne_zero.mpr hne
     rw [e]
     cases ((f.lcdc &&& 0x02) == 0 && !p.cgb)
-    · exact beq8 _ _
+    · exact Ratboy.beq8 _ _
     · rfl
   · rfl
 
@@ -753,18 +740,18 @@ theorem window_should_start_link (p : Ppu) (f : Fifo) :
         = PpuFifoB.window_should_start (absCore p.toCore) (absFifo f) ∧
     (Mode3.window_should_start p f).2
         = PpuFifoB.window_should_start_result (absCore p.toCore) (absFifo f) := by
-  have h0 : (f.wx == 0) = Nat.beq f.wx.toNat 0 := beq8 f.wx 0
+  have h0 : (f.wx == 0) = Nat.beq f.wx.toNat 0 := Ratboy.beq8 f.wx 0
   have h7 : (f.wx == f.position_in_line + 7)
       = Nat.beq f.wx.toNat ((f.position_in_line.toNat + 7) % 256) := by
-    rw [beq8, UInt8.toNat_add]; rfl
+    rw [Ratboy.beq8, UInt8.toNat_add]; rfl
   have h6 : (f.wx == f.position_in_line + 6)
       = Nat.beq f.wx.toNat ((f.position_in_line.toNat + 6) % 256) := by
-    rw [beq8, UInt8.toNat_add]; rfl
+    rw [Ratboy.beq8, UInt8.toNat_add]; rfl
   have hlim : Nat.ble (match p.cgb with | true => 167 | false => 166) f.wx.toNat
       = decide (f.wx ≥ (if p.cgb then 167 else 166)) := by
     cases p.cgb
-    · exact (ble8 166 f.wx).symm
-    · exact (ble8 167 f.wx).symm
+    · exact (Ratboy.le8 166 f.wx).symm
+    · exact (Ratboy.le8 167 f.wx).symm
   have hlim' : Nat.blt f.wx.toNat (match p.cgb with | true => 167 | false => 166)
       = !(decide (f.wx ≥ (if p.cgb then 167 else 166))) := by
     rw [← hlim, Bool.eq_iff_iff, Nat.blt_eq, Bool.not_eq_true', ← Bool.not_eq_true, Nat.ble_eq]
@@ -773,11 +760,11 @@ theorem window_should_start_link (p : Ppu) (f : Fifo) :
   have zero : PpuFifoB.window_at_zero (absFifo f)
       = (f.position_in_line == 0xF9 || (f.position_in_line == 0xF0 && (f.scx &&& 7) != 0)
           || (decide (f.position_in_line ≥ 0xF1) && decide (f.position_in_line ≤ 0xF8))) := by
-    rw [beq8, beq8, bit8]
+    rw [Ratboy.beq8, Ratboy.beq8, Ratboy.some8]
     have a : decide (f.position_in_line ≥ 0xF1) = Nat.ble 241 f.position_in_line.toNat :=
-      ble8 0xF1 f.position_in_line
+      Ratboy.le8 0xF1 f.position_in_line
     have b : decide (f.position_in_line ≤ 0xF8) = Nat.ble f.position_in_line.toNat 248 :=
-      ble8 f.position_in_line 0xF8
+      Ratboy.le8 f.position_in_line 0xF8
     rw [a, b]; rfl
   have es : PpuFifoB.window_should_start (absCore p.toCore) (absFifo f)
       = (match (!(Nat.beq f.wx.toNat 0)

@@ -1,4 +1,5 @@
 /- ratboy formal model. SPDX-License-Identifier: GPL-2.0-only. -/
+import RatboyModel.LinkLemmas
 import RatboyModel.Ppu.OamBug
 import RatboyModel.Ppu.LinkCore
 import RatboyModel.Ppu.LinkPalette
@@ -9,17 +10,12 @@ model is the specification of `specs/PpuOamBug.antt`. -/
 
 namespace Ratboy.Ppu.LinkOamBug
 
+
+
 open Ratboy.Ppu Ratboy.Ppu.PortLink Ratboy.Ppu.LinkCore
 open Ratboy.Ppu.LinkPalette hiding word
 open Ratboy.Ppu.OamBug
 open RatboyModel.Spec
-
-theorem blt_t {a b : Nat} (h : a < b) : Nat.blt a b = true := by
-  unfold Nat.blt; exact Nat.ble_eq.mpr h
-
-theorem blt_f {a b : Nat} (h : ¬ a < b) : Nat.blt a b = false := by
-  unfold Nat.blt
-  exact Bool.eq_false_iff.mpr (fun c => h (Nat.ble_eq.mp c))
 
 theorem ble_t {a b : Nat} (h : a ≤ b) : Nat.ble a b = true := Nat.ble_eq.mpr h
 
@@ -28,17 +24,6 @@ theorem ble_f {a b : Nat} (h : ¬ a ≤ b) : Nat.ble a b = false :=
 
 theorem beq_t {a b : Nat} (h : a = b) : Nat.beq a b = true := by subst h; exact Nat.beq_refl a
 
-theorem beq_f {a b : Nat} (h : a ≠ b) : Nat.beq a b = false := by
-  cases c : Nat.beq a b
-  · rfl
-  · exact absurd (Nat.eq_of_beq_eq_true c) h
-
-theorem u8_beq (r c : UInt8) : (r == c) = Nat.beq r.toNat c.toNat := by
-  by_cases h : r = c
-  · rw [beq_t (b := c.toNat) (by rw [h])]; exact beq_iff_eq.mpr h
-  · rw [beq_f (b := c.toNat) (fun e => h (UInt8.toNat_inj.mp e))]
-    exact beq_eq_false_iff_ne.mpr h
-
 /-! ## Bytes and words -/
 
 theorem byte_at_link (p : Core) (i : Nat) :
@@ -46,26 +31,26 @@ theorem byte_at_link (p : Core) (i : Nat) :
   unfold byte_at PpuOamBug.byte_at
   try dsimp only
   by_cases h : i < 160
-  · rw [if_pos h, blt_t h]; exact (at_bytes p.oam i).symm
-  · rw [if_neg h, blt_f h]
+  · rw [if_pos h, Ratboy.blt_true h]; exact (at_bytes p.oam i).symm
+  · rw [if_neg h, Ratboy.blt_false h]
     by_cases h' : i - 160 < 96
-    · rw [if_pos h', blt_t h']; exact (at_bytes p.extra_oam _).symm
-    · rw [if_neg h', blt_f h']; rfl
+    · rw [if_pos h', Ratboy.blt_true h']; exact (at_bytes p.extra_oam _).symm
+    · rw [if_neg h', Ratboy.blt_false h']; rfl
 
 theorem set_byte_link (p : Core) (i : Nat) (v : UInt8) :
     absCore (set_byte p i v) = PpuOamBug.set_byte (absCore p) i v.toNat := by
   unfold set_byte PpuOamBug.set_byte
   try dsimp only
   by_cases h : i < 160
-  · rw [if_pos h, blt_t h]
+  · rw [if_pos h, Ratboy.blt_true h]
     show { absCore p with oam := PortLink.bytes (p.oam.set! i v) } = _
     rw [bytes_set!]; rfl
-  · rw [if_neg h, blt_f h]
+  · rw [if_neg h, Ratboy.blt_false h]
     by_cases h' : i - 160 < 96
-    · rw [if_pos h', blt_t h']
+    · rw [if_pos h', Ratboy.blt_true h']
       show { absCore p with extra_oam := PortLink.bytes (p.extra_oam.set! (i - 160) v) } = _
       rw [bytes_set!]; rfl
-    · rw [if_neg h', blt_f h']
+    · rw [if_neg h', Ratboy.blt_false h']
 
 theorem word_link (p : Core) (i : Nat) : (word p i).toNat = PpuOamBug.word (absCore p) i := by
   unfold word PpuOamBug.word
@@ -112,7 +97,7 @@ theorem glitch_tertiary_link (w : UInt8) (a b c d e : UInt16) :
   · rename_i h1 h2
     have n1 : w.toNat ≠ 1 := fun h => h1 (UInt8.toNat_inj.mp h)
     have n2 : w.toNat ≠ 2 := fun h => h2 (UInt8.toNat_inj.mp h)
-    rw [beq_f n1, beq_f n2]
+    rw [Ratboy.nbeq_false n1, Ratboy.nbeq_false n2]
     simp only [UInt16.toNat_or, UInt16.toNat_and]; rfl
 
 /-- `x ^^^ (2^n - 1)` is the complement in `n` bits. (Core's `toNat_not` needs choice.) -/
@@ -179,7 +164,7 @@ theorem row_link (line : UInt64) (pos : UInt32) :
 theorem accessed_row_link (p : Core) :
     (accessed_row p).toNat = PpuOamBug.accessed_row (absCore p) := by
   have c : Nat.beq (Nat.land (absCore p).lcdc 128) 0 = (p.lcdc &&& 0x80 == 0) := by
-    rw [u8_beq, UInt8.toNat_and]; rfl
+    rw [Ratboy.beq8, UInt8.toNat_and]; rfl
   unfold accessed_row PpuOamBug.accessed_row
   dsimp only
   rw [c]
@@ -228,11 +213,11 @@ theorem scan_row_link (p : Core) : scan_row p = PpuOamBug.scan_row (absCore p) :
   have e : (absCore p).accessed_oam_row = p.accessed_oam_row.toNat := rfl
   rw [e]
   try dsimp only
-  have e1 : (p.accessed_oam_row == 255) = Nat.beq p.accessed_oam_row.toNat 255 := u8_beq _ _
+  have e1 : (p.accessed_oam_row == 255) = Nat.beq p.accessed_oam_row.toNat 255 := Ratboy.beq8 _ _
   have e2 : decide (p.accessed_oam_row < 8) = Nat.blt p.accessed_oam_row.toNat 8 := by
     by_cases h : p.accessed_oam_row.toNat < 8
-    · rw [blt_t h]; exact decide_eq_true (UInt8.lt_iff_toNat_lt.mpr h)
-    · rw [blt_f h]; exact decide_eq_false (fun c => h (UInt8.lt_iff_toNat_lt.mp c))
+    · rw [Ratboy.blt_true h]; exact decide_eq_true (UInt8.lt_iff_toNat_lt.mpr h)
+    · rw [Ratboy.blt_false h]; exact decide_eq_false (fun c => h (UInt8.lt_iff_toNat_lt.mp c))
   rw [e1, e2]
   cases Nat.beq p.accessed_oam_row.toNat 255 || Nat.blt p.accessed_oam_row.toNat 8 <;> rfl
 
@@ -322,20 +307,20 @@ theorem pattern_link (p : Core) (row : Nat) :
   rw [e]
   by_cases h1 : row &&& 0x18 = 0x10
   · rw [if_pos (beq_iff_eq.mpr h1), beq_t h1]; exact secondary_link p row
-  · rw [if_neg (mt beq_iff_eq.mp h1), beq_f h1]
+  · rw [if_neg (mt beq_iff_eq.mp h1), Ratboy.nbeq_false h1]
     by_cases h2 : row &&& 0x18 = 0x00
     · rw [if_pos (beq_iff_eq.mpr h2), beq_t h2]
       dsimp only
       by_cases a : row = 0x40
       · rw [if_pos (beq_iff_eq.mpr a), beq_t a]; exact quaternary_link p row
-      rw [if_neg (mt beq_iff_eq.mp a), beq_f a]
+      rw [if_neg (mt beq_iff_eq.mp a), Ratboy.nbeq_false a]
       by_cases b : row = 0x20
       · rw [if_pos (beq_iff_eq.mpr b), beq_t b]; exact tertiary_link p row 2
-      rw [if_neg (mt beq_iff_eq.mp b), beq_f b]
+      rw [if_neg (mt beq_iff_eq.mp b), Ratboy.nbeq_false b]
       by_cases c : row = 0x60
       · rw [if_pos (beq_iff_eq.mpr c), beq_t c]; exact tertiary_link p row 3
-      rw [if_neg (mt beq_iff_eq.mp c), beq_f c]; exact tertiary_link p row 1
-    · rw [if_neg (mt beq_iff_eq.mp h2), beq_f h2]
+      rw [if_neg (mt beq_iff_eq.mp c), Ratboy.nbeq_false c]; exact tertiary_link p row 1
+    · rw [if_neg (mt beq_iff_eq.mp h2), Ratboy.nbeq_false h2]
       simp only [PpuOamBug.read_first, set_word_link, glitch_read_link, word_link]
 
 theorem read_corruption_link (p : Core) :
@@ -351,7 +336,7 @@ theorem read_corruption_link (p : Core) :
       else copy_row (pattern p row) (row - 8) row) = _
     by_cases h : row = 0x80
     · rw [if_pos (beq_iff_eq.mpr h), beq_t h]
-    · rw [if_neg (mt beq_iff_eq.mp h), beq_f h]
+    · rw [if_neg (mt beq_iff_eq.mp h), Ratboy.nbeq_false h]
 
 /-- The word `edge_read_last` writes, before the row copy. -/
 def lastWord (p : Core) (a : Nat) : Core :=
@@ -413,11 +398,11 @@ theorem edge_read_link (p : Core) (addr : UInt16) :
     rw [edge_read_go_link, set_word_link, set_word_link, glitch_read_link, word_link, word_link,
       word_link]
     rfl
-  rw [if_neg (mt beq_iff_eq.mp h0), beq_f (b := 0) (fun c => h0 (UInt8.toNat_inj.mp c))]
+  rw [if_neg (mt beq_iff_eq.mp h0), Ratboy.nbeq_false (b := 0) (fun c => h0 (UInt8.toNat_inj.mp c))]
   try dsimp only
   by_cases h1 : p.accessed_oam_row = 0xA0
   · rw [if_pos (beq_iff_eq.mpr h1), beq_t (b := 160) (by rw [h1]; rfl)]; exact edge_read_last_link p a
-  rw [if_neg (mt beq_iff_eq.mp h1), beq_f (b := 160) (fun c => h1 (UInt8.toNat_inj.mp c))]
+  rw [if_neg (mt beq_iff_eq.mp h1), Ratboy.nbeq_false (b := 160) (fun c => h1 (UInt8.toNat_inj.mp c))]
 
 /-! ## `dmg_edge_write` -/
 
@@ -454,7 +439,7 @@ theorem go1_link (ai n i : Nat) (p : Core) :
       simp only [e, e6, at_oam]
       by_cases h : i &&& 6 = ai &&& 6
       · rw [beq_t h, if_neg (by simp [h]), glitch_byte]
-      · rw [beq_f h, if_pos (by simp [h])]
+      · rw [Ratboy.nbeq_false h, if_pos (by simp [h])]
     rw [e', e]
 
 theorem go2_link (b n i : Nat) (p : Core) :
@@ -521,7 +506,7 @@ def low (p : Core) (ai : Nat) (v : UInt8) : Core :=
 
 theorem beq_row (p : Core) (c : UInt8) :
     Nat.beq (absCore p).accessed_oam_row c.toNat = (p.accessed_oam_row == c) :=
-  (u8_beq p.accessed_oam_row c).symm
+  (Ratboy.beq8 p.accessed_oam_row c).symm
 
 theorem low_link (p : Core) (ai : Nat) (v : UInt8) :
     absCore (low p ai v) = PpuOamBug.write_low (absCore p) ai v.toNat := by
@@ -567,9 +552,9 @@ theorem dmg_edge_write_link (p : Core) (a v : UInt8) :
       | true => PpuOamBug.set_oam (absCore p) (Nat.land a.toNat 7) v.toNat
       | false => absCore p)
   by_cases h : a.toNat < 0xA0
-  · rw [if_pos h, blt_t h]; exact low_link p _ v
+  · rw [if_pos h, Ratboy.blt_true h]; exact low_link p _ v
   · have z : Nat.beq (absCore p).accessed_oam_row 0 = (p.accessed_oam_row == 0) := beq_row p 0
-    rw [if_neg h, blt_f h]
+    rw [if_neg h, Ratboy.blt_false h]
     dsimp only
     rw [z]
     cases p.accessed_oam_row == 0
@@ -592,12 +577,12 @@ theorem trigger_link (p : Core) (addr : UInt16) (kind : UInt8) (q : Core)
     rw [← accessed_row_link, hq]; rfl
   have c1 : decide (addr < 0xFE00) = Nat.blt addr.toNat 65024 := by
     by_cases h : addr.toNat < 65024
-    · rw [blt_t h]; exact decide_eq_true (UInt16.lt_iff_toNat_lt.mpr h)
-    · rw [blt_f h]; exact decide_eq_false (fun c => h (UInt16.lt_iff_toNat_lt.mp c))
+    · rw [Ratboy.blt_true h]; exact decide_eq_true (UInt16.lt_iff_toNat_lt.mpr h)
+    · rw [Ratboy.blt_false h]; exact decide_eq_false (fun c => h (UInt16.lt_iff_toNat_lt.mp c))
   have c2 : decide (addr > 0xFEFF) = Nat.blt 65279 addr.toNat := by
     by_cases h : 65279 < addr.toNat
-    · rw [blt_t h]; exact decide_eq_true (UInt16.lt_iff_toNat_lt.mpr h)
-    · rw [blt_f h]; exact decide_eq_false (fun c => h (UInt16.lt_iff_toNat_lt.mp c))
+    · rw [Ratboy.blt_true h]; exact decide_eq_true (UInt16.lt_iff_toNat_lt.mpr h)
+    · rw [Ratboy.blt_false h]; exact decide_eq_false (fun c => h (UInt16.lt_iff_toNat_lt.mp c))
   have m : trigger p addr kind =
       if (p.cgb || decide (addr < 0xFE00) || decide (addr > 0xFEFF)) = true then p
       else
@@ -621,8 +606,8 @@ theorem trigger_link (p : Core) (addr : UInt16) (kind : UInt8) (q : Core)
   cases p.cgb || Nat.blt addr.toNat 65024 || Nat.blt 65279 addr.toNat
   case true => rfl
   have e1 : (absCore q).cc = q.cc.toNat := rfl
-  have k0 : Nat.beq kind.toNat 0 = (kind == 0) := (u8_beq kind 0).symm
-  have k1 : Nat.beq kind.toNat 1 = (kind == 1) := (u8_beq kind 1).symm
+  have k0 : Nat.beq kind.toNat 0 = (kind == 0) := (Ratboy.beq8 kind 0).symm
+  have k1 : Nat.beq kind.toNat 1 = (kind == 1) := (Ratboy.beq8 kind 1).symm
   show absCore (let w := Lcd.oam_writable q q.cc
       let r := Lcd.oam_readable w.1 q.cc
       if (kind == 0) = true then
